@@ -22,6 +22,12 @@ REFERENCE_HASHES = {
 }
 SOURCE_HASH = "eaa747de1c1aefd7b0eeab06e404f739eb21f2e14610d5d0052dad94190c3438"
 
+# Frozen L2 typing history corpus: the same window rule the Rust production path applies.
+CORPUS_MAX_SEGMENTS = 8
+CORPUS_MAX_BYTES = 512
+CORPUS_MAX_SCALARS = 64
+CORPUS_CATEGORIES = ("candidate_absent", "strict_preview_absent", "model_unknown_character", "semantic")
+
 
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -105,6 +111,142 @@ def bootstrap(rows: list, np) -> dict:
                 numpy=np.__version__, method="paired source-cluster case-weighted percentile95 linear")
 
 
+def load_corpus(path: Path) -> list:
+    """Reads a frozen corpus file: one JSON record per line."""
+    records = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            records.append(json.loads(line))
+        except json.JSONDecodeError as error:
+            raise ValueError(f"{path.name}:{number} is not json: {error}") from error
+    return records
+
+
+def request_window(segments: list, max_segments: int = CORPUS_MAX_SEGMENTS,
+                   max_bytes: int = CORPUS_MAX_BYTES) -> list:
+    """Newest segments first, whole segments only, chronological order in the result."""
+    kept = []
+    total = 0
+    for segment in reversed(segments):
+        size = len(segment["text"].encode("utf-8"))
+        if len(kept) >= max_segments or total + size > max_bytes:
+            break
+        kept.append(segment)
+        total += size
+    kept.reverse()
+    return kept
+
+
+def model_window(segments: list, prefix: str = "") -> str | None:
+    """The frozen model input: bounded window plus selected prefix, last 64 scalars."""
+    joined = "".join(segment["text"] for segment in request_window(segments)) + prefix
+    window = joined[-CORPUS_MAX_SCALARS:]
+    return None if not window.strip() else window
+
+
+def corpus_problems(records: list) -> list:
+    """Re-derives every frozen window and checks the label hygiene of the corpus."""
+    problems = []
+    for record in records:
+        identifier = record.get("id", "<no id>")
+        if record.get("kind") not in ("case", "window"):
+            problems.append(f"{identifier}: unknown kind {record.get('kind')}")
+            continue
+        expected = model_window(record.get("segments", []), record.get("selected_prefix", ""))
+        if expected != record.get("expected_context"):
+            problems.append(f"{identifier}: frozen window does not match the window rule")
+        bounded = record.get("bounded_segments")
+        if bounded is None:
+            problems.append(f"{identifier}: missing bounded segments")
+        elif bounded != request_window(record.get("segments", [])):
+            problems.append(f"{identifier}: frozen bounded segments do not match the window rule")
+        if record.get("kind") != "case":
+            continue
+        target = record.get("target")
+        official = record.get("l1_frame_candidates", [])
+        controlled = record.get("controlled_l1_frame_candidates", [])
+        category = record.get("category")
+        if category not in CORPUS_CATEGORIES:
+            problems.append(f"{identifier}: unknown category {category}")
+        elif category == "candidate_absent":
+            if target in official:
+                problems.append(f"{identifier}: target must be absent from the official frame")
+            if record.get("target_in_dictionary") is not False:
+                problems.append(f"{identifier}: target must be absent from the official dictionary")
+            if record.get("controlled_target_in_dictionary") is not True:
+                problems.append(f"{identifier}: controlled dictionary must carry the target")
+            if target not in controlled:
+                problems.append(f"{identifier}: controlled frame must carry the target")
+        elif category == "strict_preview_absent":
+            if record.get("target_in_dictionary") is not True:
+                problems.append(f"{identifier}: target must exist in the official dictionary")
+            if target in official or target in controlled:
+                problems.append(f"{identifier}: target must be absent from both preview frames")
+        elif category == "semantic":
+            if record.get("target_in_dictionary") is not True:
+                problems.append(f"{identifier}: target must exist in the official dictionary")
+            if not official or official[0] != target:
+                problems.append(f"{identifier}: target must lead the official frame")
+        elif category == "model_unknown_character":
+            if record.get("target_in_dictionary") is not True:
+                problems.append(f"{identifier}: target must exist in the official dictionary")
+        text = "".join(segment["text"] for segment in record.get("segments", []))
+        text += "".join(segment["text"] for segment in record.get("long_term_segments", []))
+        text += record.get("expected_context") or ""
+        if target and target in text:
+            problems.append(f"{identifier}: the model input leaks the target")
+    return problems
+
+
+def corpus_report(dev: list, heldout: list) -> dict:
+    """Counts by category, scheme and cluster plus the split hygiene of the corpus."""
+    def clusters(records):
+        return {record.get("cluster") for record in records}
+
+    def counts(records):
+        cases = [record for record in records if record.get("kind") == "case"]
+        return dict(
+            records=len(records),
+            cases=len(cases),
+            windows=len(records) - len(cases),
+            categories=dict(sorted(collections.Counter(record.get("category") for record in cases).items())),
+            schemes=dict(sorted(collections.Counter(record.get("scheme") for record in cases).items())),
+            clusters=sorted(cluster for cluster in clusters(records) if cluster),
+        )
+
+    shared = sorted(clusters(dev) & clusters(heldout))
+    return dict(dev=counts(dev), heldout=counts(heldout), shared_clusters=shared)
+
+
+def check_corpus(directory: Path) -> tuple:
+    """Checks a corpus directory against its manifest and the frozen window rule."""
+    problems = []
+    manifest_path = directory / "manifest.json"
+    if not manifest_path.exists():
+        return [f"missing manifest: {manifest_path}"], {}
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    corpus = {}
+    for entry in manifest.get("corpus", []):
+        path = directory / entry["file"]
+        if not path.exists():
+            problems.append(f"missing corpus file: {path}")
+            continue
+        raw = path.read_bytes()
+        if digest(raw) != entry.get("sha256"):
+            problems.append(f"{entry['file']}: sha256 does not match the manifest")
+        corpus[entry["file"]] = load_corpus(path)
+    for name, records in corpus.items():
+        problems.extend(f"{name}: {problem}" for problem in corpus_problems(records))
+    dev = corpus.get("dev.jsonl", [])
+    heldout = corpus.get("heldout.jsonl", [])
+    report = corpus_report(dev, heldout)
+    if report.get("shared_clusters"):
+        problems.append("dev and heldout share a cluster")
+    return problems, report
+
+
 def prepare(reference: Path, source: Path, output: Path) -> None:
     """Explicit allowlist only: never discover or open sealed evaluation paths."""
     texts = {}
@@ -155,8 +297,17 @@ def prepare(reference: Path, source: Path, output: Path) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("reference", type=Path)
-    parser.add_argument("source", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("reference", type=Path, nargs="?")
+    parser.add_argument("source", type=Path, nargs="?")
+    parser.add_argument("output", type=Path, nargs="?")
+    parser.add_argument("--check-corpus", type=Path, default=None)
     arguments = parser.parse_args()
+    if arguments.check_corpus is not None:
+        problems, report = check_corpus(arguments.check_corpus)
+        print(json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2))
+        for problem in problems:
+            print("corpus problem: " + problem)
+        raise SystemExit(1 if problems else 0)
+    if arguments.reference is None or arguments.source is None or arguments.output is None:
+        parser.error("reference, source and output are required")
     prepare(arguments.reference, arguments.source, arguments.output)

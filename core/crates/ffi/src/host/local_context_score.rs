@@ -176,22 +176,9 @@ impl LxHostInner {
         {
             return None;
         }
-        let context: String = context
-            .segments
-            .iter()
-            .map(|s| s.text.as_str())
-            .chain([prefix.as_str()])
-            .collect();
-        let start = context
-            .char_indices()
-            .rev()
-            .nth(ai::LOCAL_CONTEXT_MAX_CONTEXT_SCALARS - 1)
-            .map_or(0, |(index, _)| index);
-        let context = context.get(start..)?.to_owned();
-        if context.trim().is_empty() {
-            return None;
-        }
-        Some(context)
+        // The frozen model window comes from the shared rule, so the production path and the
+        // offline replay harness cannot drift apart.
+        ai::local_context_model_input(&context, &prefix)
     }
 
     fn prove_local_context_candidate(

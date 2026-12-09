@@ -160,6 +160,11 @@ impl Fixture {
             .unwrap();
     }
     fn request(&mut self) -> LocalContextScoreResult {
+        self.request_with_payload().1
+    }
+    /// The request payload carries the windowed context, so an offline replay can be compared
+    /// against the exact bytes the provider was asked to score.
+    fn request_with_payload(&mut self) -> (ai::L2RankingInput, LocalContextScoreResult) {
         let id = track_id(self.inner().ai.last_identity());
         let effects = self.inner().start_cloud_l2(id, 200).unwrap();
         let (input, deadline_ms, privacy) = effects
@@ -176,11 +181,20 @@ impl Fixture {
             .expect("local scheduler issued");
         self.inner().record_l2_request(&input, deadline_ms);
         self.inner().record_local_context_request(privacy);
-        LocalContextScoreResult {
+        // The digest the provider must answer with is the digest of the frozen window the
+        // production path handed to it, so the replay compares the very same bytes.
+        let context_digest = self
+            .inner()
+            .l2_input
+            .as_ref()
+            .and_then(|input| input.local_context.as_ref())
+            .map(|pending| pending.context_digest)
+            .unwrap_or_else(|| digest(b""));
+        let scores = LocalContextScoreResult {
             request: input.request().clone(),
             model_digest: MODEL_DIGEST,
             policy_version: 1,
-            context_digest: digest("已确认，好。".as_bytes()),
+            context_digest,
             scores: input
                 .payload()
                 .l1_preview
@@ -192,7 +206,8 @@ impl Fixture {
                     without_context: -2.0,
                 })
                 .collect(),
-        }
+        };
+        (input, scores)
     }
     fn deliver(&mut self, scores: &LocalContextScoreResult) -> (LxStatus, *const LxAiBatch) {
         let payload = encode_local_context_score(scores).unwrap();
@@ -808,5 +823,236 @@ fn production_unapproved_profile_cannot_stage_even_registered_scores() {
     f.inner().local_context_profile_approved = Some(false);
     let scores = f.request();
     assert_ne!(f.deliver(&scores).0, LxStatus::Ok);
+    assert!(!f.inner().promotion_pending());
+}
+
+/// Rebuilds the frozen model window from the request context and the committed prefix, so the
+/// production path and the offline replay harness are compared on the same bytes.
+fn frozen_window(inner: &mut LxHostInner) -> Option<String> {
+    let context = inner.ai.runtime.l2_request_context()?;
+    let prefix: String = inner
+        .engine
+        .frame()
+        .preedit
+        .iter()
+        .filter(|s| s.kind == engine::PreeditKind::Committed)
+        .map(|s| s.text.as_str())
+        .collect();
+    ai::local_context_model_input(&context, &prefix)
+}
+
+/// Replaces the owned context under a fresh context revision.
+fn set_context(inner: &mut LxHostInner, revision: u64, segments: &[(u64, &str)]) {
+    let mut id = track_id(inner.ai.last_identity());
+    id.context_revision = revision;
+    event(
+        inner,
+        id,
+        TrackBCEventPayload::ContextChanged {
+            context_revision: revision,
+            context: ai::ContextRecord {
+                segments: segments
+                    .iter()
+                    .map(|(segment_id, text)| ai::TrackBCContextSegment {
+                        segment_id: *segment_id,
+                        text: (*text).to_string(),
+                    })
+                    .collect(),
+            },
+        },
+    );
+}
+
+/// The last `count` Unicode scalars of `text`, mirroring the model window rule.
+fn tail_scalars(text: &str, count: usize) -> String {
+    text.chars()
+        .rev()
+        .take(count)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
+}
+
+#[test]
+fn model_context_replay_matches_request_after_target_or_provider_change() {
+    // The frozen window replays byte-for-byte from the request context and the committed prefix.
+    let mut f = Fixture::new();
+    let (input, scores) = f.request_with_payload();
+    let window = frozen_window(f.inner()).expect("context window");
+    assert_eq!(window, "已确认，好。");
+    assert_eq!(digest(window.as_bytes()), scores.context_digest);
+    assert_eq!(
+        input.payload().context.as_ref().map(|c| c.segments.len()),
+        Some(1)
+    );
+    assert_eq!(input.payload().selected_prefix, "");
+    assert_eq!(f.deliver(&scores).0, LxStatus::Ok);
+    assert!(f.inner().promotion_pending());
+
+    // A changed target revokes the old result, and the next request replays the new window.
+    let mut f = Fixture::new();
+    let scores = f.request();
+    set_context(f.inner(), 2, &[(2, "另一次自产上下文。")]);
+    assert_eq!(f.deliver(&scores).0, LxStatus::StaleResult);
+    assert!(!f.inner().promotion_pending());
+    let (input, scores) = f.request_with_payload();
+    assert_eq!(
+        frozen_window(f.inner()).as_deref(),
+        Some("另一次自产上下文。")
+    );
+    assert_eq!(
+        input.payload().context.as_ref().map(|c| c.segments.len()),
+        Some(1)
+    );
+    assert_eq!(
+        digest("另一次自产上下文。".as_bytes()),
+        scores.context_digest
+    );
+    assert_eq!(f.deliver(&scores).0, LxStatus::Ok);
+
+    // A changed provider registration revokes the old result as well.
+    for mutate in [0_u8, 1_u8] {
+        let mut f = Fixture::new();
+        let scores = f.request();
+        let id = track_id(f.inner().ai.last_identity());
+        let mut changed = config();
+        if mutate == 0 {
+            changed
+                .local_model_identity
+                .as_mut()
+                .unwrap()
+                .provider_revision = "onnxruntime-1.25.0-cpu".into();
+        } else {
+            changed
+                .local_model_identity
+                .as_mut()
+                .unwrap()
+                .model_revision = "unknown".into();
+        }
+        f.inner()
+            .ai
+            .runtime
+            .process_track_b_v2(id, ai::TrackBEventV2::ConfigChanged(changed), 210);
+        assert_eq!(f.deliver(&scores).0, LxStatus::StaleResult);
+        assert!(!f.inner().promotion_pending());
+    }
+}
+
+#[test]
+fn model_context_replay_window_respects_segment_and_byte_budget() {
+    // Nine segments of 59 bytes each: the request keeps the newest eight within 512 bytes.
+    let segments: Vec<(u64, String)> = (1..=9_u64)
+        .map(|i| (i, format!("s{i:02}{}", "x".repeat(56))))
+        .collect();
+    let borrowed: Vec<(u64, &str)> = segments
+        .iter()
+        .map(|(id, text)| (*id, text.as_str()))
+        .collect();
+    let mut f = Fixture::new();
+    set_context(f.inner(), 2, &borrowed);
+    let (input, mut scores) = f.request_with_payload();
+    let request_context = input.payload().context.as_ref().expect("windowed context");
+    assert_eq!(request_context.segments.len(), 8);
+    assert_eq!(request_context.segments[0].text, segments[1].1);
+    let joined: String = segments[1..].iter().map(|(_, t)| t.as_str()).collect();
+    let expected = tail_scalars(&joined, 64);
+    assert_eq!(expected.chars().count(), 64);
+    assert_eq!(frozen_window(f.inner()).as_deref(), Some(expected.as_str()));
+    scores.context_digest = digest(expected.as_bytes());
+    assert_eq!(f.deliver(&scores).0, LxStatus::Ok);
+
+    // A single segment above the byte budget leaves the request without any context window.
+    let mut f = Fixture::new();
+    let oversized = "y".repeat(600);
+    set_context(f.inner(), 2, &[(2, oversized.as_str())]);
+    let (input, scores) = f.request_with_payload();
+    assert!(input.payload().context.is_none());
+    assert!(frozen_window(f.inner()).is_none());
+    assert_eq!(f.deliver(&scores).0, LxStatus::StaleResult);
+    assert!(!f.inner().promotion_pending());
+
+    // Without any owned context the provider has no context authority at all.
+    let mut f = Fixture::new();
+    set_context(f.inner(), 2, &[]);
+    let (input, scores) = f.request_with_payload();
+    assert!(input.payload().context.is_none());
+    assert!(frozen_window(f.inner()).is_none());
+    assert_eq!(f.deliver(&scores).0, LxStatus::StaleResult);
+    assert!(!f.inner().promotion_pending());
+}
+
+#[test]
+fn model_context_rejects_duplicate_ids_over_budget_and_forged_payloads() {
+    // Duplicate segment ids never reach the runtime.
+    let mut f = Fixture::new();
+    let mut raw = f.inner().ai.last_identity();
+    raw.context_revision = 2;
+    let id = track_id(raw);
+    let duplicate = TrackBCEvent {
+        identity: id,
+        now_ms: 0,
+        flags: 0,
+        payload: TrackBCEventPayload::ContextChanged {
+            context_revision: 2,
+            context: ai::ContextRecord {
+                segments: vec![
+                    ai::TrackBCContextSegment {
+                        segment_id: 7,
+                        text: "甲".into(),
+                    },
+                    ai::TrackBCContextSegment {
+                        segment_id: 7,
+                        text: "乙".into(),
+                    },
+                ],
+            },
+        },
+    };
+    assert!(duplicate.validate().is_err());
+
+    // A context above the byte budget never reaches the runtime either.
+    let over_budget = TrackBCEvent {
+        identity: id,
+        now_ms: 0,
+        flags: 0,
+        payload: TrackBCEventPayload::ContextChanged {
+            context_revision: 2,
+            context: ai::ContextRecord {
+                segments: vec![ai::TrackBCContextSegment {
+                    segment_id: 8,
+                    text: "z".repeat(5000),
+                }],
+            },
+        },
+    };
+    assert!(over_budget.validate().is_err());
+
+    // A digest that does not match the replayed window cannot score.
+    let mut f = Fixture::new();
+    let mut scores = f.request();
+    scores.context_digest = digest(b"not the frozen window");
+    assert_eq!(f.deliver(&scores).0, LxStatus::StaleResult);
+    assert!(!f.inner().promotion_pending());
+
+    // A forged candidate source cannot score.
+    let mut f = Fixture::new();
+    let mut scores = f.request();
+    scores.scores[0].source_digest = [0; 32];
+    assert_eq!(f.deliver(&scores).0, LxStatus::StaleResult);
+    assert!(!f.inner().promotion_pending());
+
+    // An untrusted payload never enters scoring.
+    let mut f = Fixture::new();
+    let scores = f.request();
+    let payload = encode_local_context_score(&scores).unwrap();
+    let mut corrupted = payload.clone();
+    corrupted[0] ^= 0xff;
+    assert_ne!(f.deliver_bytes(&scores, &corrupted, 6, 210).0, LxStatus::Ok);
+    assert!(!f.inner().promotion_pending());
+    assert_ne!(
+        f.deliver_bytes(&scores, b"{\"kind\":\"gate\"}", 5, 210).0,
+        LxStatus::Ok
+    );
     assert!(!f.inner().promotion_pending());
 }

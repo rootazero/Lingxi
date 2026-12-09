@@ -138,6 +138,49 @@ import Testing
         try JSONEncoder().encode(results).write(to: URL(fileURLWithPath: output), options: .atomic)
     }
 
+    @Test func corpusWindowsMatchTheFrozenContext() throws {
+        let records = try corpusRecords()
+        #expect(records.count == 81)
+        #expect(records.contains { $0.kind == "case" })
+        for record in records {
+            let context = LocalContextInput.context(corpusRequest(record))
+            if let expected = record.expected_context {
+                #expect(context == expected, "frozen window mismatch for \(record.id)")
+            } else {
+                #expect(context.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                        "a blank corpus window must not reach the model for \(record.id)")
+            }
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["LINGXI_LOCAL_CONTEXT_MODEL_DIR"] != nil,
+                   "Requires explicit LINGXI_LOCAL_CONTEXT_MODEL_DIR (real pinned graph)"))
+    func corpusNativeReplayScoresFrozenFrames() async throws {
+        let output = try #require(ProcessInfo.processInfo.environment["LINGXI_LOCAL_CONTEXT_CORPUS_OUTPUT"])
+        let scorer = LocalContextModel(resourceDirectory: try requireResourceDirectory())
+        var rows: [[String: Any]] = []
+        for record in try corpusRecords() where record.kind == "case" {
+            let candidates = record.l1_frame_candidates ?? []
+            guard candidates.count >= 2 else { continue }
+            do {
+                let result = try await scorer.score(corpusRequest(record))
+                let best = result.scores.enumerated()
+                    .max { $0.element.with_context < $1.element.with_context }?.offset ?? -1
+                rows.append(["id": record.id, "category": record.category ?? "",
+                             "target": record.target ?? "",
+                             "target_index": candidates.firstIndex(of: record.target ?? "") ?? -1,
+                             "best_index": best,
+                             "with_context": result.scores.map(\.with_context),
+                             "without_context": result.scores.map(\.without_context)])
+            } catch {
+                rows.append(["id": record.id, "category": record.category ?? "",
+                             "target": record.target ?? "", "rejection": String(describing: error)])
+            }
+        }
+        let data = try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: URL(fileURLWithPath: output), options: .atomic)
+    }
+
     @Test func sealedExportWritesBothArmsAndFrozenRejections() async throws {
         let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: output) }
@@ -357,6 +400,49 @@ import Testing
         try #require(!path.isEmpty)
         return URL(fileURLWithPath: path, isDirectory: true)
     }
+    /// The frozen L2 typing history corpus lives next to the core crate sources.
+    private func corpusRecords() throws -> [CorpusRecord] {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let directory = root.appendingPathComponent("core/tools/experiments/typing_context")
+        var records: [CorpusRecord] = []
+        for name in ["dev.jsonl", "heldout.jsonl"] {
+            let url = directory.appendingPathComponent(name)
+            let text = try String(contentsOf: url, encoding: .utf8)
+            for line in text.split(separator: "\n") where !line.isEmpty {
+                records.append(try JSONDecoder().decode(CorpusRecord.self, from: Data(line.utf8)))
+            }
+        }
+        return records
+    }
+    private func corpusRequest(_ record: CorpusRecord) -> AIL2Request {
+        let digest = [UInt8](repeating: 1, count: 32)
+        let span = UInt64(max(1, record.keys?.count ?? 1))
+        let stamp = AIL2RequestStamp(
+            schema_version: 1, request_id: 7, session_id: 1, activation_id: 2,
+            generation: 3, config_revision: 4, privacy_revision: 5, composition_revision: 6,
+            raw_key_digest: digest, normalized_key_digest: digest,
+            remaining_key_span: .init(start: 0, end: span), selected_prefix_digest: digest,
+            l1_revision: 8, l1_candidate_digest: digest, engine_instance: 9, dictionary_epoch: 10,
+            scheme: record.scheme, association_mode: .enabled, context_revision: 11, context_digest: digest)
+        let payload = AIL2ProviderRequest(
+            schema_version: 1, scheme: record.scheme, normalized_pinyin: record.keys ?? "",
+            selected_prefix: record.selected_prefix ?? "", remaining_key_digest: digest,
+            association_mode: .enabled,
+            context: AIL2ContextRecord(segments: record.bounded_segments.map {
+                .init(segment_id: $0.segment_id, text: $0.text)
+            }), l1_preview: (record.l1_frame_candidates ?? []).enumerated().map {
+                .init(text: $0.element, normalized_syllables: [record.keys ?? ""],
+                      key_span: .init(start: 0, end: span),
+                      source_digest: Array(repeating: UInt8($0.offset + 1), count: 32))
+            })
+        return AIL2Request(request_id: 7, generation: 3, deadline_ms: 1000, privacy: .local,
+                           stamp: stamp, payload: payload)
+    }
 
     private func request(id: UInt64 = 7, context: [String] = ["甲，"], prefix: String = "",
                          candidates: [String] = ["甲", "乙"]) -> AIL2Request {
@@ -382,6 +468,23 @@ import Testing
     }
 }
 
+private struct CorpusSegment: Decodable {
+    let segment_id: UInt64
+    let text: String
+}
+private struct CorpusRecord: Decodable {
+    let id: String
+    let kind: String
+    let scheme: String
+    let keys: String?
+    let target: String?
+    let category: String?
+    let selected_prefix: String?
+    let expected_context: String?
+    let segments: [CorpusSegment]
+    let bounded_segments: [CorpusSegment]
+    let l1_frame_candidates: [String]?
+}
 private struct SealedExportInput: Decodable {
     let id: String
     let context: String

@@ -9,7 +9,7 @@ use std::io::{self, BufRead, Write};
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum Input {
+enum Case {
     Gate {
         id: String,
         context: String,
@@ -22,6 +22,20 @@ enum Input {
         setup_keys: String,
         target_keys: String,
     },
+    /// A production shaped context record: the harness rebuilds the frozen model window with
+    /// the same window rule the local model path uses.
+    Input {
+        id: String,
+        segments: Vec<Segment>,
+        selected_prefix: String,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Segment {
+    segment_id: u64,
+    text: String,
 }
 
 #[derive(Serialize)]
@@ -31,6 +45,38 @@ struct Decision {
     best: usize,
     margin: Option<f64>,
     gain: f64,
+}
+
+#[derive(Serialize)]
+struct ModelInput {
+    id: String,
+    context: Option<String>,
+}
+
+/// Rebuilds the frozen model window from an owned context record and the selected prefix.
+fn model_input(
+    id: String,
+    segments: Vec<Segment>,
+    selected_prefix: String,
+) -> Result<ModelInput, &'static str> {
+    let record = ai::ContextRecord {
+        segments: segments
+            .into_iter()
+            .map(|segment| ai::TrackBCContextSegment {
+                segment_id: segment.segment_id,
+                text: segment.text,
+            })
+            .collect(),
+    };
+    record.validate().map_err(|_| "invalid context record")?;
+    let window = record.request_window(
+        ai::L2_REQUEST_CONTEXT_SEGMENTS,
+        ai::L2_REQUEST_CONTEXT_BYTES,
+    );
+    Ok(ModelInput {
+        id,
+        context: ai::local_context_model_input(&window, &selected_prefix),
+    })
 }
 
 fn evaluate(
@@ -176,9 +222,9 @@ fn replay(
     mut engine: Option<Engine>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     for line in input.lines() {
-        let input: Input = serde_json::from_str(&line?).map_err(|_| "invalid replay record")?;
+        let input: Case = serde_json::from_str(&line?).map_err(|_| "invalid replay record")?;
         match input {
-            Input::Gate {
+            Case::Gate {
                 id,
                 context,
                 candidates,
@@ -190,7 +236,7 @@ fn replay(
                     &evaluate(id, &context, &candidates, &with_context, &without_context)?,
                 )?;
             }
-            Input::Pool {
+            Case::Pool {
                 id,
                 setup_keys,
                 target_keys,
@@ -211,6 +257,13 @@ fn replay(
                         &target_keys,
                     ),
                 )?;
+            }
+            Case::Input {
+                id,
+                segments,
+                selected_prefix,
+            } => {
+                serde_json::to_writer(&mut output, &model_input(id, segments, selected_prefix)?)?;
             }
         }
         writeln!(output)?;
@@ -249,6 +302,40 @@ fn main() {
 mod tests {
     use super::*;
 
+    /// The frozen L2 typing history corpus lives next to this example.
+    fn corpus_records(file: &str) -> Vec<serde_json::Value> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/experiments/typing_context")
+            .join(file);
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read corpus {file}: {error}"));
+        text.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("corpus record must be json"))
+            .collect()
+    }
+
+    fn corpus_segments(record: &serde_json::Value) -> Vec<Segment> {
+        record["segments"]
+            .as_array()
+            .expect("corpus record must carry segments")
+            .iter()
+            .map(|segment| Segment {
+                segment_id: segment["segment_id"].as_u64().expect("segment id"),
+                text: segment["text"].as_str().expect("segment text").to_owned(),
+            })
+            .collect()
+    }
+
+    fn corpus_frame(record: &serde_json::Value, key: &str) -> Vec<String> {
+        record[key]
+            .as_array()
+            .expect("corpus frame")
+            .iter()
+            .map(|value| value.as_str().expect("candidate").to_owned())
+            .collect()
+    }
+
     #[test]
     fn jsonl_stream_uses_real_gate_and_engine() {
         let input = concat!(
@@ -273,6 +360,56 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["winner"], 1);
         assert_eq!(rows[1]["committed"], "甲");
+    }
+
+    #[test]
+    fn input_records_rebuild_the_frozen_model_window() {
+        let input = concat!(
+            r#"{"kind":"input","id":"toy","segments":[{"segment_id":1,"text":"已确认，好。"}],"selected_prefix":""}"#,
+            "\n",
+            r#"{"kind":"input","id":"empty","segments":[],"selected_prefix":""}"#,
+            "\n",
+            r#"{"kind":"input","id":"prefix","segments":[{"segment_id":1,"text":"甲"}],"selected_prefix":"乙"}"#,
+            "\n"
+        );
+        let mut output = vec![];
+        replay(input.as_bytes(), &mut output, None).unwrap();
+        let rows: Vec<serde_json::Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["id"], "toy");
+        assert_eq!(rows[0]["context"], "已确认，好。");
+        assert!(rows[1]["context"].is_null());
+        assert_eq!(rows[2]["context"], "甲乙");
+    }
+
+    #[test]
+    fn input_records_keep_the_last_sixty_four_scalars_and_the_window_budget() {
+        let long = "甲".repeat(70);
+        let input = format!(
+            "{{\"kind\":\"input\",\"id\":\"toy\",\"segments\":[{{\"segment_id\":1,\"text\":\"{long}\"}}],\"selected_prefix\":\"\"}}\n"
+        );
+        let mut output = vec![];
+        replay(input.as_bytes(), &mut output, None).unwrap();
+        let rows: Vec<serde_json::Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(rows[0]["context"].as_str().unwrap().chars().count(), 64);
+    }
+
+    #[test]
+    fn input_records_reject_invalid_context_records() {
+        for input in [
+            r#"{"kind":"input","id":"toy","segments":[{"segment_id":1,"text":"甲"},{"segment_id":1,"text":"乙"}],"selected_prefix":""}"#,
+            r#"{"kind":"input","id":"toy","segments":[{"segment_id":1,"text":"甲","extra":1}],"selected_prefix":""}"#,
+        ] {
+            assert!(replay(input.as_bytes(), vec![], None).is_err());
+        }
     }
 
     #[test]
@@ -340,6 +477,149 @@ mod tests {
         assert!(evaluate("toy".into(), "前文", &texts, &[-1.0], &[-2.0; 2]).is_err());
         assert!(evaluate("toy".into(), "前文", &texts, &[f32::NAN; 2], &[-2.0; 2]).is_err());
         assert!(evaluate("toy".into(), "前文", &[], &[], &[]).is_err());
+    }
+
+    #[test]
+    fn corpus_windows_match_the_production_rule() {
+        for file in ["dev.jsonl", "heldout.jsonl"] {
+            for record in corpus_records(file) {
+                let id = record["id"].as_str().expect("corpus id").to_owned();
+                let prefix = record["selected_prefix"]
+                    .as_str()
+                    .expect("selected prefix")
+                    .to_owned();
+                let segments = corpus_segments(&record);
+                let context = ai::ContextRecord {
+                    segments: segments
+                        .iter()
+                        .map(|segment| ai::TrackBCContextSegment {
+                            segment_id: segment.segment_id,
+                            text: segment.text.clone(),
+                        })
+                        .collect(),
+                };
+                let window = context.request_window(
+                    ai::L2_REQUEST_CONTEXT_SEGMENTS,
+                    ai::L2_REQUEST_CONTEXT_BYTES,
+                );
+                let frozen: Vec<(u64, String)> = record["bounded_segments"]
+                    .as_array()
+                    .expect("bounded segments")
+                    .iter()
+                    .map(|segment| {
+                        (
+                            segment["segment_id"].as_u64().expect("segment id"),
+                            segment["text"].as_str().expect("segment text").to_owned(),
+                        )
+                    })
+                    .collect();
+                let produced: Vec<(u64, String)> = window
+                    .segments
+                    .iter()
+                    .map(|segment| (segment.segment_id, segment.text.clone()))
+                    .collect();
+                assert_eq!(
+                    produced, frozen,
+                    "frozen bounded segments mismatch for {}",
+                    record["id"]
+                );
+                let built = model_input(id, segments, prefix).expect("corpus record must build");
+                assert_eq!(
+                    built.context.as_deref(),
+                    record["expected_context"].as_str(),
+                    "frozen window mismatch for {}",
+                    record["id"]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn corpus_splits_never_share_a_cluster() {
+        let clusters = |file: &str| -> std::collections::BTreeSet<String> {
+            corpus_records(file)
+                .iter()
+                .filter_map(|record| record["cluster"].as_str().map(str::to_owned))
+                .collect()
+        };
+        let dev = clusters("dev.jsonl");
+        let heldout = clusters("heldout.jsonl");
+        assert!(!dev.is_empty() && !heldout.is_empty());
+        assert!(dev.is_disjoint(&heldout), "dev and heldout share a cluster");
+        for cluster in &dev {
+            assert!(
+                cluster.starts_with("dev-"),
+                "cluster {cluster} in the wrong split"
+            );
+        }
+        for cluster in &heldout {
+            assert!(
+                cluster.starts_with("heldout-"),
+                "cluster {cluster} in the wrong split"
+            );
+        }
+    }
+
+    #[test]
+    fn corpus_labels_match_the_frozen_dictionary_frames() {
+        for file in ["dev.jsonl", "heldout.jsonl"] {
+            for record in corpus_records(file) {
+                if record["kind"] != "case" {
+                    continue;
+                }
+                let id = record["id"].as_str().expect("corpus id");
+                let target = record["target"].as_str().expect("target");
+                let official = corpus_frame(&record, "l1_frame_candidates");
+                let controlled = corpus_frame(&record, "controlled_l1_frame_candidates");
+                match record["category"].as_str().expect("category") {
+                    "candidate_absent" => {
+                        assert!(!official.contains(&target.to_owned()), "{id}");
+                        assert_eq!(record["target_in_dictionary"], false, "{id}");
+                        assert_eq!(record["controlled_target_in_dictionary"], true, "{id}");
+                        assert!(controlled.contains(&target.to_owned()), "{id}");
+                    }
+                    "strict_preview_absent" => {
+                        assert_eq!(record["target_in_dictionary"], true, "{id}");
+                        assert!(!official.contains(&target.to_owned()), "{id}");
+                        assert!(!controlled.contains(&target.to_owned()), "{id}");
+                    }
+                    "semantic" => {
+                        assert_eq!(record["target_in_dictionary"], true, "{id}");
+                        assert_eq!(official.first().map(String::as_str), Some(target), "{id}");
+                    }
+                    "model_unknown_character" => {
+                        assert_eq!(record["target_in_dictionary"], true, "{id}");
+                    }
+                    other => panic!("unknown category {other} in {id}"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn corpus_context_never_leaks_the_target() {
+        for file in ["dev.jsonl", "heldout.jsonl"] {
+            for record in corpus_records(file) {
+                if record["kind"] != "case" {
+                    continue;
+                }
+                let target = record["target"].as_str().expect("target");
+                let mut text = String::new();
+                for key in ["segments", "long_term_segments"] {
+                    for segment in record[key].as_array().expect("segments") {
+                        text.push_str(segment["text"].as_str().expect("segment text"));
+                    }
+                }
+                if let Some(context) = record["expected_context"].as_str() {
+                    text.push_str(context);
+                }
+                assert!(
+                    !text.contains(target),
+                    "{} leaks the target into the model input",
+                    record["id"]
+                );
+            }
+        }
     }
 
     #[test]

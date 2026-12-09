@@ -1,0 +1,169 @@
+{
+  "schema": "lingxi-l2-typing-context-corpus-v1",
+  "generated_on": "2026-12-09",
+  "purpose": "L2 近期历史回放语料：冻结输入、窗口、标签与词库身份，供开发集调参与独立留出集验收使用。",
+  "split_policy": {
+    "unit": "来源／模板簇（cluster）",
+    "rule": "按 cluster 切分；同一 cluster 的记录只出现在一个 split 内，留出集不参与任何调参。",
+    "dev_clusters": [
+      "dev-comment",
+      "dev-dialogue",
+      "dev-manual",
+      "dev-news",
+      "dev-notice",
+      "dev-report",
+      "dev-window"
+    ],
+    "heldout_clusters": [
+      "heldout-dialogue",
+      "heldout-news",
+      "heldout-notice",
+      "heldout-report"
+    ],
+    "cluster_overlap": []
+  },
+  "window_rule": {
+    "max_segments": 8,
+    "max_bytes": 512,
+    "max_unicode_scalars": 64,
+    "segment_selection": "自最新一段向前取整段，放不下即停止（不截断段）",
+    "model_input": "按段序拼接段文本（无分隔符）再接已选前缀，截取最后 64 个 Unicode 标量；全空白视为无上下文。",
+    "authority": "core/crates/ai/src/local_context_score.rs::local_context_model_input 与 ContextRecord::request_window",
+    "frozen_fields": [
+      "segments",
+      "bounded_segments",
+      "selected_prefix",
+      "expected_context"
+    ],
+    "bounded_segments": "Rust request_window(8, 512) 的结果：Swift 侧看到的窗口，expected_context 由它加前缀后取最后 64 个标量得到。"
+  },
+  "categories": {
+    "candidate_absent": "目标词不在正式词库中：L2.A 缺词补全（施害者 @ shihaizhe／uihdve）。",
+    "strict_preview_absent": "目标词在正式词库中，但当前按键的严格预览里没有它（咖啡 @ gafei／gafw，词库读音 kāfēi）。",
+    "model_unknown_character": "目标词含模型未登录字符（龘 @ da），需要钉住的模型才能判定。",
+    "semantic": "目标词与当前按键一致且在预览中，靠上下文重排（失败者 @ shibaizhe／uibdve）。"
+  },
+  "fixture_provenance": "语料只使用可分发的合成夹具与官方随包夹具：出现的英文与 emoji 字符取自官方基础词库版本目录（dictionaries 中的 english / emoji 两项 sha256）——窗口压力用例里的 😀 出现在 emoji-annotations.tsv，aa 出现在 english-words.tsv；其余上下文与目标文本为合成模板，不来自真实键入历史。",
+  "arms": {
+    "official": "base.lx + domain.lx（官方 2026.11.17.1），用于 L2.A 缺词回放。",
+    "controlled": "官方词库 + 受控词条（施害者），用于同一输入的 L2.B 含目标词对照。"
+  },
+  "dictionaries": [
+    {
+      "role": "base",
+      "path": "/Users/zouguojun/Library/Application Support/Lingxi/dict/base/official/2026.11.17.1/base.lx",
+      "sha256": "3173ba4357952efecde6449453df1988cf63fef472779905c821f1c8f5ed4eef",
+      "bytes": 53270120,
+      "note": "官方完整基础词库"
+    },
+    {
+      "role": "domain",
+      "path": "/Users/zouguojun/Library/Application Support/Lingxi/dict/extensions/official/2026.11.17.1/domain.lx",
+      "sha256": "f691f2eb7910d5e04130bca72ff517a1264a5eff40a06e2230067b330f3066c0",
+      "bytes": 38329568,
+      "note": "官方扩展词库"
+    },
+    {
+      "role": "english",
+      "path": "/Users/zouguojun/Library/Application Support/Lingxi/dict/base/official/2026.11.17.1/english-words.tsv",
+      "sha256": "4b06de5e9cb9f4158e56703ec38eedb1a85f84f949af466be57c77cf6abc3540",
+      "bytes": 10464985,
+      "note": "随包分发的英文词表"
+    },
+    {
+      "role": "emoji",
+      "path": "/Users/zouguojun/Library/Application Support/Lingxi/dict/base/official/2026.11.17.1/emoji-annotations.tsv",
+      "sha256": "a0981f980cbcbc4693017f15553c3f8802b779e17c69cdda86bf7ebc8d7313d4",
+      "bytes": 125031,
+      "note": "随包分发的 emoji 注解表"
+    },
+    {
+      "role": "controlled-domain-source",
+      "path": "/Volumes/TBU/Workspace/Lingxi/.worktrees/worktrees/l2-typing-context/pi-worktree-00e3b007-6b6a-458f-b8ad-c8f3199fec40-s0-0/core/tools/experiments/typing_context/controlled_domain.tsv",
+      "sha256": "0bfd155e22621db925ecf4a336426870bb9746a61dd8dac23b01c62676ea66a4",
+      "bytes": 27,
+      "note": "受控词条源（TSV：文本\\t注音\\t权重）"
+    },
+    {
+      "role": "controlled-domain-built",
+      "path": "/tmp/controlled_domain.lx",
+      "sha256": "30774f12419ee9faf82b217b8c727e6d194371c71410a2fcb4a4ecc6f1724359",
+      "bytes": 34878812,
+      "note": "受控词条构建产物（Dictionary::save，build_id=1）"
+    }
+  ],
+  "model": {
+    "expected_sha256": "827d9ecae4fdfb8ac06d15fbcef827705a55f72ea5e39c96f805f2f1350ee58f",
+    "file_name": "lm_step.ort",
+    "status": "absent",
+    "status_detail": "本机两处已安装 Lingxi.app 的 LocalContextModel 目录只有 ORT 许可与说明，没有 lm_step.ort；仓库、临时目录与缓存中也未找到该模型。",
+    "consequence": "原生 Swift 评分回放与准确率验收停在此边界；窗口冻结、字典基线与 L1 帧仍可复跑。"
+  },
+  "onnxruntime": {
+    "version": "1.24.2",
+    "artifact_url": "https://download.onnxruntime.ai/pod-archive-onnxruntime-c-1.24.2.zip",
+    "artifact_sha256": "f7100a992d2a8135168c8afd831e6a58b465349101982aa58b3e11d36e600b54",
+    "build_identity": "macos-arm64_x86_64 xcframework（SwiftPM binaryTarget，与 Package.swift 校验和一致）"
+  },
+  "corpus": [
+    {
+      "file": "dev.jsonl",
+      "sha256": "911d67759fce485d45a7d12b46455789b9c4df2065f437c19c2122dfdc68d6bd",
+      "bytes": 70090,
+      "split": "dev",
+      "records": 53,
+      "case_records": 42,
+      "window_records": 11,
+      "clusters": [
+        "dev-comment",
+        "dev-dialogue",
+        "dev-manual",
+        "dev-news",
+        "dev-notice",
+        "dev-report",
+        "dev-window"
+      ],
+      "categories": {
+        "candidate_absent": 12,
+        "model_unknown_character": 6,
+        "semantic": 12,
+        "strict_preview_absent": 12
+      },
+      "schemes": [
+        "quanpin",
+        "xiaohe"
+      ]
+    },
+    {
+      "file": "heldout.jsonl",
+      "sha256": "80ad4aaf218a98e53542a6993290d1b85458946819bbaa5603485011c264cdca",
+      "bytes": 39074,
+      "split": "heldout",
+      "records": 28,
+      "case_records": 28,
+      "window_records": 0,
+      "clusters": [
+        "heldout-dialogue",
+        "heldout-news",
+        "heldout-notice",
+        "heldout-report"
+      ],
+      "categories": {
+        "candidate_absent": 8,
+        "model_unknown_character": 4,
+        "semantic": 8,
+        "strict_preview_absent": 8
+      },
+      "schemes": [
+        "quanpin",
+        "xiaohe"
+      ]
+    }
+  ],
+  "reproduce": [
+    "cd core && bash ../apple/Scripts/cargo-guarded.sh cargo build --example local_context_replay --offline",
+    "core/target/debug/examples/local_context_replay < requests.jsonl > windows.jsonl   # 每行 {\"kind\":\"input\",...}",
+    "python3 -I core/tools/experiments/test_local_context_replay.py",
+    "cd apple/macos && swift test --scratch-path .build/verify --disable-automatic-resolution --filter LocalContextModelTests"
+  ]
+}

@@ -4,6 +4,7 @@
 // Rust AI 桥接与生产 `makePredictionStack`；网络只到 URLProtocol 桩，key 只在内存替身。
 
 import AIHostBridge
+@testable import CandidatePanelController
 import CloudAI
 import Foundation
 import HostSupport
@@ -112,34 +113,71 @@ final class CloudL2IntegrationTests: XCTestCase {
         await h.settle { h.bridge.l2Deliveries == 1 }
         XCTAssertEqual(h.bridge.l2DeliveryErrors, [], "L2 provider result must decode through real FFI")
     }
-    func testAuthorizedCloudResponsePublishesExactCandidateThroughRealPanelAndSelection() async throws {
-        let body = Data(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"schema_version\":1,\"words\":[{\"text\":\"她发的信息\",\"pinyin\":\"ta fa de xin xi\",\"type\":\"exact\",\"confidence\":0.9}],\"associations\":[]}"}}]}"#.utf8)
+    func testAuthorizedCloudResponsePublishesMissingExactWordThroughNarrowPanelAndSelection() async throws {
+        let body = Data(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"schema_version\":1,\"words\":[{\"text\":\"施害者\",\"pinyin\":\"shi hai zhe\",\"type\":\"exact\",\"confidence\":0.9}],\"associations\":[]}"}}]}"#.utf8)
         let dictionaryURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("lingxi-l2-exact-context-\(UUID().uuidString).tsv")
-        try Data("她发的欣喜\tta fa de xin xi\t9000\n她发的心细\tta fa de xin xi\t8900\n她发的辛西\tta fa de xin xi\t8800\n她发的心系\tta fa de xin xi\t8700\n她发的欣希\tta fa de xin xi\t8600\n她发的信希\tta fa de xin xi\t8500\n她发的薪系\tta fa de xin xi\t8400\n她\tta\t100\n发\tfa\t100\n的\tde\t100\n信\txin\t100\n息\txi\t100\n".utf8).write(to: dictionaryURL)
+        try Data("你\tni\t100\n诗\tshi\t90\n海\thai\t80\n折\tzhe\t70\n施\tshi\t1\n害\thai\t1\n者\tzhe\t1\n".utf8).write(to: dictionaryURL)
         addTeardownBlock { try? FileManager.default.removeItem(at: dictionaryURL) }
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud,
             consent: CloudL2Fixtures.consent, behavior: .respond(status: 200, body: body),
             dictionaryPath: dictionaryURL.path)
-        h.type("tafadexinxi")
+        h.type("s")
+        h.panel.layoutPreferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 280)
+        h.type("hihaizhe")
+        let l1 = try XCTUnwrap(h.panel.currentFrame)
+        XCTAssertFalse(l1.candidates.contains { $0.text == "施害者" })
+        let baseLayout = try XCTUnwrap(h.panel.listView.currentLayout())
+        XCTAssertLessThanOrEqual(baseLayout.size.width, 280)
+        XCTAssertTrue(h.panel.l2Supplements.isEmpty)
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 0)
         h.wake()
         await h.settle { h.bridge.l2Deliveries == 1 }
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1, "Debounce must dispatch one controlled provider request")
+        XCTAssertEqual(h.bridge.l2Deliveries, 1, "Dispatch alone does not prove provider reply delivery")
         XCTAssertEqual(h.bridge.l2DeliveryErrors, [], "L2 provider result must decode through real FFI")
+        let requests = h.bridge.batches.flatMap(\.effects).compactMap { effect -> AIL2Request? in
+            if case let .l2Request(_, _, _, request) = effect { return request }; return nil
+        }
+        let request = try XCTUnwrap(requests.last)
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(request.payload.normalized_pinyin, "shi hai zhe")
+        XCTAssertEqual(h.panel.currentFrame?.candidates, l1.candidates, "L2 must preserve the original L1 candidates")
         let exactInFirstRow = h.panel.currentFrame.map { frame in
             h.panel.firstRowAbsoluteIndices.contains { absolute in
                 guard absolute >= frame.windowStart else { return false }
                 let local = Int(absolute - frame.windowStart)
-                return frame.candidates.indices.contains(local) && frame.candidates[local].text == "她发的信息"
+                return frame.candidates.indices.contains(local) && frame.candidates[local].text == "施害者"
             }
         } ?? false
         XCTAssertFalse(exactInFirstRow, "Fixture must leave the exact candidate outside the L1 first row")
         let candidate = try XCTUnwrap(h.panel.l2Supplements.first, "Exact cloud candidate must reach the production panel")
-        XCTAssertEqual(candidate.text, "她发的信息")
+        XCTAssertEqual(candidate.text, "施害者")
         XCTAssertEqual(candidate.type, .exact)
         XCTAssertFalse(candidate.isEnglish)
         XCTAssertGreaterThan(candidate.tokenID, 0, "Rust must authorize the candidate")
+        XCTAssertEqual(candidate.generation, h.panel.currentFrame?.generation)
+        XCTAssertEqual(candidate.stamp, L2SelectionStamp(requestID: request.stamp.request_id,
+            compositionRevision: request.stamp.composition_revision, configRevision: request.stamp.config_revision,
+            privacyRevision: request.stamp.privacy_revision))
+        let layout = try XCTUnwrap(h.panel.listView.currentLayout())
+        XCTAssertEqual(layout.cells, baseLayout.cells)
+        XCTAssertEqual(layout.supplementCells.count, 1)
+        let cell = try XCTUnwrap(layout.supplementCells.first)
+        XCTAssertEqual(cell.text, "施害者")
+        XCTAssertNotNil(h.panel.listView.supplementStarRect(for: cell))
+        XCTAssertGreaterThanOrEqual(cell.frame.width, h.panel.listView.supplementWidth(cell.text) - 0.01)
+        XCTAssertLessThanOrEqual(layout.size.width, try XCTUnwrap(h.panel.listView.screenWidthLimit))
+        XCTAssertTrue(h.panel.listView.bounds.contains(cell.frame))
+        let label = try XCTUnwrap(layout.numberLabel(forSupplementIndex: 0))
+        XCTAssertEqual(label, String(baseLayout.firstRowCount + 1), "L2 follows the visible L1 number slots")
+        let window = try XCTUnwrap(h.panel.listView.window, "The production AppKit panel must be attached")
+        XCTAssertTrue(window.isVisible)
         let payload = try XCTUnwrap(h.panel.l2SelectionPayload(at: 0),
             "Exact cloud candidate must occupy a selectable production panel cell")
+        XCTAssertEqual(payload.target, .l2(tokenID: candidate.tokenID,
+            generation: try XCTUnwrap(candidate.generation), stamp: try XCTUnwrap(candidate.stamp)))
+        XCTAssertEqual(h.panel.visibleSelectionPayload(forSlot: UInt8(baseLayout.firstRowCount)), payload)
         let before = h.client.insertions.count
         XCTAssertTrue(h.controller.selectCandidate(payload: payload))
         XCTAssertEqual(h.client.insertions.count, before + 1)

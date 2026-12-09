@@ -4,21 +4,24 @@
 
 | 要定位的行为 | 入口 |
 | --- | --- |
-| 固定词源版本、许可与语料处理 | [词源注册表](core/tools/corpus/sources.toml)、[Rust 引擎与数据约束](core/CLAUDE.md) |
-| 万象词表、基础读音与 THUOCL 合并，Wiki/LCCC 计数 | [词库 Makefile 的 `vocab` 与 `counts`](core/Makefile) |
-| 基础库成员裁剪与实际保留词表导出 | [`lx-build pack`](core/tools/lx-build/src/commands/pack.rs)、[语料评分与成员预算](core/tools/lx-build/src/score.rs) |
-| 扩展词长筛选与实验性三字词补充 | [`filter-vocab`](core/tools/lx-build/src/commands/filter_vocab.rs)、[预算与读音回归](core/tools/lx-build/tests/filter_vocab.rs)、[实验配方](docs/eval/2026-12-09-dictionary-coverage-l2.md#复跑构建) |
-| `.lx` 读取、基础与扩展组合 | [词典 crate](core/crates/dict/src/lib.rs)、[引擎 `Base`](core/crates/engine/src/base.rs)、[CLI 资源校验](core/crates/cli/src/commands/base.rs) |
-| 独立下载、宿主选择与加载规则 | [平台边界](docs/architecture/platform-boundary.md#资源契约)、[独立分发设计](docs/superpowers/specs/2026-11-13-dictionary-distribution-design.md)、[Apple 宿主资源解析](apple/shared/Sources/LingxiDictionaryStorage/DictionaryHostResources.swift) |
+| 固定词源版本、许可与语料处理 | [词源注册表](../../core/tools/corpus/sources.toml)、[Rust 引擎与数据约束](../../core/CLAUDE.md) |
+| 万象词表、基础读音与 THUOCL 合并，Wiki/LCCC 计数 | [词库 Makefile 的 `vocab` 与 `counts`](../../core/Makefile) |
+| 基础库成员裁剪与实际保留词表导出 | [`lx-build pack`](../../core/tools/lx-build/src/commands/pack.rs)、[语料评分与成员预算](../../core/tools/lx-build/src/score.rs) |
+| 扩展词长筛选与实验性三字词补充 | [`filter-vocab`](../../core/tools/lx-build/src/commands/filter_vocab.rs)、[预算与读音回归](../../core/tools/lx-build/tests/filter_vocab.rs)、[实验配方](../eval/2026-12-09-dictionary-coverage-l2.md#复跑构建) |
+| `.lx` 读取、基础与扩展组合 | [词典 crate](../../core/crates/dict/src/lib.rs)、[引擎 `Base`](../../core/crates/engine/src/base.rs)、[CLI 资源校验](../../core/crates/cli/src/commands/base.rs) |
+| 独立下载、宿主选择与加载规则 | [平台边界](../architecture/platform-boundary.md#资源契约)、[独立分发设计](../superpowers/specs/2026-11-13-dictionary-distribution-design.md)、[Apple 宿主资源解析](../../apple/shared/Sources/LingxiDictionaryStorage/DictionaryHostResources.swift) |
 
 ## 按键、候选与验证
 
 | 要定位的行为 | 入口 |
 | --- | --- |
-| macOS 按键、普通候选与上屏 | [`InputController.handle`](apple/macos/Sources/InputController/InputController.swift)、[候选面板](apple/macos/Sources/CandidatePanelController/CandidatePanelController.swift)、[共享 FFI 宿主](core/crates/ffi/src/host.rs) |
-| 完整码查询、选词回放与每键 P50/P95/P99 | [`lingxi query`](core/crates/cli/src/commands/query.rs)、[`lingxi eval`](core/crates/cli/src/commands/eval/mod.rs)、[候选诊断](core/crates/cli/src/commands/eval/diagnostics.rs) |
-| 云端 L2 请求、现行读音证明、补充与选择 token | [macOS `PredictionCoordinator`](apple/macos/Sources/InputController/PredictionCoordinator.swift)、[ProviderDispatcher](apple/macos/Sources/AIProvider/ProviderDispatcher.swift)、[Rust FFI L2](core/crates/ffi/src/host/l2.rs)、[引擎 proof](core/crates/engine/src/engine/l2.rs) |
-| 默认本地 L2 的候选重排范围 | [本地候选预览与严格 proof](core/crates/ffi/src/host/local_context_score.rs)、[macOS 本地上下文模型](apple/macos/Sources/LocalContextModel/LocalContextSession.swift) |
-| L2 受控响应的调度、发布、可见及选择回归 | [Rust FFI 云端回放](core/crates/ffi/tests/cloud_l2_end_to_end.rs)、[macOS 端到端补词](apple/macos/Tests/TrackBTests/CloudIntegrationTests.swift)、[macOS 面板选择](apple/macos/Tests/PanelGeometryTests/L2SelectionPanelTests.swift) |
-| macOS 即时键盘输入到 AppKit 绘制 | [原生 `MixedInputUILatencyTests`](apple/macos/Tests/TrackBTests/MixedInputUILatencyTests.swift) |
-| 共享输入行为与发布候选验收 | [键盘输入规范 v2.0](docs/superpowers/plans/2026-10-20-keyboard-input-v2-spec.md)、[候选质量门槛](docs/superpowers/specs/2026-11-20-candidate-quality-design.md)、[2026-12-09 回放记录](docs/eval/2026-12-09-dictionary-coverage-l2.md) |
+| macOS 按键、普通候选与上屏 | [`InputController.handle`](../../apple/macos/Sources/InputController/InputController.swift)、[候选面板](../../apple/macos/Sources/CandidatePanelController/CandidatePanelController.swift)、[共享 FFI 宿主](../../core/crates/ffi/src/host.rs) |
+| 完整码查询、选词回放与每键 P50/P95/P99 | [`lingxi query`](../../core/crates/cli/src/commands/query.rs)、[`lingxi eval`](../../core/crates/cli/src/commands/eval/mod.rs)、[候选诊断](../../core/crates/cli/src/commands/eval/diagnostics.rs) |
+| 云端 L2 请求、现行读音证明、补充与选择 token | [macOS `PredictionCoordinator`](../../apple/macos/Sources/InputController/PredictionCoordinator.swift)、[ProviderDispatcher](../../apple/macos/Sources/AIProvider/ProviderDispatcher.swift)、[Rust FFI L2](../../core/crates/ffi/src/host/l2.rs)、[引擎 proof](../../core/crates/engine/src/engine/l2.rs) |
+| macOS 近期键入历史准入、目标回读、请求与选择撤销 | [InputController](../../apple/macos/Sources/InputController/InputController.swift)、[OwnCommitReceipt](../../apple/macos/Sources/InputController/OwnCommitReceipt.swift)、[UserHistoryContext](../../apple/macos/Sources/InputController/UserHistoryContext.swift)、[PredictionCoordinator](../../apple/macos/Sources/InputController/PredictionCoordinator.swift) |
+| 历史设置、敏感筛查、JSONL 留存与清空 | [UserHistoryPersistence](../../apple/macos/Sources/InputController/UserHistoryPersistence.swift)、[偏好设置](../../apple/macos/Sources/InputController/PreferencesWindowController.swift) |
+| 默认本地 L2 的候选重排范围 | [本地候选预览与严格 proof](../../core/crates/ffi/src/host/local_context_score.rs)、[共享模型输入与选优](../../core/crates/ai/src/local_context_score.rs)、[macOS 本地上下文模型](../../apple/macos/Sources/LocalContextModel/LocalContextSession.swift) |
+| 近期键入历史与离线实验 | [固定回放夹具](../../core/tools/experiments/typing_context/manifest.json)、[Rust JSONL 回放](../../core/crates/cli/examples/local_context_replay.rs)、[Python 语料校验](../../core/tools/experiments/local_context_replay.py)、[验收记录](../eval/2026-12-09-l2-typing-context.md) |
+| L2 受控响应的调度、发布、可见及选择回归 | [Rust FFI 云端回放](../../core/crates/ffi/tests/cloud_l2_end_to_end.rs)、[macOS 端到端补词](../../apple/macos/Tests/TrackBTests/CloudIntegrationTests.swift)、[macOS 面板选择](../../apple/macos/Tests/PanelGeometryTests/L2SelectionPanelTests.swift) |
+| macOS 即时键盘输入到 AppKit 绘制 | [原生 `MixedInputUILatencyTests`](../../apple/macos/Tests/TrackBTests/MixedInputUILatencyTests.swift) |
+| 共享输入行为与发布候选验收 | [键盘输入规范 v2.0](../superpowers/plans/2026-10-20-keyboard-input-v2-spec.md)、[候选质量门槛](../superpowers/specs/2026-11-20-candidate-quality-design.md)、[2026-12-09 回放记录](../eval/2026-12-09-dictionary-coverage-l2.md) |

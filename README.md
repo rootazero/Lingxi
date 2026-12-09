@@ -13,7 +13,7 @@
 - `docs/`：平台、仓库治理、决定与研究文档。
 - `apple/`：macOS 与 iOS 宿主、Apple 共享模块及构建脚本。
 
-词源、客户端加载、输入候选与验收入口见[功能定位](FEATURE_LOCATOR.md)。
+词源、客户端加载、输入候选与验收入口见[功能定位](docs/reference/FEATURE_LOCATOR.md)。
 
 ## NSH cross-platform UI status
 

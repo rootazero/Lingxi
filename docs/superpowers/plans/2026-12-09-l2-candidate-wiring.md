@@ -24,7 +24,7 @@
 - 续输、用户选中与授权撤销会使旧回包无效。任务 1 用已有生命周期覆盖并确认补词场景。
 - Token 已登记但不可选，或页面宽度使尾槽星标丢失。任务 2 验证投影与选择。
 
-### 任务 1 · Rust 调度到发布
+### Task 1: Rust 调度到发布
 
 **文件归属**：`core/crates/ffi/tests/cloud_l2_end_to_end.rs` 及现有测试支持，生产代码只在复现后定位修改。
 
@@ -32,7 +32,7 @@
 - [ ] 换错误读音、未知字符、首行已有同词和晚回包，复用邻近生命周期测试。区分唤醒失败、请求未出、proof rejection 与 overlay 不可见。用 `apple/Scripts/cargo-guarded.sh cargo test --locked -p ffi --test cloud_l2_end_to_end` 跑目标及全文件。确认默认本地 scorer 的输入上限与实际故障配置可确认的边界。
 - [ ] 仅在回放出现真实缺陷时修复最窄 owner。重新运行目标及全文件测试，保持所有 L1 候选可用。将发布失败原因和可确认的阶段记录给集成线。
 
-### 任务 2 · macOS 显示与选择
+### Task 2: macOS 显示与选择
 
 **文件归属**：`apple/macos/Tests/PanelGeometryTests/L2SupplementOverflowTests.swift`、`apple/macos/Tests/PanelGeometryTests/L2SelectionPanelTests.swift`、`apple/macos/Tests/AIHostBridgeTests/CloudL2WireCodecTests.swift`。生产 owner 入口为 `AIL2ProviderDispatcher` 和 `TrackBCoordinator`。
 

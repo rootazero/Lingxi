@@ -25,7 +25,7 @@
 - 基础库和扩展库重复词形可能改变排序与首屏。由任务 2 同时回放两种加载方式。
 - 运行时变慢、包变大和代码增长需按同一条件归因。由任务 3 测量。
 
-### 任务 1 · 冻结对照和覆盖样本
+### Task 1: 冻结对照和覆盖样本
 
 **文件归属**：`core/tools/corpus/sources.toml`、`core/assets/licenses/`、`docs/eval/2026-12-09-dictionary-coverage.md`。逐词对照和缓存留在隔离数据目录。
 
@@ -33,7 +33,7 @@
 - [ ] 对照当前注册的万象、pinyin-data、phrase-pinyin-data、THUOCL 和可读参考词表。核查 librime 与其他参考的实际词库文件及许可，记录不可读取或同源。输出分层数量、交集、读音冲突和短词断层，公开报告仅写统计、原创用例和用户提供的故障。新增词源须有固定版本、原始许可及目标层匹配的证据，再更新现有 manifest 与 NOTICE。
 - [ ] 按未入源、读音冲突、裁剪、未召回、低排输出开发归因。给「施害者」及「受害者」附完整码，用可确认不同读音的原创保护样本检查去重。记录 `hand-200` 及可验证来源的 Wiki/LCCC 留出身份，锁定独立目标样本、Top-K 和单侧配对统计前提。留出来源无法证明独立时标为探索。
 
-### 任务 2 · 有界覆盖与回归
+### Task 2: 有界覆盖与回归
 
 **文件归属**：`core/Makefile`、`core/tools/lx-build/src/commands/pack.rs`、`core/tools/lx-build/src/score.rs`。运行时 `core/crates/cli/src/commands/eval/` 只允许测量入口补齐。仅修改实测需要的文件。
 
@@ -41,7 +41,7 @@
 - [ ] 复用 `lingxi query` 与 `lingxi eval --report-json --candidate-diagnostics` 验证开发集和两个完整码常规首屏。回放确定名次后的选择上屏、同音首选、多音、合并扩展和旧产物。若新增 pack 策略，在 lx-build 自带模块测试中固定成员上限和保留语义；用原创行验证小包时失败。若新增数据发布分支，用现有政策检查验证许可和资源完整性。
 - [ ] 冻结单个候选后跑预定留出。同输入同配置报告 Top‑1/5/10、字准确率、错转对/对转错及配对区间，覆盖全拼、全部内建双拼、基础及基础加扩展。按[验收规则](../specs/2026-11-20-candidate-quality-design.md)决定默认行为。运行 `apple/Scripts/cargo-guarded.sh cargo test --locked -p lx-build -p cli` 及 `lingxi validate-resources` 的对应资源模式。
 
-### 任务 3 · 集成、性能和文档
+### Task 3: 集成、性能和文档
 
 **文件归属**：`docs/eval/2026-12-09-dictionary-coverage.md`、`FEATURE_LOCATOR.md`、`docs/data/base-lx-recipe.md`。根据实际变化校对平台资源/功能入口的引用。
 

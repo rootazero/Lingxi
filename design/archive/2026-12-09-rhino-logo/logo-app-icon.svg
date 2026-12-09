@@ -1,0 +1,32 @@
+<!-- Lingxi App / Dock icon: the same rhino head silhouette as logo-menubar.svg. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0A1128"/>
+      <stop offset="0.5" stop-color="#101B3B"/>
+      <stop offset="1" stop-color="#050814"/>
+    </linearGradient>
+    <radialGradient id="ambient" cx="55%" cy="45%" r="55%">
+      <stop offset="0" stop-color="#00F5D4" stop-opacity="0.22"/>
+      <stop offset="0.6" stop-color="#7209B7" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#050814" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rhino" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#BAE6FD"/>
+      <stop offset="0.35" stop-color="#38BDF8"/>
+      <stop offset="0.68" stop-color="#6366F1"/>
+      <stop offset="1" stop-color="#9333EA"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#67E8F9" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#C084FC" stop-opacity="0.15"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="230" fill="url(#background)"/>
+  <rect width="1024" height="1024" rx="230" fill="url(#ambient)"/>
+  <rect x="6" y="6" width="1012" height="1012" rx="224" fill="none" stroke="url(#rim)" stroke-width="6"/>
+  <!-- Preserve the approved continuous silhouette, horns, ear, eye and jaw. -->
+  <g transform="translate(32 12) scale(40)">
+    <path fill="url(#rhino)" fill-rule="evenodd" d="M3.72 19.66 L3.72 13.40 Q3.72 10.46 6.11 9.17 L7.03 5.12 L8.32 5.12 L9.79 8.80 L11.82 9.54 L13.29 6.60 L14.58 10.46 L15.13 10.74 Q17.34 8.62 19.36 4.94 Q20.83 9.54 19.73 13.22 Q20.28 15.24 18.81 16.72 Q15.68 18.56 12.37 18.00 L11.08 19.66 Z M10.57 12.85 a1.24 1.24 0 1 0 2.48 0 a1.24 1.24 0 1 0 -2.48 0 Z"/>
+  </g>
+</svg>

@@ -1,0 +1,96 @@
+<!-- Lingxi Android 自适应图标背景层（108dp 满幅光晕，中间 72dp 即可见区）· 配色 B 暮光 · 深梅到杏橙（定稿）。由 designs/lingxi-l-logo/gen.py 生成。 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-256 -256 1536 1536" width="1536" height="1536">
+  <defs>
+    <radialGradient id="glow-shade" gradientUnits="userSpaceOnUse" cx="0.0" cy="0.0" r="819.2">
+      <stop offset="0.000" stop-color="#2B1650" stop-opacity="0.800"/>
+      <stop offset="0.091" stop-color="#2B1650" stop-opacity="0.786"/>
+      <stop offset="0.182" stop-color="#2B1650" stop-opacity="0.745"/>
+      <stop offset="0.273" stop-color="#2B1650" stop-opacity="0.680"/>
+      <stop offset="0.364" stop-color="#2B1650" stop-opacity="0.597"/>
+      <stop offset="0.455" stop-color="#2B1650" stop-opacity="0.502"/>
+      <stop offset="0.545" stop-color="#2B1650" stop-opacity="0.403"/>
+      <stop offset="0.636" stop-color="#2B1650" stop-opacity="0.304"/>
+      <stop offset="0.727" stop-color="#2B1650" stop-opacity="0.211"/>
+      <stop offset="0.818" stop-color="#2B1650" stop-opacity="0.129"/>
+      <stop offset="0.909" stop-color="#2B1650" stop-opacity="0.058"/>
+      <stop offset="1.000" stop-color="#2B1650" stop-opacity="0.000"/>
+    </radialGradient>
+    <radialGradient id="glow-body" gradientUnits="userSpaceOnUse" cx="798.7" cy="880.6" r="1075.2">
+      <stop offset="0.000" stop-color="#A5487A" stop-opacity="0.900"/>
+      <stop offset="0.091" stop-color="#A5487A" stop-opacity="0.884"/>
+      <stop offset="0.182" stop-color="#A5487A" stop-opacity="0.836"/>
+      <stop offset="0.273" stop-color="#A5487A" stop-opacity="0.761"/>
+      <stop offset="0.364" stop-color="#A5487A" stop-opacity="0.665"/>
+      <stop offset="0.455" stop-color="#A5487A" stop-opacity="0.556"/>
+      <stop offset="0.545" stop-color="#A5487A" stop-opacity="0.443"/>
+      <stop offset="0.636" stop-color="#A5487A" stop-opacity="0.332"/>
+      <stop offset="0.727" stop-color="#A5487A" stop-opacity="0.229"/>
+      <stop offset="0.818" stop-color="#A5487A" stop-opacity="0.138"/>
+      <stop offset="0.909" stop-color="#A5487A" stop-opacity="0.062"/>
+      <stop offset="1.000" stop-color="#A5487A" stop-opacity="0.000"/>
+    </radialGradient>
+    <radialGradient id="glow-core" gradientUnits="userSpaceOnUse" cx="921.6" cy="1024.0" r="675.8">
+      <stop offset="0.000" stop-color="#E88A60" stop-opacity="0.880"/>
+      <stop offset="0.091" stop-color="#E88A60" stop-opacity="0.862"/>
+      <stop offset="0.182" stop-color="#E88A60" stop-opacity="0.808"/>
+      <stop offset="0.273" stop-color="#E88A60" stop-opacity="0.726"/>
+      <stop offset="0.364" stop-color="#E88A60" stop-opacity="0.624"/>
+      <stop offset="0.455" stop-color="#E88A60" stop-opacity="0.510"/>
+      <stop offset="0.545" stop-color="#E88A60" stop-opacity="0.395"/>
+      <stop offset="0.636" stop-color="#E88A60" stop-opacity="0.287"/>
+      <stop offset="0.727" stop-color="#E88A60" stop-opacity="0.192"/>
+      <stop offset="0.818" stop-color="#E88A60" stop-opacity="0.112"/>
+      <stop offset="0.909" stop-color="#E88A60" stop-opacity="0.048"/>
+      <stop offset="1.000" stop-color="#E88A60" stop-opacity="0.000"/>
+    </radialGradient>
+    <radialGradient id="glow-bloom" gradientUnits="userSpaceOnUse" cx="983.0" cy="1065.0" r="389.1">
+      <stop offset="0.000" stop-color="#FFC09A" stop-opacity="0.620"/>
+      <stop offset="0.091" stop-color="#FFC09A" stop-opacity="0.606"/>
+      <stop offset="0.182" stop-color="#FFC09A" stop-opacity="0.565"/>
+      <stop offset="0.273" stop-color="#FFC09A" stop-opacity="0.502"/>
+      <stop offset="0.364" stop-color="#FFC09A" stop-opacity="0.425"/>
+      <stop offset="0.455" stop-color="#FFC09A" stop-opacity="0.342"/>
+      <stop offset="0.545" stop-color="#FFC09A" stop-opacity="0.259"/>
+      <stop offset="0.636" stop-color="#FFC09A" stop-opacity="0.184"/>
+      <stop offset="0.727" stop-color="#FFC09A" stop-opacity="0.120"/>
+      <stop offset="0.818" stop-color="#FFC09A" stop-opacity="0.068"/>
+      <stop offset="0.909" stop-color="#FFC09A" stop-opacity="0.028"/>
+      <stop offset="1.000" stop-color="#FFC09A" stop-opacity="0.000"/>
+    </radialGradient>
+    <radialGradient id="glow-rim" gradientUnits="userSpaceOnUse" cx="1024.0" cy="0.0" r="634.9">
+      <stop offset="0.000" stop-color="#B86487" stop-opacity="0.340"/>
+      <stop offset="0.091" stop-color="#B86487" stop-opacity="0.333"/>
+      <stop offset="0.182" stop-color="#B86487" stop-opacity="0.311"/>
+      <stop offset="0.273" stop-color="#B86487" stop-opacity="0.279"/>
+      <stop offset="0.364" stop-color="#B86487" stop-opacity="0.238"/>
+      <stop offset="0.455" stop-color="#B86487" stop-opacity="0.194"/>
+      <stop offset="0.545" stop-color="#B86487" stop-opacity="0.149"/>
+      <stop offset="0.636" stop-color="#B86487" stop-opacity="0.108"/>
+      <stop offset="0.727" stop-color="#B86487" stop-opacity="0.071"/>
+      <stop offset="0.818" stop-color="#B86487" stop-opacity="0.041"/>
+      <stop offset="0.909" stop-color="#B86487" stop-opacity="0.018"/>
+      <stop offset="1.000" stop-color="#B86487" stop-opacity="0.000"/>
+    </radialGradient>
+    <radialGradient id="glow-top" gradientUnits="userSpaceOnUse" cx="460.8" cy="-102.4" r="614.4">
+      <stop offset="0.000" stop-color="#FFFFFF" stop-opacity="0.100"/>
+      <stop offset="0.091" stop-color="#FFFFFF" stop-opacity="0.098"/>
+      <stop offset="0.182" stop-color="#FFFFFF" stop-opacity="0.093"/>
+      <stop offset="0.273" stop-color="#FFFFFF" stop-opacity="0.084"/>
+      <stop offset="0.364" stop-color="#FFFFFF" stop-opacity="0.073"/>
+      <stop offset="0.455" stop-color="#FFFFFF" stop-opacity="0.061"/>
+      <stop offset="0.545" stop-color="#FFFFFF" stop-opacity="0.048"/>
+      <stop offset="0.636" stop-color="#FFFFFF" stop-opacity="0.036"/>
+      <stop offset="0.727" stop-color="#FFFFFF" stop-opacity="0.025"/>
+      <stop offset="0.818" stop-color="#FFFFFF" stop-opacity="0.015"/>
+      <stop offset="0.909" stop-color="#FFFFFF" stop-opacity="0.006"/>
+      <stop offset="1.000" stop-color="#FFFFFF" stop-opacity="0.000"/>
+    </radialGradient>
+  </defs>
+  <rect x="-256" y="-256" width="1536" height="1536" fill="#3D1E58"/>
+  <rect x="-256" y="-256" width="1536" height="1536" fill="url(#glow-shade)"/>
+  <rect x="-256" y="-256" width="1536" height="1536" fill="url(#glow-body)"/>
+  <rect x="-256" y="-256" width="1536" height="1536" fill="url(#glow-core)"/>
+  <rect x="-256" y="-256" width="1536" height="1536" fill="url(#glow-bloom)"/>
+  <rect x="-256" y="-256" width="1536" height="1536" fill="url(#glow-rim)"/>
+  <rect x="-256" y="-256" width="1536" height="1536" fill="url(#glow-top)"/>
+</svg>

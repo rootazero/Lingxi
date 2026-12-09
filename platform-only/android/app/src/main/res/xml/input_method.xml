@@ -3,6 +3,7 @@
     android:settingsActivity="dev.lingxi.android.SettingsActivity"
     android:supportsSwitchingToNextInputMethod="true">
     <subtype
+        android:icon="@drawable/ic_ime_lingxi"
         android:imeSubtypeLocale="zh_CN"
         android:languageTag="zh-Hans-CN"
         android:imeSubtypeMode="keyboard"

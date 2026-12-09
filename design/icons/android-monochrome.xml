@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lingxi 自适应图标单色层（主题图标）。由 designs/lingxi-l-logo/gen.py 生成，修改请改生成器。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <group
+        android:translateX="353.6"
+        android:translateY="291.7"
+        android:scaleX="0.7133"
+        android:scaleY="0.7133">
+        <path android:fillColor="#FF000000" android:pathData="M0 38.400000000000006 C0 31.20 4.80 26.400000000000002 12 24.00 L120 2.40 C127.20 0 132 4.80 132 12 C123 191.80 123 301.40 132 402 C132 433.90 158.10 460 190 460 L276 460 C298.00 460 316 442.00 316 420 C321.40 360.00 321.40 285.20 316 245.2 C316 238.00 320.80 233.2 328 230.80 L400 216.40 C407.20 214 412 218.80 412 226 C406.60 266.00 406.60 398.00 412 452.00 C412 496.00 447.28 518.00 484.24 478.00 C494.32 466.00 507.76 470.00 502.72 486.00 C484.24 552.00 428.80 552.00 378.00 548 L44 548 C18.48 548 0 529.52 0 504 C9 301.40 9 191.80 0 38.400000000000006 Z" />
+        <path android:fillColor="#FF000000" android:pathData="M310.0 108 C310.0 78.18 334.18 54 364.0 54 C393.82 54 418.0 78.18 418.0 108 C418.0 137.82 393.82 162 364.0 162 C334.18 162 310.0 137.82 310.0 108 Z" />
+    </group>
+</vector>

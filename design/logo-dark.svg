@@ -1,117 +1,113 @@
-<!-- Lingxi Logo - Dark Mode Version -->
-<!-- 原设计已针对深色背景优化，此版本保持一致性，微调环境光以适配深色界面 -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
+<!-- Lingxi 方形彩色标志（深色背景用）· 配色 B -->
+<!-- 由 designs/lingxi-l-logo/gen.py 生成；背景为多层高斯衰减径向光晕（颜色在 OKLab 中混合），修改请改生成器。 -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="512" height="512">
   <defs>
-    <!-- 深邃夜空背景（与原版一致） -->
-    <linearGradient id="bg-base" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0A1128" />
-      <stop offset="50%" stop-color="#101B3B" />
-      <stop offset="100%" stop-color="#050814" />
-    </linearGradient>
-
-    <radialGradient id="ambient-glow" cx="55%" cy="45%" r="50%">
-      <stop offset="0%" stop-color="#00F5D4" stop-opacity="0.28" />
-      <stop offset="50%" stop-color="#7209B7" stop-opacity="0.12" />
-      <stop offset="100%" stop-color="#050814" stop-opacity="0" />
+    <radialGradient id="glow-shade" cx="0.0" cy="0.0" r="0.8">
+      <stop offset="0.000" stop-color="#2B1650" stop-opacity="0.800"/>
+      <stop offset="0.091" stop-color="#2B1650" stop-opacity="0.786"/>
+      <stop offset="0.182" stop-color="#2B1650" stop-opacity="0.745"/>
+      <stop offset="0.273" stop-color="#2B1650" stop-opacity="0.680"/>
+      <stop offset="0.364" stop-color="#2B1650" stop-opacity="0.597"/>
+      <stop offset="0.455" stop-color="#2B1650" stop-opacity="0.502"/>
+      <stop offset="0.545" stop-color="#2B1650" stop-opacity="0.403"/>
+      <stop offset="0.636" stop-color="#2B1650" stop-opacity="0.304"/>
+      <stop offset="0.727" stop-color="#2B1650" stop-opacity="0.211"/>
+      <stop offset="0.818" stop-color="#2B1650" stop-opacity="0.129"/>
+      <stop offset="0.909" stop-color="#2B1650" stop-opacity="0.058"/>
+      <stop offset="1.000" stop-color="#2B1650" stop-opacity="0.000"/>
     </radialGradient>
-
-    <!-- 六大几何切面渐变（与原版一致） -->
-    <linearGradient id="facet-neck-left" x1="0%" y1="0%" x2="80%" y2="100%">
-      <stop offset="0%" stop-color="#67E8F9" />
-      <stop offset="35%" stop-color="#00BBF9" />
-      <stop offset="75%" stop-color="#6D28D9" />
-      <stop offset="100%" stop-color="#9333EA" />
+    <radialGradient id="glow-body" cx="0.78" cy="0.86" r="1.05">
+      <stop offset="0.000" stop-color="#A5487A" stop-opacity="0.900"/>
+      <stop offset="0.091" stop-color="#A5487A" stop-opacity="0.884"/>
+      <stop offset="0.182" stop-color="#A5487A" stop-opacity="0.836"/>
+      <stop offset="0.273" stop-color="#A5487A" stop-opacity="0.761"/>
+      <stop offset="0.364" stop-color="#A5487A" stop-opacity="0.665"/>
+      <stop offset="0.455" stop-color="#A5487A" stop-opacity="0.556"/>
+      <stop offset="0.545" stop-color="#A5487A" stop-opacity="0.443"/>
+      <stop offset="0.636" stop-color="#A5487A" stop-opacity="0.332"/>
+      <stop offset="0.727" stop-color="#A5487A" stop-opacity="0.229"/>
+      <stop offset="0.818" stop-color="#A5487A" stop-opacity="0.138"/>
+      <stop offset="0.909" stop-color="#A5487A" stop-opacity="0.062"/>
+      <stop offset="1.000" stop-color="#A5487A" stop-opacity="0.000"/>
+    </radialGradient>
+    <radialGradient id="glow-core" cx="0.9" cy="1.0" r="0.66">
+      <stop offset="0.000" stop-color="#E88A60" stop-opacity="0.880"/>
+      <stop offset="0.091" stop-color="#E88A60" stop-opacity="0.862"/>
+      <stop offset="0.182" stop-color="#E88A60" stop-opacity="0.808"/>
+      <stop offset="0.273" stop-color="#E88A60" stop-opacity="0.726"/>
+      <stop offset="0.364" stop-color="#E88A60" stop-opacity="0.624"/>
+      <stop offset="0.455" stop-color="#E88A60" stop-opacity="0.510"/>
+      <stop offset="0.545" stop-color="#E88A60" stop-opacity="0.395"/>
+      <stop offset="0.636" stop-color="#E88A60" stop-opacity="0.287"/>
+      <stop offset="0.727" stop-color="#E88A60" stop-opacity="0.192"/>
+      <stop offset="0.818" stop-color="#E88A60" stop-opacity="0.112"/>
+      <stop offset="0.909" stop-color="#E88A60" stop-opacity="0.048"/>
+      <stop offset="1.000" stop-color="#E88A60" stop-opacity="0.000"/>
+    </radialGradient>
+    <radialGradient id="glow-bloom" cx="0.96" cy="1.04" r="0.38">
+      <stop offset="0.000" stop-color="#FFC09A" stop-opacity="0.620"/>
+      <stop offset="0.091" stop-color="#FFC09A" stop-opacity="0.606"/>
+      <stop offset="0.182" stop-color="#FFC09A" stop-opacity="0.565"/>
+      <stop offset="0.273" stop-color="#FFC09A" stop-opacity="0.502"/>
+      <stop offset="0.364" stop-color="#FFC09A" stop-opacity="0.425"/>
+      <stop offset="0.455" stop-color="#FFC09A" stop-opacity="0.342"/>
+      <stop offset="0.545" stop-color="#FFC09A" stop-opacity="0.259"/>
+      <stop offset="0.636" stop-color="#FFC09A" stop-opacity="0.184"/>
+      <stop offset="0.727" stop-color="#FFC09A" stop-opacity="0.120"/>
+      <stop offset="0.818" stop-color="#FFC09A" stop-opacity="0.068"/>
+      <stop offset="0.909" stop-color="#FFC09A" stop-opacity="0.028"/>
+      <stop offset="1.000" stop-color="#FFC09A" stop-opacity="0.000"/>
+    </radialGradient>
+    <radialGradient id="glow-rim" cx="1.0" cy="0.0" r="0.62">
+      <stop offset="0.000" stop-color="#B86487" stop-opacity="0.340"/>
+      <stop offset="0.091" stop-color="#B86487" stop-opacity="0.333"/>
+      <stop offset="0.182" stop-color="#B86487" stop-opacity="0.311"/>
+      <stop offset="0.273" stop-color="#B86487" stop-opacity="0.279"/>
+      <stop offset="0.364" stop-color="#B86487" stop-opacity="0.238"/>
+      <stop offset="0.455" stop-color="#B86487" stop-opacity="0.194"/>
+      <stop offset="0.545" stop-color="#B86487" stop-opacity="0.149"/>
+      <stop offset="0.636" stop-color="#B86487" stop-opacity="0.108"/>
+      <stop offset="0.727" stop-color="#B86487" stop-opacity="0.071"/>
+      <stop offset="0.818" stop-color="#B86487" stop-opacity="0.041"/>
+      <stop offset="0.909" stop-color="#B86487" stop-opacity="0.018"/>
+      <stop offset="1.000" stop-color="#B86487" stop-opacity="0.000"/>
+    </radialGradient>
+    <radialGradient id="glow-top" cx="0.45" cy="-0.1" r="0.6">
+      <stop offset="0.000" stop-color="#FFFFFF" stop-opacity="0.100"/>
+      <stop offset="0.091" stop-color="#FFFFFF" stop-opacity="0.098"/>
+      <stop offset="0.182" stop-color="#FFFFFF" stop-opacity="0.093"/>
+      <stop offset="0.273" stop-color="#FFFFFF" stop-opacity="0.084"/>
+      <stop offset="0.364" stop-color="#FFFFFF" stop-opacity="0.073"/>
+      <stop offset="0.455" stop-color="#FFFFFF" stop-opacity="0.061"/>
+      <stop offset="0.545" stop-color="#FFFFFF" stop-opacity="0.048"/>
+      <stop offset="0.636" stop-color="#FFFFFF" stop-opacity="0.036"/>
+      <stop offset="0.727" stop-color="#FFFFFF" stop-opacity="0.025"/>
+      <stop offset="0.818" stop-color="#FFFFFF" stop-opacity="0.015"/>
+      <stop offset="0.909" stop-color="#FFFFFF" stop-opacity="0.006"/>
+      <stop offset="1.000" stop-color="#FFFFFF" stop-opacity="0.000"/>
+    </radialGradient>
+    <linearGradient id="letter" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#EEF2FF"/>
     </linearGradient>
-
-    <linearGradient id="facet-ear" x1="0%" y1="100%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#3B82F6" />
-      <stop offset="100%" stop-color="#A5F3FC" />
-    </linearGradient>
-
-    <linearGradient id="facet-forehead" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#E0F2FE" />
-      <stop offset="30%" stop-color="#38BDF8" />
-      <stop offset="100%" stop-color="#2563EB" />
-    </linearGradient>
-
-    <linearGradient id="facet-small-horn" x1="0%" y1="100%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#4338CA" />
-      <stop offset="60%" stop-color="#7C3AED" />
-      <stop offset="100%" stop-color="#67E8F9" />
-    </linearGradient>
-
-    <linearGradient id="facet-main-horn-light" x1="0%" y1="100%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#0284C7" />
-      <stop offset="45%" stop-color="#38BDF8" />
-      <stop offset="85%" stop-color="#BAE6FD" />
-      <stop offset="100%" stop-color="#FFFFFF" />
-    </linearGradient>
-
-    <linearGradient id="facet-main-horn-prism" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#7C3AED" />
-      <stop offset="50%" stop-color="#4F46E5" />
-      <stop offset="100%" stop-color="#C026D3" />
-    </linearGradient>
-
-    <linearGradient id="facet-cheek-dark" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1E3A8A" />
-      <stop offset="100%" stop-color="#311068" />
-    </linearGradient>
-
-    <linearGradient id="chat-frame" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#67E8F9" stop-opacity="0.9" />
-      <stop offset="50%" stop-color="#818CF8" stop-opacity="0.7" />
-      <stop offset="100%" stop-color="#C084FC" stop-opacity="0.4" />
-    </linearGradient>
-
-    <filter id="crystal-glow" x="-20%" y="-20%" width="140%" height="140%">
-      <feGaussianBlur stdDeviation="6" result="blur" />
-      <feComposite in="SourceGraphic" in2="blur" operator="over" />
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="16"/>
     </filter>
   </defs>
-
-  <!-- 背景层 -->
-  <rect width="512" height="512" rx="115" fill="url(#bg-base)" />
-  <rect width="512" height="512" rx="115" fill="url(#ambient-glow)" />
-  <rect width="506" height="506" x="3" y="3" rx="112" fill="none" stroke="url(#chat-frame)" stroke-opacity="0.25" stroke-width="3" />
-
-  <!-- 对话气泡 -->
-  <g>
-    <rect x="218" y="264" width="192" height="90" rx="22" fill="#334155" fill-opacity="0.45" />
-    <path d="M 372 244 
-             H 398 
-             C 416.78 244 432 259.22 432 278 
-             V 340 
-             C 432 358.78 416.78 374 398 374 
-             H 392 
-             V 412 
-             L 350 374 
-             H 230 
-             C 211.22 374 196 358.78 196 340 
-             V 304" fill="none" stroke="url(#chat-frame)" stroke-width="11" stroke-linecap="round" stroke-linejoin="round" />
+  <rect width="1024" height="1024" rx="230.0" fill="#3D1E58"/>
+  <rect width="1024" height="1024" rx="230.0" fill="url(#glow-shade)"/>
+  <rect width="1024" height="1024" rx="230.0" fill="url(#glow-body)"/>
+  <rect width="1024" height="1024" rx="230.0" fill="url(#glow-core)"/>
+  <rect width="1024" height="1024" rx="230.0" fill="url(#glow-bloom)"/>
+  <rect width="1024" height="1024" rx="230.0" fill="url(#glow-rim)"/>
+  <rect width="1024" height="1024" rx="230.0" fill="url(#glow-top)"/>
+  <g transform="translate(274.4 199.5) scale(1.0700)" fill="#2B1650" fill-opacity="0.38" filter="url(#shadow)">
+    <path d="M0 38.400000000000006 C0 31.20 4.80 26.400000000000002 12 24.00 L120 2.40 C127.20 0 132 4.80 132 12 C123 191.80 123 301.40 132 402 C132 433.90 158.10 460 190 460 L276 460 C298.00 460 316 442.00 316 420 C321.40 360.00 321.40 285.20 316 245.2 C316 238.00 320.80 233.2 328 230.80 L400 216.40 C407.20 214 412 218.80 412 226 C406.60 266.00 406.60 398.00 412 452.00 C412 496.00 447.28 518.00 484.24 478.00 C494.32 466.00 507.76 470.00 502.72 486.00 C484.24 552.00 428.80 552.00 378.00 548 L44 548 C18.48 548 0 529.52 0 504 C9 301.40 9 191.80 0 38.400000000000006 Z"/>
+    <path d="M310.0 108 C310.0 78.18 334.18 54 364.0 54 C393.82 54 418.0 78.18 418.0 108 C418.0 137.82 393.82 162 364.0 162 C334.18 162 310.0 137.82 310.0 108 Z"/>
   </g>
-
-  <!-- 几何灵犀角 -->
-  <g>
-    <polygon points="104,232 184,180 216,296 104,404" fill="url(#facet-neck-left)" />
-    <polygon points="184,180 212,116 238,168" fill="url(#facet-ear)" />
-    <polygon points="276,192 316,152 312,216" fill="url(#facet-small-horn)" />
-    <polygon points="184,180 238,168 312,216 276,248" fill="url(#facet-forehead)" />
-    <polygon points="184,180 276,248 216,296" fill="url(#facet-cheek-dark)" />
-    <polygon points="312,216 424,104 336,268 276,248" fill="url(#facet-main-horn-light)" />
-    <polygon points="424,104 360,316 216,296 276,248 336,268" fill="url(#facet-main-horn-prism)" />
-    <polygon points="184,180 276,248 336,268 360,316 216,296" fill="#38BDF8" fill-opacity="0.12" />
-
-    <!-- 晶体脊线 -->
-    <polyline points="104,232 184,180 276,248 336,268 424,104" fill="none" stroke="#FFFFFF" stroke-width="3" stroke-linejoin="miter" opacity="0.9" filter="url(#crystal-glow)" />
-    <polyline points="212,116 238,168 312,216 424,104" fill="none" stroke="#E0F2FE" stroke-width="2.5" stroke-linejoin="miter" opacity="0.85" />
-    <line x1="184" y1="180" x2="216" y2="296" stroke="#A5F3FC" stroke-width="1.8" opacity="0.6" />
-    <line x1="276" y1="248" x2="312" y2="216" stroke="#FFFFFF" stroke-width="2" opacity="0.75" />
-    <line x1="276" y1="248" x2="216" y2="296" stroke="#67E8F9" stroke-width="1.8" opacity="0.5" />
-    <polygon points="104,232 184,180 212,116 238,168 276,192 316,152 312,216 424,104 360,316 216,296 104,404" fill="none" stroke="#BAE6FD" stroke-width="1.5" stroke-linejoin="miter" opacity="0.5" />
+  <g transform="translate(274.4 181.5) scale(1.0700)" fill="url(#letter)">
+    <path d="M0 38.400000000000006 C0 31.20 4.80 26.400000000000002 12 24.00 L120 2.40 C127.20 0 132 4.80 132 12 C123 191.80 123 301.40 132 402 C132 433.90 158.10 460 190 460 L276 460 C298.00 460 316 442.00 316 420 C321.40 360.00 321.40 285.20 316 245.2 C316 238.00 320.80 233.2 328 230.80 L400 216.40 C407.20 214 412 218.80 412 226 C406.60 266.00 406.60 398.00 412 452.00 C412 496.00 447.28 518.00 484.24 478.00 C494.32 466.00 507.76 470.00 502.72 486.00 C484.24 552.00 428.80 552.00 378.00 548 L44 548 C18.48 548 0 529.52 0 504 C9 301.40 9 191.80 0 38.400000000000006 Z"/>
+    <path d="M310.0 108 C310.0 78.18 334.18 54 364.0 54 C393.82 54 418.0 78.18 418.0 108 C418.0 137.82 393.82 162 364.0 162 C334.18 162 310.0 137.82 310.0 108 Z"/>
   </g>
-
-  <!-- 星芒点缀 -->
-  <polygon points="444,68 449,85 466,90 449,95 444,112 439,95 422,90 439,85" fill="#FFFFFF" filter="url(#crystal-glow)" />
-  <polygon points="384,72 387,82 397,85 387,88 384,98 381,88 371,85 381,82" fill="#67E8F9" opacity="0.9" />
+  <rect x="3" y="3" width="1018" height="1018" rx="227" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="6"/>
 </svg>

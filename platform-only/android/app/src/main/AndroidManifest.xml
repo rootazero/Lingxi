@@ -4,7 +4,9 @@
     <application
         android:usesCleartextTraffic="false"
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="灵犀输入法"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity android:name=".SettingsActivity" android:exported="true">

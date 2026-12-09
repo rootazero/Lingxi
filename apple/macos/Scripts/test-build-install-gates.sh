@@ -409,7 +409,12 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
 
     def test_stale_icon_is_rejected_before_compilation(self):
         source = self.repo / 'design/logo-app-icon.svg'
-        source.write_text(source.read_text().replace('#38BDF8', '#FF0000'))
+        original = source.read_text()
+        # 在图标最上层盖一块全幅红色，模拟「改了 SVG 却没重新生成图标」。
+        # 不改具体色标：色标可能落在被圆角裁掉的区域，渲染结果不变，测试就会失效。
+        stale = original.replace('</svg>', '<rect width="1024" height="1024" fill="#FF0000"/>\n</svg>')
+        self.assertNotEqual(stale, original)
+        source.write_text(stale)
         result = self.run_build('--no-sign', '--allow-dirty')
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn('图标与 SVG 不一致', result.stdout)

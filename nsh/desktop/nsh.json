@@ -5,6 +5,7 @@
   "build": 1,
   "rust": ".",
   "nsh": "=0.6.0",
+  "icon": "icon.png",
   "window": {
     "title": "灵犀偏好设置",
     "defaultSize": { "width": 820, "height": 600 },

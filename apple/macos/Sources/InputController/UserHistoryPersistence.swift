@@ -1,15 +1,8 @@
 // UserHistoryPersistence.swift
 //
-// 上屏历史持久化：JSONL 文件存储与加载，异步写入，零延迟读取。
-//
+// 上屏历史持久化：旧版 JSONL 兼容读取，通过筛查的完整闭合句异步追加。
 // 存储位置：~/Library/Application Support/Lingxi/user_history.jsonl
-// 格式：每行一条 JSON，包含 timestamp、text、pinyin（可选）、receipt_range（可选）
-//
-// 策略：
-// - 启动时按配置 maxRecords / TTL 加载最近记录到内存
-// - 运行时每次 append 异步追加文件
-// - 所有文件读写共享同一串行队列，append 与 cleanup 不会交错
-// - 写入后仅在超过 maxFileSizeBytes 时才做一次清理，裁剪到目标 80%
+// 生产 L2 激活不读取该文件。追加与清理共用串行文件队列。
 
 import Foundation
 import AIHostBridge
@@ -55,10 +48,17 @@ struct UserHistoryPersistence {
         }
     }
 
-    static let defaultMaxEntries = 500
-    static let defaultMaxAge: TimeInterval = 24 * 3600
-
     private static let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "UserHistoryPersistence")
+    private static let writes = WriteGeneration()
+
+    private final class WriteGeneration: @unchecked Sendable {
+        private let lock = NSLock()
+        private var generation: UInt64 = 0
+
+        var current: UInt64 { lock.withLock { generation } }
+
+        func invalidate() { lock.withLock { generation &+= 1 } }
+    }
     private static let fileQueueKey = DispatchSpecificKey<Void>()
     /// 唯一的串行文件队列：append、cleanup 以及体积裁剪全部在这里执行。
     private static let fileQueue: DispatchQueue = {
@@ -135,17 +135,23 @@ struct UserHistoryPersistence {
         return entries
     }
 
-    /// 异步追加一条记录；写入、体积检查与裁剪共享同一串行队列。
-    static func append(entry: Entry) {
+    static func invalidatePendingWrites() { writes.invalidate() }
+
+    /// 筛查在排队前完成。失效只需更新内存代际，输入线程不等待文件 I/O。
+    static func append(entry: Entry, at path: String? = nil) {
+        let generation = writes.current
+        guard InputPrivacyPolicy.sensitiveKinds(in: entry.text).isEmpty else { return }
         fileQueue.async {
-            let config = configFromStoredConfiguration()
-            let path = historyFilePath()
+            guard writes.current == generation else { return }
+            let config = path == nil ? configFromStoredConfiguration() : .default
+            let destination = path ?? historyFilePath()
+            guard writes.current == generation else { return }
             do {
-                let trimmed = try appendAndMaintain(entry: entry, at: path, config: config)
-                os_log(.debug, log: logger, "[HISTORY] Appended entry: %{public}@ (%{public}d bytes, trimmed: %{public}d)",
-                       entry.text, entry.text.utf8.count, trimmed ? 1 : 0)
+                let trimmed = try appendAndMaintain(entry: entry, at: destination, config: config)
+                os_log(.debug, log: logger, "[HISTORY] Appended entry (%{public}d bytes, trimmed: %{public}d)",
+                       entry.text.utf8.count, trimmed ? 1 : 0)
             } catch {
-                os_log(.error, log: logger, "[HISTORY] Failed to append entry: %{public}@", error.localizedDescription)
+                os_log(.error, log: logger, "[HISTORY] Failed to append entry")
             }
         }
     }
@@ -239,8 +245,9 @@ struct UserHistoryPersistence {
     }
 
     /// 异步清理超过 TTL 或文件大小目标的记录。
-    static func cleanup(config: Config = .default, completion: (@Sendable (String?) -> Void)? = nil) {
+    static func cleanup(config: Config? = nil, completion: (@Sendable (String?) -> Void)? = nil) {
         fileQueue.async {
+            let config = config ?? configFromStoredConfiguration()
             let path = historyFilePath()
             let errorMessage = FileManager.default.fileExists(atPath: path)
                 ? cleanupFile(at: path, config: config)

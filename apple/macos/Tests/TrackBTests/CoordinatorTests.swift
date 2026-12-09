@@ -159,6 +159,7 @@ final class CloudCoordinatorTests: XCTestCase {
 
     func testExpiredHistoryIsPushedOnNextCompositionEvent() throws {
         let f = try CoordinatorFixture(acceptsL2: true, withCandidate: false)
+        f.coordinator.userHistoryEvidenceVerifier = { _, _ in true }
         let receipt = try XCTUnwrap(
             OwnCommitReceipt.verify(text: "旧句子。", postInsertSelection: NSRange(location: 4, length: 0)) { range in
                 range == NSRange(location: 0, length: 4) ? "旧句子。" : nil

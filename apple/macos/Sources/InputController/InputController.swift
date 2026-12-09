@@ -1393,6 +1393,10 @@ public final class InputController: IMKInputController {
         let panel = self.panel
         let (visible, originatingFrame) = MainActor.assumeIsolated { (panel.visibleSnapshot, panel.currentFrame) }
         let nowMs = Self.monotonicMilliseconds()
+        if visible?.isAIActive == true {
+            let coordinator = trackB
+            guard MainActor.assumeIsolated({ coordinator?.validateRecentHistory() != false }) else { return true }
+        }
 
         // `.english` 只属于显式 Shift ASCII 组合态的旧 overlay：Rust EnglishLayer 产出的
         // 英语是普通 L1 候选（`.l1` + 绝对下标），走下方统一 L1 `Select` 管线。
@@ -1939,9 +1943,8 @@ public final class InputController: IMKInputController {
             let receipt = apply(frame: frame, client: client, source: source)
             observeL2Correction(.select(index: payload.absoluteIndex, nowMs: nowMs), receipt: receipt, client: client)
             l2FeedbackAcknowledge(feedbackTicket, frame: frame, receipt: receipt, client: client)
-            // V2/L2 候选面板上屏不是自有 L1 确认文本：不进入历史链，并打断连续链。
             notifyTrackB(.select(index: payload.absoluteIndex, nowMs: nowMs), frame: frame, navigation: .mouse,
-                         receipt: receipt, entersHistory: false)
+                         receipt: receipt, entersHistory: source == .l1)
         }
         return true
     }
@@ -2065,18 +2068,6 @@ public final class InputController: IMKInputController {
             controller.activatePrediction(session: max(sessionId, 1), activation: max(activation, 1),
                            clientToken: clientToken, secure: secure)
         }
-        // 证据复核：请求发出 / 回包使用前，对**有界自产范围**逐字节回读比对。
-        // 文档被改写、选区非空或读回失败 → 撤销历史上下文（fail-closed）。
-        // IMK 客户端只在主线程使用；闭包在 MainActor 上安装，但宿主可能从任意回调线程调用它，
-        // 因此与既有 voice/quickReply 路径一致：把 client 标记为 nonisolated(unsafe) 后捕获。
-        nonisolated(unsafe) let evidenceClient = client
-        MainActor.assumeIsolated {
-            // 闭包里不捕获 self：只捕获客户端引用，回读逻辑放在文件级函数里。
-            let coordinator = controller.trackB
-            coordinator?.userHistoryEvidenceVerifier = { span, text in
-                readBackHistoryEvidence(client: evidenceClient, span: span, text: text)
-            }
-        }
     }
 
     /// 复核一条自有上屏回执在文档里是否仍然逐字节成立。
@@ -2099,7 +2090,19 @@ public final class InputController: IMKInputController {
         os_log(.info, log: logger, "[IC] activatePrediction called")
         // 延迟 closeCloud() 直到配置完成，避免中间状态产生错误的 facts
         currentClientToken = clientToken
-        let feedbackOwner = hostContext.sync { self.session?.client }.map {
+        let activeClient = hostContext.sync { self.session?.client }
+        defer {
+            if let activeClient {
+                coordinator.userHistoryEvidenceVerifier = { [weak self, weak activeClient] span, text in
+                    guard let self, let activeClient, currentActivation == activation,
+                          hostContext.sync({ self.session?.client === activeClient }),
+                          !secureInputProvider(), lastPrivacyDecision?.aiAllowed == true,
+                          lastPrivacyDecision?.learningAllowed == true else { return false }
+                    return Self.verifyHistoryEvidence(client: activeClient, span: span, text: text)
+                }
+            }
+        }
+        let feedbackOwner = activeClient.map {
             L2FeedbackContext(activation: activation, clientToken: clientToken,
                               sessionID: session, clientIdentity: ObjectIdentifier($0))
         }
@@ -2756,7 +2759,7 @@ public final class InputController: IMKInputController {
             } else {
                 output = withPunctuation { $0.convert(characters, mode: chinesePunctuationMode) }
             }
-            commitGeneratedText(output, client: senderClient)
+            commitGeneratedText(output, client: senderClient, isKeyboardPunctuation: true)
             // 中文标点（含全角）本身即 token 边界：本次连续 ASCII 结构到此结束。
             asciiStructure.reset()
             if output != characters {
@@ -3404,7 +3407,7 @@ public final class InputController: IMKInputController {
         let receipt = apply(frame: frame, client: client, enterConfirmed: isEnter)
         applyUtilityState(client: client)
         l2FeedbackAcknowledge(keyboardFeedbackTicket, frame: frame, receipt: receipt, client: client)
-        notifyTrackB(semantic, frame: frame, navigation: .keyboard, receipt: receipt)
+        notifyTrackB(semantic, frame: frame, navigation: .keyboard, receipt: receipt, entersHistory: !isEnter)
         return true
     }
 
@@ -3456,9 +3459,10 @@ public final class InputController: IMKInputController {
                 if committed {
                     // 已知安全权限（沿用 InputPrivacyDecision）：用户暂停学习或对当前应用禁用学习时，
                     // 本次上屏不进入 L2 历史链（只打断链）。
-                    let learningAllowed = controller.lastPrivacyDecision?.learningAllowed != false
+                    let allowsHistory = controller.lastPrivacyDecision?.learningAllowed == true
+                        && controller.lastPrivacyDecision?.aiAllowed == true
                     trackB.committed(frameGeneration: generation, receipt: receipt,
-                                     entersHistory: entersHistory && learningAllowed)
+                                     entersHistory: entersHistory && allowsHistory)
                 }
                 if continuing {
                     trackB.compositionChanged(.key(.otherMutation), frameGeneration: generation)
@@ -3901,7 +3905,11 @@ public final class InputController: IMKInputController {
         l2Feedback.reset()
         // 判定变化才重建 gate 镜像；`updateCloudPolicy` 自身会失效旧登记（取消 AI）。
         nonisolated(unsafe) let controller = self
-        MainActor.assumeIsolated { controller.refreshCloudPolicy() }
+        UserHistoryPersistence.invalidatePendingWrites()
+        MainActor.assumeIsolated {
+            controller.trackB?.invalidateRecentHistory()
+            controller.refreshCloudPolicy()
+        }
         if !decision.aiAllowed {
             let trackB = self.trackB
             MainActor.assumeIsolated { trackB?.invalidateCloudRequests() }
@@ -4066,12 +4074,9 @@ public final class InputController: IMKInputController {
                 client: IMKProducedSpanReadback(client: client))
         }
     }
-    private func clearExpressionChain(closeSemanticSegment: Bool = true) {
+    private func clearExpressionChain() {
         expressionEnd = nil
         try? bridge?.clearExpressionMemory()
-        guard closeSemanticSegment else { return }
-        let coordinator = trackB
-        MainActor.assumeIsolated { coordinator?.closeSemanticSegment() }
     }
 
     private func observeExpressionOutput(frame: FrameSnapshot, receipt: OwnCommitReceipt?, expectedStart: Int?, client: any IMKTextInput, secure: Bool) {
@@ -4093,6 +4098,7 @@ public final class InputController: IMKInputController {
         clearExpressionChain()
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated {
+            controller.trackB?.invalidateRecentHistory()
             controller.adjacentTextTracker?.invalidate()
             controller.l3CommitObserver?.invalidate(reason: reason)
         }
@@ -4137,8 +4143,9 @@ public final class InputController: IMKInputController {
         }
     }
 
-    internal func commitGeneratedText(_ text: String, client: (any IMKTextInput)?, kind: StatisticsCommitKind = .direct) {
-        clearExpressionChain(closeSemanticSegment: false)
+    internal func commitGeneratedText(_ text: String, client: (any IMKTextInput)?,
+                                      kind: StatisticsCommitKind = .direct, isKeyboardPunctuation: Bool = false) {
+        clearExpressionChain()
         guard let client else { invalidateL3ProducedSpans(reason: 1); return }
         let secure = secureInputProvider()
         let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
@@ -4149,8 +4156,12 @@ public final class InputController: IMKInputController {
         let generation = max(hostContext.sync { lastAppliedGeneration }, 1)
         recordL3Commit(receipt, expectedStart: expectedStart, generation: generation, client: client, secure: secure)
         let coordinator = trackB
-        MainActor.assumeIsolated { coordinator?.committedSemanticBoundary(frameGeneration: generation, receipt: receipt) }
         refreshPrivacyPolicy(client: client)
+        let allowsHistory = isKeyboardPunctuation && lastPrivacyDecision?.learningAllowed == true
+            && lastPrivacyDecision?.aiAllowed == true
+        MainActor.assumeIsolated {
+            coordinator?.committed(frameGeneration: generation, receipt: receipt, entersHistory: allowsHistory)
+        }
         if !secure && lastPrivacyDecision?.learningAllowed == true {
             updateStatisticsDayIfNeeded()
             updateLearningDayIfNeeded()
@@ -5190,6 +5201,16 @@ private enum HostKeyCode {
 private func readBackHistoryEvidence(client: any IMKTextInput, span: AIUtf16Span, text: String) -> Bool {
     let selection = client.selectedRange()
     guard selection.location != NSNotFound, selection.length == 0 else { return false }
+    let marked = client.markedRange()
+    let anchor: Int
+    if marked.location != NSNotFound, marked.length > 0 {
+        guard selection.location >= marked.location,
+              selection.location - marked.location <= marked.length else { return false }
+        anchor = marked.location
+    } else {
+        anchor = selection.location
+    }
+    guard span.location <= UInt64(anchor), UInt64(anchor) - span.location == span.length else { return false }
     let range = NSRange(location: Int(span.location), length: Int(span.length))
     guard let readback = client.attributedSubstring(from: range)?.string else { return false }
     return readback.utf8.elementsEqual(text.utf8)

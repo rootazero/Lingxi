@@ -34,60 +34,44 @@ final class UserHistoryPersistenceTests: XCTestCase {
             .write(toFile: path, atomically: true, encoding: .utf8)
     }
 
-    func testRestoredHistoryExpiresUsingEventClock() throws {
-        let wallNow = 1_000_000.0
-        let eventNow: UInt64 = 10_000_000
-        let file = path()
-        try write([try line(.init(timestamp: wallNow - 299, text: "最近句子。", receipt: nil))], to: file)
-        var history = UserHistoryContext.loadFromFile(
-            path: file, config: .default, wallNow: wallNow, eventNow: eventNow)
-
-        XCTAssertEqual(history.record(now: eventNow).segments.map(\.text), ["最近句子。"])
-        XCTAssertEqual(history.record(now: eventNow + 999).segments.map(\.text), ["最近句子。"])
-        XCTAssertTrue(history.record(now: eventNow + 1_000).segments.isEmpty)
+    func testHistoryWritesOnlyClosedScreenedSegments() throws {
+        var history = UserHistoryContext()
+        func accept(_ text: String, at end: Int) throws {
+            let receipt = try XCTUnwrap(OwnCommitReceipt.verify(
+                text: text, postInsertSelection: NSRange(location: end, length: 0),
+                readback: { _ in text }))
+            history.accept(receipt, now: UInt64(end))
+        }
+        try accept("正在写", at: 3)
+        try accept("，", at: 4)
+        XCTAssertNil(history.takeClosedReceipt())
+        try accept("一句话。", at: 8)
+        XCTAssertEqual(history.takeClosedReceipt()?.text, "正在写，一句话。")
+        XCTAssertNil(history.takeClosedReceipt())
+        try accept("密", at: 9)
+        try accept("码。", at: 11)
+        XCTAssertNil(history.takeClosedReceipt())
     }
 
-    func testRestoredHistoryAlreadyAtMemoryTTLIsExpired() throws {
-        let file = path()
-        try write([try line(.init(timestamp: 700, text: "旧句子。", receipt: nil))], to: file)
-        var history = UserHistoryContext.loadFromFile(
-            path: file, config: .default, wallNow: 1_000, eventNow: 10_000_000)
-
-        XCTAssertTrue(history.record(now: 10_000_000).segments.isEmpty)
+    func testPendingHistoryAppendDoesNotRestoreCleanedHistory() {
+        let path = path()
+        let gate = DispatchSemaphore(value: 0)
+        UserHistoryPersistence.enqueueOnFileQueueForTesting { gate.wait() }
+        let entry = UserHistoryPersistence.Entry(timestamp: Date().timeIntervalSince1970,
+                                                 text: "待写入的句子。", receipt: nil)
+        UserHistoryPersistence.append(entry: entry, at: path)
+        UserHistoryPersistence.invalidatePendingWrites()
+        gate.signal()
+        UserHistoryPersistence.withFileQueueForTesting {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+        }
     }
 
-    func testRestoredHistoryRejectsFutureAndPreBootTimestamps() throws {
-        let file = path()
-        try write(try [
-            UserHistoryPersistence.Entry(timestamp: 1_001, text: "未来。", receipt: nil),
-            .init(timestamp: 998, text: "早于事件时钟。", receipt: nil),
-            .init(timestamp: 999.5, text: "当前。", receipt: nil),
-        ].map(line), to: file)
-        var history = UserHistoryContext.loadFromFile(
-            path: file, config: .default, wallNow: 1_000, eventNow: 1_000)
-
-        XCTAssertEqual(history.record(now: 1_000).segments.map(\.text), ["当前。"])
-    }
-
-    func testRestoredMemoryFilteringPreservesConfiguredDiskRetention() throws {
-        let wallNow = 1_000_000.0
-        let file = path()
-        let config = UserHistoryPersistence.Config(
-            maxRecords: 100, maxFileSizeBytes: 1_048_576, ttlDays: 7)
-        try write(try [
-            UserHistoryPersistence.Entry(timestamp: wallNow - 8 * 86_400, text: "超出磁盘保留期。", receipt: nil),
-            .init(timestamp: wallNow - 301, text: "仍在磁盘保留期。", receipt: nil),
-            .init(timestamp: wallNow - 10, text: "普通句子。", receipt: nil),
-            .init(timestamp: wallNow - 5, text: "Bearer sk-test。", receipt: nil),
-        ].map(line), to: file)
-        let original = try String(contentsOfFile: file, encoding: .utf8)
-        var history = UserHistoryContext.loadFromFile(
-            path: file, config: config, wallNow: wallNow, eventNow: 10_000_000)
-
-        XCTAssertEqual(history.record(now: 10_000_000).segments.map(\.text), ["普通句子。"])
-        XCTAssertEqual(UserHistoryPersistence.load(at: file, now: wallNow, config: config).map(\.text),
-                       ["仍在磁盘保留期。", "普通句子。", "Bearer sk-test。"])
-        XCTAssertEqual(try String(contentsOfFile: file, encoding: .utf8), original)
+    func testLegacyHistoryRecordRemainsReadable() {
+        let content = #"{"timestamp":123,"text":"之前的句子。"}"#
+        let entries = UserHistoryPersistence.loadedEntries(content: content, now: 123, config: .default)
+        XCTAssertEqual(entries.map(\.text), ["之前的句子。"])
+        XCTAssertNil(entries.first?.receiptLocation)
     }
 
     // MARK: - TTL

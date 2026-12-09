@@ -2534,6 +2534,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let config = UserHistoryPersistence.configFromStoredConfiguration()
         userHistoryStatusLabel.textColor = .secondaryLabelColor
         userHistoryStatusLabel.stringValue = "正在清理历史记录…"
+        UserHistoryPersistence.invalidatePendingWrites()
         UserHistoryPersistence.cleanup(config: config) { [weak self] error in
             Task { @MainActor [weak self] in
                 guard let self else { return }

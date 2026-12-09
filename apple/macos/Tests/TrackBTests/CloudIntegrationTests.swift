@@ -113,7 +113,7 @@ final class CloudL2IntegrationTests: XCTestCase {
         await h.settle { h.bridge.l2Deliveries == 1 }
         XCTAssertEqual(h.bridge.l2DeliveryErrors, [], "L2 provider result must decode through real FFI")
     }
-    func testAuthorizedCloudResponsePublishesMissingExactWordThroughNarrowPanelAndSelection() async throws {
+    func testVerifiedRecentHistoryReachesProviderAndSelectionOnce() async throws {
         let body = Data(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"schema_version\":1,\"words\":[{\"text\":\"施害者\",\"pinyin\":\"shi hai zhe\",\"type\":\"exact\",\"confidence\":0.9}],\"associations\":[]}"}}]}"#.utf8)
         let dictionaryURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("lingxi-l2-exact-context-\(UUID().uuidString).tsv")
@@ -142,6 +142,7 @@ final class CloudL2IntegrationTests: XCTestCase {
         let request = try XCTUnwrap(requests.last)
         XCTAssertEqual(requests.count, 1)
         XCTAssertEqual(request.payload.normalized_pinyin, "shi hai zhe")
+        XCTAssertEqual(request.payload.context?.segments.map(\.text), ["你"])
         XCTAssertEqual(h.panel.currentFrame?.candidates, l1.candidates, "L2 must preserve the original L1 candidates")
         let exactInFirstRow = h.panel.currentFrame.map { frame in
             h.panel.firstRowAbsoluteIndices.contains { absolute in
@@ -184,6 +185,20 @@ final class CloudL2IntegrationTests: XCTestCase {
         XCTAssertEqual(h.client.insertions.last, candidate.text)
         XCTAssertTrue(h.controller.selectCandidate(payload: payload))
         XCTAssertEqual(h.client.insertions.count, before + 1, "Replayed selection must not commit twice")
+    }
+
+    func testCursorMoveWithSameDocumentBytesRevokesHistoryBeforeCloudDispatch() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud,
+                                       consent: CloudL2Fixtures.consent)
+        h.type("ni")
+        let frame = try XCTUnwrap(h.panel.currentFrame)
+        XCTAssertEqual(h.client.document, "你")
+        h.client.selectionOverride = NSRange(location: 0, length: 0)
+        h.wake()
+        await h.quiesce()
+        XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+        XCTAssertEqual(h.panel.currentFrame?.candidates, frame.candidates)
+        XCTAssertTrue(h.panel.l2Supplements.isEmpty)
     }
 
     func testContextSentencePublishesThroughRealPanelAndSingleUseSelection() async throws {

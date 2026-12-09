@@ -326,17 +326,15 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
             }
             let raw = try CloudL2Codec.decodeL2(data, request: request)
             os_log(.error, log: logger,
-                   "[L2Run] decoded request_id=%{public}llu timing_eligible=%{public}d normalized=%{public}@ responseWords=%{public}d acceptedWords=%{public}d rejected=%{public}@ sentence=%{public}d words=%{public}@",
+                   "[L2Run] decoded request_id=%{public}llu timing_eligible=%{public}d responseWords=%{public}d acceptedWords=%{public}d rejected=%{public}@ sentence=%{public}d",
                    request.request_id,
                    request.payload.timing_eligible ? 1 : 0,
-                   request.payload.normalized_pinyin,
                    raw.wordDiagnostics.responseCount,
                    raw.wordDiagnostics.acceptedCount,
                    raw.wordDiagnostics.rejectionCounts
                        .map { "\($0.key.rawValue):\($0.value)" }
                        .sorted().joined(separator: ","),
-                   raw.sentence_candidate == nil ? 0 : 1,
-                   raw.words.map { "\($0.text):\($0.syllables.joined(separator: " "))" }.joined(separator: " | "))
+                   raw.sentence_candidate == nil ? 0 : 1)
             return AIL2ProviderRawResult(stamp: request.stamp,
                 words: raw.words.map {
                     .init(text: $0.text,

@@ -223,6 +223,7 @@ final class cloudClient: NSObject, IMKTextInput {
     private(set) var caret = 0
     /// false：`selectedRange()` 返回 NSNotFound（应用不支持查询插入点）。
     var reportsSelection = true
+    var selectionOverride: NSRange?
     /// true：应用接收 insertText 但文档未变化（写入失败）。
     var dropsInsertions = false
     func insertText(_ string: Any!, replacementRange: NSRange) {
@@ -236,7 +237,8 @@ final class cloudClient: NSObject, IMKTextInput {
     }
     func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {}
     func selectedRange() -> NSRange {
-        reportsSelection ? NSRange(location: caret, length: 0) : NSRange(location: NSNotFound, length: 0)
+        guard reportsSelection else { return NSRange(location: NSNotFound, length: 0) }
+        return selectionOverride ?? NSRange(location: caret, length: 0)
     }
     func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
     func deleteDocumentRange(_ range: NSRange) {

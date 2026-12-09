@@ -186,6 +186,20 @@ final class CloudL2IntegrationTests: XCTestCase {
         XCTAssertEqual(h.client.insertions.count, before + 1, "Replayed selection must not commit twice")
     }
 
+    func testCursorMoveWithSameDocumentBytesRevokesHistoryBeforeCloudDispatch() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud,
+                                       consent: CloudL2Fixtures.consent)
+        h.type("ni")
+        let frame = try XCTUnwrap(h.panel.currentFrame)
+        XCTAssertEqual(h.client.document, "你")
+        h.client.selectionOverride = NSRange(location: 0, length: 0)
+        h.wake()
+        await h.quiesce()
+        XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+        XCTAssertEqual(h.panel.currentFrame?.candidates, frame.candidates)
+        XCTAssertTrue(h.panel.l2Supplements.isEmpty)
+    }
+
     func testContextSentencePublishesThroughRealPanelAndSingleUseSelection() async throws {
         let h = try sentenceHarness()
         let baseline = try XCTUnwrap(h.panel.currentFrame).candidates.map(\.text)

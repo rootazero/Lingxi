@@ -122,7 +122,13 @@ final class CloudL2IntegrationTests: XCTestCase {
         try await verifyRecentHistoryAndSelection(scheme: HostConfig.schemeXiaohe, keys: "uihdve")
     }
 
-    private func verifyRecentHistoryAndSelection(scheme: UInt32, keys: String) async throws {
+    func testCursorMoveAfterPublishRejectsExplicitL2AndKeepsL1Space() async throws {
+        try await verifyRecentHistoryAndSelection(scheme: HostConfig.schemeQuanpin,
+                                                  keys: "shihaizhe", moveBeforeSelection: true)
+    }
+
+    private func verifyRecentHistoryAndSelection(scheme: UInt32, keys: String,
+                                                  moveBeforeSelection: Bool = false) async throws {
         let body = Data(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"schema_version\":1,\"words\":[{\"text\":\"施害者\",\"pinyin\":\"shi hai zhe\",\"type\":\"exact\",\"confidence\":0.9}],\"associations\":[]}"}}]}"#.utf8)
         let dictionaryURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("lingxi-l2-exact-context-\(UUID().uuidString).tsv")
@@ -189,6 +195,16 @@ final class CloudL2IntegrationTests: XCTestCase {
             generation: try XCTUnwrap(candidate.generation), stamp: try XCTUnwrap(candidate.stamp)))
         XCTAssertEqual(h.panel.visibleSelectionPayload(forSlot: UInt8(baseLayout.firstRowCount)), payload)
         let before = h.client.insertions.count
+        if moveBeforeSelection {
+            h.client.selectionOverride = NSRange(location: 0, length: 0)
+            XCTAssertTrue(h.controller.selectCandidate(payload: payload))
+            XCTAssertEqual(h.client.insertions.count, before)
+            XCTAssertTrue(h.panel.l2Supplements.isEmpty)
+            h.type(" ")
+            XCTAssertEqual(h.client.insertions.count, before + 1)
+            XCTAssertEqual(h.client.insertions.last, l1.candidates.first?.text)
+            return
+        }
         XCTAssertTrue(h.controller.selectCandidate(payload: payload))
         XCTAssertEqual(h.client.insertions.count, before + 1)
         XCTAssertEqual(h.client.insertions.last, candidate.text)
@@ -358,6 +374,22 @@ final class CloudL2IntegrationTests: XCTestCase {
         await h.quiesce()
         XCTAssertEqual(cloudHostStubProtocol.stoppedCount, 0, "普通输入刷新不应取消已发出的云端任务")
         XCTAssertEqual(h.local.rankCalls, 0)
+    }
+
+    func testNewCommitCancelsInFlightCloudRequestWithOldHistory() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud,
+                                       consent: CloudL2Fixtures.consent, behavior: .hang)
+        h.type("ni")
+        h.wake()
+        let dispatched = await h.settle { cloudHostStubProtocol.recorded.count == 1 }
+        XCTAssertTrue(dispatched)
+        let before = h.client.insertions.count
+        h.type("h")
+        XCTAssertEqual(cloudHostStubProtocol.stoppedCount, 0)
+        h.type(" ")
+        XCTAssertEqual(h.client.insertions.count, before + 1)
+        let cancelled = await h.settle { cloudHostStubProtocol.stoppedCount == 1 }
+        XCTAssertTrue(cancelled)
     }
 
     // MARK: - 迟到回传

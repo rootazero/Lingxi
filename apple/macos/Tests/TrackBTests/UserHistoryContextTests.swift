@@ -53,6 +53,20 @@ final class UserHistoryContextTests: XCTestCase {
         XCTAssertEqual(local.segments.first?.text, text, "接近上限的回执必须完整保留")
     }
 
+    func testTrimmedSentenceCanFeedLocalButCannotBeSentOrPersistedAsComplete() {
+        var history = UserHistoryContext()
+        let start = String(repeating: "山", count: 100)
+        let end = String(repeating: "林", count: 99) + "。"
+        XCTAssertTrue(accept(&history, start, at: 0, now: 1))
+        XCTAssertTrue(accept(&history, end, at: 100, now: 2))
+        XCTAssertEqual(history.snapshot(mode: .local).segments.map(\.text), [end])
+        XCTAssertTrue(history.snapshot(mode: .cloud).segments.isEmpty)
+        XCTAssertNil(history.takeClosedReceipt())
+        XCTAssertTrue(accept(&history, "天气好。", at: 200, now: 3))
+        XCTAssertEqual(history.snapshot(mode: .cloud).segments.map(\.text), ["天气好。"])
+        XCTAssertEqual(history.takeClosedReceipt()?.text, "天气好。")
+    }
+
     /// 单笔超限：整笔作废，并且不得跨过该笔倒取更旧的上下文。
     func testSingleOversizedReceiptCannotBorrowOldContext() {
         var history = UserHistoryContext()
@@ -74,8 +88,8 @@ final class UserHistoryContextTests: XCTestCase {
         XCTAssertTrue(accept(&history, "我的密", at: 2, now: 2))
         XCTAssertFalse(history.isEmpty)
 
-        // 单独看 "码是1234" 不含敏感关键词；与链尾拼接后 "…密码…" 才暴露。
-        XCTAssertFalse(accept(&history, "码是1234", at: 5, now: 3))
+        // 续词只有汉字，单独可接受；与链尾拼接后才形成「密码」。
+        XCTAssertFalse(accept(&history, "码是壹贰叁", at: 5, now: 3))
         XCTAssertTrue(history.revoked, "拆分后的敏感文本必须撤销线上上下文")
         XCTAssertTrue(history.isEmpty, "敏感命中后必须清空待用上下文")
         XCTAssertTrue(history.snapshot(mode: .local).segments.isEmpty)
@@ -166,7 +180,7 @@ final class UserHistoryContextTests: XCTestCase {
     func testBreakChainResetsChain() {
         var history = UserHistoryContext()
         XCTAssertTrue(accept(&history, "你好", at: 0, now: 1))
-        history.breakChain()
+        history.clear()
         XCTAssertTrue(history.isEmpty)
         XCTAssertTrue(accept(&history, "世界", at: 99, now: 2), "断链后新提交可以重新起链")
         XCTAssertEqual(history.snapshot(mode: .local).segments.map(\.text), ["世界"])

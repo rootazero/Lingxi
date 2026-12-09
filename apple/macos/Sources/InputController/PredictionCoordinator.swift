@@ -253,6 +253,8 @@ public final class TrackBCoordinator {
     var userHistoryEvidenceVerifier: ((AIUtf16Span, String) -> Bool)?
     private var shown: UInt64?
     private var pendingL2: (owner: AIRequestStamp, stamp: AIL2RequestStamp, deferFollowUp: Bool, deadline: UInt64)?
+    // Can outlive the visible request during ordinary phonetic input.
+    private var historyRequestOwner: AIRequestStamp?
     /// Retain the existing debounce token while Local exact owns the physical slot.
     private var deferredL2FollowUp: (owner: AIRequestStamp, identity: AIIdentity, deadline: UInt64, token: UInt64)?
     public private(set) var l2Overlay: AIL2ValidatedOverlay?
@@ -410,7 +412,8 @@ public final class TrackBCoordinator {
     public func committed(frameGeneration: UInt64, outcome: AICommitOutcome, receipt: OwnCommitReceipt? = nil,
                            entersHistory: Bool = true) {
         guard host != nil else { return }
-        // Preserve in-flight L2 requests; Rust generation/stamp checks reject stale results naturally.
+        // A commit replaces the evidence used by any tracked history-bearing request.
+        cancelHistoryRequest()
         discardPendingL2Surface()
         dismissContinuation()
         publisher?.clearV2Order(.commit)
@@ -552,6 +555,9 @@ public final class TrackBCoordinator {
 
     /// Typed provider delivery. No stale callback may refresh facts or re-open a gate.
     public func deliverL2(_ result: AIL2ResultDelivery) {
+        defer {
+            if historyRequestOwner == result.owner { historyRequestOwner = nil }
+        }
         guard (result.kind != AIL2WireTag.localContextScore && currentL2Config?.mode != .local)
                 || localAIAllowed else {
             rejectL2(result.owner)
@@ -753,9 +759,11 @@ public final class TrackBCoordinator {
         let hadHistory = !userHistoryContext.isEmpty || lastPushedContext?.segments.isEmpty == false
         userHistoryContext.clear()
         guard hadHistory else { return }
-        if let pendingL2 { provider.cancel(pendingL2.owner) }
+        if let pendingL2, pendingL2.owner != historyRequestOwner { provider.cancel(pendingL2.owner) }
+        cancelHistoryRequest()
         discardPendingL2Surface()
         pushUserHistoryContext(force: true, now: now ?? clock())
+        publisher?.clearV2Order(.superseded)
     }
 
     /// Check asynchronous request boundaries and selection of a published L2 candidate.
@@ -925,6 +933,7 @@ public final class TrackBCoordinator {
                 deferredL2FollowUp = nil
                 pendingL2 = (owner, payload.stamp,
                              payload.privacy == .local && !payload.payload.timing_eligible, payload.deadline_ms)
+                historyRequestOwner = payload.payload.context == nil ? nil : owner
                 provider.l2(payload, owner)
             case let .l2Overlay(id, overlay):
                 Self.log.error("[Coordinator] effect l2Overlay cands=\(overlay.candidates.count, privacy: .public) gen=\(id.generation, privacy: .public) curGen=\(self.generation, privacy: .public)")
@@ -1018,7 +1027,14 @@ public final class TrackBCoordinator {
         catch { reject(error) }
     }
 
+    private func cancelHistoryRequest() {
+        guard let owner = historyRequestOwner else { return }
+        historyRequestOwner = nil
+        provider.cancel(owner)
+    }
+
     func invalidateCloudRequests() {
+        historyRequestOwner = nil
         provider.invalidate()
         discardPendingL2Surface()
     }
@@ -1039,6 +1055,7 @@ public final class TrackBCoordinator {
     }
 
     private func freezePendingForNavigation() {
+        historyRequestOwner = nil
         provider.invalidate()
         deferredL2FollowUp = nil
         pendingL2 = nil
@@ -1046,6 +1063,7 @@ public final class TrackBCoordinator {
 
     /// Provider 失败/超时只关闭本次请求和 overlay，不触发重试或切换 Provider。
     public func rejectL2(_ owner: AIRequestStamp) {
+        if historyRequestOwner == owner { historyRequestOwner = nil }
         guard pendingL2?.owner == owner else { return }
         provider.cancel(owner)
         deferredL2FollowUp = nil

@@ -45,9 +45,8 @@ struct UserHistoryContext {
     mutating func clear() {
         entries.removeAll()
         closedReceipt = nil
+        revoked = false
     }
-
-    mutating func breakChain() { clear() }
 
     @discardableResult
     mutating func accept(_ receipt: OwnCommitReceipt, now: UInt64) -> Bool {
@@ -55,7 +54,6 @@ struct UserHistoryContext {
         revoked = false
         if entries.contains(where: { $0.receipt == receipt }) { return false }
         if let tail = entries.last?.receipt.range, tail.location + tail.length != receipt.range.location {
-            revoked = true
             clear()
         }
         let text = receipt.text
@@ -63,8 +61,8 @@ struct UserHistoryContext {
               InputPrivacyPolicy.sensitiveKinds(in: text).isEmpty,
               InputPrivacyPolicy.sensitiveKinds(in: segmentTexts.joined() + text).isEmpty,
               Self.isAdmissible(text) else {
-            revoked = true
             clear()
+            revoked = true
             return false
         }
 

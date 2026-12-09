@@ -1393,10 +1393,12 @@ public final class InputController: IMKInputController {
         let panel = self.panel
         let (visible, originatingFrame) = MainActor.assumeIsolated { (panel.visibleSnapshot, panel.currentFrame) }
         let nowMs = Self.monotonicMilliseconds()
-        if visible?.isAIActive == true {
-            let coordinator = trackB
-            guard MainActor.assumeIsolated({ coordinator?.validateRecentHistory() != false }) else { return true }
-        }
+        let coordinator = trackB
+        let usesAIProjection: Bool
+        if case .l2 = payload.target { usesAIProjection = true }
+        else { usesAIProjection = visible?.isAIActive == true }
+        if usesAIProjection,
+           MainActor.assumeIsolated({ coordinator?.validateRecentHistory() == false }) { return true }
 
         // `.english` 只属于显式 Shift ASCII 组合态的旧 overlay：Rust EnglishLayer 产出的
         // 英语是普通 L1 候选（`.l1` + 绝对下标），走下方统一 L1 `Select` 管线。
@@ -3299,6 +3301,12 @@ public final class InputController: IMKInputController {
             let panel = self.panel
             let visible = MainActor.assumeIsolated { panel.visibleSnapshot }
             if let visible, visible.isAIActive {
+                // Implicit Space may use the restored L1 order after the AI projection is revoked.
+                // Explicit selections and focused supplements still require their original identity.
+                if case .space = semantic, selectionIntent == .passive {
+                    let coordinator = trackB
+                    if MainActor.assumeIsolated({ coordinator?.validateRecentHistory() == false }) { break }
+                }
                 // Enter 永不消费投影身份：raw Enter 保持原始「提交 marked text / 换行」语义。
                 if case .enter = semantic, visible.isPromotionProjection { break }
                 let payload: CandidateSelectionPayload?

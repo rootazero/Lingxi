@@ -130,9 +130,9 @@ struct UserHistoryPersistence {
             guard let data = line.data(using: .utf8),
                   let entry = try? JSONDecoder().decode(Entry.self, from: data),
                   entry.timestamp >= cutoff else { continue }
-            entries.insert(entry, at: 0)
+            entries.append(entry)
         }
-        return entries
+        return entries.reversed()
     }
 
     static func invalidatePendingWrites() { writes.invalidate() }
@@ -168,17 +168,17 @@ struct UserHistoryPersistence {
 
     /// 只追加一行 JSONL，不读全量文件。调用方必须已处于串行执行上下文中。
     static func appendEntry(_ entry: Entry, at path: String) throws {
-        let data = try JSONEncoder().encode(entry)
-        guard let line = String(data: data, encoding: .utf8) else { return }
-        let content = line + "\n"
+        var line = try JSONEncoder().encode(entry)
+        line.append(0x0A)
+        let url = URL(fileURLWithPath: path)
 
         if FileManager.default.fileExists(atPath: path) {
-            let fileHandle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+            let fileHandle = try FileHandle(forWritingTo: url)
             defer { try? fileHandle.close() }
-            fileHandle.seekToEndOfFile()
-            fileHandle.write(content.data(using: .utf8)!)
+            try fileHandle.seekToEnd()
+            try fileHandle.write(contentsOf: line)
         } else {
-            try content.write(toFile: path, atomically: true, encoding: .utf8)
+            try line.write(to: url, options: .atomic)
         }
     }
 
@@ -246,6 +246,7 @@ struct UserHistoryPersistence {
 
     /// 异步清理超过 TTL 或文件大小目标的记录。
     static func cleanup(config: Config? = nil, completion: (@Sendable (String?) -> Void)? = nil) {
+        invalidatePendingWrites()
         fileQueue.async {
             let config = config ?? configFromStoredConfiguration()
             let path = historyFilePath()

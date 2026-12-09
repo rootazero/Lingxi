@@ -1,11 +1,12 @@
 import AIHostBridge
 
 internal enum LocalContextInput {
-    static func context(_ request: AIL2Request) -> String {
+    static func context(_ request: AIL2Request) -> String? {
         let text = (request.payload.context?.segments.map(\.text).joined() ?? "") + request.payload.selected_prefix
-        return String(String.UnicodeScalarView(text.unicodeScalars.suffix(64)))
+        let window = text.unicodeScalars.suffix(64)
+        guard window.contains(where: { !$0.properties.isWhitespace }) else { return nil }
+        return String(String.UnicodeScalarView(window))
     }
-
 }
 
 internal struct LocalContextTokenizer {

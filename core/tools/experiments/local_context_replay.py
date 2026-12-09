@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
 
 REFERENCE_HASHES = {
     "original_calibration.tsv": "3cf8718cc59cbaf0f7675a760c6b12f31889f2a2c32f58d56345944e09533da6",
@@ -114,7 +115,7 @@ def bootstrap(rows: list, np) -> dict:
 def load_corpus(path: Path) -> list:
     """Reads a frozen corpus file: one JSON record per line."""
     records = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
         if not line.strip():
             continue
         try:
@@ -143,7 +144,9 @@ def model_window(segments: list, prefix: str = "") -> str | None:
     """The frozen model input: bounded window plus selected prefix, last 64 scalars."""
     joined = "".join(segment["text"] for segment in request_window(segments)) + prefix
     window = joined[-CORPUS_MAX_SCALARS:]
-    return None if not window.strip() else window
+    # Python also calls the four ASCII information separators whitespace. Unicode
+    # White_Space, used by Rust and Swift, excludes them.
+    return window if any(not scalar.isspace() or "\x1c" <= scalar <= "\x1f" for scalar in window) else None
 
 
 def corpus_problems(records: list) -> list:
@@ -187,13 +190,21 @@ def corpus_problems(records: list) -> list:
         elif category == "semantic":
             if record.get("target_in_dictionary") is not True:
                 problems.append(f"{identifier}: target must exist in the official dictionary")
-            if not official or official[0] != target:
-                problems.append(f"{identifier}: target must lead the official frame")
+            if record.get("case") == "semantic_rescue":
+                preview = record.get("strict_preview_candidates", [])
+                if (target not in official[1:] or target not in preview[1:]
+                        or official[0] == target or preview[0] == target):
+                    problems.append(f"{identifier}: rescue target must follow the first candidate in both pools")
+            elif not official or official[0] != target:
+                problems.append(f"{identifier}: control target must lead the official frame")
         elif category == "model_unknown_character":
             if record.get("target_in_dictionary") is not True:
                 problems.append(f"{identifier}: target must exist in the official dictionary")
         text = "".join(segment["text"] for segment in record.get("segments", []))
-        text += "".join(segment["text"] for segment in record.get("long_term_segments", []))
+        older = record.get("long_term_segments", [])
+        if older != request_window(older):
+            problems.append(f"{identifier}: offline long-term fixture must fit the bounded window")
+        text += "".join(segment["text"] for segment in older)
         text += record.get("expected_context") or ""
         if target and target in text:
             problems.append(f"{identifier}: the model input leaks the target")
@@ -245,6 +256,112 @@ def check_corpus(directory: Path) -> tuple:
     if report.get("shared_clusters"):
         problems.append("dev and heldout share a cluster")
     return problems, report
+
+
+def replay_rows(replay: Path, requests: list, *args: Path) -> list:
+    result = subprocess.run([str(replay.resolve()), *(str(path) for path in args)], check=True,
+                            text=True, capture_output=True,
+                            input="".join(json.dumps(request) + "\n" for request in requests))
+    return [json.loads(line) for line in result.stdout.splitlines()]
+
+
+def check_pools(directory: Path, replay: Path, config: Path, controlled: Path) -> int:
+    """Verify dictionary identities and regenerate both frozen strict L2 previews."""
+    manifest = json.loads((directory / "manifest.json").read_bytes())
+    resources = {}
+    for entry in manifest["dictionaries"]:
+        if entry["role"] == "controlled-domain-built":
+            path = controlled
+        elif entry["path"].startswith("<lingxi-config>/"):
+            path = config / entry["path"].removeprefix("<lingxi-config>/")
+        else:
+            path = directory / entry["path"]
+        if digest(path.read_bytes()) != entry["sha256"]:
+            raise ValueError(f"dictionary hash mismatch: {entry['role']}")
+        resources[entry["role"]] = path
+    cases = {row["id"]: row for name in ("dev.jsonl", "heldout.jsonl")
+             for row in load_corpus(directory / name) if row["kind"] == "case"}
+    requests = [dict(kind="pool", id=identifier, setup_keys="", target_keys=row["keys"], scheme=row["scheme"])
+                for identifier, row in cases.items()]
+    for role, strict in [("domain", "strict_preview_candidates"),
+                         ("controlled-domain-built", "controlled_strict_preview_candidates")]:
+        actual = {row["id"]: [row["candidates"][i] for i in row["eligible_indices"]]
+                  for row in replay_rows(replay, requests, resources["base"], resources[role])}
+        if actual != {case: row[strict] for case, row in cases.items()}:
+            raise ValueError(f"strict preview mismatch: {role}")
+    return 2 * len(requests)
+
+
+def summarize_corpus(directory: Path, exports: Path, replay: Path) -> dict:
+    """Run the production Rust gate on native scores and summarize the frozen holdout."""
+    import numpy as np
+
+    problems, _ = check_corpus(directory)
+    if problems:
+        raise ValueError("; ".join(problems))
+    cases = {row["id"]: row for row in load_corpus(directory / "heldout.jsonl")
+             if row["kind"] == "case"}
+    variants = {"official": ("l1_frame_candidates", "strict_preview_candidates"),
+                "controlled": ("controlled_l1_frame_candidates", "controlled_strict_preview_candidates")}
+    histories = ("recent", "long_term")
+    rows = {}
+    for row in json.loads(exports.read_bytes()):
+        if row["id"] not in cases:
+            continue
+        key = (row["id"], row["variant"], row["history"])
+        if key in rows:
+            raise ValueError(f"duplicate score row {key}")
+        rows[key] = row
+    expected = {(case, variant, history) for case in cases for variant in variants for history in histories}
+    if set(rows) != expected:
+        raise ValueError("native export does not cover all held-out arms")
+
+    gates, gate_keys = [], {}
+    for key, row in sorted(rows.items()):
+        case, variant, history = key
+        frame, strict = variants[variant]
+        record = cases[case]
+        if row["target"] != record["target"] or row["candidates"] != record[strict]:
+            raise ValueError(f"native export frame mismatch {key}")
+        if row.get("rejection"):
+            continue
+        if row["candidates"][0] != record[frame][0]:
+            raise ValueError(f"first candidate mismatch {key}")
+        segments = record["segments" if history == "recent" else "long_term_segments"]
+        if row["context"] != model_window(segments, record["selected_prefix"]):
+            raise ValueError(f"native export context mismatch {key}")
+        gate_id = str(len(gates))
+        gate_keys[gate_id] = key
+        gates.append(dict(kind="gate", id=gate_id, **{field: row[field] for field in
+                           ("context", "candidates", "with_context", "without_context")}))
+    if not gates:
+        raise ValueError("no eligible native scores for the held-out cases")
+    decisions = {gate_keys[row["id"]]: row["winner"] for row in replay_rows(replay, gates)}
+    if set(decisions) != set(gate_keys.values()):
+        raise ValueError("missing gate decisions")
+
+    report = {}
+    for variant, (frame, strict) in variants.items():
+        arms = {}
+        for history in ("no_history", *histories):
+            predictions, paired = [], []
+            for case, record in cases.items():
+                candidates, target = record[frame], record["target"]
+                winner = decisions.get((case, variant, history))
+                if winner is not None:
+                    winner = candidates.index(record[strict][winner])
+                prediction = dict(candidates=candidates, gold=target, winner=winner)
+                predictions.append(prediction)
+                baseline, correct, _ = outcome(prediction)
+                paired.append((record["cluster"], baseline, correct))
+            sample = {key: row for key, row in rows.items() if key[1:] == (variant, history)}
+            arms[history] = dict(metrics(predictions), paired_vs_l1=bootstrap(paired, np),
+                                 strict_pool_hits=sum(r["target"] in r[strict] for r in cases.values()),
+                                 scored=sum(key in decisions for key in sample),
+                                 rejections=dict(collections.Counter(r["rejection"] for r in sample.values()
+                                                                    if r.get("rejection"))))
+        report[variant] = arms
+    return report
 
 
 def prepare(reference: Path, source: Path, output: Path) -> None:
@@ -301,7 +418,16 @@ if __name__ == "__main__":
     parser.add_argument("source", type=Path, nargs="?")
     parser.add_argument("output", type=Path, nargs="?")
     parser.add_argument("--check-corpus", type=Path, default=None)
+    parser.add_argument("--summarize-corpus", type=Path, nargs=3, metavar=("CORPUS", "SCORES", "RUST_REPLAY"))
+    parser.add_argument("--check-pools", type=Path, nargs=4, metavar=("CORPUS", "RUST_REPLAY", "LINGXI_CONFIG", "CONTROLLED_DOMAIN"))
     arguments = parser.parse_args()
+    if arguments.check_pools is not None:
+        print(f"Verified {check_pools(*arguments.check_pools)} strict previews")
+        raise SystemExit(0)
+    if arguments.summarize_corpus is not None:
+        summary = summarize_corpus(*arguments.summarize_corpus)
+        print(json.dumps(summary, ensure_ascii=False, sort_keys=True, indent=2))
+        raise SystemExit(0)
     if arguments.check_corpus is not None:
         problems, report = check_corpus(arguments.check_corpus)
         print(json.dumps(report, ensure_ascii=False, sort_keys=True, indent=2))

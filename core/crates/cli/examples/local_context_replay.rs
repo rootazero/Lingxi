@@ -3,7 +3,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 use ai::LocalContextScore;
-use engine::{Base, CandidateKind, Engine, EngineConfig, KeyEvent};
+use engine::{Base, CandidateKind, Engine, EngineConfig, InputScheme, KeyEvent};
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 
@@ -21,6 +21,7 @@ enum Case {
         id: String,
         setup_keys: String,
         target_keys: String,
+        scheme: Option<String>,
     },
     /// A production shaped context record: the harness rebuilds the frozen model window with
     /// the same window rule the local model path uses.
@@ -240,6 +241,7 @@ fn replay(
                 id,
                 setup_keys,
                 target_keys,
+                scheme,
             } => {
                 if !setup_keys
                     .bytes()
@@ -248,15 +250,11 @@ fn replay(
                 {
                     return Err("invalid replay keys".into());
                 }
-                serde_json::to_writer(
-                    &mut output,
-                    &pool(
-                        engine.as_mut().ok_or("dictionary required")?,
-                        id,
-                        &setup_keys,
-                        &target_keys,
-                    ),
-                )?;
+                let name = scheme.as_deref().unwrap_or("quanpin");
+                let scheme = InputScheme::by_name(name).ok_or("unknown replay input scheme")?;
+                let engine = engine.as_mut().ok_or("dictionary required")?;
+                engine.set_scheme(scheme);
+                serde_json::to_writer(&mut output, &pool(engine, id, &setup_keys, &target_keys))?;
             }
             Case::Input {
                 id,
@@ -274,6 +272,16 @@ fn replay(
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [command, domain, tsv, output] = args.as_slice()
+        && command == "--build-controlled-domain"
+    {
+        use std::{fs, path::Path};
+
+        let domain = engine::Dictionary::open(Path::new(domain))?;
+        let additions = engine::Dictionary::parse_tsv(&fs::read_to_string(tsv)?)?;
+        engine::Dictionary::merge([domain, additions])?.save(Path::new(output), 1)?;
+        return Ok(());
+    }
     let base = args
         .first()
         .map(|p| Base::open(std::path::Path::new(p)))
@@ -334,6 +342,33 @@ mod tests {
             .iter()
             .map(|value| value.as_str().expect("candidate").to_owned())
             .collect()
+    }
+
+    #[test]
+    fn pool_replays_xiaohe_then_defaults_to_quanpin() {
+        let input = concat!(
+            r#"{"kind":"pool","id":"xiaohe","setup_keys":"","target_keys":"nihc","scheme":"xiaohe"}"#,
+            "\n",
+            r#"{"kind":"pool","id":"quanpin","setup_keys":"","target_keys":"nihao"}"#,
+            "\n"
+        );
+        let base = Base::from_tsv("你好\tni hao\t100\n你号\tni hao\t80\n").unwrap();
+        let mut output = vec![];
+        replay(
+            input.as_bytes(),
+            &mut output,
+            Some(Engine::new(base, EngineConfig::default())),
+        )
+        .unwrap();
+        let rows: Vec<serde_json::Value> = String::from_utf8(output)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        for row in rows {
+            assert_eq!(row["candidates"][0], "你好");
+            assert_eq!(row["eligible_indices"], serde_json::json!([0, 1]));
+        }
     }
 
     #[test]
@@ -585,7 +620,17 @@ mod tests {
                     }
                     "semantic" => {
                         assert_eq!(record["target_in_dictionary"], true, "{id}");
-                        assert_eq!(official.first().map(String::as_str), Some(target), "{id}");
+                        let rank = official.iter().position(|candidate| candidate == target);
+                        if record["case"] == "semantic_rescue" {
+                            assert!(rank.is_some_and(|index| index > 0), "{id}");
+                            let strict = corpus_frame(&record, "strict_preview_candidates");
+                            assert!(
+                                strict.iter().skip(1).any(|candidate| candidate == target),
+                                "{id}"
+                            );
+                        } else {
+                            assert_eq!(rank, Some(0), "{id}");
+                        }
                     }
                     "model_unknown_character" => {
                         assert_eq!(record["target_in_dictionary"], true, "{id}");

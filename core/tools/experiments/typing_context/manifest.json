@@ -12,15 +12,23 @@
       "dev-news",
       "dev-notice",
       "dev-report",
+      "dev-semantic-etiquette",
+      "dev-semantic-negotiation",
       "dev-window"
     ],
     "heldout_clusters": [
       "heldout-dialogue",
       "heldout-news",
       "heldout-notice",
-      "heldout-report"
+      "heldout-report",
+      "heldout-semantic-evidence",
+      "heldout-semantic-farming",
+      "heldout-semantic-mount",
+      "heldout-semantic-school",
+      "heldout-window-venue"
     ],
-    "cluster_overlap": []
+    "cluster_overlap": [],
+    "limits": "按注明的人工模板分组。缺词和排除样本跨分组复用目标词，且所有样本在同一次实现中编写；无独立作者或自然分布保证。评分策略未作任何调整。"
   },
   "window_rule": {
     "max_segments": 8,
@@ -41,7 +49,7 @@
     "candidate_absent": "目标词不在正式词库中：L2.A 缺词补全（施害者 @ shihaizhe／uihdve）。",
     "strict_preview_absent": "目标词在正式词库中，但当前按键的严格预览里没有它（咖啡 @ gafei／gafw，词库读音 kāfēi）。",
     "model_unknown_character": "目标词含模型未登录字符（龘 @ da），需要钉住的模型才能判定。",
-    "semantic": "目标词与当前按键一致且在预览中，靠上下文重排（失败者 @ shibaizhe／uibdve）。"
+    "semantic": "严格候选池中的同音词。包括 L1 首项正确的保护样本，以及目标词位于后位的 semantic_rescue 样本。"
   },
   "fixture_provenance": "语料只使用可分发的合成夹具与官方随包夹具：出现的英文与 emoji 字符取自官方基础词库版本目录（dictionaries 中的 english / emoji 两项 sha256）——窗口压力用例里的 😀 出现在 emoji-annotations.tsv，aa 出现在 english-words.tsv；其余上下文与目标文本为合成模板，不来自真实键入历史。",
   "arms": {
@@ -51,50 +59,52 @@
   "dictionaries": [
     {
       "role": "base",
-      "path": "/Users/zouguojun/Library/Application Support/Lingxi/dict/base/official/2026.11.17.1/base.lx",
+      "path": "<lingxi-config>/dict/base/official/2026.11.17.1/base.lx",
       "sha256": "3173ba4357952efecde6449453df1988cf63fef472779905c821f1c8f5ed4eef",
       "bytes": 53270120,
       "note": "官方完整基础词库"
     },
     {
       "role": "domain",
-      "path": "/Users/zouguojun/Library/Application Support/Lingxi/dict/extensions/official/2026.11.17.1/domain.lx",
+      "path": "<lingxi-config>/dict/extensions/official/2026.11.17.1/domain.lx",
       "sha256": "f691f2eb7910d5e04130bca72ff517a1264a5eff40a06e2230067b330f3066c0",
       "bytes": 38329568,
       "note": "官方扩展词库"
     },
     {
       "role": "english",
-      "path": "/Users/zouguojun/Library/Application Support/Lingxi/dict/base/official/2026.11.17.1/english-words.tsv",
+      "path": "<lingxi-config>/dict/base/official/2026.11.17.1/english-words.tsv",
       "sha256": "4b06de5e9cb9f4158e56703ec38eedb1a85f84f949af466be57c77cf6abc3540",
       "bytes": 10464985,
       "note": "随包分发的英文词表"
     },
     {
       "role": "emoji",
-      "path": "/Users/zouguojun/Library/Application Support/Lingxi/dict/base/official/2026.11.17.1/emoji-annotations.tsv",
+      "path": "<lingxi-config>/dict/base/official/2026.11.17.1/emoji-annotations.tsv",
       "sha256": "a0981f980cbcbc4693017f15553c3f8802b779e17c69cdda86bf7ebc8d7313d4",
       "bytes": 125031,
       "note": "随包分发的 emoji 注解表"
     },
     {
       "role": "controlled-domain-source",
-      "path": "/Volumes/TBU/Workspace/Lingxi/.worktrees/worktrees/l2-typing-context/pi-worktree-00e3b007-6b6a-458f-b8ad-c8f3199fec40-s0-0/core/tools/experiments/typing_context/controlled_domain.tsv",
+      "path": "controlled_domain.tsv",
       "sha256": "0bfd155e22621db925ecf4a336426870bb9746a61dd8dac23b01c62676ea66a4",
       "bytes": 27,
       "note": "受控词条源（TSV：文本\\t注音\\t权重）"
     },
     {
       "role": "controlled-domain-built",
-      "path": "/tmp/controlled_domain.lx",
+      "path": "<replay-dir>/controlled-domain.lx",
       "sha256": "30774f12419ee9faf82b217b8c727e6d194371c71410a2fcb4a4ecc6f1724359",
       "bytes": 34878812,
-      "note": "受控词条构建产物（Dictionary::save，build_id=1）"
+      "note": "受控词条构建产物（Dictionary::save，build_id=1）",
+      "rebuild": "local_context_replay --build-controlled-domain <official-domain.lx> core/tools/experiments/typing_context/controlled_domain.tsv <replay-dir>/controlled-domain.lx"
     }
   ],
   "model": {
     "expected_sha256": "827d9ecae4fdfb8ac06d15fbcef827705a55f72ea5e39c96f805f2f1350ee58f",
     "file_name": "lm_step.ort",
+    "artifact_url": "https://github.com/metasequoiaime/chinese-ime-lm/releases/download/rerank-v2/rerank-8x448.ort",
     "status": "absent",
     "status_detail": "本机两处已安装 Lingxi.app 的 LocalContextModel 目录只有 ORT 许可与说明，没有 lm_step.ort；仓库、临时目录与缓存中也未找到该模型。",
     "consequence": "原生 Swift 评分回放与准确率验收停在此边界；窗口冻结、字典基线与 L1 帧仍可复跑。"
@@ -108,11 +118,11 @@
   "corpus": [
     {
       "file": "dev.jsonl",
-      "sha256": "911d67759fce485d45a7d12b46455789b9c4df2065f437c19c2122dfdc68d6bd",
-      "bytes": 70090,
+      "sha256": "8d8b8928b2c9b446b88768f47b8abe3c37d04e532f9b001fbde08561ac4078d5",
+      "bytes": 83185,
       "split": "dev",
-      "records": 53,
-      "case_records": 42,
+      "records": 57,
+      "case_records": 46,
       "window_records": 11,
       "clusters": [
         "dev-comment",
@@ -121,12 +131,14 @@
         "dev-news",
         "dev-notice",
         "dev-report",
+        "dev-semantic-etiquette",
+        "dev-semantic-negotiation",
         "dev-window"
       ],
       "categories": {
         "candidate_absent": 12,
         "model_unknown_character": 6,
-        "semantic": 12,
+        "semantic": 16,
         "strict_preview_absent": 12
       },
       "schemes": [
@@ -136,22 +148,27 @@
     },
     {
       "file": "heldout.jsonl",
-      "sha256": "80ad4aaf218a98e53542a6993290d1b85458946819bbaa5603485011c264cdca",
-      "bytes": 39074,
+      "sha256": "174c5809e8178b9b860bde6b7cf17920505bc14182bed7d41595aa9cb80537dd",
+      "bytes": 60470,
       "split": "heldout",
-      "records": 28,
-      "case_records": 28,
-      "window_records": 0,
+      "records": 42,
+      "case_records": 36,
+      "window_records": 6,
       "clusters": [
         "heldout-dialogue",
         "heldout-news",
         "heldout-notice",
-        "heldout-report"
+        "heldout-report",
+        "heldout-semantic-evidence",
+        "heldout-semantic-farming",
+        "heldout-semantic-mount",
+        "heldout-semantic-school",
+        "heldout-window-venue"
       ],
       "categories": {
         "candidate_absent": 8,
         "model_unknown_character": 4,
-        "semantic": 8,
+        "semantic": 16,
         "strict_preview_absent": 8
       },
       "schemes": [
@@ -161,9 +178,9 @@
     }
   ],
   "reproduce": [
-    "cd core && bash ../apple/Scripts/cargo-guarded.sh cargo build --example local_context_replay --offline",
+    "cd core && bash ../apple/Scripts/cargo-guarded.sh cargo build --example local_context_replay --locked --offline",
     "core/target/debug/examples/local_context_replay < requests.jsonl > windows.jsonl   # 每行 {\"kind\":\"input\",...}",
-    "python3 -I core/tools/experiments/test_local_context_replay.py",
+    "python3 -m pytest -q core/tools/experiments/test_local_context_replay.py",
     "cd apple/macos && swift test --scratch-path .build/verify --disable-automatic-resolution --filter LocalContextModelTests"
   ]
 }

@@ -10,18 +10,18 @@ internal actor LocalContextSession {
     init(resourceDirectory: URL) { self.resourceDirectory = resourceDirectory }
 
     func score(_ request: AIL2Request) throws -> AILocalContextScores {
+        let candidates = request.payload.l1_preview
+        guard request.privacy == .local, (1...12).contains(candidates.count),
+              candidates.allSatisfy({ (1...4).contains($0.text.unicodeScalars.count) }),
+              let context = LocalContextInput.context(request) else {
+            throw LocalContextModelError.invalidRequest
+        }
         if loaded == nil {
             loaded = Result { try NativeContextScorer(directory: resourceDirectory) }
                 .mapError { _ in .unavailable }
         }
         let native = try loaded!.get()
-        let candidates = request.payload.l1_preview
-        guard request.privacy == .local, (1...12).contains(candidates.count),
-              candidates.allSatisfy({ (1...4).contains($0.text.unicodeScalars.count) }) else {
-            throw LocalContextModelError.invalidRequest
-        }
         let bodies = try native.tokenizer.candidates(candidates.map(\.text))
-        let context = LocalContextInput.context(request)
         let withContext = try native.score(context: context, bodies: bodies)
         let withoutContext = try native.score(context: "", bodies: bodies)
         return AILocalContextScores(

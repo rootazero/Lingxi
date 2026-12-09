@@ -10,8 +10,8 @@ import Testing
     @Test func contextWindowUsesScalarsAndKeepsPunctuation() throws {
         let request = request(context: [String(repeating: "甲", count: 70), "，乙"], prefix: "e\u{301}。")
         let window = LocalContextInput.context(request)
-        #expect(window.unicodeScalars.count == 64)
-        #expect(window.hasSuffix("，乙e\u{301}。"))
+        #expect(window?.unicodeScalars.count == 64)
+        #expect(window?.hasSuffix("，乙e\u{301}。") == true)
     }
 
     @Test func tokenizerKeepsContextUnknownButRejectsCandidateUnknown() throws {
@@ -140,16 +140,12 @@ import Testing
 
     @Test func corpusWindowsMatchTheFrozenContext() throws {
         let records = try corpusRecords()
-        #expect(records.count == 81)
+        #expect(records.count == 99)
         #expect(records.contains { $0.kind == "case" })
         for record in records {
             let context = LocalContextInput.context(corpusRequest(record))
-            if let expected = record.expected_context {
-                #expect(context == expected, "frozen window mismatch for \(record.id)")
-            } else {
-                #expect(context.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                        "a blank corpus window must not reach the model for \(record.id)")
-            }
+            #expect(context.map { Array($0.utf8) } == record.expected_context.map { Array($0.utf8) },
+                    "frozen window mismatch for \(record.id)")
         }
     }
 
@@ -159,26 +155,37 @@ import Testing
         let output = try #require(ProcessInfo.processInfo.environment["LINGXI_LOCAL_CONTEXT_CORPUS_OUTPUT"])
         let scorer = LocalContextModel(resourceDirectory: try requireResourceDirectory())
         var rows: [[String: Any]] = []
+        var scored = 0
         for record in try corpusRecords() where record.kind == "case" {
-            let candidates = record.l1_frame_candidates ?? []
-            guard candidates.count >= 2 else { continue }
-            do {
-                let result = try await scorer.score(corpusRequest(record))
-                let best = result.scores.enumerated()
-                    .max { $0.element.with_context < $1.element.with_context }?.offset ?? -1
-                rows.append(["id": record.id, "category": record.category ?? "",
-                             "target": record.target ?? "",
-                             "target_index": candidates.firstIndex(of: record.target ?? "") ?? -1,
-                             "best_index": best,
-                             "with_context": result.scores.map(\.with_context),
-                             "without_context": result.scores.map(\.without_context)])
-            } catch {
-                rows.append(["id": record.id, "category": record.category ?? "",
-                             "target": record.target ?? "", "rejection": String(describing: error)])
+            let target = try #require(record.target)
+            let official = try #require(record.strict_preview_candidates)
+            let controlled = try #require(record.controlled_strict_preview_candidates)
+            let olderSegments = try #require(record.long_term_segments)
+            for (variant, candidates) in [("official", official), ("controlled", controlled)] {
+                for (history, segments) in [("recent", record.bounded_segments), ("long_term", olderSegments)] {
+                    var row: [String: Any] = ["id": record.id, "variant": variant, "history": history,
+                        "category": record.category ?? "", "target": target, "candidates": candidates]
+                    if candidates.count < 2 {
+                        row["rejection"] = "engine_ineligible"
+                    } else {
+                        let request = corpusRequest(record, candidates: candidates, segments: segments)
+                        row["context"] = LocalContextInput.context(request)
+                        do {
+                            let result = try await scorer.score(request)
+                            row["with_context"] = result.scores.map(\.with_context)
+                            row["without_context"] = result.scores.map(\.without_context)
+                            scored += 1
+                        } catch let error as LocalContextModelError where error == .unknownCandidate || error == .invalidRequest {
+                            row["rejection"] = String(describing: error)
+                        }
+                    }
+                    rows.append(row)
+                }
             }
         }
         let data = try JSONSerialization.data(withJSONObject: rows, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: URL(fileURLWithPath: output), options: .atomic)
+        #expect(scored > 0, "Native replay must score at least one eligible frame")
     }
 
     @Test func sealedExportWritesBothArmsAndFrozenRejections() async throws {
@@ -419,7 +426,8 @@ import Testing
         }
         return records
     }
-    private func corpusRequest(_ record: CorpusRecord) -> AIL2Request {
+    private func corpusRequest(_ record: CorpusRecord, candidates: [String] = [],
+                               segments: [CorpusSegment]? = nil) -> AIL2Request {
         let digest = [UInt8](repeating: 1, count: 32)
         let span = UInt64(max(1, record.keys?.count ?? 1))
         let stamp = AIL2RequestStamp(
@@ -433,9 +441,9 @@ import Testing
             schema_version: 1, scheme: record.scheme, normalized_pinyin: record.keys ?? "",
             selected_prefix: record.selected_prefix ?? "", remaining_key_digest: digest,
             association_mode: .enabled,
-            context: AIL2ContextRecord(segments: record.bounded_segments.map {
+            context: AIL2ContextRecord(segments: (segments ?? record.bounded_segments).map {
                 .init(segment_id: $0.segment_id, text: $0.text)
-            }), l1_preview: (record.l1_frame_candidates ?? []).enumerated().map {
+            }), l1_preview: candidates.enumerated().map {
                 .init(text: $0.element, normalized_syllables: [record.keys ?? ""],
                       key_span: .init(start: 0, end: span),
                       source_digest: Array(repeating: UInt8($0.offset + 1), count: 32))
@@ -483,7 +491,9 @@ private struct CorpusRecord: Decodable {
     let expected_context: String?
     let segments: [CorpusSegment]
     let bounded_segments: [CorpusSegment]
-    let l1_frame_candidates: [String]?
+    let long_term_segments: [CorpusSegment]?
+    let strict_preview_candidates: [String]?
+    let controlled_strict_preview_candidates: [String]?
 }
 private struct SealedExportInput: Decodable {
     let id: String

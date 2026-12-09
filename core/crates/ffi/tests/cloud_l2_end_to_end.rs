@@ -129,6 +129,13 @@ impl LearnHost {
         Self { host, learn_dir }
     }
 
+    fn with_dict(tsv: &str) -> Self {
+        Self {
+            host: HostHandle::with_dict(tsv),
+            learn_dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
     fn learn_path(&self) -> &Path {
         self.learn_dir.path()
     }
@@ -606,4 +613,175 @@ fn cloud_l2_delete_rejects_old_cohort_deliver() {
         .filter(|e| e.kind == RANK_PREPARED_KIND)
         .collect();
     assert!(preps.is_empty(), "delete 后旧 cohort 交付被拒");
+}
+
+const MISSING_WORD_TSV: &str =
+    "诗\tshi\t90\n海\thai\t80\n折\tzhe\t70\n施\tshi\t1\n害\thai\t1\n者\tzhe\t1\n";
+
+fn missing_word_request(tsv: &str) -> (LearnHost, u64, OwnedEffect, Vec<String>) {
+    let (h, generation) = typed_cloud_with(LearnHost::with_dict(tsv), b"shihaizhe");
+    ai_host_support::configure_cloud_l2_v2(&h.host);
+    let (request, l1) = ai_host_support::l2_request_after_debounce(&h.host, generation);
+    assert!(
+        !l1.iter().any(|text| text == "施害者"),
+        "L1 baseline: {l1:?}"
+    );
+    let envelope = ffi::ai_wire::l2_codec::decode_l2_request(&request.payload).unwrap();
+    assert_eq!(envelope.payload.normalized_pinyin, "shi hai zhe");
+    assert_eq!(envelope.privacy, ffi::ai_wire::l2_codec::PRIVACY_CLOUD);
+    assert_eq!(envelope.stamp.generation, request.identity.generation);
+    assert_eq!(envelope.stamp.request_id, request.identity.request_id);
+    (h, generation, request, l1)
+}
+
+#[test]
+fn cloud_l2_exact_missing_word_survives_tail_publication() {
+    let dictionary = dict::Dictionary::parse_tsv(MISSING_WORD_TSV).unwrap();
+    assert!(!dictionary.entries().any(|entry| entry.text == "施害者"));
+    for (text, pinyin) in [("施", "shi"), ("害", "hai"), ("者", "zhe")] {
+        let syllable = pinyin::syllable_id(pinyin).unwrap();
+        assert!(
+            dictionary
+                .lookup(&[pinyin::SyllableSpec::exact(syllable)])
+                .iter()
+                .any(|id| dictionary.text(*id) == Some(text))
+        );
+    }
+    let (h, generation, request, l1) = missing_word_request(MISSING_WORD_TSV);
+    let (status, effects) =
+        ai_host_support::deliver_exact_word(&h.host, &request, "施害者", "shi hai zhe");
+    assert_eq!(status, LxStatus::Ok);
+    let effect = only(&effects, ffi::ai_wire::l2_overlay::L2_OVERLAY_KIND);
+    let overlay = ffi::ai_wire::l2_overlay::decode_l2_overlay(&effect.payload).unwrap();
+    assert_eq!(
+        overlay.result.request,
+        ffi::ai_wire::l2_codec::decode_l2_request(&request.payload)
+            .unwrap()
+            .stamp
+    );
+    assert_eq!(overlay.result.replacement_candidates.len(), 1);
+    assert_eq!(overlay.result.replacement_candidates[0].text, "施害者");
+    assert_eq!(overlay.token_ids.len(), 1);
+    assert_ne!(overlay.token_ids[0], 0);
+    assert_eq!(overlay.frame_generation, generation);
+    assert_eq!(overlay.append_index as usize, l1.len());
+    assert_eq!(overlay.l1_prefix, (0..l1.len() as u32).collect::<Vec<_>>());
+    assert!(overlay.displaced_l1.is_empty());
+    let frame = ai_host_support::set_view(h.host.0, generation, 0, 0).unwrap();
+    assert_eq!(unsafe { ai_host_support::frame_texts(frame) }, l1);
+    ai_host_support::assert_l2_commits_once(&h.host, overlay.token_ids[0], generation, "施害者");
+}
+
+#[test]
+fn cloud_l2_exact_missing_word_rejects_known_wrong_readings() {
+    for (text, pinyin) in [("害害者", "shi hai zhe"), ("施害者", "shi hai ze")] {
+        let (h, generation, request, l1) = missing_word_request(MISSING_WORD_TSV);
+        let (status, effects) =
+            ai_host_support::deliver_exact_word(&h.host, &request, text, pinyin);
+        assert_eq!(status, LxStatus::Ok);
+        let effect = only(&effects, ffi::ai_wire::l2_overlay::L2_OVERLAY_KIND);
+        let overlay = ffi::ai_wire::l2_overlay::decode_l2_overlay(&effect.payload).unwrap();
+        assert!(
+            overlay.token_ids.is_empty(),
+            "wrong reading: {text}/{pinyin}"
+        );
+        assert!(overlay.result.replacement_candidates.is_empty());
+        let frame = ai_host_support::set_view(h.host.0, generation, 0, 0).unwrap();
+        assert_eq!(unsafe { ai_host_support::frame_texts(frame) }, l1);
+    }
+}
+
+#[test]
+fn cloud_l2_exact_unknown_character_preserves_cloud_compatibility() {
+    let tsv = MISSING_WORD_TSV.replace("施\tshi\t1\n", "");
+    let (h, _, request, _) = missing_word_request(&tsv);
+    let (status, effects) =
+        ai_host_support::deliver_exact_word(&h.host, &request, "施害者", "shi hai zhe");
+    assert_eq!(status, LxStatus::Ok);
+    let effect = only(&effects, ffi::ai_wire::l2_overlay::L2_OVERLAY_KIND);
+    let overlay = ffi::ai_wire::l2_overlay::decode_l2_overlay(&effect.payload).unwrap();
+    assert_eq!(overlay.token_ids.len(), 1);
+    assert_eq!(overlay.result.replacement_candidates[0].text, "施害者");
+}
+
+#[test]
+fn cloud_l2_exact_first_row_duplicate_keeps_l1_selectable() {
+    let (h, generation, request, l1) = missing_word_request(MISSING_WORD_TSV);
+    let target = &l1[0];
+    let (status, effects) =
+        ai_host_support::deliver_exact_word(&h.host, &request, target, "shi hai zhe");
+    assert_eq!(status, LxStatus::Ok);
+    let effect = only(&effects, ffi::ai_wire::l2_overlay::L2_OVERLAY_KIND);
+    let overlay = ffi::ai_wire::l2_overlay::decode_l2_overlay(&effect.payload).unwrap();
+    assert!(overlay.token_ids.is_empty());
+    let frame = ai_host_support::set_view(h.host.0, generation, 0, 0).unwrap();
+    assert_eq!(unsafe { ai_host_support::frame_texts(frame) }, l1);
+    assert_eq!(
+        unsafe { frame_commit(track_a(h.host.0, &select_event(0))) },
+        *target
+    );
+}
+
+#[test]
+fn cloud_l2_exact_missing_word_rejects_late_cohort() {
+    let (h, _, request, _) = missing_word_request(MISSING_WORD_TSV);
+    let frame = type_keys(h.host.0, b"n");
+    let generation = unsafe { (*frame).generation };
+    let l1 = unsafe { ai_host_support::frame_texts(frame) };
+    let (status, _) = ai_process(
+        h.host.0,
+        input_identity(generation, generation),
+        KEY_INPUT_KIND,
+        399,
+        &ai_host_support::key_input_payload(generation),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    let (status, effects) =
+        ai_host_support::deliver_exact_word(&h.host, &request, "施害者", "shi hai zhe");
+    assert_eq!(status, LxStatus::StaleResult);
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| effect.kind == ffi::ai_wire::l2_overlay::L2_OVERLAY_KIND)
+    );
+    let frame = ai_host_support::set_view(h.host.0, generation, 0, 0).unwrap();
+    assert_eq!(unsafe { ai_host_support::frame_texts(frame) }, l1);
+}
+
+#[test]
+fn cloud_l2_exact_missing_word_revoked_by_secure_or_user_choice() {
+    for secure in [true, false] {
+        let (h, generation, request, l1) = missing_word_request(MISSING_WORD_TSV);
+        if secure {
+            let (status, _) = ai_process(
+                h.host.0,
+                input_identity(generation, generation),
+                11,
+                399,
+                &schema(vec![1]),
+            );
+            assert_eq!(status, LxStatus::Ok);
+        } else {
+            assert_eq!(
+                unsafe { frame_commit(track_a(h.host.0, &select_event(0))) },
+                l1[0]
+            );
+        }
+        let (status, effects) =
+            ai_host_support::deliver_exact_word(&h.host, &request, "施害者", "shi hai zhe");
+        assert_eq!(status, LxStatus::StaleResult, "secure={secure}");
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| effect.kind == ffi::ai_wire::l2_overlay::L2_OVERLAY_KIND)
+        );
+        if secure {
+            let frame = ai_host_support::set_view(h.host.0, generation, 0, 0).unwrap();
+            assert_eq!(unsafe { ai_host_support::frame_texts(frame) }, l1);
+            assert_eq!(
+                unsafe { frame_commit(track_a(h.host.0, &select_event(0))) },
+                l1[0]
+            );
+        }
+    }
 }

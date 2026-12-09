@@ -379,3 +379,108 @@ pub unsafe fn frame_commit(frame: *const LxFrame) -> String {
     let bytes = unsafe { core::slice::from_raw_parts(commit.ptr, commit.len as usize) };
     String::from_utf8(bytes.to_vec()).unwrap()
 }
+
+pub fn exact_l2_result(
+    request: &ffi::ai_wire::l2_codec::L2RequestEnvelope,
+    text: &str,
+    pinyin: &str,
+) -> Vec<u8> {
+    use format::ai_contract::{CandidateSource, L2CandidateClaim, ProofKind, ValidatedL2Candidate};
+    let stamp = request.stamp.registration_stamp();
+    let syllables: Vec<String> = pinyin.split_whitespace().map(str::to_owned).collect();
+    let mut claim = L2CandidateClaim {
+        text: text.into(),
+        typed_syllables: syllables.clone(),
+        normalized_syllables: syllables,
+        continuation_syllables: vec![],
+        key_span: stamp.remaining_key_span,
+        proof_digest: [1; 32],
+        proof_kind: ProofKind::Exact,
+        source: CandidateSource::L2Candidate,
+    };
+    claim.proof_digest = claim.digest_for(&stamp);
+    ffi::ai_wire::l2_codec::encode_l2_result(&ai::l2_contract::L2Result {
+        schema_version: 1,
+        request: request.stamp.clone(),
+        replacement_candidates: vec![ValidatedL2Candidate::from_wire(claim).unwrap()],
+        associations: vec![],
+        sentence_candidate: None,
+        decision: None,
+    })
+    .unwrap()
+}
+
+pub fn configure_cloud_l2_v2(h: &HostHandle) {
+    let config = ai::L2ConfigV2 {
+        config_revision: 0x1_0000_0002,
+        capability_revision: 18,
+        ai_enabled: true,
+        mode: ai::L2ProviderMode::Cloud,
+        continuation_enabled: false,
+        tail_slots: 2,
+        cloud_policy: 2,
+        consent_revision: 1,
+        cloud_ready: true,
+        local_model_identity: None,
+    };
+    let payload =
+        ffi::ai_wire::encode_track_b_event_v2(&ai::TrackBEventV2::ConfigChanged(config)).unwrap();
+    assert_eq!(
+        ai_process(h.0, base_identity(), 21, 1, &payload).0,
+        LxStatus::Ok
+    );
+}
+
+pub fn l2_request_after_debounce(h: &HostHandle, generation: u64) -> (OwnedEffect, Vec<String>) {
+    let frame = set_view(h.0, generation, 0, 0).unwrap();
+    let l1 = unsafe { frame_texts(frame) };
+    assert_eq!(
+        unsafe { ffi::ai_abi::lx_host_set_first_row_count(h.0, generation, 2) },
+        LxStatus::Ok
+    );
+    let id = input_identity(generation, generation);
+    let (status, effects) = ai_process(h.0, id, KEY_INPUT_KIND, 30, &key_input_payload(generation));
+    assert_eq!(status, LxStatus::Ok);
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| effect.kind == ffi::ai_wire::l2_codec::L2_REQUEST_KIND)
+    );
+    let wake = only(&effects, RANK_WAKE_KIND);
+    assert_eq!(wake.arg1, 330);
+    let request = only(&fire(h, &wake), ffi::ai_wire::l2_codec::L2_REQUEST_KIND);
+    (request, l1)
+}
+
+pub fn deliver_exact_word(
+    h: &HostHandle,
+    request: &OwnedEffect,
+    text: &str,
+    pinyin: &str,
+) -> (LxStatus, Vec<OwnedEffect>) {
+    let envelope = ffi::ai_wire::l2_codec::decode_l2_request(&request.payload).unwrap();
+    let payload = exact_l2_result(&envelope, text, pinyin);
+    deliver(
+        h.0,
+        request,
+        ffi::ai_wire::l2_codec::L2_RESULT_KIND,
+        super::wire::STATUS_SUCCESS,
+        0,
+        &payload,
+        400,
+    )
+}
+
+pub fn assert_l2_commits_once(h: &HostHandle, token: u64, generation: u64, expected: &str) {
+    let mut frame = std::ptr::null();
+    assert_eq!(
+        unsafe { ffi::ai_abi::lx_host_select_l2_candidate(h.0, token, generation, &mut frame,) },
+        LxStatus::Ok
+    );
+    assert_eq!(unsafe { frame_commit(frame) }, expected);
+    assert_eq!(
+        unsafe { ffi::ai_abi::lx_host_select_l2_candidate(h.0, token, generation, &mut frame,) },
+        LxStatus::StaleResult
+    );
+    assert_eq!(unsafe { frame_commit(track_a(h.0, &space_event())) }, "");
+}

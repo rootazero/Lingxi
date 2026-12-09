@@ -28,7 +28,10 @@ public struct OwnCommitReceipt: Equatable, Sendable {
         guard postInsertSelection.location != NSNotFound, postInsertSelection.length == 0,
               postInsertSelection.location >= units else { return nil }
         let candidateRange = NSRange(location: postInsertSelection.location - units, length: units)
-        guard readback(candidateRange) == text else { return nil }
+        // 逐字节比较：Swift 的 String `==` 是规范等价（可把不同字节的同一字形判为相等），
+        // 会让“读回内容与写入内容不是同一串字节”的回执被误判为已核实。
+        guard let readbackText = readback(candidateRange),
+              readbackText.utf8.elementsEqual(text.utf8) else { return nil }
         return OwnCommitReceipt(text: text, range: AIUtf16Span(location: UInt64(candidateRange.location), length: UInt64(units)))
     }
 

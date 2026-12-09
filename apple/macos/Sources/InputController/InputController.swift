@@ -1621,8 +1621,9 @@ public final class InputController: IMKInputController {
             let receipt = apply(frame: frame, client: client)
             observeL2Correction(.select(index: frame.highlight, nowMs: nowMs), receipt: receipt, client: client)
             l2FeedbackAcknowledge(feedbackTicket, frame: frame, receipt: receipt, client: client)
+            // L2 补充槽位上屏不是自有 L1 确认文本：不进入历史链，并打断连续链。
             notifyTrackB(.select(index: frame.highlight, nowMs: nowMs), frame: frame,
-                         navigation: .mouse, receipt: receipt)
+                         navigation: .mouse, receipt: receipt, entersHistory: false)
         }
         return true
     }
@@ -1676,8 +1677,9 @@ public final class InputController: IMKInputController {
         }
         if let (frame, client) = applyArgs {
             let receipt = apply(frame: frame, client: client)
+            // 推广候选上屏不是自有 L1 确认文本：不进入历史链，并打断连续链。
             notifyTrackB(.select(index: payload.absoluteIndex, nowMs: nowMs), frame: frame,
-                         navigation: .mouse, receipt: receipt)
+                         navigation: .mouse, receipt: receipt, entersHistory: false)
         }
         return true
     }
@@ -1937,8 +1939,9 @@ public final class InputController: IMKInputController {
             let receipt = apply(frame: frame, client: client, source: source)
             observeL2Correction(.select(index: payload.absoluteIndex, nowMs: nowMs), receipt: receipt, client: client)
             l2FeedbackAcknowledge(feedbackTicket, frame: frame, receipt: receipt, client: client)
+            // V2/L2 候选面板上屏不是自有 L1 确认文本：不进入历史链，并打断连续链。
             notifyTrackB(.select(index: payload.absoluteIndex, nowMs: nowMs), frame: frame, navigation: .mouse,
-                         receipt: receipt)
+                         receipt: receipt, entersHistory: false)
         }
         return true
     }
@@ -2062,6 +2065,25 @@ public final class InputController: IMKInputController {
             controller.activatePrediction(session: max(sessionId, 1), activation: max(activation, 1),
                            clientToken: clientToken, secure: secure)
         }
+        // 证据复核：请求发出 / 回包使用前，对**有界自产范围**逐字节回读比对。
+        // 文档被改写、选区非空或读回失败 → 撤销历史上下文（fail-closed）。
+        // IMK 客户端只在主线程使用；闭包在 MainActor 上安装，但宿主可能从任意回调线程调用它，
+        // 因此与既有 voice/quickReply 路径一致：把 client 标记为 nonisolated(unsafe) 后捕获。
+        nonisolated(unsafe) let evidenceClient = client
+        MainActor.assumeIsolated {
+            // 闭包里不捕获 self：只捕获客户端引用，回读逻辑放在文件级函数里。
+            let coordinator = controller.trackB
+            coordinator?.userHistoryEvidenceVerifier = { span, text in
+                readBackHistoryEvidence(client: evidenceClient, span: span, text: text)
+            }
+        }
+    }
+
+    /// 复核一条自有上屏回执在文档里是否仍然逐字节成立。
+    ///
+    /// - 只回读该回执自己的范围（不读整篇文档）；当前选区必须为空（无选中内容）。
+    nonisolated static func verifyHistoryEvidence(client: any IMKTextInput, span: AIUtf16Span, text: String) -> Bool {
+        readBackHistoryEvidence(client: client, span: span, text: text)
     }
 
     /// 激活 Track B 的可测入口：读 L2 设置/许可 → activate → 下推 V2 配置 → 刷新 cloud 镜像。
@@ -3389,7 +3411,7 @@ public final class InputController: IMKInputController {
     /// L1 已处理并显示后，把宿主事实翻译为 Track B metadata（按键路径只 O(1)，不等 AI）。
     /// frame_generation 取显示后的最终 generation（导航 reconcile 可能推进），供 install 闸门比对。
     private func notifyTrackB(_ semantic: SemanticEvent, frame: FrameSnapshot, navigation kind: AINavKind,
-                              receipt: OwnCommitReceipt? = nil) {
+                              receipt: OwnCommitReceipt? = nil, entersHistory: Bool = true) {
         #if DEBUG
         NSLog("[Lingxi DEBUG] notifyTrackB called: semantic=%@", String(describing: semantic))
         let dbg = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBEdge")
@@ -3431,7 +3453,13 @@ public final class InputController: IMKInputController {
                 if continuing { trackB.compositionChanged(.delete, frameGeneration: generation) } else { trackB.reset() }
             case .space, .enter, .select:
                 // IMK insertText 不返回平台结果：只有插入后回读核实一致才报 Success + proof，否则 Unknown。
-                if committed { trackB.committed(frameGeneration: generation, receipt: receipt) }
+                if committed {
+                    // 已知安全权限（沿用 InputPrivacyDecision）：用户暂停学习或对当前应用禁用学习时，
+                    // 本次上屏不进入 L2 历史链（只打断链）。
+                    let learningAllowed = controller.lastPrivacyDecision?.learningAllowed != false
+                    trackB.committed(frameGeneration: generation, receipt: receipt,
+                                     entersHistory: entersHistory && learningAllowed)
+                }
                 if continuing {
                     trackB.compositionChanged(.key(.otherMutation), frameGeneration: generation)
                 } else if !committed {
@@ -5152,4 +5180,17 @@ private enum HostKeyCode {
     static let minus: UInt16 = 27
     /// 物理 `=`（kVK_ANSI_Equal）：有候选且无 Shift 时是候选面板下一页。
     static let equal: UInt16 = 24
+}
+
+
+/// 复核一条自有上屏回执在文档里是否仍然逐字节成立。
+///
+/// - 只回读该回执自己的范围（不读整篇文档）；当前选区必须为空（无选中内容）。
+/// - 文件级函数：避免在 `@Sendable` 风格的闭包里捕获 `InputController` 实例（隔离检查）。
+private func readBackHistoryEvidence(client: any IMKTextInput, span: AIUtf16Span, text: String) -> Bool {
+    let selection = client.selectedRange()
+    guard selection.location != NSNotFound, selection.length == 0 else { return false }
+    let range = NSRange(location: Int(span.location), length: Int(span.length))
+    guard let readback = client.attributedSubstring(from: range)?.string else { return false }
+    return readback.utf8.elementsEqual(text.utf8)
 }

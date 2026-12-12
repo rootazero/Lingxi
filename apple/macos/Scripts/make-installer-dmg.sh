@@ -59,7 +59,7 @@ output.write_text(f'''灵犀输入法 {info['CFBundleShortVersionString']}（{ar
 - “许可与来源”文件夹包含本次 App 内的全部 NOTICE 文件，可直接查看。
 
 图标
-DMG 卷、pkg 和 App 使用灵犀「Li」字母 Logo。
+DMG 卷、pkg 和 App 使用灵犀「Lx」字母 Logo。
 DMG 卷图标由 AppIcon.icns 写入 `.VolumeIcon.icns` 并设置为自定义卷图标；pkg 仅随 DMG 分发，不单独交付。
 
 签名说明

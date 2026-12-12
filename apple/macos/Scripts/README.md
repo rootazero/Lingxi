@@ -44,7 +44,7 @@ wrapper/guard hash、archive/header hash。可执行文件使用去签名后的 
 
 ## 图标资源
 
-在仓库根运行 `/bin/bash apple/macos/Scripts/make-app-icon.sh`，由 `design/logo-app-icon.svg` 生成彩色 App 图标，由 `design/logo-menubar.svg` 生成透明背景的黑白菜单栏模板图，写入 `Sources/MacInputMethodApp/Resources/`（相对 macOS 包目录）。生成需 macOS 的 `sips`、`iconutil`、`tiffutil` 和 Python 3，不修改原创 SVG；加 `--check` 可逐字节核对设计与产物。资源随源码提交，构建在编译前临时渲染并逐字节比对 SVG 与资源（不改写入库文件），然后拷贝到 bundle；manifest 记录两份图标的 hash。设计更新后忘记重新生成、文件缺失或内容被改写都会阻断发布。App/Dock 使用同一完整犀牛头的彩色 ICNS；菜单栏保留黑白模板 TIFF。
+在仓库根运行 `/bin/bash apple/macos/Scripts/make-app-icon.sh`，由 `design/logo-app-icon.svg` 生成彩色 App 图标，由 `design/logo-menubar.svg` 生成透明背景的黑白菜单栏模板图，写入 `Sources/MacInputMethodApp/Resources/`（相对 macOS 包目录）。生成需 macOS 的 `sips`、`iconutil`、`tiffutil` 和 Python 3，不修改原创 SVG；加 `--check` 可逐字节核对设计与产物。资源随源码提交，构建在编译前临时渲染并逐字节比对 SVG 与资源（不改写入库文件），然后拷贝到 bundle；manifest 记录两份图标的 hash。设计更新后忘记重新生成、文件缺失或内容被改写都会阻断发布。App/Dock 使用同一「Lx」连字的彩色 ICNS；菜单栏保留黑白模板 TIFF。
 
 ## 复用已构建产物
 

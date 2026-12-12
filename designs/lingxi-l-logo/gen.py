@@ -1,4 +1,4 @@
-"""灵犀 L 字母 logo 生成器（候选 + 定稿共用）。
+"""灵犀 Lx 字母 logo 生成器（候选 + 定稿共用）。
 
 用法（在本目录运行）：
     python3 gen.py            # 生成全部候选 SVG、PNG 与对比页 compare.png
@@ -6,11 +6,10 @@
 之后运行 apple/macos/Scripts/make-app-icon.sh（macOS）与 design/export-icons.py（iOS / Windows / Linux / Android）导出位图。
 
 设计要点（详见 design/LOGO-GUIDE.md）：
-* 字形是手绘的变体衬线「Li」连字：L 的横笔末端升为小写 i 的竖笔，
-  i 的点即「灵犀一点」，平衡 L 天然的左下视觉重量。
-* 光学居中：按字形面积质心与外接框中心的折中点对齐画布中心偏上 6/1024。
-* 渐变在 OKLab 中插值后再离散成多个 sRGB 色标，避免 sRGB 线性插值的灰浊中段（感知均匀）。
-* 菜单栏模板图使用单独绘制的小尺寸字形（光学尺寸）：笔画更均匀、收尾更短、点更大。
+* 手绘 Lx 连字：L 从左上方落笔，底横连入小写 x，交叉处共用连续字面。
+* 光学居中：字形面积质心与外接框中心的中点对齐画布中心偏上 12/1024，给下沿厚度留出空间。
+* 暮光背景在 OKLab 中调色；字形的层次用矢量渐变和轮廓绘制，不依赖 SVG 模糊滤镜。
+* 菜单栏使用独立的小尺寸镂空轮廓。
 """
 
 import math
@@ -64,104 +63,31 @@ def relative_luminance(hex_color):
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
 
 
-def oklab_stops(anchors, count=9):
-    """anchors: [(offset, hex)]；在相邻锚点间按 OKLab 线性插值，输出 count 个色标。"""
-    labs = [(offset, hex_to_oklab(color)) for offset, color in anchors]
-    stops = []
-    for i in range(count):
-        t = i / (count - 1)
-        for (o0, c0), (o1, c1) in zip(labs, labs[1:]):
-            if o0 <= t <= o1:
-                k = (t - o0) / (o1 - o0)
-                stops.append((t, oklab_to_hex(tuple(a + (b - a) * k for a, b in zip(c0, c1)))))
-                break
-    return stops
-
-
 # ---------------------------------------------------------------- 字形
 
-def circle_path(cx, cy, radius):
-    """用四段三次贝塞尔画圆（便于质心计算统一处理 C 指令）。"""
-    k = 0.5523 * radius
-    return (f"M{cx - radius} {cy} "
-            f"C{cx - radius} {cy - k:.2f} {cx - k:.2f} {cy - radius} {cx} {cy - radius} "
-            f"C{cx + k:.2f} {cy - radius} {cx + radius} {cy - k:.2f} {cx + radius} {cy} "
-            f"C{cx + radius} {cy + k:.2f} {cx + k:.2f} {cy + radius} {cx} {cy + radius} "
-            f"C{cx - k:.2f} {cy + radius} {cx - radius} {cy + k:.2f} {cx - radius} {cy} Z")
+# 参考 Cascadia Mono Italic 的小写 x。左上和右下做回钩，另一斜笔与 L 底横相接。
+# 两笔合成闭合轮廓，共用连续字面，交叉处不叠加阴影。
+LX = (
+    "M0 10 C-1 0 5 -2 14 3 C48 21 87 26 136 31 C181 36 203 61 201 103 "
+    "C195 207 191 303 194 397 C195 442 216 458 268 458 L298 458 "
+    "C324 458 342 459 359 443 L429 377 L422 350 C414 320 403 310 379 310 "
+    "C366 310 355 315 343 320 C337 323 333 321 331 314 L317 265 C315 260 318 255 324 252 "
+    "C348 242 374 237 399 237 C456 237 483 262 497 314 L502 334 L594 238 "
+    "C600 232 606 232 612 238 L650 280 C656 286 656 292 649 298 L520 414 L527 440 "
+    "C534 474 548 488 577 488 C589 488 602 484 615 478 C621 476 626 477 628 484 L645 535 "
+    "C647 542 644 547 638 549 C614 561 586 567 559 567 C496 567 467 534 451 476 L446 457 "
+    "L367 541 C357 551 345 553 325 553 "
+    "L225 553 C124 553 77 509 77 406 L77 167 C77 127 74 116 47 97 C17 76 5 51 0 10 Z"
+)
 
-
-def li_glyph_path(W, H, F, Wi, Lf, Ti, R, Ri, r, ri, slope, round_top, waist=0, tail=0):
-    """「Li」连字：大写 L 的横笔末端升起成小写 i 的竖笔。局部坐标，外接框左上为原点。
-
-    W 竖笔宽、H 帽高、F 横笔厚、Wi i 竖笔宽、Lf 字形右缘、Ti i 竖笔顶（右侧）、
-    R/Ri 左下/右下外角圆角、r/ri L 内角/i 内角圆角、slope 斜切起笔每单位宽的落差、round_top 顶部小圆角；
-    waist：竖笔中段内收量（收腰、底部外扩的书法笔势，0 为直笔）；
-    tail：i 右下收尾向右上翘出的长度（呼应参考图 t 的尾巴，0 为普通圆角），底部略低于基线做超调。
-    """
-    L_drop, i_drop, t = W * slope, Wi * slope, round_top
-    il = Lf - Wi  # i 竖笔左缘
-    return " ".join([
-        f"M0 {L_drop + t}",
-        f"C0 {L_drop + t * 0.4:.2f} {t * 0.4:.2f} {L_drop} {t} {L_drop - t * slope:.2f}",   # L 起笔左上圆角
-        f"L{W - t} {t * slope:.2f}",                                                       # L 斜切起笔
-        f"C{W - t * 0.4:.2f} 0 {W} {t * 0.4:.2f} {W} {t}",                                 # L 右上圆角
-        f"C{W - waist} {H * 0.35:.2f} {W - waist} {H * 0.55:.2f} {W} {H - F - r}",            # L 竖笔右缘（收腰）
-        f"C{W} {H - F - r * 0.45:.2f} {W + r * 0.45:.2f} {H - F} {W + r} {H - F}",         # L 内角（笔势流转）
-        f"L{il - ri} {H - F}",                                                             # 横笔上缘
-        f"C{il - ri * 0.45:.2f} {H - F} {il} {H - F - ri * 0.45:.2f} {il} {H - F - ri}",   # i 内角
-        f"C{il + waist * 0.6:.2f} {H - F - ri - 60 * (H / 548):.2f} {il + waist * 0.6:.2f} {Ti + i_drop + t + 40 * (H / 548):.2f} {il} {Ti + i_drop + t}",  # i 竖笔左缘
-        f"C{il} {Ti + i_drop + t * 0.4:.2f} {il + t * 0.4:.2f} {Ti + i_drop} {il + t} {Ti + i_drop - t * slope:.2f}",
-        f"L{Lf - t} {Ti + t * slope:.2f}",                                                 # i 斜切起笔（与 L 同角度）
-        f"C{Lf - t * 0.4:.2f} {Ti} {Lf} {Ti + t * 0.4:.2f} {Lf} {Ti + t}",
-        *(i_right_and_tail(Lf, H, Ri, tail, waist, Ti + t)),
-        f"L{R} {H}",                                                                       # 基线
-        f"C{R * 0.42:.2f} {H} 0 {H - R * 0.42:.2f} 0 {H - R}",                             # 左下外角
-        f"C{waist} {H * 0.55:.2f} {waist} {H * 0.35:.2f} 0 {L_drop + t}",                  # L 竖笔左缘（收腰）
-        "Z",
-    ])
-
-
-def i_right_and_tail(Lf, H, Ri, tail, waist, top):
-    """i 竖笔右缘 + 右下角：tail=0 为普通圆角，否则向右上翘出小尾巴。"""
-    u = H / 548  # 以 App 字形为基准的比例单位，菜单栏字形同比缩放
-    if tail == 0:
-        return [f"C{Lf - waist * 0.6:.2f} {top + 40 * u:.2f} {Lf - waist * 0.6:.2f} {H - 80 * u:.2f} {Lf} {H - Ri}",
-                f"C{Lf} {H - Ri * 0.42:.2f} {Lf - Ri * 0.42:.2f} {H} {Lf - Ri} {H}"]
-    return [f"C{Lf - waist * 0.6:.2f} {top + 40 * u:.2f} {Lf - waist * 0.6:.2f} {H - 150 * u:.2f} {Lf} {H - 96 * u:.2f}",
-            f"C{Lf} {H - 52 * u:.2f} {Lf + tail * 0.42:.2f} {H - 30 * u:.2f} {Lf + tail * 0.86:.2f} {H - 70 * u:.2f}",  # 钩形上缘：下沉后向右上弯起
-            f"C{Lf + tail * 0.98:.2f} {H - 82 * u:.2f} {Lf + tail * 1.14:.2f} {H - 78 * u:.2f} {Lf + tail * 1.08:.2f} {H - 62 * u:.2f}",  # 钩尖
-            f"C{Lf + tail * 0.86:.2f} {H + 4 * u:.2f} {Lf + tail * 0.2:.2f} {H + 4 * u:.2f} {Lf - 34 * u:.2f} {H}"]  # 钩底：略低于基线（超调）回到横笔底边
-
-
-# App 图标字形参数（1024 画布）。竖横笔粗细比≈1.5：保留衬线体的笔画对比，又保证 16px 时横笔≥1px。
-APP_GLYPH = dict(W=132, H=548, F=88, Wi=96, Lf=412, Ti=214, R=44, Ri=36, r=58, ri=40, slope=0.2, round_top=12,
-                 waist=9, tail=84)
-# 字形整体缩放：帽高 548×1.07≈586，约占画布 57%，与参考图字母占比相当，且四周留出 ≥200 的安全边距。
-APP_SCALE = 1.07
-# i 点：直径≈i 竖笔宽×1.12（圆形视觉上比方形笔画显小，需略放大），与竖笔顶留 52 的呼吸距离。
-APP_DOT = dict(cx=412 - 96 / 2, cy=214 - 52 - 54, radius=54)
-
-
-def app_glyph_path():
-    return li_glyph_path(**APP_GLYPH)
-
-
-def app_dot_path():
-    return circle_path(**APP_DOT)
-
-
-# 菜单栏 24 单位画布专用字形（光学尺寸）：笔画对比降到≈1.2，点更大、间隙≥1px@16pt。
-MENUBAR_GLYPH = dict(W=3.5, H=14.4, F=2.9, Wi=2.9, Lf=11.9, Ti=5.6, R=1.1, Ri=1.0, r=1.2, ri=0.9,
-                     slope=0.2, round_top=0.35)
-MENUBAR_DOT = dict(cx=11.9 - 2.9 / 2, cy=5.6 - 1.55 - 1.7, radius=1.7)
-
-
-def menubar_glyph_path():
-    return li_glyph_path(**MENUBAR_GLYPH)
-
-
-def menubar_dot_path():
-    return circle_path(**MENUBAR_DOT)
+# 24 单位模板在 16 px 下竖笔 2 px、底横 2 px。交叉处保留上下两道三角形负空间。
+MENU_LX = (
+    "M1.5 2.6 C3.7 3.7 6 2.9 6 5.6 L6 14.7 C6 16 6.7 16.5 8 16.5 L9.8 16.5 "
+    "L13 13.9 C12.6 11.9 12.2 11.5 10.2 12.2 L9.6 9.8 "
+    "C13 8.6 14.5 9.5 15.2 12.2 L18.8 8.7 L20.9 10.7 L16.2 15 "
+    "C16.7 17.3 17.4 17.7 19.7 16.9 L20.4 19.2 C16.7 20.7 14.4 19.8 13.9 16.5 "
+    "L11 19.5 L6.6 19.5 C4.2 19.5 3 18.4 3 16 L3 6.9 C3 5.4 1.5 5.7 1.5 2.6 Z"
+)
 
 
 def rasterize(paths, scale=1.0, size=1400, offset=200):
@@ -227,30 +153,10 @@ def optical_offset(paths, target_x, target_y, scale=1.0):
     bbox_center = ((xs.min() + xs.max()) / 2, (ys.min() + ys.max()) / 2)
     optical_x = ((centroid[0] + bbox_center[0]) / 2 - offset) / scale
     optical_y = ((centroid[1] + bbox_center[1]) / 2 - offset) / scale
-    info = {
-        "centroid": (round((centroid[0] - offset) / scale, 2), round((centroid[1] - offset) / scale, 2)),
-        "bbox": tuple(round((v - offset) / scale, 2) for v in (xs.min(), ys.min(), xs.max(), ys.max())),
-    }
-    return (target_x - optical_x, target_y - optical_y), info
+    return target_x - optical_x, target_y - optical_y
 
 
-def translate_path(path, dx, dy):
-    """平移只含绝对 M/L/C/Z 指令的路径（本文件生成的路径都满足）。"""
-    out, numbers = [], []
-    def flush():
-        for k in range(0, len(numbers), 2):
-            out.append(f"{numbers[k] + dx:.2f} {numbers[k + 1] + dy:.2f}")
-        numbers.clear()
-    for tok in path.split():
-        if tok[0].isalpha():
-            flush()
-            out.append(tok[0])
-            if tok[1:]:
-                numbers.append(float(tok[1:]))
-        else:
-            numbers.append(float(tok))
-    flush()
-    return " ".join(out).replace("M ", "M").replace("L ", "L").replace("C ", "C")
+LX_OFFSET = optical_offset([LX], 512, 500)
 
 
 # ---------------------------------------------------------------- 候选配色
@@ -258,8 +164,7 @@ def translate_path(path, dx, dy):
 PALETTES = {
     # id: (名称, 光晕三色：暗角 / 主体光 / 亮核, 高光泛白色)
     "A": ("灵犀青 · 深靛到湖青", [(0, "#14135A"), (0.55, "#2350C8"), (1, "#2BB3C6")], "#7FE3E0"),
-    # B 亮核由 #F09A6A 调深为 #E88A60、高光 #FFC9A0→#FFC09A：i 收尾下方字形边缘对比由 2.85 提到 ≥3:1，观感几乎不变。
-    "B": ("暮光 · 深梅到杏橙（定稿）", [(0, "#2B1650"), (0.55, "#9A3B7C"), (1, "#E88A60")], "#FFC09A"),
+    "B": ("暮光 · 深梅到杏橙", [(0, "#251336"), (0.55, "#AC2861"), (1, "#FF784C")], "#FFD595"),
     "C": ("松烟 · 墨蓝到松绿", [(0, "#0E1E3D"), (0.55, "#17607A"), (1, "#36A88C")], "#8FE0BE"),
     "D": ("晨曦 · 深海蓝到珊瑚", [(0, "#0F2058"), (0.55, "#5B4FB0"), (1, "#F2876F")], "#FFC2A8"),
 }
@@ -295,7 +200,7 @@ def glow_gradient(gradient_id, cx, cy, r, color, peak, sharpness=2.6, count=12, 
 
 
 def glow_layers(anchors, highlight, user_space=False):
-    """背景光晕层：深色底 + 主体光 + 亮核 + 高光 + 冷边光。返回 (底色, [(id, 渐变 XML)])。
+    """背景光晕层：深色底 + 主体光 + 亮核 + 高光 + 暖边光。返回 (底色, [(id, 渐变 XML)])。
 
     光源放在右下（与参考图一致），字形 L 的笔画重量在左下，光晕把视觉重量拉回右侧；
     左上保持最暗，作为字形白色的高对比衬底（图底关系）。
@@ -306,15 +211,15 @@ def glow_layers(anchors, highlight, user_space=False):
         # 暗角：左上压暗，衬托白色字形
         ("glow-shade", glow_gradient("glow-shade", 0.00, 0.00, 0.80, dark, 0.80, sharpness=1.8, user_space=user_space)),
         # 主体光：大而柔，从右下向画面中心漫开，奠定整体色温
-        ("glow-body", glow_gradient("glow-body", 0.78, 0.86, 1.05, mix_oklab(mid, light, 0.15), 0.90, sharpness=1.9, user_space=user_space)),
+        ("glow-body", glow_gradient("glow-body", 0.68, 0.80, 0.98, mix_oklab(mid, light, 0.08), 0.95, sharpness=1.9, user_space=user_space)),
         # 亮核：右下角浓缩的光源
-        ("glow-core", glow_gradient("glow-core", 0.90, 1.00, 0.66, light, 0.88, sharpness=2.3, user_space=user_space)),
+        ("glow-core", glow_gradient("glow-core", 0.88, 1.03, 0.59, light, 0.98, sharpness=2.3, user_space=user_space)),
         # 高光：光源最亮处的泛白光晕（bloom）
-        ("glow-bloom", glow_gradient("glow-bloom", 0.96, 1.04, 0.38, highlight, 0.62, sharpness=2.6, user_space=user_space)),
-        # 冷边光：右上角一抹，给画面纵深，避免右上发闷
-        ("glow-rim", glow_gradient("glow-rim", 1.00, 0.00, 0.62, mix_oklab(mid, highlight, 0.30), 0.34, sharpness=2.4, user_space=user_space)),
+        ("glow-bloom", glow_gradient("glow-bloom", 0.94, 1.02, 0.36, highlight, 0.86, sharpness=2.6, user_space=user_space)),
+        # 右上角反射暖光，左下暗角留出层次
+        ("glow-rim", glow_gradient("glow-rim", 1.03, 0.03, 0.72, mix_oklab(mid, highlight, 0.26), 0.54, sharpness=2.4, user_space=user_space)),
         # 顶光：上沿中部极淡的泛光，替代原线性光泽，不形成水平分界线
-        ("glow-top", glow_gradient("glow-top", 0.45, -0.10, 0.60, "#FFFFFF", 0.10, sharpness=2.0, user_space=user_space)),
+        ("glow-top", glow_gradient("glow-top", 0.30, -0.16, 0.64, "#FFFFFF", 0.095, sharpness=2.0, user_space=user_space)),
     ]
     return base, layers
 
@@ -333,32 +238,42 @@ SHAPE_NOTES = {
     "desktop": "Windows / Linux 桌面：944 近满幅圆角方块",
 }
 
-GLYPH_DEFS = """    <linearGradient id="letter" x1="0" y1="0" x2="0" y2="1">
+GLYPH_DEFS = f"""    <path id="lx" d="{LX}"/>
+    <linearGradient id="letter" x1="0.3" y1="0" x2="0.55" y2="1">
       <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#EEF2FF"/>
+      <stop offset="0.45" stop-color="#FFF8F3"/>
+      <stop offset="0.76" stop-color="#FFFEFC"/>
+      <stop offset="1" stop-color="#FFE9D9"/>
     </linearGradient>
-    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
-      <feGaussianBlur stdDeviation="16"/>
-    </filter>"""
+
+    <linearGradient id="edge" x1="0" y1="0" x2="1" y2="0.25">
+      <stop offset="0" stop-color="#C18C8C"/>
+      <stop offset="0.20" stop-color="#FFD9C0"/>
+      <stop offset="0.55" stop-color="#DE9D8E"/>
+      <stop offset="0.78" stop-color="#CA7470"/>
+      <stop offset="1" stop-color="#FFD1A6"/>
+    </linearGradient>"""
 
 
-def glyph_layers(paths, dx, dy, scale, shadow_color):
-    """白色字形 + 同色相柔和阴影（阴影加强图底分离，渐变浅端也保持轮廓可辨）。"""
-    shape = "\n".join(f'    <path d="{p}"/>' for p in paths)
-    return f"""  <g transform="translate({dx:.1f} {dy + 18 * scale / APP_SCALE:.1f}) scale({scale:.4f})" fill="{shadow_color}" fill-opacity="0.38" filter="url(#shadow)">
-{shape}
-  </g>
-  <g transform="translate({dx:.1f} {dy:.1f}) scale({scale:.4f})" fill="url(#letter)">
-{shape}
+def glyph_layers(dx, dy, scale, shadow_color):
+    # ImageIO 忽略 feGaussianBlur。用逐层收紧的半透明轮廓绘制接触阴影，SVG 和导出位图共用。
+    shadow = "\n".join(
+        f'      <use xlink:href="#lx" stroke-width="{width}" opacity="{0.079 * math.exp(-width / 30):.3f}"/>'
+        for width in range(98, 0, -4)
+    )
+    return f"""  <g transform="translate({dx:.1f} {dy:.1f}) scale({scale:.4f})" xmlns:xlink="http://www.w3.org/1999/xlink">
+    <g transform="translate(0 19)" stroke-linejoin="round" stroke="{shadow_color}" fill="{shadow_color}">
+{shadow}
+    </g>
+    <use xlink:href="#lx" y="10" fill="url(#edge)" stroke-width="2" stroke="url(#edge)" stroke-linejoin="round"/>
+    <use xlink:href="#lx" y="5" fill="url(#edge)" stroke-width="2" stroke="url(#edge)" stroke-linejoin="round"/>
+    <use xlink:href="#lx" fill="url(#letter)"/>
   </g>"""
 
 
-def app_icon_svg(palette_id, with_dot=True, shape="rounded", comment=None):
+def app_icon_svg(palette_id, shape="rounded", comment=None):
     name, anchors, glow = PALETTES[palette_id]
-    stops = oklab_stops(anchors)
-    paths = [app_glyph_path(), app_dot_path()] if with_dot else [app_glyph_path()]
-    (lx, ly), _ = optical_offset(paths, 0, 0)  # 局部坐标里的光学中心（取负）
-    dx, dy = CANVAS / 2 + lx * APP_SCALE, CANVAS / 2 - 6 + ly * APP_SCALE
+    dx, dy = LX_OFFSET
     size, corner, drop_shadow = SHAPES[shape]
     scale = size / CANVAS
     origin = (CANVAS - size) / 2
@@ -368,7 +283,7 @@ def app_icon_svg(palette_id, with_dot=True, shape="rounded", comment=None):
     glow_rects = "\n".join(f'  <rect width="1024" height="1024" rx="{radius:.1f}" fill="url(#{gid})"/>' for gid, _ in layers)
     content = f"""  <rect width="1024" height="1024" rx="{radius:.1f}" fill="{base}"/>
 {glow_rects}
-{glyph_layers(paths, dx, dy, APP_SCALE, stops[0][1])}"""
+{glyph_layers(dx, dy, 1, anchors[0][1])}"""
     drop = ""
     if size != CANVAS:
         content = f'<g transform="translate({origin:g} {origin:g}) scale({scale:.6f})">\n{content}\n</g>'
@@ -380,7 +295,7 @@ def app_icon_svg(palette_id, with_dot=True, shape="rounded", comment=None):
     </filter>"""
         drop = (f'  <rect x="{origin:g}" y="{origin + 10:g}" width="{size}" height="{size}" rx="{corner}" '
                 f'fill="#000000" fill-opacity="0.3" filter="url(#drop)"/>\n')
-    header = comment or f"Lingxi App icon · 变体衬线「Li」连字（i 点即灵犀一点） · 配色 {palette_id} {name} · {SHAPE_NOTES[shape]}"
+    header = comment or f"Lingxi App icon · 「Lx」连字 · 配色 {palette_id} {name} · {SHAPE_NOTES[shape]}"
     return f"""<!-- {header} -->
 <!-- 由 designs/lingxi-l-logo/gen.py 生成；背景为多层高斯衰减径向光晕（颜色在 OKLab 中混合），修改请改生成器。 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
@@ -398,11 +313,10 @@ ANDROID_VISIBLE = 72 / 108
 
 
 def android_glyph_placement():
-    """前景/单色层的字形位置：可见 72dp 区域内与 iOS/macOS 图标同大同位（字形外接框对角线 < 66dp 安全区）。"""
-    paths = [app_glyph_path(), app_dot_path()]
-    (lx, ly), _ = optical_offset(paths, 0, 0)
-    scale = APP_SCALE * ANDROID_VISIBLE
-    return paths, CANVAS / 2 + lx * scale, CANVAS / 2 - 6 * ANDROID_VISIBLE + ly * scale, scale
+    """在可见 72dp 区域内保持与其他平台相同的字形比例和光学中心。"""
+    dx, dy = LX_OFFSET
+    margin = CANVAS * (1 - ANDROID_VISIBLE) / 2
+    return margin + dx * ANDROID_VISIBLE, margin + dy * ANDROID_VISIBLE, ANDROID_VISIBLE
 
 
 def android_background_svg(palette_id):
@@ -428,21 +342,20 @@ def android_background_svg(palette_id):
 def android_foreground_svg(palette_id):
     """前景层：透明底上的白色字形 + 阴影（阴影保留，系统视差移动时字形与背景分层）。"""
     _, anchors, _ = PALETTES[palette_id]
-    paths, dx, dy, scale = android_glyph_placement()
+    dx, dy, scale = android_glyph_placement()
     return f"""<!-- Lingxi Android 自适应图标前景层（108dp 画布，透明底）· 配色 {palette_id}。由 designs/lingxi-l-logo/gen.py 生成。 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
 {GLYPH_DEFS}
   </defs>
-{glyph_layers(paths, dx, dy, scale, oklab_stops(anchors)[0][1])}
+{glyph_layers(dx, dy, scale, anchors[0][1])}
 </svg>
 """
 
 
 def android_monochrome_vector():
     """单色层（Android 13 主题图标）：与前景同位的纯色字形，VectorDrawable，系统按壁纸取色着色。"""
-    paths, dx, dy, scale = android_glyph_placement()
-    body = "\n".join(f'        <path android:fillColor="#FF000000" android:pathData="{p}" />' for p in paths)
+    dx, dy, scale = android_glyph_placement()
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <!-- Lingxi 自适应图标单色层（主题图标）。由 designs/lingxi-l-logo/gen.py 生成，修改请改生成器。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
@@ -455,15 +368,15 @@ def android_monochrome_vector():
         android:translateY="{dy:.1f}"
         android:scaleX="{scale:.4f}"
         android:scaleY="{scale:.4f}">
-{body}
+        <path android:fillColor="#FF000000" android:pathData="{LX}" />
     </group>
 </vector>
 """
 
 
 def ime_subtype_vector():
-    """Android 输入法子类型图标：与 macOS 菜单栏模板图同形（圆角方块镂空「Li」），随主题着色。"""
-    path = menubar_svg().split('d="', 1)[1].split('"', 1)[0]
+    """Android 输入法子类型图标：与 macOS 菜单栏模板图同形（圆角方块镂空「Lx」），随主题着色。"""
+    path = menu_path()
     return f"""<?xml version="1.0" encoding="utf-8"?>
 <!-- Lingxi 输入法子类型图标（输入法切换器 / 系统设置）。与 macOS 菜单栏模板图同源，由 designs/lingxi-l-logo/gen.py 生成。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
@@ -486,18 +399,17 @@ def linux_symbolic_svg():
         'width="24" height="24"', 'width="16" height="16"', 1)
 
 
-def menubar_svg(with_dot=True):
+def menu_path():
     rect = ("M3.75 0 H20.25 A3.75 3.75 0 0 1 24 3.75 V20.25 A3.75 3.75 0 0 1 20.25 24 "
             "H3.75 A3.75 3.75 0 0 1 0 20.25 V3.75 A3.75 3.75 0 0 1 3.75 0 Z")
-    glyph = [menubar_glyph_path()] + ([menubar_dot_path()] if with_dot else [])
-    (dx, dy), _ = optical_offset(glyph, 12, 11.85, scale=50)
-    parts = [rect] + [translate_path(p, dx, dy) for p in glyph]
+    return f"{rect} {MENU_LX}"
+
+
+def menubar_svg():
     return f"""<!-- Lingxi Logo - Menubar Monochrome Template (24x24 → 16pt) -->
-<!-- 与 macOS 系统输入源图标同构：满幅圆角方块（16pt 下圆角 2.5pt）+ 镂空「Li」连字（L 横笔末端升为 i，i 点即「灵犀一点」）。 -->
-<!-- 小尺寸专用字形（光学尺寸）：L 竖笔≈2.3px、横笔与 i 竖笔≈1.9px@16pt，i 点直径≈2.3px、与竖笔间隙≈1px，16px 不断笔不糊点。 -->
-<!-- fill-rule=evenodd：L 与点从方块镂空。模板图由系统按菜单栏外观着色。 -->
+<!-- 单独绘制的小尺寸 Lx 连字，圆角方块镂空，由系统按菜单栏外观着色。 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
-  <path fill="currentColor" fill-rule="evenodd" d="{' '.join(parts)}"/>
+  <path fill="currentColor" fill-rule="evenodd" d="{menu_path()}"/>
 </svg>
 """
 
@@ -539,27 +451,19 @@ def render(svg_path, px, out):
 
 
 def edge_contrast(palette_id, out_dir):
-    """字形外 6–20px 环带上，字形底端颜色 #EEF2FF 对背景的 WCAG 对比度（最低、P5、中位）。
-
-    图形对象的无障碍下限是 3:1（WCAG 1.4.11）；光晕亮核靠近 i 的收尾，必须实测而不是按色标估算。
-    """
+    """在字面外 12–26px 取样，避开约 11px 的立体侧边。以字面底色作统一对照。"""
     from PIL import ImageFilter
-    probe_svg = os.path.join(out_dir, f"probe-{palette_id}.svg")
-    probe_png = os.path.join(out_dir, f"probe-{palette_id}.png")
-    open(probe_svg, "w").write(app_icon_svg(palette_id).replace('fill="url(#letter)"', 'fill="#FF00FF"'))
-    render(probe_svg, 1024, probe_png)
-    marked = np.asarray(Image.open(probe_png).convert("RGB")).astype(int)
-    glyph = (marked[..., 0] > 240) & (marked[..., 1] < 20) & (marked[..., 2] > 240)
-    glyph_img = Image.fromarray((glyph * 255).astype(np.uint8))
-    outer = np.asarray(glyph_img.filter(ImageFilter.MaxFilter(41))) > 0
-    inner = np.asarray(glyph_img.filter(ImageFilter.MaxFilter(13))) > 0
+    dx, dy = LX_OFFSET
+    glyph_img = Image.new("L", (CANVAS, CANVAS))
+    for polygon in flatten(LX):
+        ImageDraw.Draw(glyph_img).polygon([(x + dx, y + dy) for x, y in polygon], fill=255)
+    outer = np.asarray(glyph_img.filter(ImageFilter.MaxFilter(53))) > 0
+    inner = np.asarray(glyph_img.filter(ImageFilter.MaxFilter(25))) > 0
     ring = outer & ~inner
     rgb = np.asarray(Image.open(os.path.join(out_dir, f"app-{palette_id}-1024.png")).convert("RGB")).astype(float) / 255
     linear = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
     luminance = linear @ np.array([0.2126, 0.7152, 0.0722])
-    ratios = (relative_luminance("#EEF2FF") + 0.05) / (luminance[ring] + 0.05)
-    os.remove(probe_svg)
-    os.remove(probe_png)
+    ratios = (relative_luminance("#FFE9D9") + 0.05) / (luminance[ring] + 0.05)
     return ratios.min(), np.percentile(ratios, 5), np.median(ratios)
 
 
@@ -615,25 +519,18 @@ def main():
     os.makedirs(out, exist_ok=True)
     for pid, (name, _, _) in PALETTES.items():
         print(f"{pid} {name}")
-        for dot in (True, False):
-            tag = f"{pid}{'' if dot else '-nodot'}"
-            svg = os.path.join(out, f"app-{tag}.svg")
-            open(svg, "w").write(app_icon_svg(pid, dot))
-            for px in (1024, 128, 32, 16):
-                render(svg, px, os.path.join(out, f"app-{tag}-{px}.png"))
-    for dot in (True, False):
-        svg = os.path.join(out, f"menubar{'' if dot else '-nodot'}.svg")
-        open(svg, "w").write(menubar_svg(dot).replace("currentColor", "#000000"))
-        for px in (16, 32, 64):
-            render(svg, px, os.path.join(out, f"menubar{'' if dot else '-nodot'}-{px}.png"))
+        svg = os.path.join(out, f"app-{pid}.svg")
+        open(svg, "w").write(app_icon_svg(pid))
+        for px in (1024, 128, 32, 16):
+            render(svg, px, os.path.join(out, f"app-{pid}-{px}.png"))
+    svg = os.path.join(out, "menubar.svg")
+    open(svg, "w").write(menubar_svg().replace("currentColor", "#000000"))
+    for px in (16, 32, 64):
+        render(svg, px, os.path.join(out, f"menubar-{px}.png"))
     for pid in PALETTES:
         low, p5, median = edge_contrast(pid, out)
-        print(f"{pid} 字形外环对比（#EEF2FF 对背景）最低 {low:.2f}  P5 {p5:.2f}  中位 {median:.2f}")
+        print(f"{pid} 字形外环对比（#FFE9D9 对背景）最低 {low:.2f}  P5 {p5:.2f}  中位 {median:.2f}")
     contact_sheet(out, os.path.join(HERE, "compare.png"))
-    _, info = optical_offset([app_glyph_path(), app_dot_path()], 512, 506)
-    print("App 字形+点 质心/外接框（局部坐标）:", info)
-    _, info = optical_offset([menubar_glyph_path(), menubar_dot_path()], 12, 11.85, scale=50)
-    print("菜单栏字形+点 质心/外接框（局部坐标）:", info)
 
     if "--final" in sys.argv:
         pid = sys.argv[sys.argv.index("--final") + 1]

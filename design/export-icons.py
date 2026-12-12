@@ -37,7 +37,7 @@ ANDROID_RES = os.path.join(REPO, "platform-only", "android", "app", "src", "main
 LINUX_THEME = os.path.join(ICONS, "linux", "hicolor")
 
 # iOS 图标去 alpha 时垫的底色：配色「暮光」最深锚点，与满幅背景左上角一致。
-IOS_MATTE = (0x2B, 0x16, 0x50)
+IOS_MATTE = (0x25, 0x13, 0x36)
 # Android 自适应图标 108dp 画布在各密度下的像素边长。
 ANDROID_DENSITIES = {"mdpi": 108, "hdpi": 162, "xhdpi": 216, "xxhdpi": 324, "xxxhdpi": 432}
 LINUX_SIZES = (16, 22, 24, 32, 48, 64, 128, 256, 512)

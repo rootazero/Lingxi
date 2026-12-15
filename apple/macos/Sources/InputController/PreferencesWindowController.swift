@@ -274,6 +274,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// v2 智能结构标点：URL / email / IP / 日期 / 数字 / 路径保持半角直通。
     private let smartPunctuationCheckbox = NSButton(
         checkboxWithTitle: "智能结构标点（URL / 邮箱 / 数字保持半角直通）", target: nil, action: nil)
+    private let halfwidthPunctuationWindowPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let applyInputSettingsButton = NSButton(title: "应用输入设置", target: nil, action: nil)
     private let inputSettingsStatusLabel = NSTextField(labelWithString: "")
 
@@ -1023,6 +1024,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         smartPunctuationCheckbox.setAccessibilityIdentifier("Preferences.smartPunctuationEnabled")
         smartPunctuationCheckbox.target = self
         smartPunctuationCheckbox.action = #selector(smartPunctuationChanged(_:))
+        halfwidthPunctuationWindowPopup.addItems(
+            withTitles: LingxiConfiguration.halfwidthPunctuationWindowOptions.map { "\($0) 毫秒" })
+        halfwidthPunctuationWindowPopup.target = self
+        halfwidthPunctuationWindowPopup.action = #selector(halfwidthPunctuationWindowChanged(_:))
+        halfwidthPunctuationWindowPopup.setAccessibilityIdentifier("Preferences.halfwidthPunctuationWindowMs")
+        halfwidthPunctuationWindowPopup.setAccessibilityLabel("半角标点保持时间")
         inputSettingsStatusLabel.setAccessibilityIdentifier("Preferences.scheme.status")
         inputSettingsStatusLabel.textColor = .secondaryLabelColor
         inputSettingsStatusLabel.lineBreakMode = .byWordWrapping
@@ -1760,7 +1767,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             switchKeyRow,
             chinesePunctuationRow,
             englishPunctuationRow,
-            smartPunctuationCheckbox
+            smartPunctuationCheckbox,
+            Self.formRow(label: "半角保持", field: halfwidthPunctuationWindowPopup),
+            PreferencesRowFactory.hint("英文或数字后停顿超过此时间，逗号、句号恢复为中文全角。")
         ])
         let applySection = PreferencesRowFactory.section(title: "应用", rows: [
             applyInputSettingsButton,
@@ -2047,6 +2056,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         englishPunctuationPopup.selectItem(
             at: Self.punctuationPopupItems().firstIndex(of: fieldValues.englishPunctuationMode) ?? 0)
         smartPunctuationCheckbox.state = fieldValues.smartPunctuationEnabled ? .on : .off
+        halfwidthPunctuationWindowPopup.selectItem(
+            at: LingxiConfiguration.halfwidthPunctuationWindowOptions
+                .firstIndex(of: fieldValues.halfwidthPunctuationWindowMs) ?? 1)
     }
 
     /// P4 下拉目录（与 `CaseIterable` 顺序一致）；抽为静态函数供不实例化窗口的测试校验。
@@ -2603,6 +2615,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             _ = try updateConfiguration { $0.smartPunctuationEnabled = enabled }
             showInputSettingsStatus(enabled ? "智能结构标点已开启，立即生效。" : "智能结构标点已关闭，立即生效。",
                                     isError: false)
+        } catch {
+            refreshInputSettingsControls()
+            showInputSettingsStatus("保存失败：\(error.localizedDescription)。设置未改变。", isError: true)
+        }
+    }
+
+    @objc private func halfwidthPunctuationWindowChanged(_ sender: NSPopUpButton) {
+        let options = LingxiConfiguration.halfwidthPunctuationWindowOptions
+        guard options.indices.contains(sender.indexOfSelectedItem) else {
+            refreshInputSettingsControls()
+            return
+        }
+        let value = options[sender.indexOfSelectedItem]
+        do {
+            _ = try updateConfiguration { $0.halfwidthPunctuationWindowMs = value }
+            showInputSettingsStatus("半角标点保持时间已设为 \(value) 毫秒，立即生效。", isError: false)
         } catch {
             refreshInputSettingsControls()
             showInputSettingsStatus("保存失败：\(error.localizedDescription)。设置未改变。", isError: true)

@@ -589,6 +589,57 @@ final class PunctuationWidthTests: XCTestCase {
         XCTAssertEqual(client.inserted, ["3", ".", "。"], "`3.` 的小数点保持半角；后续句点仍为 `。`")
     }
 
+    /// 数字后的半角 `,` / `.` 只在短窗口内有效：停顿超过窗口后回到中文全角。
+    func testHalfwidthAfterDigitExpiresAfterIdleWindow() throws {
+        for (windowMs, slowGap, expected) in [
+            (300, UInt64(301), ["3", ",", "4", "，", "5", ".", "。"]),
+            (1000, UInt64(301), ["3", ",", "4", ",", "5", ".", "."]),
+        ] {
+            let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-halfwidth-window")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let store = ConfigTestSupport.makeStore(in: directory)
+            let client = RecordingInsertionClient()
+            let controller = makeController(store: store, client: client)
+            try controller.applyInputModeSettings(
+                switchKey: .shift,
+                chinesePunctuation: .fullwidth,
+                englishPunctuation: .halfwidth
+            )
+            controller.config.halfwidthPunctuationWindowMs = windowMs
+            final class Clock { var now: UInt64 = 10_000 }
+            let clock = Clock()
+            controller.expressionClock = { clock.now }
+            func press(_ text: String, _ keyCode: UInt16, after gap: UInt64) {
+                clock.now += gap
+                XCTAssertTrue(controller.handle(keyEvent(characters: text, keyCode: keyCode), client: client))
+            }
+
+            press("3", 20, after: 0)
+            press(",", 43, after: 100)
+            press("4", 21, after: 100)
+            press(",", 43, after: slowGap)
+            press("5", 23, after: 100)
+            press(".", 47, after: 299)
+            press(".", 47, after: slowGap)
+            XCTAssertEqual(client.inserted, expected, "window \(windowMs) ms")
+        }
+    }
+
+    func testHalfwidthPunctuationWindowConfigurationDefaultsAndValidates() throws {
+        XCTAssertEqual(LingxiConfiguration.default.halfwidthPunctuationWindowMs, 300)
+        let legacy = try JSONDecoder().decode(LingxiConfiguration.self, from: Data("{}".utf8))
+        XCTAssertEqual(legacy.halfwidthPunctuationWindowMs, 300, "旧配置缺字段时使用默认窗口")
+        for value in LingxiConfiguration.halfwidthPunctuationWindowOptions {
+            var config = LingxiConfiguration()
+            config.halfwidthPunctuationWindowMs = value
+            let decoded = try JSONDecoder().decode(LingxiConfiguration.self, from: JSONEncoder().encode(config))
+            XCTAssertEqual(decoded.halfwidthPunctuationWindowMs, value)
+        }
+        let invalid = try JSONDecoder().decode(LingxiConfiguration.self,
+                                               from: Data(#"{"halfwidthPunctuationWindowMs": 7}"#.utf8))
+        XCTAssertEqual(invalid.halfwidthPunctuationWindowMs, 300)
+    }
+
     /// 英文模式（全角标点）：括号与成对引号与中文模式一致，字母数字绝不变宽。
     func testEnglishFullwidthModeConvertsBracketsAndPairsQuotes() throws {
         let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-english-full")

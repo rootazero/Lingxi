@@ -29,6 +29,29 @@ struct SelectionThresholdSettingsTests {
         #expect(PreferencesWindowController.learningStatisticsClearHelpText.contains("个人表达文本与读音"))
     }
 
+    @Test func halfwidthPunctuationWindowPopupSavesAndReachesActiveController() throws {
+        let fixture = try ThresholdFixture()
+        defer { fixture.cleanup() }
+        let bridge = RustHostBridge(config: fixture.config, queue: HostExecutionContext.shared.queue,
+                                    backend: ThresholdFailingBackend())
+        let panel = CandidatePanelController(presentation: .offscreen)
+        defer { panel.hide() }
+        let controller = InputController(bridge: bridge, panel: panel, client: cloudClient(), configStore: fixture.store)
+        InputController.active = controller
+        defer { InputController.active = nil }
+        let preferences = PreferencesWindowController(configStore: fixture.store, activeController: { controller },
+                                                      presentation: .headless)
+        defer { preferences.close() }
+        let root = try #require(preferences.window?.contentView)
+        let popup = try #require(find("Preferences.halfwidthPunctuationWindowMs", in: root) as? NSPopUpButton)
+        #expect(popup.itemTitles == ["200 毫秒", "300 毫秒", "500 毫秒", "1000 毫秒"])
+        #expect(popup.indexOfSelectedItem == 1)
+        popup.selectItem(at: 2)
+        #expect(popup.sendAction(popup.action, to: popup.target))
+        #expect(try fixture.store.load().halfwidthPunctuationWindowMs == 500)
+        #expect(controller.config.halfwidthPunctuationWindowMs == 500)
+    }
+
     @Test func popupDistinguishesSaveFailureFromSavedButRuntimeFailure() throws {
         let fixture = try ThresholdFixture()
         defer { fixture.cleanup() }

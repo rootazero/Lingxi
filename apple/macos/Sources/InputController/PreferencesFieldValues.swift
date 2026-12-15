@@ -32,6 +32,7 @@ public struct PreferencesFieldSnapshot: Equatable, Sendable {
     public var chinesePunctuationMode: PunctuationMode
     public var englishPunctuationMode: PunctuationMode
     public var smartPunctuationEnabled: Bool
+    public var halfwidthPunctuationWindowMs: Int
     public var englishCandidatesEnabled: Bool
     public var emojiCandidatesEnabled: Bool
 
@@ -68,6 +69,7 @@ public struct PreferencesFieldSnapshot: Equatable, Sendable {
         chinesePunctuationMode = PunctuationMode(rawValue: configuration.chinesePunctuationMode) ?? .fullwidth
         englishPunctuationMode = PunctuationMode(rawValue: configuration.englishPunctuationMode) ?? .halfwidth
         smartPunctuationEnabled = configuration.smartPunctuationEnabled
+        halfwidthPunctuationWindowMs = configuration.halfwidthPunctuationWindowMs
         englishCandidatesEnabled = configuration.englishCandidatesEnabled
         emojiCandidatesEnabled = configuration.emojiCandidatesEnabled
 

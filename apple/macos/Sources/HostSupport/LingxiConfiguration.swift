@@ -138,6 +138,10 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     /// v2 智能结构标点：URL / email / IP / 日期时间 / 数字 / 路径保持半角直通。
     /// 默认 **开启**；关闭后完全回到 P4 的纯标点映射行为（显式 Ctrl+. 切换始终优先）。
     public var smartPunctuationEnabled: Bool = true
+    /// 英文 / 数字之后的半角标点只在停顿不超过此毫秒数时生效；超时回到当前标点模式。
+    public static let defaultHalfwidthPunctuationWindowMs = 300
+    public static let halfwidthPunctuationWindowOptions = [200, 300, 500, 1000]
+    public var halfwidthPunctuationWindowMs: Int = Self.defaultHalfwidthPunctuationWindowMs
     /// 本地英文候选（精确词与补全）开关；缺字段（旧配置）= true。
     public var englishCandidatesEnabled: Bool = true
     /// 本地 emoji 候选开关；缺字段（旧配置）= true。
@@ -204,7 +208,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         case version, showPinyinInCandidates, inputModeSwitchKey, inputScheme, inputMethod, shuangpinScheme
         case schemaVersion, scheme // Read-only iOS migration aliases.
         case jianpinEnabled, chinesePunctuationMode, englishPunctuationMode
-        case smartPunctuationEnabled
+        case smartPunctuationEnabled, halfwidthPunctuationWindowMs
         case english_candidates_enabled, emoji_candidates_enabled
         case spacingHanLatin, spacingHanDigit, clipboardHistoryEnabled
         case dateTimeCandidatesEnabled, vShortcutsEnabled, inputModeSwitchBehavior
@@ -271,6 +275,10 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
             try c.decodeIfPresent(String.self, forKey: .englishPunctuationMode), fallback: "halfwidth")
         // 缺字段（旧配置）= true：默认开启，但只有结构化 ASCII token 才生效。
         smartPunctuationEnabled = try c.decodeIfPresent(Bool.self, forKey: .smartPunctuationEnabled) ?? true
+        let rawWindow = (try? c.decode(Int.self, forKey: .halfwidthPunctuationWindowMs))
+            ?? Self.defaultHalfwidthPunctuationWindowMs
+        halfwidthPunctuationWindowMs = Self.halfwidthPunctuationWindowOptions.contains(rawWindow)
+            ? rawWindow : Self.defaultHalfwidthPunctuationWindowMs
         englishCandidatesEnabled = try c.decodeIfPresent(Bool.self, forKey: .english_candidates_enabled) ?? true
         emojiCandidatesEnabled = try c.decodeIfPresent(Bool.self, forKey: .emoji_candidates_enabled) ?? true
         spacingHanLatin = try c.decodeIfPresent(Bool.self, forKey: .spacingHanLatin) ?? false
@@ -375,6 +383,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         try c.encode(chinesePunctuationMode, forKey: .chinesePunctuationMode)
         try c.encode(englishPunctuationMode, forKey: .englishPunctuationMode)
         try c.encode(smartPunctuationEnabled, forKey: .smartPunctuationEnabled)
+        try c.encode(halfwidthPunctuationWindowMs, forKey: .halfwidthPunctuationWindowMs)
         try c.encode(englishCandidatesEnabled, forKey: .english_candidates_enabled)
         try c.encode(emojiCandidatesEnabled, forKey: .emoji_candidates_enabled)
         try c.encode(spacingHanLatin, forKey: .spacingHanLatin)

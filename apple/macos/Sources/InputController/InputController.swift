@@ -538,6 +538,8 @@ public final class InputController: IMKInputController {
     /// 读路径宽松：未知历史值回落全拼（与 `initialHostConfig` 一致）；下发失败只记日志，
     /// 绝不阻断激活（L1 仍可输入，下一次「应用」或激活会再试）。
     private var auxiliaryActive = false
+    /// Time of the previous key that reached the ASCII structure tracker.
+    private var lastKeyDownMs: UInt64?
 
     private func auxiliaryTableLibrary() -> AuxiliaryTableLibrary {
         AuxiliaryTableLibrary.configured(configurationDirectory: configStore.configurationDirectoryURL)
@@ -2541,8 +2543,17 @@ public final class InputController: IMKInputController {
             return handleShiftASCIIComposition(event, nowMs: nowMs, client: senderClient)
         }
 
+        // 已上屏的英文 / 数字只在短窗口内让后续标点保持半角：停顿超过窗口就清掉
+        // 结构 token 与小数点状态，标点回到当前模式。组合中的 ASCII 仍由组合自己决定。
+        if !hasComposition, let lastKeyDownMs,
+           nowMs &- lastKeyDownMs > UInt64(config.halfwidthPunctuationWindowMs) {
+            asciiStructure.reset()
+            withPunctuation { $0.expireDigitContext() }
+        }
+        lastKeyDownMs = nowMs
+
         // v2 结构化 ASCII tracker hook：只喂本次按键的可见字符。
-        // 有界（128 字符）、无时间窗、不进日志；空白 / 中文 / 非 ASCII 立即清空 token。
+        // 有界（128 字符）、不进日志；空白 / 中文 / 非 ASCII 立即清空 token。
         let asciiTokenBeforeEvent = asciiStructure.token
         if let characters = event.characters, !characters.isEmpty,
            event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) {

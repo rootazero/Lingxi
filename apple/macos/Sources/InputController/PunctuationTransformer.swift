@@ -141,6 +141,11 @@ public struct PunctuationTransformer: Equatable, Sendable {
         }
     }
 
+    /// 数字后停顿超过半角窗口：下一个 `.` 回到当前标点模式，引号配对不受影响。
+    public mutating func expireDigitContext() {
+        afterDigit = false
+    }
+
     /// 会话边界（activate / deactivate / 引擎复位）复位全部状态。
     public mutating func reset() {
         self = PunctuationTransformer()

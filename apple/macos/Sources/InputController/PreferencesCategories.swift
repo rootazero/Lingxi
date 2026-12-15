@@ -70,6 +70,7 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
                 "englishPunctuationMode",
                 "jianpinEnabled",
                 "smartPunctuationEnabled",
+                "halfwidthPunctuationWindowMs",
                 "englishCandidatesEnabled",
                 "emojiCandidatesEnabled",
                 "inputSettingsApply",

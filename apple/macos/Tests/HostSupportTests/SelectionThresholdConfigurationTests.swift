@@ -3,7 +3,7 @@ import HostSupport
 import Testing
 
 struct SelectionThresholdConfigurationTests {
-    @Test(arguments: [1, 2, 3, 4])
+    @Test(arguments: [0, 1, 2, 3, 4])
     func roundtripUsesOnlySnakeCaseAndPreservesOtherFields(value: Int) throws {
         var config = LingxiConfiguration.default
         config.selectionThreshold = value
@@ -25,10 +25,10 @@ struct SelectionThresholdConfigurationTests {
 
     @Test(arguments: ["{}", "{\"selection_threshold\":null}", "{\"selection_threshold\":\"4\"}",
         "{\"selection_threshold\":true}", "{\"selection_threshold\":2.5}",
-        "{\"selection_threshold\":0}", "{\"selection_threshold\":5}", "{\"selection_threshold\":-1}"])
+        "{\"selection_threshold\":5}", "{\"selection_threshold\":-1}"])
     func invalidOrMissingThresholdDefaultsWithoutRewriting(input: String) throws {
         let value = try JSONDecoder().decode(LingxiConfiguration.self, from: Data(input.utf8))
-        #expect(value.selectionThreshold == 1)
-        #expect(LingxiConfiguration.default.selectionThreshold == 1)
+        #expect(value.selectionThreshold == 2)
+        #expect(LingxiConfiguration.default.selectionThreshold == 2)
     }
 }

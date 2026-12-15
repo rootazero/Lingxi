@@ -42,6 +42,7 @@ struct Penalties {
     correction: f32,
 }
 
+#[derive(Clone, Copy)]
 pub struct Scorer<'a> {
     lexicon: Lexicon<'a>,
     lm: Option<&'a LanguageModel>,
@@ -173,6 +174,16 @@ impl<'a> Scorer<'a> {
                 .lexicon
                 .text(word)
                 .map_or(0.0, |text| self.weight(text))
+    }
+
+    /// How much personal learning moves this word's prefix score; zero without a learner.
+    pub fn learning_lift(&self, ctx: Context, word: WordId) -> f32 {
+        let spelling = SpellingStats::default();
+        let unlearned = Scorer {
+            learner: None,
+            ..*self
+        };
+        self.prefix_score(ctx, word, &spelling) - unlearned.prefix_score(ctx, word, &spelling)
     }
 
     /// 走这条弧的转移分：词弧 = `breakdown(ctx, 词, &arc.spelling).score`；占位弧 = 它存的占位分，

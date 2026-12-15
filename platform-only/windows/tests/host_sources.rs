@@ -40,6 +40,12 @@ impl Fixture {
             "app\tApp\t-\trank-fallback\tesdb\tesdb-70\n",
             "apple\tApple\t-\trank-fallback\tesdb\tesdb-70\n",
             "application\tApplication\t-\trank-fallback\tesdb\tesdb-70\n")).unwrap();
+        // Prefix completion only offers CEFR-listed words from the sibling table.
+        fs::write(
+            data.join("levels-en.tsv"),
+            "# levels\tA1\tA2\tB1\nA1\tapple\nB1\tapplication\n",
+        )
+        .unwrap();
         fs::write(
             data.join("emoji-annotations.tsv"),
             "# lingxi-emoji-resource-v1 word emoji\n你好\t👋\n",
@@ -50,7 +56,12 @@ impl Fixture {
             learning_dir: root.join("learning"),
             config: ConfigStore::at(root.join("config.json")),
         };
-        paths.config.save(&DesktopConfig::default()).unwrap();
+        // One explicit pick establishes the preferences these replacement tests carry.
+        let config = DesktopConfig {
+            selection_threshold: 1,
+            ..DesktopConfig::default()
+        };
+        paths.config.save(&config).unwrap();
         Self {
             root,
             paths,
@@ -231,9 +242,9 @@ fn pending_sources_survive_unrelated_settings_and_apply_once_at_idle() {
 
     // Model the UI's unrelated update from the host-returned effective settings.
     let mut unrelated = queued_result.settings;
-    unrelated.selection_threshold = 2;
+    unrelated.selection_threshold = 3;
     let unrelated_result = host.apply_settings(unrelated);
-    assert_eq!(unrelated_result.settings.selection_threshold, 2);
+    assert_eq!(unrelated_result.settings.selection_threshold, 3);
     assert!(host.supplemental_sources().pending);
     assert_eq!(host.engine_epoch(), 0);
 
@@ -246,7 +257,7 @@ fn pending_sources_survive_unrelated_settings_and_apply_once_at_idle() {
     assert_eq!(host.engine_epoch(), 1);
     assert_eq!(f.disk()["english_candidates_enabled"], false);
     assert_eq!(f.disk()["emoji_candidates_enabled"], false);
-    assert_eq!(f.disk()["selection_threshold"], 2);
+    assert_eq!(f.disk()["selection_threshold"], 3);
     assert_eq!(host.engine_epoch(), 1);
     let frame = type_text(&mut host, "app");
     assert!(!frame.candidates.iter().any(|candidate| candidate.text == "App"));

@@ -104,7 +104,7 @@ The user configuration is `%APPDATA%\Lingxi\config.json`; learning data is store
   "inputScheme": "quanpin",
   "jianpinEnabled": true,
   "page_size": 8,
-  "selection_threshold": 1,
+  "selection_threshold": 2,
   "learning_paused": false,
   "english_candidates_enabled": true,
   "emoji_candidates_enabled": true,

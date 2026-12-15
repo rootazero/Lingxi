@@ -1001,24 +1001,45 @@ fn explicit_selection_and_navigation_space_change_real_learning_order() {
     let passive_again = type_text(&mut passive_restarted, "nihao");
     assert_eq!(passive_again.candidates[0].text, initial_first);
 
+    // One explicit pick establishes a preference at threshold 1; 0 turns promotion off.
+    let once = DesktopConfig {
+        selection_threshold: 1,
+        ..DesktopConfig::default()
+    };
+    let off_dir = TestDir::new("selection-off");
+    let off_config = DesktopConfig {
+        selection_threshold: 0,
+        ..DesktopConfig::default()
+    };
+    let mut off = host(&off_dir, off_config.clone());
+    let initial = type_text(&mut off, "nihao");
+    let off_first = initial.candidates[0].text.clone();
+    for _ in 0..4 {
+        type_text(&mut off, "nihao");
+        off.select(1);
+    }
+    off.persist().unwrap();
+    let mut off_restarted = host(&off_dir, off_config);
+    assert_eq!(type_text(&mut off_restarted, "nihao").candidates[0].text, off_first);
+
     let explicit_dir = TestDir::new("selection-explicit");
-    let mut explicit = host(&explicit_dir, DesktopConfig::default());
+    let mut explicit = host(&explicit_dir, once.clone());
     let initial = type_text(&mut explicit, "nihao");
     let selected_text = initial.candidates[1].text.clone();
     explicit.select(1);
     explicit.persist().unwrap();
-    let mut explicit_restarted = host(&explicit_dir, DesktopConfig::default());
+    let mut explicit_restarted = host(&explicit_dir, once.clone());
     let explicit_again = type_text(&mut explicit_restarted, "nihao");
     assert_eq!(explicit_again.candidates[0].text, selected_text);
 
     let navigation_dir = TestDir::new("selection-navigation");
-    let mut navigation = host(&navigation_dir, DesktopConfig::default());
+    let mut navigation = host(&navigation_dir, once.clone());
     let initial = type_text(&mut navigation, "nihao");
     let navigated_text = initial.candidates[1].text.clone();
     navigation.move_selection(1);
     navigation.process_key(key(" ", " "));
     navigation.persist().unwrap();
-    let mut navigation_restarted = host(&navigation_dir, DesktopConfig::default());
+    let mut navigation_restarted = host(&navigation_dir, once.clone());
     let navigation_again = type_text(&mut navigation_restarted, "nihao");
     assert_eq!(navigation_again.candidates[0].text, navigated_text);
 }
@@ -1066,6 +1087,7 @@ fn keyboard_navigation_paths_mark_space_as_explicit() {
             &dir,
             DesktopConfig {
                 page_size: 3,
+                selection_threshold: 1,
                 ..DesktopConfig::default()
             },
         );

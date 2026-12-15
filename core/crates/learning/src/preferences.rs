@@ -115,6 +115,9 @@ impl SelectionPreferences {
         }
     }
     pub fn observe(&mut self, selection: &ActiveSelection, tick: u32) {
+        let Some(required) = selection.threshold.required_votes() else {
+            return;
+        };
         let key = &selection.target.syllables;
         if selection
             .context
@@ -146,7 +149,7 @@ impl SelectionPreferences {
             });
         vote.count = vote.count.saturating_add(1).min(MAX_SELECTION_THRESHOLD);
         vote.last_tick = tick;
-        if vote.count < selection.threshold.get() {
+        if vote.count < required.get() {
             if bucket.pending.len() > MAX_SELECTION_CHALLENGERS {
                 bucket.trim_challenger();
             }

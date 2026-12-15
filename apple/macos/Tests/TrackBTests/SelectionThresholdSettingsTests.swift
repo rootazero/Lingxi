@@ -10,16 +10,21 @@ import Testing
 
 @MainActor
 struct SelectionThresholdSettingsTests {
-    @Test func headlessPopupHasFourExactOptionsAndSavesForNextActivation() throws {
+    @Test func headlessPopupOffersOffThroughFourAndSavesForNextActivation() throws {
         let fixture = try ThresholdFixture()
         defer { fixture.cleanup() }
         let preferences = PreferencesWindowController(configStore: fixture.store, activeController: { nil }, presentation: .headless)
         defer { preferences.close() }
         let root = try #require(preferences.window?.contentView)
         let popup = try #require(find("Preferences.learning.selectionThreshold", in: root) as? NSPopUpButton)
-        #expect(popup.itemTitles == ["1 次", "2 次", "3 次", "4 次"])
+        #expect(popup.itemTitles == ["关闭", "1 次", "2 次", "3 次", "4 次"])
+        #expect(popup.indexOfSelectedItem == 2)
+        popup.selectItem(at: 0)
+        #expect(popup.sendAction(popup.action, to: popup.target))
+        #expect(try fixture.store.load().selectionThreshold == 0)
+        #expect(InputController.initialHostConfig(store: fixture.store).selectionThreshold == 0)
         #expect(popup.indexOfSelectedItem == 0)
-        popup.selectItem(at: 3)
+        popup.selectItem(at: 4)
         #expect(popup.sendAction(popup.action, to: popup.target))
         #expect(try fixture.store.load().selectionThreshold == 4)
         #expect(InputController.initialHostConfig(store: fixture.store).selectionThreshold == 4)
@@ -65,7 +70,7 @@ struct SelectionThresholdSettingsTests {
         let root = try #require(preferences.window?.contentView)
         let popup = try #require(find("Preferences.learning.selectionThreshold", in: root) as? NSPopUpButton)
         let status = try #require(find("Preferences.privacy.status", in: root) as? NSTextField)
-        popup.selectItem(at: 3)
+        popup.selectItem(at: 4)
         #expect(popup.sendAction(popup.action, to: popup.target))
         #expect(try fixture.store.load().selectionThreshold == 4)
         #expect(status.stringValue.contains("已保存"))

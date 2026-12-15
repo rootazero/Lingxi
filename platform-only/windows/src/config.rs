@@ -1,5 +1,5 @@
 use crate::ai::AiPreferences;
-use crate::types::DesktopConfig;
+use crate::types::{default_selection_threshold, DesktopConfig};
 use serde::de::Error as _;
 use serde_json::{Map, Value};
 use std::env;
@@ -226,8 +226,8 @@ impl ConfigStore {
 impl DesktopConfig {
     pub(crate) fn clamp_limits(&mut self) {
         self.page_size = self.page_size.clamp(5, 8);
-        if !(1..=4).contains(&self.selection_threshold) {
-            self.selection_threshold = 1;
+        if self.selection_threshold > 4 {
+            self.selection_threshold = default_selection_threshold();
         }
         self.candidate_horizontal_width = self.candidate_horizontal_width.clamp(280, 800);
         self.workbench_history.normalize();

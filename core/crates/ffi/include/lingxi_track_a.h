@@ -2236,7 +2236,9 @@ LxStatus lx_host_process_with_selection_intent(struct lx_host *host,
                                                const struct LxFrame **out_frame);
 
 /**
- * Set the threshold for the next composition. Does not publish a frame or advance generation.
+ * Set how many explicit picks make a candidate the stable first choice for the next
+ * composition: 0 is off, 1..=4 are counts, anything else is InvalidArgument.
+ * Does not publish a frame or advance generation.
  * # Safety
  * A non-null host must be a live serially owned keyboard handle from create.
  */

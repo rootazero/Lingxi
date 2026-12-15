@@ -198,11 +198,11 @@ impl FfiHost {
                 format!("page_size must be in 1..=64, got {}", config.page_size),
             ));
         }
-        if !(1..=4).contains(&config.selection_threshold) {
+        if config.selection_threshold > 4 {
             return Err(FfiHostError::new(
                 "configError",
                 format!(
-                    "selection_threshold must be in 1..=4, got {}",
+                    "selection_threshold must be in 0..=4 (0 is off), got {}",
                     config.selection_threshold
                 ),
             ));
@@ -998,11 +998,11 @@ impl FfiHost {
                 format!("page_size must be in 1..=64, got {}", config.page_size),
             ));
         }
-        if !(1..=4).contains(&config.selection_threshold) {
+        if config.selection_threshold > 4 {
             return Err(FfiHostError::new(
                 "configError",
                 format!(
-                    "selection_threshold must be in 1..=4, got {}",
+                    "selection_threshold must be in 0..=4 (0 is off), got {}",
                     config.selection_threshold
                 ),
             ));
@@ -1129,10 +1129,10 @@ impl FfiHost {
     }
 
     fn set_selection_threshold(&mut self, threshold: u32) -> Result<(), FfiHostError> {
-        if !(1..=4).contains(&threshold) {
+        if threshold > 4 {
             return Err(FfiHostError::new(
                 "configError",
-                format!("selection_threshold must be in 1..=4, got {threshold}"),
+                format!("selection_threshold must be in 0..=4 (0 is off), got {threshold}"),
             ));
         }
         // SAFETY: the handle is live and exclusively accessed through this adapter.

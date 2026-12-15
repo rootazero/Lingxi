@@ -190,8 +190,8 @@ final class LearningDayRefreshTests: XCTestCase {
 /// Config decoder tests for selection threshold default and validation
 final class LearningConfigDecoderTests: XCTestCase {
     
-    /// Test that absent selection_threshold key defaults to 1
-    func testSelectionThresholdAbsentDefaultsTo1() throws {
+    /// Test that absent selection_threshold key defaults to 2
+    func testSelectionThresholdAbsentDefaultsTo2() throws {
         let json = """
         {
             "page_size": 9
@@ -200,12 +200,12 @@ final class LearningConfigDecoderTests: XCTestCase {
         let decoder = JSONDecoder()
         let config = try decoder.decode(LingxiConfiguration.self, from: json.data(using: .utf8)!)
         
-        XCTAssertEqual(config.selectionThreshold, 1, "Absent selection_threshold should default to 1")
+        XCTAssertEqual(config.selectionThreshold, 2, "Absent selection_threshold should default to 2")
     }
     
-    /// Test that explicit selection_threshold values 1..4 are preserved
+    /// Test that explicit selection_threshold values 0 (off) through 4 are preserved
     func testSelectionThresholdExplicitValuesPreserved() throws {
-        for value in [1, 2, 3, 4] {
+        for value in [0, 1, 2, 3, 4] {
             let json = """
             {
                 "page_size": 9,
@@ -225,9 +225,9 @@ final class LearningConfigDecoderTests: XCTestCase {
         }
     }
     
-    /// Test that invalid selection_threshold values fall back to default 1
-    func testSelectionThresholdInvalidValuesFallBackTo1() throws {
-        for invalidValue in [0, 5, 10, -1, 999] {
+    /// Test that invalid selection_threshold values fall back to default 2
+    func testSelectionThresholdInvalidValuesFallBackTo2() throws {
+        for invalidValue in [5, 10, -1, 999] {
             let json = """
             {
                 "page_size": 9,
@@ -237,7 +237,7 @@ final class LearningConfigDecoderTests: XCTestCase {
             let decoder = JSONDecoder()
             let config = try decoder.decode(LingxiConfiguration.self, from: json.data(using: .utf8)!)
             
-            XCTAssertEqual(config.selectionThreshold, 1, "Invalid value \(invalidValue) should fall back to 1")
+            XCTAssertEqual(config.selectionThreshold, 2, "Invalid value \(invalidValue) should fall back to 2")
         }
     }
     

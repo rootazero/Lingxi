@@ -20,6 +20,7 @@ fn committed(dir: &Path, day: Option<u32>) {
             },
         )),
     );
+    engine.set_selection_threshold(engine::SelectionThreshold::try_from(1).unwrap());
     if let Some(day) = day {
         engine.set_learning_day(day);
     }

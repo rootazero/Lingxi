@@ -356,9 +356,9 @@ fn admitting_key_4097_evicts_only_the_coldest_key() {
 }
 
 #[test]
-fn threshold_rejects_unknown_values() {
-    assert!(SelectionThreshold::try_from(0).is_err());
+fn threshold_accepts_off_through_four_only() {
+    assert!(SelectionThreshold::try_from(0).unwrap().is_off());
     assert!(SelectionThreshold::try_from(5).is_err());
     assert!(SelectionThreshold::try_from(u32::MAX).is_err());
-    assert_eq!(SelectionThreshold::default().get(), 1);
+    assert_eq!(SelectionThreshold::default().get(), 2);
 }

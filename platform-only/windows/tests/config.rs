@@ -190,7 +190,7 @@ fn missing_file_and_fields_use_documented_defaults_without_creating_a_file() {
     assert_eq!(config.input_scheme, "quanpin");
     assert!(config.jianpin_enabled);
     assert_eq!(config.page_size, 8);
-    assert_eq!(config.selection_threshold, 1);
+    assert_eq!(config.selection_threshold, 2);
     assert!(!config.learning_paused);
     assert!(!config.show_pinyin_in_candidates);
     assert_eq!(config.candidate_orientation, "horizontal");
@@ -203,7 +203,7 @@ fn missing_file_and_fields_use_documented_defaults_without_creating_a_file() {
     assert_eq!(config.version, 1);
     assert_eq!(config.input_scheme, "quanpin");
     assert_eq!(config.page_size, 6);
-    assert_eq!(config.selection_threshold, 1);
+    assert_eq!(config.selection_threshold, 2);
     assert!(config.jianpin_enabled);
     assert!(!config.learning_paused);
 }
@@ -213,8 +213,8 @@ fn selection_threshold_defaults_and_round_trips() {
     let dir = TestDir::new("selection-threshold");
     let store = ConfigStore::at(dir.config_path());
 
-    assert_eq!(store.load().unwrap().selection_threshold, 1);
-    for threshold in 1..=4 {
+    assert_eq!(store.load().unwrap().selection_threshold, 2);
+    for threshold in 0..=4 {
         let config = DesktopConfig {
             selection_threshold: threshold,
             ..DesktopConfig::default()
@@ -227,13 +227,13 @@ fn selection_threshold_defaults_and_round_trips() {
 #[test]
 fn invalid_selection_threshold_preserves_config_policy() {
     let dir = TestDir::new("invalid-selection-threshold");
-    for threshold in ["0", "5", "4294967295"] {
+    for threshold in ["5", "4294967295"] {
         let contents = format!(r#"{{"selection_threshold":{threshold}}}"#);
         let (store, path) = store_with_json(&dir, &contents);
         assert_eq!(fs::read_to_string(&path).unwrap(), contents);
-        assert_eq!(store.load().unwrap().selection_threshold, 1);
+        assert_eq!(store.load().unwrap().selection_threshold, 2);
         store.save(&DesktopConfig::default()).unwrap();
-        assert_eq!(store.reload().unwrap().selection_threshold, 1);
+        assert_eq!(store.reload().unwrap().selection_threshold, 2);
         assert!(fs::read_to_string(path)
             .unwrap()
             .contains("selection_threshold"));

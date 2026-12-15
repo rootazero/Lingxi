@@ -44,6 +44,17 @@ fn type_keys(engine: &mut Engine, keys: &str) {
         engine.handle(KeyEvent::Char(b));
     }
 }
+fn choose_explicitly(engine: &mut Engine, text: &str) {
+    let at = engine
+        .candidates(0, 1000)
+        .iter()
+        .position(|c| engine.resolve(&c.text) == text)
+        .unwrap();
+    engine.handle_with_selection_intent(
+        KeyEvent::Select(at as u32),
+        engine::SelectionIntent::Explicit,
+    );
+}
 fn choose(engine: &mut Engine, text: &str) -> engine::Frame {
     let at = engine
         .candidates(0, 1000)
@@ -70,6 +81,11 @@ fn personal_expression_head_preserves_l2_pinyin_without_a_lattice_sentence() {
         let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
         confirm(&mut learner, text, reading);
         let mut engine = engine(learner, scheme);
+        // One confirmation is not a stable first choice; the configured explicit picks are.
+        engine.set_selection_threshold(engine::SelectionThreshold::try_from(1).unwrap());
+        type_keys(&mut engine, raw);
+        choose_explicitly(&mut engine, text);
+        engine.reset();
         type_keys(&mut engine, raw);
         let frame = engine.frame();
         assert_eq!(

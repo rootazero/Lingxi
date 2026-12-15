@@ -118,9 +118,12 @@ fn healthy_learning_roundtrip_supports_both_schemes() {
                 .position(|c| e.resolve(&c.text) == "豪")
                 .unwrap();
             assert_eq!(
-                e.handle(KeyEvent::Select(i.try_into().unwrap()))
-                    .commit
-                    .as_deref(),
+                e.handle_with_selection_intent(
+                    KeyEvent::Select(i.try_into().unwrap()),
+                    engine::SelectionIntent::Explicit
+                )
+                .commit
+                .as_deref(),
                 Some("豪")
             );
         }

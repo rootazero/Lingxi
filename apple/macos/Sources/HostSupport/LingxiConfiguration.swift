@@ -80,8 +80,9 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     /// 偏好设置弹窗使用的稳定有序值，避免把 page size 当作数组下标。
     public static let pageSizeOptions = [5, 6, 7, 8]
 
-    public static let defaultSelectionThreshold = 1
-    public static let selectionThresholdOptions = [1, 2, 3, 4]
+    /// 非首位候选被主动选择多少次后成为稳定首选；0 为关闭（主动选择从不自动改首位）。
+    public static let defaultSelectionThreshold = 2
+    public static let selectionThresholdOptions = [0, 1, 2, 3, 4]
     public var selectionThreshold: Int = Self.defaultSelectionThreshold
 
     // MARK: - 模糊音（11 条，位序见 `FuzzyRule`）

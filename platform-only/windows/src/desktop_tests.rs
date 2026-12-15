@@ -144,9 +144,14 @@ fn first_dictionary_install_restores_dictionary_mutation_and_learning_persistenc
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let resources = ResourcePaths::resolve_development(&repository).unwrap();
     let store = ConfigStore::at(root.join("config.json"));
-    store.save(&DesktopConfig::default()).unwrap();
+    // One explicit pick must establish the preference this test persists.
+    let config = DesktopConfig {
+        selection_threshold: 1,
+        ..DesktopConfig::default()
+    };
+    store.save(&config).unwrap();
     let mut host = NativeHost::failed(
-        DesktopConfig::default(),
+        config.clone(),
         Some(store.clone()),
         "resourceError",
         "dictionary is not installed".to_owned(),
@@ -193,7 +198,7 @@ fn first_dictionary_install_restores_dictionary_mutation_and_learning_persistenc
 
     let installed_resources = ResourcePaths::from_installed(&release).unwrap();
     let mut restarted = NativeHost::create(
-        DesktopConfig::default(),
+        config.clone(),
         HostPaths {
             resources: installed_resources,
             learning_dir: store.learning_dir(),

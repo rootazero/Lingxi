@@ -388,3 +388,67 @@ fn incomplete_or_longer_input_cannot_borrow_a_short_preference() {
         assert_eq!(e.current_selection_preference(), None, "{keys}");
     }
 }
+
+fn default_threshold_engine(dir: &Path) -> Engine {
+    let mut config = EngineConfig::new(InputScheme::QuanPin);
+    config.correction_enabled = false;
+    Engine::new(Base::from_dictionary(dictionary()), config)
+        .with_learner(Box::new(FileLearner::open(dir, LearnerConfig::default())))
+}
+
+#[test]
+fn default_threshold_promotes_a_lower_candidate_on_the_second_pick() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = default_threshold_engine(dir.path());
+    let mut heads = Vec::new();
+    for _ in 0..3 {
+        type_keys(&mut e, "haohao");
+        heads.push(head(&e));
+        choose(&mut e, "豪豪");
+        e.reset();
+    }
+    type_keys(&mut e, "haohao");
+    heads.push(head(&e));
+    assert_eq!(heads, ["好好", "好好", "豪豪", "豪豪"]);
+}
+
+#[test]
+fn zero_threshold_never_promotes_and_hides_existing_preferences_until_reenabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = default_threshold_engine(dir.path());
+    e.set_selection_threshold(SelectionThreshold::try_from(0).unwrap());
+    for _ in 0..4 {
+        type_keys(&mut e, "haohao");
+        assert_eq!(head(&e), "好好");
+        choose(&mut e, "豪豪");
+        e.reset();
+    }
+    type_keys(&mut e, "haohao");
+    assert_eq!(head(&e), "好好");
+    assert_eq!(e.current_selection_preference(), None);
+    e.reset();
+    e.persist().unwrap();
+    assert!(
+        learning::tsv::read::load(dir.path())
+            .0
+            .preferences
+            .is_empty()
+    );
+
+    e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+    type_keys(&mut e, "haohao");
+    choose(&mut e, "豪豪");
+    e.reset();
+    type_keys(&mut e, "haohao");
+    assert_eq!(head(&e), "豪豪");
+    e.reset();
+
+    e.set_selection_threshold(SelectionThreshold::try_from(0).unwrap());
+    type_keys(&mut e, "haohao");
+    assert_eq!(head(&e), "好好");
+    e.reset();
+
+    e.set_selection_threshold(SelectionThreshold::try_from(2).unwrap());
+    type_keys(&mut e, "haohao");
+    assert_eq!(head(&e), "豪豪");
+}

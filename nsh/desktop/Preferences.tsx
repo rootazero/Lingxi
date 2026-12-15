@@ -299,15 +299,18 @@ export function Preferences(props: {
     value: number;
     values: readonly number[];
     unit: "个" | "次" | "天" | "条" | "MiB" | "秒";
+    /** Title shown for 0 instead of `0 <unit>`, e.g. "关闭". */
+    zeroTitle?: string;
     onPick: (value: number) => void;
   }): JSX.Element {
+    const title = (value: number) => (value === 0 && field.zeroTitle !== undefined ? field.zeroTitle : `${value} ${field.unit}`);
     return (
       <PreferenceFormRow label={field.label}>
         <Select
           testID={field.testID}
-          accessibilityLabel={`${field.label}：${field.value} ${field.unit}`}
+          accessibilityLabel={`${field.label}：${title(field.value)}`}
           value={String(field.value)}
-          items={field.values.map((value) => ({ value: String(value), title: `${value} ${field.unit}` }))}
+          items={field.values.map((value) => ({ value: String(value), title: title(value) }))}
           onChange={({ value }) => {
             const next = field.values.find((choice) => String(choice) === value);
             if (next !== undefined && next !== field.value) field.onPick(next);
@@ -382,7 +385,7 @@ export function Preferences(props: {
             onChange={(event) => applySettings({ ...props.settings, learningPaused: event.checked })}>
             <Text style={textStyle()}>暂停学习</Text>
           </SettingsSwitch>
-          <GeneralNumberChoice label="主动选词调频次数" testID="settings-selection-threshold" value={props.settings.selectionThreshold} values={[1, 2, 3, 4]} unit="次"
+          <GeneralNumberChoice label="主动选词调频次数" testID="settings-selection-threshold" value={props.settings.selectionThreshold} values={[0, 1, 2, 3, 4]} unit="次" zeroTitle="关闭"
             onPick={(selectionThreshold) => applySettings({ ...props.settings, selectionThreshold })} />
           <Text style={secondaryStyle()}>修改后从下一次组合开始生效</Text>
           <PreferenceFormRow label="灵犀输入预览">

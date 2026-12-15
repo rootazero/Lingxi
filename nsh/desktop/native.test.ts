@@ -272,7 +272,7 @@ test("DesktopHost bridge preserves decoded non-US English text and consumes each
 });
 test("native contract exposes version 8 and round-trips every selection threshold", () => {
   expect(contractVersion()).toBe("8");
-  for (const threshold of [1, 2, 3, 4]) {
+  for (const threshold of [0, 1, 2, 3, 4]) {
     const host = contractHost({}, `native-selection-threshold-${threshold}.json`);
     const next: DesktopSettings = {
       inputScheme: "quanpin",

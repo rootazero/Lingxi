@@ -1,4 +1,6 @@
 //! Active choice evidence is independent of dictionary ownership and passive acceptance.
+use std::num::NonZeroU8;
+
 use crate::constants::{DEFAULT_SELECTION_THRESHOLD, MAX_SELECTION_THRESHOLD};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -8,16 +10,18 @@ pub enum SelectionIntent {
     Explicit,
 }
 
+/// Explicit picks needed before a candidate becomes the stable first choice.
+/// `None` is off: picks cast no votes and stored preferences do not rank.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SelectionThreshold(u8);
+pub struct SelectionThreshold(Option<NonZeroU8>);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("selection threshold must be in 1..=4")]
+#[error("selection threshold must be in 0..=4 (0 is off)")]
 pub struct InvalidSelectionThreshold;
 
 impl Default for SelectionThreshold {
     fn default() -> Self {
-        Self(DEFAULT_SELECTION_THRESHOLD)
+        Self(NonZeroU8::new(DEFAULT_SELECTION_THRESHOLD))
     }
 }
 
@@ -25,8 +29,8 @@ impl TryFrom<u32> for SelectionThreshold {
     type Error = InvalidSelectionThreshold;
 
     fn try_from(value: u32) -> Result<Self, Self::Error> {
-        if (1..=u32::from(MAX_SELECTION_THRESHOLD)).contains(&value) {
-            Ok(Self(value as u8))
+        if value <= u32::from(MAX_SELECTION_THRESHOLD) {
+            Ok(Self(NonZeroU8::new(value as u8)))
         } else {
             Err(InvalidSelectionThreshold)
         }
@@ -34,8 +38,18 @@ impl TryFrom<u32> for SelectionThreshold {
 }
 
 impl SelectionThreshold {
-    pub fn get(self) -> u8 {
+    /// Votes needed to establish a preference, or `None` when promotion is off.
+    pub fn required_votes(self) -> Option<NonZeroU8> {
         self.0
+    }
+
+    /// The configured value; 0 means off.
+    pub fn get(self) -> u8 {
+        self.0.map_or(0, NonZeroU8::get)
+    }
+
+    pub fn is_off(self) -> bool {
+        self.0.is_none()
     }
 }
 
@@ -74,6 +88,7 @@ impl ActiveSelection {
     ) -> Option<Self> {
         match intent {
             SelectionIntent::Passive => None,
+            SelectionIntent::Explicit if threshold.is_off() => None,
             SelectionIntent::Explicit => Some(Self {
                 target,
                 context,

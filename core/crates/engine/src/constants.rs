@@ -1,7 +1,7 @@
 //! 可调常数的默认值（spec 附录 B）。运行时值在 `EngineConfig`，CLI `--tune 名=值` 可覆盖。
 pub const MAX_KEYS: usize = 48;
-/// Active selections needed to establish/reclaim a stable preference.
-pub const DEFAULT_SELECTION_THRESHOLD: u8 = 1;
+/// Active selections needed to establish/reclaim a stable preference; 0 turns promotion off.
+pub const DEFAULT_SELECTION_THRESHOLD: u8 = 2;
 pub const MAX_SELECTION_THRESHOLD: u8 = 4;
 pub const MAX_CANDIDATES: usize = 64;
 pub const MAX_PATHS_PER_START: usize = 64;

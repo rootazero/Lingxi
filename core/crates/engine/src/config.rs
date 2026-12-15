@@ -261,8 +261,9 @@ mod tests {
             assert!(!config.correction_enabled);
             assert_eq!(config.edge_options(), EdgeOptions::PLAIN);
         }
-        assert_eq!(crate::SelectionThreshold::default().get(), 1);
-        for value in 1..=4 {
+        assert_eq!(crate::SelectionThreshold::default().get(), 2);
+        assert!(crate::SelectionThreshold::try_from(0).unwrap().is_off());
+        for value in 0..=4 {
             assert_eq!(
                 crate::SelectionThreshold::try_from(value).unwrap().get(),
                 value as u8

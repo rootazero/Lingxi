@@ -362,6 +362,7 @@ test("general settings show compact choices and one learning label", async () =>
   expect(app.shows("5 个")).toBe(false);
   await app.press("id:settings-selection-threshold");
   for (const threshold of [1, 2, 3, 4]) expect(app.shows(`${threshold} 次`)).toBe(true);
+  expect(app.shows("关闭")).toBe(true);
   await app.press("1 次");
   expect(app.shows("4 次")).toBe(false);
   expect(calls(app, "applySettings")).toHaveLength(0);
@@ -651,6 +652,15 @@ test("narrow category navigation keeps adaptive candidate controls usable", asyn
   expect(app.shows("横向候选宽度")).toBe(true);
   await app.drag("横向候选宽度", { x: 40 });
   expect(calls(app, "applySettings").length).toBe(1);
+});
+
+test("selection threshold offers 关闭 for 0 and labels it in the field", async () => {
+  const app = await openPreferences({ returnedSettings: { selectionThreshold: 0 } });
+  await app.press("id:settings-selection-threshold");
+  await app.press("关闭");
+  expect(calls(app, "applySettings")[0].data).toMatchObject({ count: 1, settings: { selectionThreshold: 0 } });
+  expect(app.shows("label:主动选词调频次数：关闭")).toBe(true);
+  expect(app.shows("0 次")).toBe(false);
 });
 
 test("selection threshold submits once and renders the host-returned value", async () => {

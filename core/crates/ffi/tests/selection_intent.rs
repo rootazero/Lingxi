@@ -149,7 +149,11 @@ fn invalid_intent_threshold_and_explicit_char_leave_input_unchanged() {
     let host = Host::new();
     host.feed("h");
     let before = host.current();
-    for threshold in [0, 5, u32::MAX] {
+    assert_eq!(
+        unsafe { lx_host_set_selection_threshold(host.raw, 0) },
+        LxStatus::Ok
+    );
+    for threshold in [5, u32::MAX] {
         assert_eq!(
             unsafe { lx_host_set_selection_threshold(host.raw, threshold) },
             LxStatus::InvalidArgument

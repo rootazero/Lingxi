@@ -163,6 +163,9 @@ pub(crate) struct CandidateEvidence {
     pub(crate) stable: StableEvidence,
     pub(crate) canonical_reading: Vec<u16>,
     pub(crate) established_tick: Option<u32>,
+    /// Score of a complete exact word without personal learning; only it may rank first
+    /// unless an established preference exists.
+    pub(crate) unlearned: Option<f32>,
     resource_anchor: Option<String>,
 }
 
@@ -182,6 +185,7 @@ impl CandidateEvidence {
             stable,
             canonical_reading: Vec::new(),
             established_tick: None,
+            unlearned: None,
             resource_anchor: None,
         }
     }
@@ -253,6 +257,10 @@ pub(crate) fn merge_evidence(mut entries: Vec<CandidateEvidence>) -> Vec<Candida
         }
         old.score.effective = effective;
         old.established_tick = preferred;
+        old.unlearned = match (old.unlearned, entry.unlearned) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
         true
     });
     entries
@@ -280,6 +288,31 @@ pub(crate) fn sort_evidence(entries: &mut [CandidateEvidence]) {
     sort::by_reference(entries, compare_evidence);
 }
 
+/// Personal learning reorders candidates, but only an established selection preference
+/// (reached after the configured number of explicit picks) replaces the first word.
+fn keep_incumbent_head(entries: &mut [CandidateEvidence]) {
+    let Some(head) = entries.first() else {
+        return;
+    };
+    let (Some(head_score), None) = (head.unlearned, head.established_tick) else {
+        return;
+    };
+    let incumbent = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            coverage_cmp(&entry.coverage, &head.coverage).is_eq()
+                && entry.coverage.standard_reading == head.coverage.standard_reading
+        })
+        .filter_map(|(index, entry)| Some((index, entry.unlearned?)))
+        .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
+    if let Some((index, score)) = incumbent
+        && score > head_score
+    {
+        entries[..=index].rotate_right(1);
+    }
+}
+
 pub(crate) fn sort_and_dedupe(entries: Vec<CandidateEvidence>) -> Vec<CandidateEvidence> {
     let entries = merge_evidence(entries);
     let mut best = HashMap::<&str, usize>::with_capacity(entries.len());
@@ -302,6 +335,7 @@ pub(crate) fn sort_and_dedupe(entries: Vec<CandidateEvidence>) -> Vec<CandidateE
         .filter_map(|(index, entry)| keep[index].then_some(entry))
         .collect::<Vec<_>>();
     sort_evidence(&mut entries);
+    keep_incumbent_head(&mut entries);
     // An exact whole-word leader exposes the longest exact word prefix for partial selection.
     // Sentence leaders keep their N-best paths first; shorter prefixes/chars keep their order.
     let Some(leader) = entries.first() else {

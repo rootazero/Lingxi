@@ -65,8 +65,9 @@ fn default_page_size() -> u8 {
     8
 }
 
-fn default_selection_threshold() -> u32 {
-    1
+/// Explicit picks before a candidate becomes the stable first choice; 0 is off.
+pub(crate) fn default_selection_threshold() -> u32 {
+    2
 }
 
 fn default_candidate_orientation() -> String {

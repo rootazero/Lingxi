@@ -951,7 +951,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         learningPausedCheckbox.setAccessibilityIdentifier("Preferences.privacy.learningPaused")
         learningPausedCheckbox.target = self
         learningPausedCheckbox.action = #selector(learningPausedChanged(_:))
-        selectionThresholdPopup.addItems(withTitles: LingxiConfiguration.selectionThresholdOptions.map { "\($0) 次" })
+        selectionThresholdPopup.addItems(withTitles: LingxiConfiguration.selectionThresholdOptions.map {
+            $0 == 0 ? "关闭" : "\($0) 次"
+        })
         selectionThresholdPopup.target = self
         selectionThresholdPopup.action = #selector(selectionThresholdChanged(_:))
         selectionThresholdPopup.setAccessibilityIdentifier("Preferences.learning.selectionThreshold")
@@ -2566,7 +2568,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let fieldValues = PreferencesFieldSnapshot(configuration: (try? configStore.load()) ?? .default)
         privacyModeCheckbox.state = fieldValues.privacyMode ? .on : .off
         learningPausedCheckbox.state = fieldValues.learningPaused ? .on : .off
-        selectionThresholdPopup.selectItem(at: fieldValues.selectionThreshold - 1)
+        selectionThresholdPopup.selectItem(
+            at: LingxiConfiguration.selectionThresholdOptions.firstIndex(of: fieldValues.selectionThreshold) ?? -1)
         aiDisabledListTextView.string = fieldValues.aiDisabledBundleIDs.joined(separator: "\n")
         learningDisabledListTextView.string = fieldValues.learningDisabledBundleIDs.joined(separator: "\n")
         historyDisabledListTextView.string = fieldValues.historyDisabledBundleIDs.joined(separator: "\n")

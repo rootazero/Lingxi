@@ -618,10 +618,19 @@ fn a_personal_bigram_flips_a_sentence_and_shows_in_explain() {
 }
 
 #[test]
-fn a_sentence_start_personal_bigram_flips_the_first_candidate() {
+fn a_sentence_start_personal_bigram_lifts_but_does_not_take_the_first_candidate() {
     let mut plain = Engine::new(sample_base_with_lm(), quanpin());
     let frame = type_keys(&mut plain, "hao");
-    assert_ne!(plain.resolve(&frame.candidates[0].text), "豪");
+    let head = plain.resolve(&frame.candidates[0].text).to_string();
+    let position = |engine: &Engine, frame: &Frame| {
+        frame
+            .candidates
+            .iter()
+            .position(|c| engine.resolve(&c.text) == "豪")
+            .unwrap()
+    };
+    let unlearned = position(&plain, &frame);
+    assert_ne!(head, "豪");
     let learner = FakeLearner {
         bigrams: HashMap::from([((SENTENCE_START.to_string(), "豪".to_string()), (-0.1, 0.5))]),
         ..FakeLearner::default()
@@ -635,7 +644,9 @@ fn a_sentence_start_personal_bigram_flips_the_first_candidate() {
     engine.handle(KeyEvent::Escape);
     engine.reset();
     let frame = type_keys(&mut engine, "hao");
-    assert_eq!(engine.resolve(&frame.candidates[0].text), "豪");
+    // Learning reorders, but only an established explicit-pick preference replaces the head.
+    assert_eq!(engine.resolve(&frame.candidates[0].text), head);
+    assert!(position(&engine, &frame) < unlearned);
 }
 
 #[test]

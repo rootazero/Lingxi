@@ -540,6 +540,8 @@ public final class InputController: IMKInputController {
     private var auxiliaryActive = false
     /// Time of the previous key that reached the ASCII structure tracker.
     private var lastKeyDownMs: UInt64?
+    /// Raw keys still in the composition of the last applied frame (empty once committed).
+    private var lastAppliedRawComposition = ""
 
     private func auxiliaryTableLibrary() -> AuxiliaryTableLibrary {
         AuxiliaryTableLibrary.configured(configurationDirectory: configStore.configurationDirectoryURL)
@@ -4204,6 +4206,7 @@ public final class InputController: IMKInputController {
         let wubi = isWubiActive
         l2VerifiedFeedbackReceipt = nil
         auxiliaryActive = frame.auxiliaryView?.isActive == true
+        lastAppliedRawComposition = frame.rawComposition
         if auxiliaryActive { trackBClearL2() }
         let secure = secureInputProvider()
         let policy = SecureInputPolicy(isSecureEventInput: secure)
@@ -4926,11 +4929,11 @@ extension InputController {
         guard let client else { return }
         let nowMs = Self.monotonicMilliseconds()
         let candidatePanel = panel
-        let fallbackText = MainActor.assumeIsolated {
-            candidatePanel.currentFrame?.candidates.first?.text ?? priorToken
-        }
+        let firstCandidate = MainActor.assumeIsolated { candidatePanel.currentFrame?.candidates.first?.text }
+        let baseText = Self.uncommittedASCIITail(priorToken: priorToken, pendingRaw: lastAppliedRawComposition)
+        let fallbackText = firstCandidate ?? baseText
         mixedASCIIComposition = MixedASCIICompositionState(
-            baseText: priorToken,
+            baseText: baseText,
             fallbackText: fallbackText,
             separator: separator
         )
@@ -4939,7 +4942,17 @@ extension InputController {
             resetEngineOnHostQueue(nowMs: nowMs)
             session?.updateMarkedRange(NSRange(location: 0, length: 0))
         }
-        setMixedASCIIMarkedText(mixedASCIIComposition?.text ?? priorToken + separator, client: client)
+        setMixedASCIIMarkedText(mixedASCIIComposition?.text ?? baseText + separator, client: client)
+    }
+
+    /// The ASCII tracker token spans text already on screen (`zouguojun@` after the `@` raw
+    /// commit), but marked text may only own keys that are still in the composition. Keep the
+    /// tracker's spelling for that tail; keep the whole token when the two disagree.
+    static func uncommittedASCIITail(priorToken: String, pendingRaw: String) -> String {
+        guard !pendingRaw.isEmpty, priorToken.lowercased().hasSuffix(pendingRaw.lowercased()) else {
+            return priorToken
+        }
+        return String(priorToken.suffix(pendingRaw.count))
     }
 
     private func setMixedASCIIMarkedText(_ text: String, client: any IMKTextInput) {

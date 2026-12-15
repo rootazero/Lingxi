@@ -147,6 +147,39 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertEqual(h.client.marked.last, "claude.md")
     }
 
+    /// `@` 已把本地部分上屏后，`.` 开启的混合 ASCII 组合只能包含未上屏的按键，
+    /// 否则回车会再次提交 `zouguojun@`，得到 `zouguojun@zhangsan@example.com`。
+    func testEmailDomainPeriodDoesNotRepeatCommittedLocalPart() throws {
+        let h = try makeHarness(backendCandidates: ["走过"])
+        func type(_ text: String) {
+            for character in text {
+                XCTAssertTrue(h.controller.handle(keyEvent(String(character), keyCode: 0), client: h.client))
+            }
+        }
+        type("zouguojun")
+        XCTAssertTrue(h.controller.handle(keyEvent("@", charactersIgnoringModifiers: "2", keyCode: 19,
+                                                   modifiers: .shift), client: h.client))
+        type("gmail")
+        XCTAssertTrue(h.controller.handle(keyEvent(".", keyCode: 47), client: h.client))
+        XCTAssertEqual(h.client.marked.last, "gmail.")
+        type("com")
+        XCTAssertTrue(h.controller.handle(keyEvent("\r", keyCode: 36), client: h.client))
+        XCTAssertEqual(h.client.inserted.joined(), "zhangsan@example.com")
+    }
+
+    func testURLHostPeriodDoesNotRepeatCommittedScheme() throws {
+        let h = try makeHarness(backendCandidates: ["你"])
+        for character in "https://www.example.com" {
+            let text = String(character)
+            let keyCode: UInt16 = text == ":" ? 41 : text == "/" ? 44 : text == "." ? 47 : 0
+            let flags: NSEvent.ModifierFlags = text == ":" ? .shift : []
+            XCTAssertTrue(h.controller.handle(keyEvent(text, charactersIgnoringModifiers: text == ":" ? ";" : text,
+                                                       keyCode: keyCode, modifiers: flags), client: h.client))
+        }
+        XCTAssertTrue(h.controller.handle(keyEvent("\r", keyCode: 36), client: h.client))
+        XCTAssertEqual(h.client.inserted.joined(), "https://www.example.com")
+    }
+
     func testASCIIEnglishCandidatePeriodFallsBackToChinesePeriod() throws {
         let h = try makeHarness(backendCandidates: ["Claude"])
         for (text, code) in zip(Array("claude"), [8, 0, 2, 2, 1, 37]) {

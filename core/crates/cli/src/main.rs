@@ -33,6 +33,9 @@ enum Command {
         /// 可选扩展词库 .lx，与基础词库一起参与候选查询
         #[arg(long)]
         domain: Option<PathBuf>,
+        /// 可选英文资源 english-words.tsv（同目录 levels-en.tsv 一并加载），与宿主同一入口
+        #[arg(long)]
+        english: Option<PathBuf>,
         /// quanpin 或 xiaohe
         #[arg(long, default_value = "quanpin")]
         scheme: String,
@@ -96,14 +99,18 @@ fn main() -> ExitCode {
             keys,
             dict,
             domain,
+            english,
             scheme,
             limit,
             tunes,
             explain,
         } => commands::query::run(
             &keys,
-            &dict,
-            domain.as_deref(),
+            commands::query::Resources {
+                dict: &dict,
+                domain: domain.as_deref(),
+                english: english.as_deref(),
+            },
             &scheme,
             limit,
             &tunes,

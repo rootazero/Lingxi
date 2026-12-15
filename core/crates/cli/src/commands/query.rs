@@ -8,10 +8,17 @@ use engine::{Engine, EngineConfig, Explain, Frame, InputScheme, KeyEvent};
 use super::CommandResult;
 use crate::tune;
 
+/// Resources `lingxi query` loads: base dictionary, optional domain and English resource.
+pub struct Resources<'a> {
+    pub dict: &'a Path,
+    pub domain: Option<&'a Path>,
+    /// `english-words.tsv`; its sibling `levels-en.tsv` loads too, as in the host.
+    pub english: Option<&'a Path>,
+}
+
 pub fn run(
     keys: &str,
-    dict: &Path,
-    domain: Option<&Path>,
+    resources: Resources<'_>,
     scheme: &str,
     limit: usize,
     tunes: &[String],
@@ -20,7 +27,10 @@ pub fn run(
     let scheme = InputScheme::by_name(scheme)
         .ok_or_else(|| format!("unknown scheme `{scheme}`; use quanpin or xiaohe"))?;
     let config = tune::apply(EngineConfig::new(scheme), tunes)?;
-    let base = super::base::open(dict, domain)?;
+    let mut base = super::base::open(resources.dict, resources.domain)?;
+    if let Some(path) = resources.english {
+        base = base.with_english_path(path);
+    }
     let mut engine = Engine::new(base, config);
     let mut frame = Frame::default();
     for &key in keys.as_bytes() {

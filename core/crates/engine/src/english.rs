@@ -35,10 +35,17 @@
 //!   scoring concern and deliberately not smuggled in here.
 //! * Any violation rejects the whole resource. `open`/`load` are fail-closed: the index is
 //!   empty and keeps the error for diagnostics instead of degrading entry by entry.
+//!
+//! Prefix completions never come from the whole word list: it is a spelling dictionary
+//! (SCOWL/ESDB), so key order surfaces `Zouave`/`zouk` for `zou`. A rank-fallback word is a
+//! completion only when the sibling CEFR table ([`LEVELS_FILE_NAME`]) lists it, ordered by
+//! level, then length. Without that table only measured and approved words complete.
 
 use std::cmp::Ordering;
 use std::fs;
 use std::path::Path;
+
+use statistics::LevelTable;
 
 /// The magic word of the only resource version accepted by this parser.
 pub const ENGLISH_RESOURCE_VERSION: &str = "lingxi-english-resource-v2";
@@ -69,6 +76,9 @@ pub const FALLBACK_COMPLETION_PREFERENCES: &[FallbackCompletionPreference] =
         trigger: "applic",
         key: "application",
     }];
+
+/// CEFR word list shipped next to the English resource; it gates rank-fallback completions.
+pub const LEVELS_FILE_NAME: &str = "levels-en.tsv";
 
 /// Maximum encoded resource size accepted by the loader.
 pub const MAX_ENGLISH_FILE_BYTES: usize = 16 * 1024 * 1024;
@@ -203,7 +213,17 @@ pub struct EnglishIndex {
     records: Vec<Record>,
     /// Ascending indices of measured records; bounds the measured part of a prefix scan.
     measured: Vec<u32>,
+    /// Rank-fallback records listed in the CEFR table, ascending by record index. Only these
+    /// rank-fallback rows can be completions.
+    common: Vec<CommonRecord>,
     error: Option<EnglishResourceError>,
+}
+
+/// A rank-fallback record with its CEFR level (0 = A1 … 5 = C2).
+#[derive(Clone, Copy, Debug)]
+struct CommonRecord {
+    record: u32,
+    level: u8,
 }
 
 impl std::fmt::Debug for EnglishIndex {
@@ -322,6 +342,7 @@ impl EnglishIndex {
             arena,
             records,
             measured,
+            common: Vec::new(),
             error: None,
         })
     }
@@ -348,9 +369,32 @@ impl EnglishIndex {
         };
 
         match result {
-            Ok(index) => index,
+            Ok(index) => match fs::read_to_string(path.with_file_name(LEVELS_FILE_NAME))
+                .ok()
+                .and_then(|text| LevelTable::parse(&text).ok())
+            {
+                Some(levels) => index.with_levels(&levels),
+                None => index,
+            },
             Err(error) => Self::empty_with_error(error),
         }
+    }
+
+    /// Let the rank-fallback words listed in `levels` complete prefixes (see module docs).
+    pub fn with_levels(mut self, levels: &LevelTable) -> EnglishIndex {
+        let mut common = levels
+            .ranked_words()
+            .filter_map(|(word, level)| {
+                let record = self.fallback_record(word)?;
+                Some(CommonRecord {
+                    record: record as u32,
+                    level,
+                })
+            })
+            .collect::<Vec<_>>();
+        common.sort_unstable_by_key(|common| common.record);
+        self.common = common;
+        self
     }
 
     /// Alias for callers that use resource-loading terminology.
@@ -364,6 +408,7 @@ impl EnglishIndex {
             arena: Vec::new(),
             records: Vec::new(),
             measured: Vec::new(),
+            common: Vec::new(),
             error: None,
         }
     }
@@ -373,6 +418,7 @@ impl EnglishIndex {
             arena: Vec::new(),
             records: Vec::new(),
             measured: Vec::new(),
+            common: Vec::new(),
             error: Some(error),
         }
     }
@@ -406,9 +452,10 @@ impl EnglishIndex {
     ///
     /// The resource is already sorted by key, so two binary searches bound the prefix range.
     /// Order: measured rows (Zipf descending, key ascending), then approved
-    /// [`FALLBACK_COMPLETION_PREFERENCES`], then rank-fallback rows in resource order. Only
-    /// the measured rows inside the range are scanned; the rank-fallback fill stops after
-    /// `limit` entries, so a large fallback-only range costs O(log n + limit).
+    /// [`FALLBACK_COMPLETION_PREFERENCES`], then CEFR-listed rank-fallback rows (level, then
+    /// length, then key). Other rank-fallback rows never complete. Only the measured and
+    /// CEFR-listed rows inside the range are scanned, so a large range of rare words costs
+    /// O(log n).
     pub fn completions(&self, raw: &str, limit: usize) -> Vec<EnglishEntry<'_>> {
         if limit == 0 || raw.len() < 2 || !raw.bytes().all(|byte| byte.is_ascii_lowercase()) {
             return Vec::new();
@@ -428,15 +475,13 @@ impl EnglishIndex {
             .filter(|preference| raw.starts_with(preference.trigger))
             .filter_map(|preference| self.fallback_record(preference.key))
             .filter(|record_index| (start..end).contains(record_index));
-        let rest = (start..end).filter(|record_index| {
-            note_record_visit();
-            matches!(
-                self.records[*record_index].frequency,
-                FrequencyRecord::RankFallback
-            )
-        });
         if best.len() < limit {
-            for record_index in preferred.chain(rest) {
+            let common = self.common_completions(
+                raw,
+                start..end,
+                limit + FALLBACK_COMPLETION_PREFERENCES.len(),
+            );
+            for record_index in preferred.chain(common) {
                 if self.key(self.records[record_index]) != raw && !best.contains(&record_index) {
                     best.push(record_index);
                     if best.len() == limit {
@@ -478,6 +523,39 @@ impl EnglishIndex {
             }
         }
         best
+    }
+
+    /// Top `limit` CEFR-listed rows inside `range`: lower level, then shorter key, then key.
+    fn common_completions(
+        &self,
+        raw: &str,
+        range: std::ops::Range<usize>,
+        limit: usize,
+    ) -> Vec<usize> {
+        let first = self
+            .common
+            .partition_point(|common| (common.record as usize) < range.start);
+        let last = first
+            + self.common[first..].partition_point(|common| (common.record as usize) < range.end);
+        let rank = |common: &CommonRecord| {
+            let record = self.records[common.record as usize];
+            (common.level, record.key_len, common.record)
+        };
+        let mut best: Vec<&CommonRecord> = Vec::with_capacity(limit.min(last - first));
+        for common in &self.common[first..last] {
+            note_record_visit();
+            if self.key(self.records[common.record as usize]) == raw {
+                continue;
+            }
+            let insertion = best.partition_point(|kept| rank(kept) < rank(common));
+            if insertion < limit {
+                best.insert(insertion, common);
+                best.truncate(limit);
+            }
+        }
+        best.into_iter()
+            .map(|common| common.record as usize)
+            .collect()
     }
 
     /// Both records are measured; higher Zipf first, then key ascending.
@@ -771,6 +849,15 @@ mod tests {
         text.into_bytes()
     }
 
+    /// A CEFR table from `LEVEL\tword` lines.
+    fn levels(lines: &str) -> LevelTable {
+        LevelTable::parse(lines).unwrap()
+    }
+
+    fn displays<'a>(completions: Vec<EnglishEntry<'a>>) -> Vec<&'a str> {
+        completions.into_iter().map(|entry| entry.display).collect()
+    }
+
     #[test]
     fn returns_bounded_prefix_completions_and_rejects_invalid_raw_input() {
         let index = EnglishIndex::from_bytes(&resource(&[
@@ -779,14 +866,14 @@ mod tests {
             rank_row("application", "application"),
             rank_row("apply", "apply"),
         ]))
-        .unwrap();
+        .unwrap()
+        .with_levels(&levels("A1\tapple\nA2\tapply\nB1\tapplication\nA1\tapp\n"));
 
-        let completion_displays = index
-            .completions("appl", 3)
-            .into_iter()
-            .map(|entry| entry.display)
-            .collect::<Vec<_>>();
-        assert_eq!(completion_displays, ["apple", "application", "apply"]);
+        // CEFR level first, so the easier `apply` beats the alphabetically earlier `application`.
+        assert_eq!(
+            displays(index.completions("appl", 3)),
+            ["apple", "apply", "application"]
+        );
         assert!(
             !index
                 .completions("app", 3)
@@ -800,6 +887,50 @@ mod tests {
     }
 
     #[test]
+    fn rare_dictionary_words_never_complete_a_prefix() {
+        // The `zou` screenshot: a spelling dictionary lists these, but nobody means them.
+        let index = EnglishIndex::from_bytes(&resource(&[
+            rank_row("zoo", "zoo"),
+            rank_row("zouave", "Zouave"),
+            rank_row("zouk", "zouk"),
+            rank_row("zounds", "zounds"),
+        ]))
+        .unwrap();
+        assert!(index.completions("zou", 3).is_empty());
+        assert!(index.completions("zo", 3).is_empty());
+        // Exact typing still finds them.
+        assert_eq!(index.lookup("zouk").unwrap().display, "zouk");
+
+        let index = index.with_levels(&levels("A1\tzoo\n"));
+        assert!(index.completions("zou", 3).is_empty());
+        assert_eq!(displays(index.completions("zo", 3)), ["zoo"]);
+    }
+
+    #[test]
+    fn common_completions_rank_by_level_then_length_then_key() {
+        let index = EnglishIndex::from_bytes(&resource(&[
+            rank_row("aboard", "aboard"),
+            rank_row("abode", "abode"),
+            rank_row("abort", "abort"),
+            rank_row("about", "about"),
+            rank_row("above", "above"),
+        ]))
+        .unwrap()
+        .with_levels(&levels("B1\taboard\nA1\tabove\nA1\tabout\nC2\tabort\n"));
+
+        assert_eq!(
+            displays(index.completions("abo", 4)),
+            ["about", "above", "aboard", "abort"]
+        );
+        for limit in 0..=4 {
+            assert_eq!(
+                displays(index.completions("abo", limit)),
+                ["about", "above", "aboard", "abort"][..limit]
+            );
+        }
+    }
+
+    #[test]
     fn ranks_measured_entries_before_fallbacks_with_stable_ties_and_limits() {
         let index = EnglishIndex::from_bytes(&resource(&[
             rank_row("apex", "apex"),
@@ -808,42 +939,15 @@ mod tests {
             measured_row("apply", "apply", 9000, "esdb"),
             rank_row("apt", "apt"),
         ]))
-        .unwrap();
+        .unwrap()
+        .with_levels(&levels("B2\tapex\n"));
 
-        let completion_displays = index
-            .completions("ap", 4)
-            .into_iter()
-            .map(|entry| entry.display)
-            .collect::<Vec<_>>();
         let expected = ["application", "apply", "apple", "apex"];
-        assert_eq!(completion_displays, expected);
+        assert_eq!(displays(index.completions("ap", 4)), expected);
         for limit in 0..=4 {
-            let displays = index
-                .completions("ap", limit)
-                .into_iter()
-                .map(|entry| entry.display)
-                .collect::<Vec<_>>();
-            assert_eq!(displays, expected[..limit]);
+            assert_eq!(displays(index.completions("ap", limit)), expected[..limit]);
         }
         assert!(index.completions("ap", 0).is_empty());
-    }
-
-    #[test]
-    fn keeps_a_small_top_list_for_large_fallback_prefix_ranges() {
-        let rows = (0..1000)
-            .map(|index| {
-                let key = format!("app{index:04}");
-                rank_row(&key, &key)
-            })
-            .collect::<Vec<_>>();
-        let index = EnglishIndex::from_bytes(&resource(&rows)).unwrap();
-
-        let completion_displays = index
-            .completions("app", 3)
-            .into_iter()
-            .map(|entry| entry.display)
-            .collect::<Vec<_>>();
-        assert_eq!(completion_displays, ["app0000", "app0001", "app0002"]);
     }
 
     fn visits_during<T>(run: impl FnOnce() -> T) -> (T, usize) {
@@ -853,26 +957,24 @@ mod tests {
     }
 
     #[test]
-    fn fallback_only_prefix_ranges_do_bounded_work() {
+    fn rare_prefix_ranges_do_bounded_work() {
         let mut rows = vec![rank_row("co", "co")];
         rows.extend((0..50_000).map(|index| {
             let key = format!("co{index:05}");
             rank_row(&key, &key)
         }));
-        let index = EnglishIndex::from_bytes(&resource(&rows)).unwrap();
+        let index = EnglishIndex::from_bytes(&resource(&rows))
+            .unwrap()
+            .with_levels(&levels("A2\tco00007\nA1\tco40000\nA1\tco\n"));
 
         let (completions, visits) = visits_during(|| index.completions("co", 3));
-        let displays = completions
-            .into_iter()
-            .map(|entry| entry.display)
-            .collect::<Vec<_>>();
-        assert_eq!(displays, ["co00000", "co00001", "co00002"]);
-        // Exact `co` plus three completions; the 50k-row range is never scanned.
-        assert!(visits <= 4, "visited {visits} records");
+        assert_eq!(displays(completions), ["co40000", "co00007"]);
+        // Only the three CEFR rows are visited; the 50k-row range is never scanned.
+        assert!(visits <= 3, "visited {visits} records");
     }
 
     #[test]
-    fn mixed_prefix_ranges_scan_only_measured_rows_plus_the_fallback_fill() {
+    fn mixed_prefix_ranges_scan_only_measured_and_common_rows() {
         let rows = (0..20_000)
             .map(|index| {
                 let key = format!("co{index:05}");
@@ -883,20 +985,18 @@ mod tests {
                 }
             })
             .collect::<Vec<_>>();
-        let index = EnglishIndex::from_bytes(&resource(&rows)).unwrap();
+        let index = EnglishIndex::from_bytes(&resource(&rows))
+            .unwrap()
+            .with_levels(&levels("B1\tco00001\nA1\tco00002\nC1\tco00003\n"));
 
         let (completions, visits) = visits_during(|| index.completions("co", 6));
-        let displays = completions
-            .into_iter()
-            .map(|entry| entry.display)
-            .collect::<Vec<_>>();
         assert_eq!(
-            displays,
+            displays(completions),
             [
-                "co19999", "co14999", "co09999", "co04999", "co00000", "co00001"
+                "co19999", "co14999", "co09999", "co04999", "co00002", "co00001"
             ]
         );
-        assert!(visits <= 4 + 6, "visited {visits} records");
+        assert!(visits <= 4 + 3, "visited {visits} records");
     }
 
     #[test]
@@ -909,30 +1009,34 @@ mod tests {
             rank_row("application", "application"),
             rank_row("apply", "apply"),
         ]))
-        .unwrap();
-        let displays = |raw: &str| {
-            index
-                .completions(raw, 3)
-                .into_iter()
-                .map(|entry| entry.display)
-                .collect::<Vec<_>>()
-        };
+        .unwrap()
+        .with_levels(&levels(
+            "B2\tapplicant\nC1\tapplicable\nB1\tapplication\nA2\tapply\n",
+        ));
+        let displays = |raw: &str| displays(index.completions(raw, 3));
 
         assert_eq!(
             displays("applic"),
-            ["application", "applicability", "applicable"]
+            ["application", "applicant", "applicable"]
         );
         assert_eq!(
             displays("applica"),
-            ["application", "applicability", "applicable"]
+            ["application", "applicant", "applicable"]
         );
-        // The preference is scoped to its approved trigger; shorter prefixes keep resource order.
-        assert_eq!(
-            displays("appl"),
-            ["applicability", "applicable", "applicably"]
-        );
+        // The preference is scoped to its approved trigger; shorter prefixes use CEFR order.
+        assert_eq!(displays("appl"), ["apply", "application", "applicant"]);
         // A typed word never completes onto itself.
         assert!(displays("application").is_empty());
+    }
+
+    #[test]
+    fn approved_fallback_preference_needs_no_cefr_table() {
+        let index = EnglishIndex::from_bytes(&resource(&[
+            rank_row("applicability", "applicability"),
+            rank_row("application", "application"),
+        ]))
+        .unwrap();
+        assert_eq!(displays(index.completions("applic", 3)), ["application"]);
     }
 
     #[test]
@@ -942,14 +1046,13 @@ mod tests {
             measured_row("applicable", "applicable", 4_000, "esdb"),
             rank_row("application", "application"),
         ]))
-        .unwrap();
+        .unwrap()
+        .with_levels(&levels("C2\tapplicability\n"));
 
-        let displays = index
-            .completions("applic", 3)
-            .into_iter()
-            .map(|entry| entry.display)
-            .collect::<Vec<_>>();
-        assert_eq!(displays, ["applicable", "application", "applicability"]);
+        assert_eq!(
+            displays(index.completions("applic", 3)),
+            ["applicable", "application", "applicability"]
+        );
     }
 
     #[test]
@@ -1249,5 +1352,39 @@ mod tests {
         assert!(index.is_empty());
         assert!(index.error().is_some());
         assert!(index.lookup("app").is_none());
+    }
+
+    #[test]
+    fn open_reads_the_sibling_cefr_table_and_tolerates_its_absence() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("english-words.tsv");
+        std::fs::write(
+            &path,
+            resource(&[
+                rank_row("nibble", "nibble"),
+                rank_row("nice", "nice"),
+                rank_row("night", "night"),
+            ]),
+        )
+        .unwrap();
+
+        // Older dictionary packages have no CEFR table: no guessed completions.
+        let index = EnglishIndex::open(&path);
+        assert!(index.error().is_none());
+        assert!(index.completions("ni", 3).is_empty());
+
+        std::fs::write(
+            directory.path().join(LEVELS_FILE_NAME),
+            "# levels\tA1\tA2\nA1\tnight\nA1\tnice\n",
+        )
+        .unwrap();
+        let index = EnglishIndex::open(&path);
+        assert_eq!(displays(index.completions("ni", 3)), ["nice", "night"]);
+
+        // A malformed table is ignored, never a reason to drop the English resource.
+        std::fs::write(directory.path().join(LEVELS_FILE_NAME), "Z9\tnice\n").unwrap();
+        let index = EnglishIndex::open(&path);
+        assert_eq!(index.len(), 3);
+        assert!(index.completions("ni", 3).is_empty());
     }
 }

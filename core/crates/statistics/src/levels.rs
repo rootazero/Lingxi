@@ -95,6 +95,12 @@ impl LevelTable {
         }
         Ok(Self { words, totals })
     }
+    /// Lowercased words with their level rank (0 = A1 … 5 = C2), in key order.
+    pub fn ranked_words(&self) -> impl Iterator<Item = (&str, u8)> + '_ {
+        self.words
+            .iter()
+            .map(|(word, level)| (word.as_str(), *level as u8))
+    }
     pub fn level(&self, w: &str) -> Option<String> {
         self.words
             .get(&w.to_ascii_lowercase())

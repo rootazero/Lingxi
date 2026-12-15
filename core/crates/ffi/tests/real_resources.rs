@@ -1,5 +1,7 @@
 //! Real product resources through the public host ABI: `data/out/base.lx`,
-//! `english-words.tsv` and `emoji-annotations.tsv`.
+//! `english-words.tsv` and `emoji-annotations.tsv`, plus `data/levels/levels-en.tsv`.
+//! The English pair is staged into one directory, as in an installed dictionary package,
+//! so the index finds its sibling CEFR table exactly like the shipping host does.
 //!
 //! The resources are build outputs (gitignored). When any is absent every test prints an
 //! explicit `SKIP real_resources: ...` line and returns; set `LINGXI_REQUIRE_REAL_RESOURCES=1`
@@ -35,22 +37,37 @@ struct Resources {
     dict: PathBuf,
     english: PathBuf,
     emoji: PathBuf,
+    /// Keeps the staged package directory holding `english` alive.
+    _package: tempfile::TempDir,
 }
 
 fn resources() -> Option<Resources> {
-    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/out");
-    let found = Resources {
-        dict: out.join("base.lx"),
-        english: out.join("english-words.tsv"),
-        emoji: out.join("emoji-annotations.tsv"),
-    };
-    let missing: Vec<_> = [&found.dict, &found.english, &found.emoji]
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+    let out = data.join("out");
+    let dict = out.join("base.lx");
+    let english = out.join("english-words.tsv");
+    let levels = data.join("levels").join(engine::english::LEVELS_FILE_NAME);
+    let emoji = out.join("emoji-annotations.tsv");
+    let missing: Vec<_> = [&dict, &english, &levels, &emoji]
         .into_iter()
         .filter(|path| !path.is_file())
         .map(|path| path.display().to_string())
         .collect();
     if missing.is_empty() {
-        return Some(found);
+        let package = tempfile::tempdir().unwrap();
+        let staged = package.path().join("english-words.tsv");
+        std::fs::copy(&english, &staged).unwrap();
+        std::fs::copy(
+            &levels,
+            package.path().join(engine::english::LEVELS_FILE_NAME),
+        )
+        .unwrap();
+        return Some(Resources {
+            dict,
+            english: staged,
+            emoji,
+            _package: package,
+        });
     }
     let message = format!("real product resources absent: {}", missing.join(", "));
     assert!(
@@ -292,7 +309,8 @@ fn ok_shows_display_english_then_emoji_and_commits_each() {
 }
 
 /// The approved product preference `applic → application` (not a frequency) puts
-/// `application` first; the rest follow resource key order. At most 3 longer completions
+/// `application` first; the rest are CEFR-listed words by level, then length. Rare
+/// dictionary words (`applicability`, `applicable`) never complete. At most 3 longer completions
 /// appear when there is no exact English hit. Exact full-span Chinese remains first when
 /// an English prefix is also present; ordinary abbreviation candidates remain in L1 order.
 #[test]
@@ -307,11 +325,7 @@ fn applic_completions_coexist_with_chinese_and_commit_full_word() {
             .filter(|c| c.2 & LX_CAND_FLAG_ENGLISH != 0)
             .map(|c| c.0.as_str())
             .collect();
-        assert_eq!(
-            english,
-            ["application", "applicability", "applicable"],
-            "{context}: {list:?}"
-        );
+        assert_eq!(english, ["application", "applicant"], "{context}: {list:?}");
         assert_eq!(list[0].0, "application", "{context}: {list:?}");
         // Full pinyin reads the prefix as Chinese; default-on neighbor correction
         // also gives xiaohe a valid Chinese prefix (for example ap -> ao).

@@ -45,34 +45,34 @@ def test_esdb_record_parses_sizes_and_tags():
     word, category, reason = english.parse_esdb_record(
         "35 [] [12dicts] [ukfreq] 40 [3esl] 70 [3of6] [5d+2a] [moby] 85 [ukacd]: a <n>"
     )
-    assert (word, category, reason) == ("a", "esdb-85", None)
+    assert (word, category, reason) == ("a", "esdb-35", None)
 
     word, category, _ = english.parse_esdb_record(
         "50 [12dicts] 70 [3of6] [5d+2a] [moby]: AA <n/upper>"
     )
-    assert (word, category) == ("AA", "esdb-70")
+    assert (word, category) == ("AA", "esdb-50")
 
 
 def test_esdb_drops_possessive_variant_clause():
     word, category, _ = english.parse_esdb_record(
         "50 [12dicts] 70 [3of6] [5d+2a] [moby]: AA <n/upper>: AA's"
     )
-    assert (word, category) == ("AA", "esdb-70")
+    assert (word, category) == ("AA", "esdb-50")
 
 
 def test_esdb_keeps_word_before_marker_clause():
     word, category, _ = english.parse_esdb_record(
         "50 [12dicts] 70 [5d+2a] [moby] 85 [ukacd]: A Bv C: abettor <n>"
     )
-    assert (word, category) == ("abettor", "esdb-85")
+    assert (word, category) == ("abettor", "esdb-50")
 
 
 def test_esdb_keeps_alphanumeric_and_hyphenated_words():
     for line, word, size in (
-        ("60 [12dicts] 70 [3of6] [moby]: 3-D <n/upper>", "3-D", "70"),
+        ("60 [12dicts] 70 [3of6] [moby]: 3-D <n/upper>", "3-D", "60"),
         ("60 [12dicts]: 4-H </upper?>", "4-H", "60"),
-        ("60 [12dicts] 70 [moby]: a. <abbr>", "a.", "70"),
-        ("60 [12dicts] 70 [moby]: 4WD <n/upper>", "4WD", "70"),
+        ("60 [12dicts] 70 [moby]: a. <abbr>", "a.", "60"),
+        ("60 [12dicts] 70 [moby]: 4WD <n/upper>", "4WD", "60"),
     ):
         got_word, got_category, reason = english.parse_esdb_record(line)
         assert (got_word, got_category, reason) == (word, f"esdb-{size}", None)
@@ -126,12 +126,12 @@ def test_words_are_deduped_merged_and_byte_sorted(tmp_path):
     assert words == sorted(words, key=lambda word: word.encode("utf-8"))
     assert len(words) == len(set(words))
     table = dict(row.split("\t") for row in rows)
-    assert table["a"] == "esdb-85,typos-english"
-    assert table["AA"] == "esdb-70"
-    assert table["abettor"] == "esdb-85"
+    assert table["a"] == "esdb-35,typos-english"
+    assert table["AA"] == "esdb-50"
+    assert table["abettor"] == "esdb-50"
     assert table["accommodate"] == "typos-correct"
     assert table["kubernetes"] == "cspell-software-terms"
-    assert table["3-D"] == "esdb-70"
+    assert table["3-D"] == "esdb-60"
     assert "Aaron's rod" not in table
 
 
@@ -158,7 +158,7 @@ def test_report_has_source_stats_and_histogram(tmp_path):
     assert "最终唯一词条数：" in text
     assert "typo→correct 对：3" in text
     assert "| cspell-software-terms | 1 |" in text
-    assert "| esdb-85 |" in text
+    assert "| esdb-35 |" in text
     assert "not-a-single-word" in text
 
 
@@ -261,10 +261,39 @@ def test_v2_folds_case_and_keeps_canonical_display(tmp_path):
     table = {row[0]: row for row in read_v2_rows(out)}
     # ESDB `AA` 与 typos `aa` 折成同一个 key；display 取词典大小写，类别取并集。
     assert table["aa"][1] == "AA"
-    assert table["aa"][5] == "esdb-70,typos-english"
+    assert table["aa"][5] == "esdb-50,typos-english"
     # 小写键 + 保留大小写/连字符的 display。
     assert table["3-d"][1] == "3-D"
     assert table["a"][1] == "a"
+
+
+def test_v2_display_prefers_more_common_spelling_within_same_source(tmp_path):
+    raw = tmp_path / "raw"
+    write_raw(raw)
+    scowl = raw / "esdb" / "data" / "scowl-pre.txt"
+    scowl.write_text(
+        scowl.read_text(encoding="utf-8")
+        + "\n50 [census]: Good <n/surname>: Good's\n"
+        + "\n35 [] [12dicts] 85 [ukacd]: good <aj>\n"
+        + "\n70 [3of6]: WHO <n/upper>\n"
+        + "\n35 [] [12dicts]: who <pron>\n"
+        + "\n35 [] [12dicts] 70 [moby]: I <n/upper>\n"
+        + "\n40 [3esl] 85 [ukacd]: i <n>\n"
+        + "\n50 [census] [name]: Travis <n/person>\n"
+        + "\n85 [ukacd]: travis <n>\n",
+        encoding="utf-8",
+    )
+    out = tmp_path / "english-words.tsv"
+    english.convert(raw, out, resource_format=english.RESOURCE_FORMAT_V2)
+    table = {row[0]: row for row in read_v2_rows(out)}
+    # 同为 ESDB 时，普通词不能被姓氏 / 缩写的大写形式顺掉。
+    assert table["good"][1] == "good"
+    assert table["who"][1] == "who"
+    # 更常用的大写形式仍然胜出：代词 I、人名 Travis。
+    assert table["i"][1] == "I"
+    assert table["travis"][1] == "Travis"
+    # 类别记录最小（最常用）尺寸。
+    assert table["good"][5] == "esdb-35,esdb-50"
 
 
 def test_v2_frequency_column_is_explicit_fallback_not_measured_frequency(tmp_path):

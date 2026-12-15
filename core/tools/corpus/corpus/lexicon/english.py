@@ -196,7 +196,8 @@ def parse_esdb_record(line: str) -> tuple[str | None, str | None, str | None]:
     """解析一条 ESDB merge 记录，返回 (词, 类别, 拒绝原因)。
 
     记录形如 `60 [12dicts] 70 [3of6] [moby]: 3-D <n/upper>`：第一个冒号前是尺寸与
-    标签，冒号后是词（可带标注、标记子句与变体子句）。类别是最大尺寸 `esdb-<maxsize>`。
+    标签，冒号后是词（可带标注、标记子句与变体子句）。类别是最小尺寸 `esdb-<minsize>`：
+    SCOWL 尺寸越小越常用，词最早出现的尺寸才是它的常用度（几乎所有词都在 85 号大表里）。
     """
     if ": " not in line:
         return None, None, "no-colon"
@@ -206,7 +207,7 @@ def parse_esdb_record(line: str) -> tuple[str | None, str | None, str | None]:
         return None, None, "no-size"
     for candidate in _word_candidates(rest):
         if is_word(candidate):
-            return candidate, ESDB_CATEGORY.format(size=max(sizes)), None
+            return candidate, ESDB_CATEGORY.format(size=min(sizes)), None
     return None, None, "not-a-single-word"
 
 
@@ -390,17 +391,31 @@ class _FoldedEntry:
     """一个折叠键下合并后的词形：canonical display + 类别 / 来源并集。"""
 
     display: str
-    priority: int
+    rank: tuple[int, int, str]
     categories: set[str] = field(default_factory=set)
     sources: set[str] = field(default_factory=set)
+
+
+def _display_rank(word: str, categories: list[str]) -> tuple[int, int, str]:
+    """display 选择序：来源优先级 → SCOWL 常用度（最小尺寸）→ 字节序。
+
+    所以普通词 `good`(35) 胜过姓氏 `Good`(50)，代词 `I`(35) 胜过字母 `i`(40)，
+    人名 `Travis`(50) 胜过生僻词 `travis`(85)；同常用度保留字节序（`macOS`、`Catholic`）。
+    """
+    sizes = [
+        int(category[len(ESDB_CATEGORY_PREFIX) :])
+        for category in categories
+        if category.startswith(ESDB_CATEGORY_PREFIX)
+    ]
+    return display_priority(categories), min(sizes, default=100), word
 
 
 def build_resource_lines(index: WordIndex) -> tuple[list[str], ResourceStats]:
     """把 WordIndex 折成 v2 数据行（不含版本头），按 key 字节序排序。
 
     折叠规则：`key = 词形 ASCII 小写`。同一个 key 的不同大小写变体合并类别与 provenance，
-    取 `DISPLAY_PRIORITY` 最高（同类再比字节序）的变体当 display，所以排序与 display 选择
-    都是确定的。脏词条（非 ASCII / 超长 / 字符集不符）按原因计数丢弃；未登记类别直接报错。
+    按 `_display_rank` 取变体当 display（来源优先级、常用度、字节序），所以排序与
+    display 选择都是确定的。脏词条（非 ASCII / 超长 / 字符集不符）按原因计数丢弃；未登记类别直接报错。
     """
     stats = ResourceStats()
     folded: dict[str, _FoldedEntry] = {}
@@ -418,21 +433,21 @@ def build_resource_lines(index: WordIndex) -> tuple[list[str], ResourceStats]:
         categories = index.categories_of(word)
         # 未登记类别在这里报错：宁可失败也不让 provenance 说谎。
         sources = {source_of(category) for category in categories}
-        priority = display_priority(categories)
+        rank = _display_rank(word, categories)
         entry = folded.get(key)
         if entry is None:
             folded[key] = _FoldedEntry(
                 display=word,
-                priority=priority,
+                rank=rank,
                 categories=set(categories),
                 sources=sources,
             )
             continue
         entry.categories |= set(categories)
         entry.sources |= sources
-        if (priority, word) < (entry.priority, entry.display):
+        if rank < entry.rank:
             entry.display = word
-            entry.priority = priority
+            entry.rank = rank
 
     if len(folded) > MAX_RESOURCE_ENTRIES:
         raise EnglishResourceError(

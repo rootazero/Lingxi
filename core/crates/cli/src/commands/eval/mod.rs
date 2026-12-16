@@ -37,6 +37,9 @@ pub struct Options {
     /// 可选扩展词库 .lx；查询、教学与学习后重评使用同一资源
     #[arg(long)]
     pub domain: Option<PathBuf>,
+    /// Further extension books merged with `--domain`, as the host merges enabled extensions
+    #[arg(long = "extension")]
+    pub extensions: Vec<PathBuf>,
     /// 全拼或内建双拼。旧版 TSV 仅支持 quanpin / xiaohe。
     #[arg(long, default_value = "quanpin")]
     pub scheme: String,
@@ -195,6 +198,14 @@ fn domain_note(options: &Options, setup: &Setup) -> Option<String> {
         .as_ref()
         .zip(setup.domain_bytes)
         .map(|(path, bytes)| format!("domain: `{}` ({bytes} bytes)", path.display()))
+        .into_iter()
+        .chain(
+            options
+                .extensions
+                .iter()
+                .map(|path| format!("extension: `{}`", path.display())),
+        )
+        .reduce(|a, b| format!("{a}; {b}"))
 }
 
 /// 按 `--limit` 截取的用例；超过 max_keys 的由调用方跳过（评测计数、教学直接略过）。
@@ -208,7 +219,11 @@ fn evaluate(
     setup: &Setup,
     learner: Option<(Box<dyn Learner>, bool)>,
 ) -> Result<Pass, Box<dyn std::error::Error>> {
-    let base = super::base::open(&options.dict, options.domain.as_deref())?;
+    let base = super::base::open_with_extensions(
+        &options.dict,
+        options.domain.as_deref(),
+        &options.extensions,
+    )?;
     let has_lm = base.lm.is_some();
     let mut engine = Engine::new(base, setup.config.clone());
     configure_auxiliary(&mut engine, options)?;
@@ -238,7 +253,11 @@ fn evaluate(
     }
     let elapsed = started.elapsed();
     if options.candidate_diagnostics {
-        let base = super::base::open(&options.dict, options.domain.as_deref())?;
+        let base = super::base::open_with_extensions(
+            &options.dict,
+            options.domain.as_deref(),
+            &options.extensions,
+        )?;
         let mut replay = Engine::new(base, setup.config.clone());
         configure_auxiliary(&mut replay, options)?;
         for (input, result) in limited(setup, options.limit).zip(&mut cases) {

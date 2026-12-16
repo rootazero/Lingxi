@@ -10,7 +10,7 @@ use crate::constants::{
 use crate::error::Error;
 
 /// `set` 接受的名字，报错时原样列出。开关项（`correction_enabled`、`fuzzy_*`）取 0 或 1。
-pub const TUNABLES: &str = "max_keys, max_candidates, max_paths_per_start, max_word_syllables, beam_width, span_candidates, abbrev_span_candidates, backoff_penalty, character_backoff_penalty, placeholder_score, user_unigram_floor, abbrev_penalty, partial_penalty, fuzzy_penalty, correction_penalty, completion_min_syllables, completion_candidates, whole_word_bonus, correction_enabled, fuzzy_z_zh, fuzzy_c_ch, fuzzy_s_sh, fuzzy_n_l, fuzzy_f_h, fuzzy_r_l, fuzzy_an_ang, fuzzy_en_eng, fuzzy_in_ing, fuzzy_ian_iang, fuzzy_uan_uang";
+pub const TUNABLES: &str = "max_keys, max_candidates, max_paths_per_start, max_word_syllables, beam_width, span_candidates, abbrev_span_candidates, backoff_penalty, character_backoff_penalty, placeholder_score, user_unigram_floor, abbrev_penalty, partial_penalty, fuzzy_penalty, correction_penalty, completion_min_syllables, completion_candidates, whole_word_bonus, correction_enabled, joined_word_context, fuzzy_z_zh, fuzzy_c_ch, fuzzy_s_sh, fuzzy_n_l, fuzzy_f_h, fuzzy_r_l, fuzzy_an_ang, fuzzy_en_eng, fuzzy_in_ing, fuzzy_ian_iang, fuzzy_uan_uang";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EngineConfig {
@@ -35,6 +35,9 @@ pub struct EngineConfig {
     pub fuzzy_penalty: f32,
     pub correction_penalty: f32,
     pub correction_enabled: bool,
+    /// Lets a committed context word count the dictionary word it forms with the next candidate
+    /// (有空|吗 → 有空吗) as transition evidence; on by default.
+    pub joined_word_context: bool,
     /// 简拼开关（默认开）：关时全拼 DAG 不生成 `Abbrev`（声母简拼）边；`Partial` 与双拼末尾单键不受影响。
     pub jianpin_enabled: bool,
     /// 11 个 `fuzzy_*` 开关合成的掩码。
@@ -68,6 +71,7 @@ impl EngineConfig {
             fuzzy_penalty: FUZZY_PENALTY,
             correction_penalty: CORRECTION_PENALTY,
             correction_enabled: CORRECTION_ENABLED,
+            joined_word_context: true,
             jianpin_enabled: true,
             fuzzy: FuzzyMask::NONE,
             completion_min_syllables: COMPLETION_MIN_SYLLABLES,
@@ -138,6 +142,10 @@ impl EngineConfig {
     fn set_flag(&mut self, name: &str, value: &str) -> Result<bool, Error> {
         if name == "correction_enabled" {
             self.correction_enabled = parse_flag(name, value)?;
+            return Ok(true);
+        }
+        if name == "joined_word_context" {
+            self.joined_word_context = parse_flag(name, value)?;
             return Ok(true);
         }
         let Some(rule) = name.strip_prefix("fuzzy_").and_then(FuzzyRule::by_name) else {

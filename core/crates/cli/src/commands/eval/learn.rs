@@ -128,7 +128,11 @@ fn teach(
     setup: &Setup,
     dir: &Path,
 ) -> Result<Vec<TeachingRecord>, Box<dyn std::error::Error>> {
-    let base = super::super::base::open(&options.dict, options.domain.as_deref())?;
+    let base = super::super::base::open_with_extensions(
+        &options.dict,
+        options.domain.as_deref(),
+        &options.extensions,
+    )?;
     let teacher = super::teaching::Teacher::new(&base.dict, base.domain.as_ref());
     let mut learner = FileLearner::open(dir, setup.learner_config);
     let mut taught = Vec::new();

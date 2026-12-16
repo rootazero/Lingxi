@@ -3,8 +3,12 @@
 //! 一元是 `user_unigram_floor + weight(text)`（lm 查不到用户词 id，自然走回退）。挂了 learner
 //! 时，前词已知或句首（前文 `<s>`）都再与个人 n-gram 在概率域插值（spec §8.2）。最后加拼写惩罚：
 //! 路径上各类非精确边的条数 × 各自惩罚（占位弧不参与）。
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
 use dict::WordId;
 use lm::LanguageModel;
+use pinyin::SyllableSpec;
 
 use crate::base::Base;
 use crate::config::EngineConfig;
@@ -51,6 +55,40 @@ pub struct Scorer<'a> {
     character_backoff_penalty: f32,
     user_unigram_floor: f32,
     penalties: Penalties,
+    /// The committed context word (last commit or committed segment) and the memo for its
+    /// joined-word evidence; `None` outside the engine, so the evidence is engine-only.
+    joined: Option<(WordId, &'a JoinedWords)>,
+    joined_enabled: bool,
+}
+
+/// Continuations of one committed context word, built once per context: the remainder text of
+/// every dictionary word that starts with it, with that remainder's syllables and
+/// `ln P(rest | prev)`. The engine owns it so a commit costs one prefix lookup and every lattice
+/// arc afterwards costs one hash probe.
+/// Remainder text → (remainder syllables, `ln P(remainder | context word)`).
+type Continuations = HashMap<Box<str>, (Box<[u16]>, f32)>;
+
+#[derive(Debug, Default)]
+pub struct JoinedWords {
+    prev: Cell<Option<WordId>>,
+    table: RefCell<Continuations>,
+}
+
+impl JoinedWords {
+    fn get(
+        &self,
+        prev: WordId,
+        text: &str,
+        build: impl FnOnce(&mut Continuations),
+    ) -> Option<(Box<[u16]>, f32)> {
+        if self.prev.get() != Some(prev) {
+            let mut table = self.table.borrow_mut();
+            table.clear();
+            build(&mut table);
+            self.prev.set(Some(prev));
+        }
+        self.table.borrow().get(text).cloned()
+    }
 }
 
 impl<'a> Scorer<'a> {
@@ -73,6 +111,18 @@ impl<'a> Scorer<'a> {
                 fuzzy: config.fuzzy_penalty,
                 correction: config.correction_penalty,
             },
+            joined: None,
+            joined_enabled: config.joined_word_context,
+        }
+    }
+
+    /// Enables joined-word evidence for transitions out of `committed`, memoised in `memo`.
+    pub fn with_joined_words(self, committed: Option<WordId>, memo: &'a JoinedWords) -> Scorer<'a> {
+        Scorer {
+            joined: committed
+                .filter(|_| self.joined_enabled)
+                .map(|word| (word, memo)),
+            ..self
         }
     }
 
@@ -154,6 +204,12 @@ impl<'a> Scorer<'a> {
                 false,
             ),
         };
+        let base = match (self.lm, ctx, self.joined) {
+            (Some(_), Context::Word(prev), Some((committed, memo))) if prev == committed => self
+                .joined_word(prev, word, memo)
+                .map_or(base, |joined| log_add(base, joined)),
+            _ => base,
+        };
         Transition {
             unigram,
             score: self.personal(ctx, word, base) + penalty,
@@ -203,6 +259,52 @@ impl<'a> Scorer<'a> {
             .unwrap_or(0.0)
     }
 
+    /// `ln P(word | prev)` from the dictionary word that `prev` and `word` spell together when a
+    /// commit boundary split it (有空|吗 → 有空吗, 红绿|灯 → 红绿灯). The corpus counts such text as
+    /// one token, so the static bigram never sees the pair; the joined word's own frequency restores
+    /// it as `c(PW) / (c(P) + c(PW))`. The remainder must also match `word`'s syllables, so a
+    /// heteronym typed with another reading gets nothing. Base words only: user and domain ids have
+    /// no comparable counts.
+    fn joined_word(&self, prev: WordId, word: WordId, memo: &JoinedWords) -> Option<f32> {
+        if is_user(prev) || is_domain(prev) || is_user(word) || is_domain(word) {
+            return None;
+        }
+        let base = self.lexicon.base;
+        let (key, logp) = memo.get(prev, base.text(word)?, |table| {
+            self.joined_continuations(prev, table)
+        })?;
+        (base.key_of(word)?.as_slice() == &*key).then_some(logp)
+    }
+
+    fn joined_continuations(&self, prev: WordId, table: &mut Continuations) {
+        let base = self.lexicon.base;
+        let (Some(left), Some(key), Some(head)) =
+            (base.text(prev), base.key_of(prev), base.logp(prev))
+        else {
+            return;
+        };
+        let room = JOINED_WORD_MAX_CHARS.saturating_sub(left.chars().count());
+        let specs: Vec<SyllableSpec> = key.iter().copied().map(SyllableSpec::exact).collect();
+        if room == 0 {
+            return;
+        }
+        for id in base.lookup_prefix(&specs, JOINED_CONTINUATIONS) {
+            let (Some(text), Some(whole), Some(full)) =
+                (base.text(id), base.logp(id), base.key_of(id))
+            else {
+                continue;
+            };
+            let Some(rest) = text.strip_prefix(left).filter(|rest| !rest.is_empty()) else {
+                continue;
+            };
+            if rest.chars().count() <= room {
+                table
+                    .entry(rest.into())
+                    .or_insert_with(|| (full[key.len()..].into(), whole - log_add(head, whole)));
+            }
+        }
+    }
+
     /// Character evidence is a separate backoff, never a synthetic word-bigram hit.
     fn character_backoff(&self, ctx: Context, word: WordId) -> Option<f32> {
         if is_user(word) {
@@ -241,6 +343,20 @@ impl<'a> Scorer<'a> {
             None => base,
         }
     }
+}
+
+/// Longest dictionary word the joined-word evidence looks up; longer joins are names and idioms
+/// that already have their own whole-span candidates.
+const JOINED_WORD_MAX_CHARS: usize = 6;
+
+/// Most frequent continuations kept per context word; a single-character context such as 我 has
+/// thousands, and the rare tail carries no ranking signal.
+const JOINED_CONTINUATIONS: usize = 4096;
+
+/// `ln(e^a + e^b)` without overflow.
+fn log_add(a: f32, b: f32) -> f32 {
+    let (high, low) = if a >= b { (a, b) } else { (b, a) };
+    high + (low - high).exp().ln_1p()
 }
 
 /// 概率域插值 `ln((1−μ)·e^base + μ·e^logp)`，数值稳定写法。学习层给出的坏数一律退回静态分：
@@ -578,5 +694,104 @@ mod tests {
             .map(|arc| base.dict.text(arc.word.unwrap()).unwrap())
             .collect();
         assert_eq!(words, ["你", "线"]);
+    }
+
+    /// 有空吗 is one dictionary word, so the corpus never counts the pair (有空, 吗); a stray
+    /// (有空, 嘛) bigram must not beat it once 有空 is committed and `ma` typed on its own.
+    fn joined_fixture() -> Base {
+        let dict = dict::Dictionary::parse_tsv(
+            "有空\tyou kong\t100\n有空吗\tyou kong ma\t80\n吗\tma\t1000\n嘛\tma\t200\n\
+             银\tyin\t50\n银行\tyin hang\t500\n行\thang\t40\n行\txing\t900\n",
+        )
+        .unwrap();
+        let ids = |text: &str| -> Vec<u32> {
+            dict.entries()
+                .filter(|e| e.text == text)
+                .map(|e| e.id)
+                .collect()
+        };
+        let mut rows = vec![Vec::new(); dict.len()];
+        rows[ids("有空")[0] as usize].push((ids("嘛")[0], -0.6));
+        let lm = LanguageModel::from_tables(lm::LmTables::from_rows(rows, Vec::new()).unwrap());
+        Base {
+            lm: Some(lm),
+            ..Base::from_dictionary(dict)
+        }
+    }
+
+    fn first_after_commit(base: Base, config: EngineConfig, typed: &[u8], next: &[u8]) -> String {
+        use crate::{Engine, KeyEvent};
+        let mut engine = Engine::new(base, config);
+        let mut frame = Default::default();
+        for &key in typed {
+            frame = engine.handle(KeyEvent::Char(key));
+        }
+        let frame: crate::Frame = frame;
+        let index = frame
+            .candidates
+            .iter()
+            .position(|c| {
+                usize::from(c.key_span) == typed.len() && engine.resolve(&c.text) == "有空"
+            })
+            .unwrap();
+        assert!(
+            engine
+                .handle(KeyEvent::Select(index as u32))
+                .commit
+                .is_some()
+        );
+        let mut frame = crate::Frame::default();
+        for &key in next {
+            frame = engine.handle(KeyEvent::Char(key));
+        }
+        engine.resolve(&frame.candidates[0].text).to_owned()
+    }
+
+    #[test]
+    fn committed_context_completes_the_dictionary_word_it_starts() {
+        let on = EngineConfig::default();
+        assert_eq!(
+            first_after_commit(joined_fixture(), on.clone(), b"youkong", b"ma"),
+            "吗"
+        );
+        let mut off = on;
+        off.set("joined_word_context", "0").unwrap();
+        assert_eq!(
+            first_after_commit(joined_fixture(), off, b"youkong", b"ma"),
+            "嘛"
+        );
+    }
+
+    #[test]
+    fn joined_evidence_needs_the_continuations_reading_and_a_committed_context() {
+        let base = joined_fixture();
+        let id = |text: &str, key: &str| {
+            base.dict
+                .entries()
+                .find(|e| e.text == text && Some(e.key[0].get()) == pinyin::syllable_id(key))
+                .unwrap()
+                .id
+        };
+        let (yin, hang, xing) = (id("银", "yin"), id("行", "hang"), id("行", "xing"));
+        let memo = JoinedWords::default();
+        let config = EngineConfig::default();
+        let scorer = Scorer::for_base(&base, &config).with_joined_words(Some(yin), &memo);
+        let plain = Scorer::for_base(&base, &config);
+        let lift = |word| {
+            scorer.breakdown(Context::Word(yin), word, &exact()).score
+                - plain.breakdown(Context::Word(yin), word, &exact()).score
+        };
+        // P(行 | 银) = c(银行) / (c(银) + c(银行)) = 500 / 550 joins the backoff estimate.
+        assert!(lift(hang) > 1.0, "{}", lift(hang));
+        // Same text, other reading: 行 (xing) is not the second half of 银行.
+        assert_eq!(lift(xing), 0.0);
+        // Only transitions out of the committed word: an in-lattice 银 gets nothing.
+        let elsewhere = Scorer::for_base(&base, &config).with_joined_words(Some(hang), &memo);
+        assert_eq!(
+            elsewhere
+                .breakdown(Context::Word(yin), hang, &exact())
+                .score,
+            plain.breakdown(Context::Word(yin), hang, &exact()).score
+        );
     }
 }

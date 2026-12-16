@@ -1,5 +1,6 @@
 pub mod base;
 pub mod bench_learning;
+pub mod context_eval;
 pub mod eval;
 pub mod query;
 pub mod synth;

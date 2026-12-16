@@ -1,14 +1,29 @@
 //! Shared dictionary loading for querying, evaluation, and teaching.
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use engine::{Base, Dictionary, EmojiIndex, EmojiSearchIndex, EnglishIndex};
 
 use super::CommandResult;
 
 pub fn open(dict: &Path, domain: Option<&Path>) -> Result<Base, Box<dyn std::error::Error>> {
+    open_with_extensions(dict, domain, &[])
+}
+
+/// Like [`open`], plus further extension books merged into the domain slot the way the host
+/// merges several enabled extensions.
+pub fn open_with_extensions(
+    dict: &Path,
+    domain: Option<&Path>,
+    extensions: &[PathBuf],
+) -> Result<Base, Box<dyn std::error::Error>> {
     let mut base = Base::open(dict)?;
-    if let Some(path) = domain {
-        base = base.with_domain(Dictionary::open(path)?);
+    let books = domain
+        .into_iter()
+        .chain(extensions.iter().map(PathBuf::as_path))
+        .map(Dictionary::open)
+        .collect::<Result<Vec<_>, _>>()?;
+    if !books.is_empty() {
+        base = base.with_domain(Dictionary::merge(books)?);
     }
     Ok(base)
 }

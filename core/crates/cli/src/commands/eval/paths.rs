@@ -17,6 +17,7 @@ fn resolved(path: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {
 pub(super) fn validate(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     let mut inputs = vec![options.dict.as_path(), options.set.as_path()];
     inputs.extend(options.domain.as_deref());
+    inputs.extend(options.extensions.iter().map(PathBuf::as_path));
     inputs.extend(options.readings.as_deref());
     inputs.extend(options.aux_table.as_deref());
     inputs.extend(options.learner_config.as_deref());

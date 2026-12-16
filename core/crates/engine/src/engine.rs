@@ -59,6 +59,7 @@ pub struct Engine {
     lattice: Lattice,
     /// 上一次上屏的末词：下一次合成的首词上下文与个人 n-gram 前文；`reset()` 清空。
     last_commit: Option<LastWord>,
+    joined_words: crate::scorer::JoinedWords,
     learner: Option<Box<dyn Learner>>,
     /// Latest host-injected UTC day; applied to learning only at an idle boundary.
     learning_day: Option<u32>,
@@ -149,6 +150,7 @@ impl Engine {
             composition: Composition::default(),
             lattice: Lattice::new(Context::Start),
             last_commit: None,
+            joined_words: Default::default(),
             learner: None,
             learning_day: None,
             learning: true,
@@ -1012,6 +1014,7 @@ impl Engine {
     /// 计分器：词图、前缀候选、补全与 explain 共用；带 learner 的用户词与个人分。
     pub(crate) fn scorer(&self) -> Scorer<'_> {
         engine_scorer(&self.base, &self.learner, &self.config)
+            .with_joined_words(self.context_word(), &self.joined_words)
     }
 
     /// 中选路径的逐弧分数拆解与落选整句；没有键时为空。
@@ -1187,7 +1190,8 @@ impl Engine {
         }
         self.auxiliary_candidates = None;
         let ctx = self.context();
-        let scorer = engine_scorer(&self.base, &self.learner, &self.config);
+        let scorer = engine_scorer(&self.base, &self.learner, &self.config)
+            .with_joined_words(self.context_word(), &self.joined_words);
         self.lattice.rebuild(
             &scorer,
             &self.config,
@@ -1228,7 +1232,8 @@ impl Engine {
                 self.composition.selection_threshold = Some(self.selection_threshold);
             }
             self.advance_revision();
-            let scorer = engine_scorer(&self.base, &self.learner, &self.config);
+            let scorer = engine_scorer(&self.base, &self.learner, &self.config)
+                .with_joined_words(self.context_word(), &self.joined_words);
             self.lattice
                 .push_key(&scorer, &self.config, &self.composition.decoding_keys());
         }

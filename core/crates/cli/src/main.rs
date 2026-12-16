@@ -51,6 +51,8 @@ enum Command {
     },
     /// 在评测集上逐键跑引擎，报告整句首选率、字准确率与每键延迟
     Eval(Box<commands::eval::Options>),
+    /// 分段上屏评测：比较有已上屏前文与冷启动时每段的首选率
+    ContextEval(commands::context_eval::Options),
     /// 生成满容量合成学习表（words.tsv / counts.tsv / ngram.tsv），供学习层的延迟评测
     SynthLearning(commands::synth::Options),
     /// 用真实引擎测学习层满容量建词和长期无维护运行
@@ -117,6 +119,7 @@ fn main() -> ExitCode {
             explain,
         ),
         Command::Eval(options) => commands::eval::run(&options),
+        Command::ContextEval(options) => commands::context_eval::run(&options),
         Command::SynthLearning(options) => commands::synth::run(&options),
         Command::BenchLearning(options) => commands::bench_learning::run(&options),
         Command::ValidateResources {

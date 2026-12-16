@@ -329,7 +329,7 @@ export function Preferences(props: {
             <View style={{ width: 94, minHeight: 30, flexDirection: "row", alignItems: "center", justifyContent: "space-between",
               paddingHorizontal: 10, borderRadius: 5, borderWidth: 1, borderColor: theme().controlBorder }}
               focusStyle={{ borderColor: theme().focusRing, borderWidth: 2 }}>
-              <Text style={textStyle()}>{field.value} {field.unit}</Text>
+              <Text style={textStyle()}>{title(field.value)}</Text>
               <Text style={secondaryStyle()}>▾</Text>
             </View>
           }

@@ -506,7 +506,7 @@ export function Workbench(props: {
 
   effect(() => {
     const open = inputPreviewOpen();
-    // NSH 0.6.0 reports the first state without emitting onFocusChange.
+    // Read initial focus even when the host emits no focusChange event.
     const focused = open && Window.get("input-preview")?.state()?.focused === true;
     untracked(() => {
       if (setPreviewFocused(focused) && !focused) synchronize(open);
@@ -521,9 +521,6 @@ export function Workbench(props: {
       controller.blur();
       synchronize();
     }
-  });
-  windowRef.on("closePress", () => {
-    controller.flushPersistence();
   });
   windowRef.on("close", () => {
     setPreviewFocused(false);

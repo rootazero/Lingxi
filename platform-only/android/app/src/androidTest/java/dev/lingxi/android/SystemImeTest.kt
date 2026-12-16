@@ -1,5 +1,8 @@
 package dev.lingxi.android
 
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
@@ -145,14 +148,12 @@ class SystemImeTest {
             assertEquals("AQ", editor.text)
             slide("123", "u")
             assertEquals("AQ7", editor.text)
-            val space = find("空格").visibleCenter
-            repeat(2) { device.click(space.x, space.y) }
-            device.waitForIdle()
+            doubleTap("空格")
             assertEquals("AQ7. ", editor.text)
             click("B")
             assertEquals("AQ7. B", editor.text)
-            val shift = find("⇧").visibleCenter
-            repeat(2) { device.click(shift.x, shift.y) }
+            doubleTap("⇧")
+            find("⇪")
             click("C")
             click("D")
             click("⇪")
@@ -161,7 +162,12 @@ class SystemImeTest {
             val delete = find("退格").visibleCenter
             assertTrue(device.swipe(delete.x, delete.y, delete.x, delete.y, 230))
             device.waitForIdle()
-            assertTrue(editor.text.orEmpty().length < 8)
+            // An empty EditText exposes its hint through accessibility. Insert a sentinel
+            // after release to verify both repeated deletion and cancellation.
+            val remaining = editor.text.orEmpty().takeUnless { it == "First editor" }.orEmpty()
+            assertTrue("Unexpected text after hold: $remaining", remaining.length < 8 && "AQ7. BCDe".startsWith(remaining))
+            click(".")
+            assertEquals("$remaining.", editor.text)
         }
     }
 
@@ -171,15 +177,19 @@ class SystemImeTest {
             editor.click()
             awaitKeyboard()
             "nhao".forEach { click(it.toString()) }
-            assertEquals("nhao", editor.text)
+            fun awaitText(expected: String) {
+                val updated = device.wait(Until.hasObject(By.desc("First editor").text(expected)), 8_000)
+                assertTrue("Expected $expected, saw ${editor.text}", updated)
+            }
+            awaitText("nhao")
             val point = find("空格").visibleCenter
             val step = (12 * instrumentation.targetContext.resources.displayMetrics.density).toInt()
             val path = Array(7) { point } + android.graphics.Point(point.x - step * 3 - step / 2, point.y)
             assertTrue(device.swipe(path, 20))
             click("i")
-            assertEquals("nihao", editor.text)
+            awaitText("nihao")
             click("退格")
-            assertEquals("nhao", editor.text)
+            awaitText("nhao")
         }
     }
 
@@ -238,9 +248,13 @@ class SystemImeTest {
         "Import a real .lx dictionary in the debug settings, or set qaDictionary to an app-private test fixture"
     }
 
+    private var bottomRowY: Int? = null
+
     private fun awaitKeyboard() {
         assertNotNull(device.wait(Until.findObject(By.desc("空格")), 10_000))
         assertTrue(device.wait(Until.gone(By.text("正在加载词库…")), 20_000))
+        device.waitForIdle()
+        bottomRowY = find("确认").visibleCenter.y
     }
 
     private fun typeNihaoAndSelect() {
@@ -248,10 +262,36 @@ class SystemImeTest {
         click("候选 你好")
     }
 
+    private fun doubleTap(description: String) {
+        val point = find(description).visibleCenter
+        val now = SystemClock.uptimeMillis()
+        // UiDevice.click waits for idle between taps, which can exceed the double-tap window.
+        for (down in listOf(now - 160, now - 40)) {
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val time = down + if (action == MotionEvent.ACTION_UP) 30 else 0
+                val event = MotionEvent.obtain(down, time, action, point.x.toFloat(), point.y.toFloat(), 0)
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                try { assertTrue(instrumentation.uiAutomation.injectInputEvent(event, false)) }
+                finally { event.recycle() }
+            }
+        }
+        device.waitForIdle()
+    }
+
     private fun click(description: String) {
         repeat(3) { attempt ->
             try {
+                // Candidate rows can resize the IME window after accessibility reports idle.
+                // Wait for the bottom row to return to its anchored position before tapping.
+                bottomRowY?.let { baseline ->
+                    val deadline = SystemClock.uptimeMillis() + 5_000
+                    do {
+                        SystemClock.sleep(250)
+                        if (find("确认").visibleCenter.y == baseline) break
+                    } while (SystemClock.uptimeMillis() < deadline)
+                }
                 find(description).click()
+                device.waitForIdle()
                 return
             } catch (error: StaleObjectException) {
                 if (attempt == 2) throw error

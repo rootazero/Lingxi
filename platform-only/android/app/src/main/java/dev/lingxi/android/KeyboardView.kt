@@ -17,7 +17,7 @@ import android.widget.TextView
 
 internal class KeyboardView(
     context: Context,
-    private val onKey: (Key) -> Unit,
+    private val onKey: (Key, Long) -> Unit,
     private val onSelect: (CandidateToken) -> Unit,
     private val onPage: (Int, Long, Long, Long) -> Unit,
     private val onDrag: (Int) -> Unit,
@@ -80,12 +80,30 @@ internal class KeyboardView(
     private var menu: PopupMenu? = null
 
     private fun drawRows(rows: List<List<Key>>) {
+        // Keep hit rectangles alive for a second tap arriving before the next layout pass.
+        if (rows.size == keys.childCount && rows.indices.all { index ->
+                (keys.getChildAt(index) as LinearLayout).childCount == rows[index].size
+            }) {
+            val next = rows.flatten().iterator()
+            for (entry in buttons.entries) {
+                val key = next.next()
+                if (entry.value == key) continue
+                entry.setValue(key)
+                entry.key.apply {
+                    text = key.label
+                    contentDescription = key.label
+                    setOnClickListener { onKey(key, android.os.SystemClock.uptimeMillis()) }
+                }
+            }
+            fade(pad != null)
+            return
+        }
         buttons.clear()
         keys.removeAllViews()
         rows.forEach { row ->
             val container = horizontal()
             row.forEach { key ->
-                val view = button(key.label, key.label, key.action != KeyAction.Text) { onKey(key) }
+                val view = button(key.label, key.label, key.action != KeyAction.Text) { onKey(key, android.os.SystemClock.uptimeMillis()) }
                 buttons[view] = key
                 container.addView(view,
                     LayoutParams(0, LayoutParams.MATCH_PARENT, if (key.action == KeyAction.Space) 1.5f else 1f).apply {
@@ -123,7 +141,7 @@ internal class KeyboardView(
                     fade(true)
                 }
                 KeyAction.Backspace -> {
-                    onKey(key)
+                    onKey(key, android.os.SystemClock.uptimeMillis())
                     if (origin === key) postDelayed(this, repeatDelay(repeats++))
                 }
                 KeyAction.Language -> {
@@ -186,7 +204,7 @@ internal class KeyboardView(
                 else -> return super.dispatchTouchEvent(event)
             }
             origin = key
-            if (key.action == KeyAction.Backspace) onKey(key)
+            if (key.action == KeyAction.Backspace) onKey(key, event.eventTime)
             return true
         }
         val key = origin ?: return super.dispatchTouchEvent(event)
@@ -215,7 +233,7 @@ internal class KeyboardView(
                         else -> slideTarget(key.action, target)
                     }
                     cancelGesture()
-                    result?.let(onKey)
+                    result?.let { onKey(it, event.eventTime) }
                 }
             }
         }

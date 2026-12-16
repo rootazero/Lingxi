@@ -4,7 +4,6 @@ import android.content.Intent
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.text.InputType
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -232,7 +231,7 @@ class LingxiInputMethodService : InputMethodService() {
         }
     }
 
-    private fun press(key: Key) {
+    private fun press(key: Key, eventTime: Long) {
         val target = activeEditor() ?: return
         val active = frame?.active == true
         if (active || key.action != KeyAction.Space) target.disarmSpace()
@@ -249,12 +248,12 @@ class LingxiInputMethodService : InputMethodService() {
             KeyAction.Layer -> {
                 layer = if (layer == KeyLayer.Letters) KeyLayer.Numbers else KeyLayer.Letters
             }
-            KeyAction.Shift -> shift.tap(SystemClock.uptimeMillis(), automatic)
+            KeyAction.Shift -> shift.tap(eventTime, automatic)
             KeyAction.Picker -> getSystemService(InputMethodManager::class.java).showInputMethodPicker()
             KeyAction.Escape -> clear(target)
             KeyAction.Backspace -> if (active) process(InputEvent(EventKind.Backspace)) else target.deleteBackward()
             KeyAction.Space -> if (active) process(InputEvent(EventKind.Space)) else target.space(
-                SystemClock.uptimeMillis(), canCompose() && resources?.doubleSpace != false, chinese)
+                eventTime, canCompose() && resources?.doubleSpace != false, chinese)
             KeyAction.Confirm -> when {
                 active && scheme == InputScheme.NineKey -> process(InputEvent(EventKind.Space))
                 active -> process(InputEvent(EventKind.Enter))

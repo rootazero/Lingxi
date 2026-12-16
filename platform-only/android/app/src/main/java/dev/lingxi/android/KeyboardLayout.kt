@@ -17,7 +17,7 @@ internal object KeyboardLayout {
             )
             else -> listOf("qwertyuiop", "asdfghjkl", "zxcvbnm").mapIndexed { index, row ->
                 val letters = row.map { Key(if (shifted && !chinese) it.uppercase() else it.toString()) }
-                if (index == 2 && !chinese) listOf(Key(if (locked) "⇪" else "⇧", KeyAction.Shift)) + letters else letters
+                if (index == 2 && !chinese) listOf(Key(if (locked) "⇪" else if (shifted) "⬆" else "⇧", KeyAction.Shift)) + letters else letters
             }
         }
         val punctuation = if (chinese && layer == KeyLayer.Letters) "，" else ","

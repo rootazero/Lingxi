@@ -1,54 +1,69 @@
 package dev.lingxi.android
 
-/** Only the editable suffix after the last candidate selection belongs to the caret. */
+/** The engine owns spelling, including pin undo and partial candidate selection. */
 internal class Spelling {
-    private val events = mutableListOf<InputEvent>()
-    private var caret = 0
+    private var raw = ""
+    private var digits = false
+    private var selectedKeys = 0
+    private var caret: Int? = null
+
+    private fun editable() = raw.isNotEmpty() && raw.all {
+        it == '\'' || if (digits) it in '2'..'9' else it in 'a'..'z'
+    }
 
     fun move(frame: InputFrame, delta: Int, select: (Int) -> Boolean) {
-        val next = (caret + delta).coerceIn(0, events.size)
-        if (next != caret && select(offset(frame, next))) caret = next
+        if (frame.rawInput != raw || !editable()) return
+        val current = caret ?: raw.length
+        val next = (current + delta).coerceIn(0, raw.length)
+        if (next != current && select(next)) caret = next
     }
+
+    // Use raw keys during editing so each double-pinyin key has a distinct position.
+    fun marked(frame: InputFrame) = if (caret != null) frame.rawInput else frame.displayPinyin.ifEmpty { frame.rawInput }
 
     fun restore(frame: InputFrame, select: (Int) -> Boolean) {
-        if (caret < events.size && !select(offset(frame, caret))) caret = events.size
+        val position = caret ?: return
+        if (position < frame.rawInput.length && !select(position)) caret = null
     }
 
-    private fun offset(frame: InputFrame, index: Int): Int {
-        val text = frame.displayPinyin.ifEmpty { frame.rawInput }
-        var offset = text.length
-        var remaining = events.size - index
-        while (offset > 0 && remaining > 0) {
-            if (text[--offset].isLetterOrDigit()) remaining--
-        }
-        return offset
-    }
+    private fun key(c: Char) = if (digits) InputEvent(EventKind.Digit, if (c == '\'') 1 else c.digitToInt())
+        else InputEvent(EventKind.Char, c.code)
 
-    // The mobile ABI edits at the end. Replay only the displaced suffix and
-    // apply the final frame to the editor. Dragging never calls the engine.
     fun edit(event: InputEvent, process: (InputEvent) -> InputFrame): InputFrame? {
         val deleting = event.kind == EventKind.Backspace
         val typing = event.kind == EventKind.Char || event.kind == EventKind.Digit
-        if (!typing && !deleting) {
-            if (event.kind != EventKind.Page) reset()
-            return process(event)
-        }
-        if (deleting && caret == 0 && events.isNotEmpty()) return null
-        val suffix = events.drop(caret)
-        repeat(suffix.size) { process(InputEvent(EventKind.Backspace)) }
-        var next = process(event)
-        if (typing) events.add(caret++, event)
-        else if (caret > 0) events.removeAt(--caret)
-        for (tail in suffix) {
-            if (next.commit != null) break
-            next = process(tail)
+        val position = caret ?: raw.length
+        val middle = position < raw.length && (typing || deleting) && editable()
+        val next = if (middle) {
+            if (deleting && position == 0 || typing && raw.length + selectedKeys >= 48) return null
+            val suffix = raw.substring(position)
+            repeat(suffix.length) { process(InputEvent(EventKind.Backspace)) }
+            var result = process(event)
+            val inserted = result.rawInput.length - position
+            for (c in suffix) result = process(key(c))
+            caret = (position + inserted).coerceIn(0, result.rawInput.length)
+            result
+        } else {
+            if (event.kind != EventKind.Page) caret = null
+            process(event)
         }
         if (!next.active || next.commit != null) reset()
+        if (next.active) {
+            if (event.kind == EventKind.Digit) digits = true
+            if (event.kind == EventKind.Select || event.kind == EventKind.Space) {
+                selectedKeys += (raw.length - next.rawInput.length).coerceAtLeast(0)
+            } else if (deleting && next.rawInput.length > raw.length) {
+                selectedKeys = (selectedKeys - (next.rawInput.length - raw.length)).coerceAtLeast(0)
+            }
+            raw = next.rawInput
+        }
         return next
     }
 
     fun reset() {
-        events.clear()
-        caret = 0
+        raw = ""
+        digits = false
+        selectedKeys = 0
+        caret = null
     }
 }

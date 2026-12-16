@@ -120,6 +120,7 @@ class LingxiInputMethodService : InputMethodService() {
     ) {
         val target = activeEditor() ?: return
         if (!target.updateSelection(newSelStart, newSelEnd, candidatesStart, candidatesEnd)) {
+            keyboard?.endSession()
             target.finish()
             resetEngine()
         }
@@ -225,7 +226,10 @@ class LingxiInputMethodService : InputMethodService() {
         target.disarmSpace()
         val current = frame
         if (current == null) target.moveDocument(delta)
-        else spelling.move(current, delta, target::moveComposition)
+        else spelling.move(current, delta) { offset ->
+            (spelling.marked(current) == current.rawInput || target.compose(current.rawInput)) &&
+                target.moveComposition(offset)
+        }
     }
 
     private fun press(key: Key) {
@@ -323,7 +327,7 @@ class LingxiInputMethodService : InputMethodService() {
             return
         }
         val applied = if (next.commit != null && !target.commit(next.commit)) false else when {
-            next.active -> target.compose(next.displayPinyin.ifEmpty { next.rawInput })
+            next.active -> target.compose(spelling.marked(next))
             next.commit != null -> true
             else -> target.replaceCompositionWithEmpty()
         }

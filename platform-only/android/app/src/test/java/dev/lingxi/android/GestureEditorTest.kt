@@ -27,6 +27,13 @@ class GestureEditorTest {
         assertFalse(editor.updateSelection(2, 2, -1, -1))
     }
 
+    @Test fun deleteAcknowledgementDiffersFromExternalSelection() {
+        val editor = AndroidInputConnectionAdapter(connection, 3, 3)
+        assertTrue(editor.deleteBackward())
+        assertTrue(editor.updateSelection(1, 1, -1, -1))
+        assertFalse(editor.updateSelection(0, 1, -1, -1))
+    }
+
     @Test fun documentDragHonorsSurrogatePairs() {
         val editor = AndroidInputConnectionAdapter(connection, 3, 3)
         editor.moveDocument(-1)

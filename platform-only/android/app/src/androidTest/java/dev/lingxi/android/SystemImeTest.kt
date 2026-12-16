@@ -128,6 +128,75 @@ class SystemImeTest {
         }
     }
 
+    @Test fun latinGesturesInExternalEditor() {
+        withEditor(InputScheme.Quanpin) {
+            val editor = find("First editor")
+            editor.click()
+            awaitKeyboard()
+            click("中")
+            click("A")
+            fun slide(from: String, to: String) {
+                val start = find(from).visibleCenter
+                val end = find(to).visibleCenter
+                assertTrue(device.swipe(start.x, start.y, end.x, end.y, 40))
+                device.waitForIdle()
+            }
+            slide("⇧", "q")
+            assertEquals("AQ", editor.text)
+            slide("123", "u")
+            assertEquals("AQ7", editor.text)
+            val space = find("空格").visibleCenter
+            repeat(2) { device.click(space.x, space.y) }
+            device.waitForIdle()
+            assertEquals("AQ7. ", editor.text)
+            click("B")
+            assertEquals("AQ7. B", editor.text)
+            val shift = find("⇧").visibleCenter
+            repeat(2) { device.click(shift.x, shift.y) }
+            click("C")
+            click("D")
+            click("⇪")
+            click("e")
+            assertEquals("AQ7. BCDe", editor.text)
+            val delete = find("退格").visibleCenter
+            assertTrue(device.swipe(delete.x, delete.y, delete.x, delete.y, 230))
+            device.waitForIdle()
+            assertTrue(editor.text.orEmpty().length < 8)
+        }
+    }
+
+    @Test fun trackpadEditsCompositionInExternalEditor() {
+        withEditor(InputScheme.Quanpin) {
+            val editor = find("First editor")
+            editor.click()
+            awaitKeyboard()
+            "nhao".forEach { click(it.toString()) }
+            assertEquals("nhao", editor.text)
+            val point = find("空格").visibleCenter
+            val step = (12 * instrumentation.targetContext.resources.displayMetrics.density).toInt()
+            val path = Array(7) { point } + android.graphics.Point(point.x - step * 3 - step / 2, point.y)
+            assertTrue(device.swipe(path, 20))
+            click("i")
+            assertEquals("nihao", editor.text)
+            click("退格")
+            assertEquals("nhao", editor.text)
+        }
+    }
+
+    @Test fun pinUndoDoesNotDuplicateDigitsDuringDrag() {
+        RustSession.open(dictionary(), InputScheme.NineKey).use { session ->
+            val spelling = Spelling()
+            fun send(kind: EventKind, value: Int) = checkNotNull(spelling.edit(InputEvent(kind, value), session::process))
+            val frame = "643226".map { send(EventKind.Digit, it.digitToInt()) }.last()
+            val index = frame.pinyinChoices.indexOf("ni")
+            assertTrue(index >= 0)
+            send(EventKind.SelectPinyin, index)
+            val pinned = send(EventKind.Digit, 4)
+            spelling.move(pinned, -1) { error("A pinned syllable cannot be replayed by backspacing") }
+            assertEquals(pinned.rawInput + "5", send(EventKind.Digit, 5).rawInput)
+        }
+    }
+
     @Test fun doublePinyinEnterCommitsRaw() {
         RustSession.open(dictionary(), InputScheme.Xiaohe).use { session ->
             val input = "nihc"

@@ -113,18 +113,29 @@ internal class AndroidInputConnectionAdapter(
 
     fun deleteBackward(): Boolean {
         if (selectionStart >= 0 && selectionEnd >= 0 && selectionStart != selectionEnd) return commit("")
-        return connection.deleteSurroundingTextInCodePoints(1, 0)
+        val before = connection.getTextBeforeCursor(2, 0)?.toString()
+        if (!connection.deleteSurroundingTextInCodePoints(1, 0)) return false
+        if (!before.isNullOrEmpty() && selectionStart > 0) {
+            val width = Character.charCount(before.codePointBefore(before.length))
+            predictSelection((selectionStart - width).coerceAtLeast(0))
+        }
+        return true
     }
 
     fun performAction(action: Int): Boolean = connection.performEditorAction(action)
 
     fun updateSelection(start: Int, end: Int, candidatesStart: Int, candidatesEnd: Int): Boolean {
-        if (start != selectionStart || end != selectionEnd) disarmSpace()
         if (composingStart < 0) {
+            if (start == selectionStart && end == selectionEnd) {
+                pendingSelections.clear()
+                return true
+            }
+            if (pendingSelections.remove(start to end)) return true
+            disarmSpace()
             selectionStart = start
             selectionEnd = end
             pendingSelections.clear()
-            return true
+            return false
         }
         if (start == selectionStart && end == selectionEnd &&
             candidatesStart == composingStart && candidatesEnd == composingEnd) {

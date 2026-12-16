@@ -7,6 +7,8 @@ import android.os.Bundle
 import android.provider.Settings
 import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
+import android.widget.CheckBox
+import android.widget.LinearLayout
 import android.widget.FrameLayout
 import android.widget.TextView
 import com.longbridge.nsh.NshHostReply
@@ -33,7 +35,32 @@ class SettingsActivity : Activity() {
         val manager = getSystemService(InputMethodManager::class.java)
         val view = NshView(this)
         settingsView = view
-        root.addView(view, FrameLayout.LayoutParams(-1, -1))
+        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(column, FrameLayout.LayoutParams(-1, -1))
+        column.addView(view, LinearLayout.LayoutParams(-1, 0, 1f))
+        val toggles = LinearLayout(this)
+        column.addView(toggles)
+        fun option(label: String, read: (SettingsSnapshot) -> Boolean, write: (Boolean) -> Unit) {
+            val box = CheckBox(this).apply { text = label; isEnabled = false }
+            toggles.addView(box, LinearLayout.LayoutParams(0, -2, 1f))
+            resourceWorker.execute {
+                val value = runCatching { read(store.read()) }.getOrNull() ?: return@execute
+                runOnUiThread {
+                    box.isChecked = value
+                    box.isEnabled = true
+                    box.setOnClickListener {
+                        val checked = box.isChecked
+                        resourceWorker.execute {
+                            runCatching { write(checked) }.onFailure {
+                                runOnUiThread { box.isChecked = !checked }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        option("双击空格输入句号", { it.doubleSpace }) { store.update(null, null, doubleSpace = it) }
+        option("英文句首自动大写", { it.autoCap }) { store.update(null, null, autoCap = it) }
         view.setErrorListener {
             root.removeAllViews()
             root.addView(TextView(this).apply {

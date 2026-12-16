@@ -2,10 +2,10 @@ package dev.lingxi.android
 
 internal enum class KeyAction { Text, Backspace, Space, Confirm, Escape, Language, Layer, Picker, Shift }
 internal enum class KeyLayer { Letters, Numbers }
-internal data class Key(val label: String, val action: KeyAction = KeyAction.Text, val value: String = label)
+internal data class Key(val label: String, val action: KeyAction = KeyAction.Text, val value: String = label, val literal: Boolean = false)
 
 internal object KeyboardLayout {
-    fun rows(chinese: Boolean, scheme: InputScheme, layer: KeyLayer, shifted: Boolean = false): List<List<Key>> {
+    fun rows(chinese: Boolean, scheme: InputScheme, layer: KeyLayer, shifted: Boolean = false, locked: Boolean = false): List<List<Key>> {
         val nineKey = chinese && scheme == InputScheme.NineKey && layer == KeyLayer.Letters
         val main = when {
             layer == KeyLayer.Numbers -> listOf("1234567890", "@#$%&*+-=", "(),.!?/'\"")
@@ -17,7 +17,7 @@ internal object KeyboardLayout {
             )
             else -> listOf("qwertyuiop", "asdfghjkl", "zxcvbnm").mapIndexed { index, row ->
                 val letters = row.map { Key(if (shifted && !chinese) it.uppercase() else it.toString()) }
-                if (index == 2 && !chinese) listOf(Key("⇧", KeyAction.Shift)) + letters else letters
+                if (index == 2 && !chinese) listOf(Key(if (locked) "⇪" else "⇧", KeyAction.Shift)) + letters else letters
             }
         }
         val punctuation = if (chinese && layer == KeyLayer.Letters) "，" else ","

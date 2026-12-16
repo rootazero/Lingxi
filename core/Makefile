@@ -14,8 +14,15 @@ LINGXI  := cargo run --release -q -p cli --
 DATE    ?= $(shell date +%F)
 # base 变体：make base BASE_NAME=base-b4 PACK_FLAGS="--min-bigram 4"
 #           make base BASE_NAME=base-s512 BASE_SUCCESSORS=512（重建剪枝前的默认基线）
+#           make base BASE_NAME=base-600k BASE_MAX_ENTRIES=600000（旧 60 万上限；不要经 PACK_FLAGS 传 --max-entries，clap 拒绝重复参数）
 BASE_NAME ?= base
 BASE_SUCCESSORS ?= 256
+# 大而全词库不裁词条（0 = 全量）。60 万上限会把低频三字词（捞好处、施害者）裁掉，而领域库只收
+# ≥4 字，这批词两头落空；全量后 8 种输入方案 × 3 个留出集无一格退步，
+# 见 ../docs/eval/2026-12-16-comprehensive-base-coverage.md。
+BASE_MAX_ENTRIES ?= 0
+# base.lx 体积门禁 104 MiB：全量实测 100,297,192 B（约 95.7 MiB），留约 9% 余量；防失控上限。
+BASE_SIZE_LIMIT ?= 109051904
 PACK_FLAGS ?=
 EVAL_DIR  := ../docs/eval
 HAND      := assets/eval/hand-200.tsv
@@ -324,7 +331,7 @@ base: dirs counts
 	  --attribution "lingxi 大而全词库 (comprehensive, base.lx): rime-wanxiang dictionaries (CC-BY-4.0, tag v18.1.4) plus the basic layer (pinyin-data / phrase-pinyin-data) and THUOCL domain terms (MIT). Language model derived from Chinese Wikipedia (CC-BY-SA-3.0 AND GFDL-1.3-or-later) and LCCC-base (MIT): because it contains Wikipedia-derived statistics, the whole artifact is distributed under CC-BY-SA-3.0 with attribution and share-alike obligations" \
 	  --source "rime-wanxiang=$(V_WX)=CC-BY-4.0" --source "pinyin-data=$(V_PYD)=MIT" --source "phrase-pinyin-data=$(V_PHR)=MIT" --source "thuocl=$(V_THUOCL)=MIT" \
 	  --source "wikipedia-zh=$(V_WIKI)=CC-BY-SA-3.0 AND GFDL-1.3-or-later" --source "LCCC=$(V_LCCC)=MIT" \
-	  --max-successors $(BASE_SUCCESSORS) \
+	  --max-successors $(BASE_SUCCESSORS) --max-entries $(BASE_MAX_ENTRIES) \
 	  --report $(GEN)/report-$(BASE_NAME).md --notice $(OUT)/NOTICE-$(BASE_NAME).txt --probe 我 --probe 你 --probe 好 --probe 的 $(PACK_FLAGS)
 	$(call append_licenses,$(OUT)/NOTICE-$(BASE_NAME).txt,$(NOTICE_SRCS_BASE))
 
@@ -471,8 +478,7 @@ check: check-policy check-nesting
 	echo "seed.lx $$seed bytes, category.lx $$category bytes, base.lx $$base bytes, domain.lx $$domain bytes"; \
 	test $$seed -le 8388608 || { echo "FAIL: seed.lx over 8MB"; exit 1; }; \
 	test $$category -le $(CATEGORY_SIZE_LIMIT) || { echo "FAIL: category.lx over $(CATEGORY_SIZE_LIMIT) bytes"; exit 1; }; \
-	test $$base -le 41943040 || echo "WARN: base.lx over 40MB (spec allows up to 60MB pending eval)"; \
-	test $$base -le 62914560 || { echo "FAIL: base.lx over 60MB"; exit 1; }; \
+	test $$base -le $(BASE_SIZE_LIMIT) || { echo "FAIL: base.lx over $(BASE_SIZE_LIMIT) bytes"; exit 1; }; \
 	test $$domain -le $(DOMAIN_SIZE_LIMIT) || { echo "FAIL: domain.lx over $(DOMAIN_SIZE_LIMIT) bytes"; exit 1; }
 	$(LINGXI) query nihao --dict $(OUT)/base.lx --limit 3
 	$(LINGXI) query sanguo --dict $(OUT)/$(CATEGORY_NAME).lx --limit 3

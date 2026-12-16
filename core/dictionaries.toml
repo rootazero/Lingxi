@@ -76,7 +76,8 @@ vocab_file = "vocab-base.tsv"
 vocab_baseline = "basic"
 lexicon_words = "thuocl-words.tsv"
 min_count = 0
-size_limit = 62914560
+# 不裁词条（BASE_MAX_ENTRIES=0）后全量实测约 95.7 MiB，门禁 104 MiB 与 Makefile BASE_SIZE_LIMIT 一致。
+size_limit = 109051904
 
 [[dictionary]]
 id = "domain"

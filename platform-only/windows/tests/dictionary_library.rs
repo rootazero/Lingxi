@@ -301,7 +301,7 @@ fn wrong_extension_and_oversized_sources_are_rejected() {
     let wrong_extension = dir.source("source.txt", &fs::read(&bundled.base).unwrap());
     let oversized = dir.0.join("oversized.lx");
     let file = fs::File::create(&oversized).unwrap();
-    file.set_len(64 * 1024 * 1024 + 1).unwrap();
+    file.set_len(lingxi_windows::dictionary_library::MAX_DICTIONARY_FILE_BYTES + 1).unwrap();
     let mut library = open_library(&dir);
 
     assert!(matches!(
@@ -685,4 +685,23 @@ fn state_path_traversal_is_rejected_and_bytes_are_preserved() {
     let library = open_library(&dir);
     assert!(library.snapshot().library_error.is_some());
     assert_eq!(fs::read(&state_path).unwrap(), state.as_bytes());
+}
+
+#[test]
+fn file_limit_covers_every_official_dictionary_size_gate() {
+    // The bundled base/domain go through the same bounded hash as imports, so a
+    // dictionary that passes its build-time size gate must never be rejected here.
+    let registry = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../core/dictionaries.toml");
+    let text = fs::read_to_string(&registry).unwrap();
+    let gates: Vec<u64> = text
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("size_limit = "))
+        .map(|value| value.trim().parse().unwrap())
+        .collect();
+    assert!(!gates.is_empty(), "no size_limit in {}", registry.display());
+    let largest = gates.into_iter().max().unwrap();
+    assert!(
+        largest <= lingxi_windows::dictionary_library::MAX_DICTIONARY_FILE_BYTES,
+        "official size gate {largest} exceeds MAX_DICTIONARY_FILE_BYTES"
+    );
 }

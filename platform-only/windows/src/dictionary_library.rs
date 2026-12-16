@@ -11,7 +11,9 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const MAX_DICTIONARY_FILE_BYTES: u64 = 64 * 1024 * 1024;
+/// Covers the bundled comprehensive base.lx (uncapped since 2026-12-16, about 95.7 MiB)
+/// with headroom; it is a runaway guard, not a tier marker.
+pub const MAX_DICTIONARY_FILE_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_STATE_BYTES: usize = 1024 * 1024;
 pub const MAX_STATE_ENTRIES: usize = 1024;
 

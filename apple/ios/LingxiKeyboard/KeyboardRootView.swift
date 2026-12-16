@@ -17,8 +17,7 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
 
     private func languageKey(at point: CGPoint) -> KeyboardKeyLayout? {
         guard let layout = keyboardLayout else { return nil }
-        let schemeAction: KeyboardKeyAction = layout.mode == .iPhonePortrait || layout.mode == .iPhoneNineKeyPortrait ? .space : .switchToLatin
-        return layout.keys.first { $0.action == schemeAction && $0.isEnabled && $0.hitFrame.cgRect.contains(point) }
+        return layout.keys.first { $0.action == .switchToLatin && $0.isEnabled && $0.hitFrame.cgRect.contains(point) }
     }
 
     @discardableResult
@@ -43,6 +42,8 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         var epoch: UInt64 = 0
         var inputState = KeyboardInputState()
         var deleteHold = false
+        var numberHold = false
+        var slid = false
         var scrolling = false
         var candidateEscaped = false
     }
@@ -73,6 +74,9 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
 
     typealias RepeatScheduler = @MainActor (_ delayMs: UInt64, _ action: @escaping @MainActor () -> Void) -> () -> Void
     private let scheduleDeleteRepeat: RepeatScheduler
+    private var spaceContact: Int?
+    private var cancelSpace: (() -> Void)?
+    private var trackpadX: CGFloat?
     private var repeatContact: Int?
     private var cancelRepeat: (() -> Void)?
 
@@ -214,7 +218,7 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
                 default: KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
                 }
             } else {
-                KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
+                KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection, hideLabel: trackpadX != nil)
             }
         }
         let panelEchoText = layout.candidateStrip.panelEchoFrame == nil ? "" : renderedFrame?.panelEchoText ?? ""
@@ -345,7 +349,8 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
 
     /// Shared value-touch path used by UIKit callbacks; no synthesized UIKit events or controls.
     func beginTouch(id: Int, at point: CGPoint, forwardInputModeList: (() -> Void)? = nil) {
-        guard contacts.count < bubbles.count else { return }
+        guard contacts.count < bubbles.count, trackpadX == nil else { return }
+        if spaceContact != nil { stopSpaceHold() }
         let found = target(at: point)
         let used = Set(contacts.values.map(\.bubble))
         guard let index = bubbles.indices.first(where: { !used.contains($0) }) else { return }
@@ -357,6 +362,25 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         }
         contacts[id] = Contact(start: point, last: point, target: found.0, key: found.1, bubble: index,
             epoch: router.engineEpoch, inputState: router.inputState, deleteHold: found.1?.action == .delete)
+        if found.1?.action == .space, contacts.count == 1 {
+            spaceContact = id
+            cancelSpace = scheduleDeleteRepeat(400) { [weak self] in
+                guard let self, self.spaceContact == id, let held = self.contacts[id],
+                      held.epoch == self.router.engineEpoch, self.router.acceptsText else { return }
+                self.trackpadX = held.last.x
+                self.bubbles[held.bubble].isHidden = true
+                UISelectionFeedbackGenerator().selectionChanged()
+                self.setNeedsDisplay()
+            }
+        }
+        if found.1?.action == .numbers, router.inputState.layer == .alphabet, let held = contacts[id] {
+            // Changing layers publishes synchronously. Preserve only the initiating contact.
+            contacts[id]?.inputState = held.inputState.replacing(layer: .numbers)
+            if router.activateContact(.key(.numbers), epoch: held.epoch, state: held.inputState) {
+                contacts[id]?.numberHold = true
+            } else { cancelTouches(ids: [id]) }
+            return
+        }
         if found.1?.action == .delete {
             if repeatContact == nil, let contact = contacts[id] {
                 repeatContact = id
@@ -372,13 +396,17 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         setNeedsDisplay()
     }
 
-    // Project repeat policy, not a measured native timing claim: 500ms then 50ms.
-    private func armDeleteRepeat(id: Int, delayMs: UInt64) {
+    private func stopSpaceHold() {
+        cancelSpace?(); cancelSpace = nil
+        spaceContact = nil; trackpadX = nil
+    }
+
+    private func armDeleteRepeat(id: Int, delayMs: UInt64, count: Int = 0) {
         cancelRepeat = scheduleDeleteRepeat(delayMs) { [weak self] in
             guard let self, self.repeatContact == id, let contact = self.contacts[id] else { return }
             guard self.router.activateContact(.key(.delete), epoch: contact.epoch, state: contact.inputState),
                   self.repeatContact == id else { self.stopDeleteRepeat(); return }
-            self.armDeleteRepeat(id: id, delayMs: 50)
+            self.armDeleteRepeat(id: id, delayMs: count < 6 ? 50 : (count < 18 ? 35 : 25), count: count + 1)
         }
     }
 
@@ -391,6 +419,32 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         if case .inputModeList = contact.target {
             forwardInputModeList?()
             return
+        }
+        if spaceContact == id {
+            if let anchor = trackpadX {
+                let delta = Int((point.x - anchor) / 12)
+                if delta != 0 {
+                    trackpadX = anchor + CGFloat(delta) * 12
+                    if !router.moveCaret(by: delta, epoch: contact.epoch) { cancelTouches(ids: [id]) }
+                }
+                return
+            }
+            if contact.key?.hitFrame.cgRect.contains(point) != true { stopSpaceHold() }
+        }
+        if contact.numberHold || isShiftContact(contact) {
+            if !contact.slid && contact.key?.hitFrame.cgRect.contains(point) != true { contact.slid = true }
+            if contact.slid {
+                let key = target(at: point).1
+                contact.key = key.flatMap { candidate in
+                    switch candidate.action {
+                    case .literal(let text, _), .input(let text):
+                        return contact.numberHold || (text.count == 1 && text.first?.isLetter == true) ? candidate : nil
+                    default: return nil
+                    }
+                }
+                showBubble(contact.bubble, key: contact.key)
+            }
+            contact.last = point; contacts[id] = contact; setNeedsDisplay(); return
         }
         if contact.deleteHold {
             if contact.key?.hitFrame.cgRect.contains(point) != true {
@@ -457,8 +511,6 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
                 router.scroll(by: delta)
                 return
             }
-        } else if case .shift = contact.target {
-            contact.last = point; contacts[id] = contact; return
         } else {
             let found = target(at: point)
             // A stationary release must retain the original digit-slot token across renders.
@@ -473,6 +525,11 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         setNeedsDisplay()
     }
 
+    private func isShiftContact(_ contact: Contact) -> Bool {
+        if case .shift = contact.target { return true }
+        return false
+    }
+
     func endTouch(id: Int, at point: CGPoint, forwardInputModeList: (() -> Void)? = nil) {
         if case .inputModeList = contacts[id]?.target {
             contacts.removeValue(forKey: id)
@@ -482,6 +539,20 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         moveTouch(id: id, to: point)
         guard let contact = contacts.removeValue(forKey: id) else { return }
         bubbles[contact.bubble].isHidden = true
+        if spaceContact == id {
+            let dragging = trackpadX != nil
+            stopSpaceHold()
+            if dragging { setNeedsDisplay(); return }
+        }
+        if contact.numberHold || (isShiftContact(contact) && contact.slid) {
+            if contact.slid, let action = contact.key?.action {
+                _ = router.activateContact(.key(action), epoch: contact.epoch, state: contact.inputState)
+            }
+            if contact.numberHold {
+                if contact.slid && router.inputState.layer == .numbers { router.activate(.key(.alphabet)) }
+            } else if !contacts.values.contains(where: isShiftContact) { router.endShift(cancelled: true) }
+            setNeedsDisplay(); return
+        }
         if contact.deleteHold {
             if repeatContact == id { stopDeleteRepeat() }
             setNeedsDisplay(); return // Down/repeats already performed the Delete, never release.
@@ -489,7 +560,7 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         if !contact.scrolling {
             switch contact.target {
             case .shift:
-                if !contacts.values.contains(where: { $0.key?.action == .shift }) { router.endShift() }
+                if !contacts.values.contains(where: isShiftContact) { router.endShift() }
             case .key(let activation):
                 if case .key(.pinyinChoice) = activation, contact.candidateEscaped { break }
                 _ = router.activateContact(activation, epoch: contact.epoch, state: contact.inputState)
@@ -518,12 +589,16 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
     }
 
     func cancelTouches(ids: Set<Int>, forwardInputModeList: (() -> Void)? = nil) {
+        if let spaceContact, ids.contains(spaceContact) { stopSpaceHold() }
         if let repeatContact, ids.contains(repeatContact) { stopDeleteRepeat() }
         let cancelled = ids.compactMap { contacts.removeValue(forKey: $0) }
         if cancelled.contains(where: { if case .inputModeList = $0.target { true } else { false } }) {
             forwardInputModeList?()
         }
         for contact in cancelled { bubbles[contact.bubble].isHidden = true }
+        if cancelled.contains(where: { $0.numberHold }), router.inputState.layer == .numbers {
+            router.activate(.key(.alphabet))
+        }
         let removedShift = cancelled.contains { if case .shift = $0.target { true } else { false } }
         let remainingShift = contacts.values.contains { if case .shift = $0.target { true } else { false } }
         if removedShift && !remainingShift { router.endShift(cancelled: true) }

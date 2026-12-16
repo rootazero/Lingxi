@@ -40,6 +40,72 @@ final class KeyboardSession {
     private var needsPersist = false
     private var selectionNavigated = false
     private var inputPolicy = KeyboardLiteralPolicy()
+    var doubleSpacePeriod = true
+    var autoCapitalization = true
+    private var firstSpace: UInt64?
+    private var compositionCaret: Int?
+    private var selectedKeyCount = 0
+    private var nineKey = false
+    private var editableKeys: String? {
+        guard let frame, !frame.auxiliary.active, !frame.truncated else { return nil }
+        let raw = frame.preedit.filter { $0.kind != .committed }.map(\.text).joined()
+        guard !raw.isEmpty, raw.utf8.allSatisfy({ byte in
+            byte == 39 || (nineKey ? (50...57).contains(byte) : (97...122).contains(byte))
+        }) else { return nil }
+        return raw
+    }
+
+    var startsSentence: Bool {
+        guard autoCapitalization, !hasComposition, proxy.permitsTypingShortcuts,
+              let before = proxy.documentContextBeforeInput else { return false }
+        if before.isEmpty { return !proxy.hasText || proxy.documentContextAfterInput?.isEmpty == false }
+        let tail = before.suffix(64).reversed().first { $0 != " " && $0 != "\t" }
+        guard let tail else { return false }
+        return tail.isNewline || "。！？".contains(tail) ||
+            (before.last?.isWhitespace == true && ".!?".contains(tail))
+    }
+
+    func cancelSpacePair() { firstSpace = nil }
+
+    func typeSpace(latin: Bool, nowMs: UInt64) throws(KeyboardSessionError) {
+        try contextDidChange(nowMs: nowMs)
+        let previous = firstSpace
+        firstSpace = nil
+        guard doubleSpacePeriod, isActive, !hasComposition, proxy.permitsTypingShortcuts,
+              let before = proxy.documentContextBeforeInput else {
+            try handle(.space(nowMs: nowMs)); return
+        }
+        if let previous, nowMs >= previous, nowMs - previous <= 300, before.last == " ",
+           observation?.before == String(before.suffix(64)), observation?.after == proxy.documentContextAfterInput.map({ String($0.prefix(64)) }) {
+            inputPolicy.clear()
+            write {
+                proxy.deleteBackward()
+                proxy.insertText(latin ? ". " : "。")
+            }
+            return
+        }
+        try handle(.space(nowMs: nowMs))
+        let token = before.suffix(128).split(whereSeparator: { $0.isWhitespace }).last
+        if let last = before.last, last.isLetter || last.isNumber || ")）】》」”".contains(last),
+           token?.contains(where: { $0 == "@" || $0 == "." }) != true, token?.contains("://") != true,
+           observation?.before == String((before.suffix(63) + " ").suffix(64)) {
+            firstSpace = nowMs
+        }
+    }
+
+    func moveCaret(by delta: Int, epoch: UInt64, nowMs: UInt64) throws(KeyboardSessionError) {
+        try validateContact(epoch: epoch, nowMs: nowMs)
+        firstSpace = nil
+        inputPolicy.clear()
+        if hasComposition {
+            guard ownsMarkedText, let marked = editableKeys else { return }
+            let next = min(marked.count, max(0, (compositionCaret ?? marked.count) + delta))
+            compositionCaret = next
+            write { proxy.setMarkedText(marked, selectedRange: NSRange(location: marked.prefix(next).utf16.count, length: 0)) }
+        } else {
+            write { proxy.adjustTextPosition(byCharacterOffset: delta) }
+        }
+    }
     var literalPolicy: KeyboardLiteralPolicySnapshot {
         let keys = Set([";", frame?.auxiliary.trigger ?? ";"]).filter { glyph in
             guard let key = glyph.utf8.first else { return false }
@@ -127,6 +193,7 @@ final class KeyboardSession {
         try deactivate()
         engineEpoch &+= 1 // ABI sessionID is intentionally not a handle-lifetime identifier.
         observation = ContextObservation(proxy)
+        nineKey = configuration.scheme == .nineKey
         do {
             let created = try makeEngine(configuration)
             engine = created
@@ -166,12 +233,45 @@ final class KeyboardSession {
             default: break
             }
         }
+        if let caret = compositionCaret, let keys = editableKeys, caret < keys.count {
+            switch event {
+            case .backspace where caret == 0: return
+            case .char, .digit, .backspace:
+                try editPending(event, keys: keys, caret: caret, engine: engine)
+                return
+            default: break
+            }
+        }
         let auxiliaryWasActive = frame?.auxiliary.active == true
         try process(event, engine: engine)
         if case .char(let byte, _) = event, hasComposition,
            !auxiliaryWasActive, frame?.auxiliary.active != true {
             inputPolicy.record(String(UnicodeScalar(byte)))
         }
+    }
+
+    // Replay only the suffix on the tail-editing engine. Intermediate frames must never
+    // write marked text, publish candidates or trigger AI requests.
+    private func editPending(_ event: IOSInputEvent, keys: String, caret: Int,
+                             engine: any IOSRustEngine) throws(KeyboardSessionError) {
+        let deleting = event == .backspace(nowMs: event.nowMs)
+        guard deleting || selectedKeyCount + keys.count < 48 else { return }
+        let suffix = keys.utf8.dropFirst(caret)
+        let nextCaret = caret + (deleting ? -1 : 1)
+        ai?.close()
+        defer { ai?.restart() }
+        inputPolicy.clear()
+        selectionNavigated = false
+        do {
+            for _ in suffix { _ = try engine.process(.backspace(nowMs: event.nowMs)) }
+            var result = try engine.process(event)
+            for byte in suffix {
+                let key: IOSInputEvent = nineKey ? .digit(byte == 39 ? 1 : byte - 48, nowMs: event.nowMs)
+                    : .char(byte, nowMs: event.nowMs)
+                result = try engine.process(key)
+            }
+            try receive(result, caret: nextCaret)
+        } catch { throw .engine(error) }
     }
 
     private func prepareAcceptance() throws(KeyboardSessionError) {
@@ -211,6 +311,7 @@ final class KeyboardSession {
         engineEpoch &+= 1
         do throws(IOSHostError) { try receive(engine.setScheme(scheme)) }
         catch { throw .engine(error) }
+        nineKey = scheme == .nineKey
         ai?.changeScheme(scheme)
     }
 
@@ -306,6 +407,8 @@ final class KeyboardSession {
             return
         }
         ai?.close()
+        firstSpace = nil
+        compositionCaret = nil
         self.observation = current
         ownsMarkedText = false // Never touch a marked range whose ownership is now uncertain.
         frame = nil
@@ -340,6 +443,8 @@ final class KeyboardSession {
     /// Best-effort flush at actual deactivation. Destruction still occurs on failure; iOS does
     /// not promise this callback before jetsam, so this is not a lossless-save guarantee.
     func deactivate() throws(KeyboardSessionError) {
+        firstSpace = nil
+        compositionCaret = nil
         ai?.close(); ai = nil
         guard let engine else { return }
         if let observation, ContextObservation(proxy).provesChange(from: observation) { ownsMarkedText = false }
@@ -357,15 +462,27 @@ final class KeyboardSession {
         catch { throw .engine(error) }
     }
 
-    private func receive(_ next: IOSFrame, writesText: Bool = true, allowsSameGeneration: Bool = false) throws(IOSHostError) {
+    private func receive(_ next: IOSFrame, writesText: Bool = true, allowsSameGeneration: Bool = false, caret: Int? = nil) throws(IOSHostError) {
         if let error = next.error { throw .ffi(error) }
         if let frame {
             guard next.sessionID == frame.sessionID,
                   next.generation > frame.generation || (allowsSameGeneration && next.generation == frame.generation) else { return }
         }
+        // The engine's 48-key limit includes the raw keys behind partial choices.
+        if !next.preedit.contains(where: { $0.kind == .committed }) {
+            selectedKeyCount = 0
+        } else if let previous = frame,
+                  previous.preedit.filter({ $0.kind == .committed }) != next.preedit.filter({ $0.kind == .committed }) {
+            func pendingCount(_ value: IOSFrame) -> Int {
+                value.preedit.reduce(0) { $0 + ($1.kind == .committed ? 0 : $1.text.utf8.count) }
+            }
+            selectedKeyCount = max(0, selectedKeyCount + pendingCount(previous) - pendingCount(next))
+        }
         frame = next
         needsPersist = needsPersist || next.persistHint != 0
-        guard writesText else { return } // Maintenance/publication must never replay a commit.
+        guard writesText else { return }
+        let editing = caret == nil ? nil : editableKeys
+        compositionCaret = editing.flatMap { keys in caret.map { min(keys.count, $0) } }
         write {
             if let commit = next.commit, !commit.isEmpty {
                 // insertText operates on selection; unmarkText alone leaves preedit in place.
@@ -373,11 +490,11 @@ final class KeyboardSession {
                 removeOwnedMark()
                 proxy.insertText(commit)
             }
-            let marked = next.markedText
+            let marked = editing ?? next.markedText
             if marked.isEmpty {
                 removeOwnedMark()
             } else {
-                proxy.setMarkedText(marked, selectedRange: NSRange(location: marked.utf16.count, length: 0))
+                proxy.setMarkedText(marked, selectedRange: NSRange(location: compositionCaret ?? marked.utf16.count, length: 0))
                 ownsMarkedText = true
             }
         }

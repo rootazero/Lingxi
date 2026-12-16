@@ -79,6 +79,8 @@ struct IOSConfigurationTests {
         #expect(object["chinesePunctuationMode"] as? String == "fullwidth")
         #expect(object["englishPunctuationMode"] as? String == "halfwidth")
         #expect(object["smartPunctuationEnabled"] as? Bool == true)
+        #expect(object["doubleSpacePeriod"] as? Bool == true)
+        #expect(object["autoCapitalization"] as? Bool == true)
         #expect(object["privacy_mode"] as? Bool == false)
         #expect(object["learning_paused"] as? Bool == false)
         #expect(object["ai_master_enabled"] as? Bool == false)

@@ -51,6 +51,22 @@ final class KeyboardInteractionRouter {
     private(set) var lastError: KeyboardSessionError?
     private var lastShiftTap: UInt64?
     private var heldShiftUsed = false
+    private var suppressAutomaticShift = false
+    var typingState: KeyboardInputState {
+        guard inputState.language == .latin, inputState.layer == .alphabet,
+              inputState.letterCase == .lower, !suppressAutomaticShift, session.startsSentence else { return inputState }
+        return inputState.replacing(letterCase: .upper)
+    }
+
+    func moveCaret(by delta: Int, epoch: UInt64) -> Bool {
+        guard acceptsText else { return false }
+        do { try session.moveCaret(by: delta, epoch: epoch, nowMs: nowMs()) }
+        catch { return false }
+        suppressAutomaticShift = false
+        lastShiftTap = nil
+        onChange()
+        return true
+    }
     private var isActive = true
 
     init(session: KeyboardSession, inputModeActions: KeyboardInputModeActions,
@@ -85,7 +101,7 @@ final class KeyboardInteractionRouter {
             switch action { case .input(let value), .literal(let value, _): text = value; default: text = nil }
             if let text, text.utf8.count == 1,
                let byte = text.lowercased().utf8.first, (97...122).contains(byte) {
-                let current = inputState.replacing(shiftHeld: state.shiftHeld || inputState.shiftHeld)
+                let current = typingState.replacing(shiftHeld: state.shiftHeld || inputState.shiftHeld)
                 resolved = .key(current.letterAction(text.lowercased(), policy: session.literalPolicy))
             }
         }
@@ -119,6 +135,8 @@ final class KeyboardInteractionRouter {
     func activate(_ activation: KeyboardActivation) -> Bool {
         guard isActive else { return false }
         lastError = nil
+        if activation != .key(.space) { session.cancelSpacePair() }
+        if activation != .key(.shift) { suppressAutomaticShift = false }
         defer { onChange() }
         do {
             switch activation {
@@ -229,6 +247,7 @@ final class KeyboardInteractionRouter {
 
     func resetForSchemeChange() {
         inputState = KeyboardInputState()
+        suppressAutomaticShift = false
         resetTransientPresentation()
         onChange()
     }
@@ -260,7 +279,8 @@ final class KeyboardInteractionRouter {
             }
             consumeUppercase()
         case .delete: try session.handle(.backspace(nowMs: time))
-        case .space, .confirmCandidate: try session.handle(.space(nowMs: time))
+        case .space: try session.typeSpace(latin: inputState.language == .latin, nowMs: time)
+        case .confirmCandidate: try session.handle(.space(nowMs: time))
         case .returnAction: try session.handle(.enter(nowMs: time))
         case .tab:
             try session.perform(.tab(reverse: inputState.shiftHeld || inputState.letterCase == .upper), nowMs: time)
@@ -280,9 +300,11 @@ final class KeyboardInteractionRouter {
         else if let last = lastShiftTap, now >= last, now - last <= 300 {
             next = .caps; lastShiftTap = nil
         } else {
-            next = inputState.letterCase == .lower ? .upper : .lower
+            next = typingState.letterCase == .lower ? .upper : .lower
             lastShiftTap = now
         }
+        suppressAutomaticShift = next == .lower
+        session.cancelSpacePair()
         inputState = inputState.replacing(letterCase: next)
     }
 

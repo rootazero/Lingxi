@@ -16,6 +16,55 @@ private final class FlowKeyboardController: LingxiKeyboardViewController {
 /// Cross-boundary tests, not installed-keyboard E2E. Text is synthetic original sample data.
 @MainActor
 struct KeyboardFlowIntegrationTests {
+    @Test func trackpadInsertionRespectsKeysConsumedByPartialChoice() throws {
+        let flow = try CanvasFlowFixture()
+        defer { flow.close() }
+        try flow.type("nihao")
+        let partial = try #require(flow.session.frame?.candidates.first { $0.text == "你" && $0.keySpan < 5 })
+        let token = try #require(flow.session.candidateTokens.first { $0.identity == partial.identity })
+        #expect(flow.router.activate(.candidate(token)))
+        try flow.type(String(repeating: "a", count: 42) + "b")
+        let before = flow.session.frame?.preedit.map(\.text).joined()
+        #expect(flow.router.moveCaret(by: -1, epoch: flow.router.engineEpoch))
+        try flow.tapLabel("c")
+        #expect(flow.session.frame?.preedit.map(\.text).joined() == before)
+    }
+
+    @Test func trackpadEditsPendingKeysInsteadOfCommittingOrAppending() throws {
+        let flow = try CanvasFlowFixture()
+        defer { flow.close() }
+        try flow.type("nhao")
+        #expect(flow.router.moveCaret(by: -3, epoch: flow.router.engineEpoch))
+        try flow.tapLabel("i")
+        #expect(flow.session.frame?.preedit.map(\.text).joined() == "nihao")
+        #expect(flow.host.textView.markedTextRange != nil)
+        try flow.tap(.delete)
+        #expect(flow.session.frame?.preedit.map(\.text).joined() == "nhao")
+        try flow.tap(.returnAction(.return))
+        #expect(flow.host.textView.text == "nhao")
+    }
+
+    @Test func slideModifiersReturnToLettersAndDoNotRepeatOnCancel() throws {
+        let flow = try CanvasFlowFixture()
+        defer { flow.close() }
+        func point(_ action: KeyboardKeyAction) throws -> CGPoint {
+            let rect = try #require(flow.root.keyboardLayout?.keys.first { $0.action == action }).hitFrame.cgRect
+            return CGPoint(x: rect.midX, y: rect.midY)
+        }
+        let root = flow.root
+        root.beginTouch(id: 3, at: try point(.shift))
+        root.endTouch(id: 3, at: try point(.literal("Q", raw: true)))
+        #expect(flow.host.textView.text == "Q")
+        #expect(!flow.router.inputState.shiftHeld && flow.router.inputState.letterCase == .lower)
+        root.beginTouch(id: 4, at: try point(.numbers))
+        root.endTouch(id: 4, at: try point(.literal("7", raw: true)))
+        #expect(flow.host.textView.text == "Q7")
+        #expect(flow.router.inputState.layer == .alphabet)
+        root.beginTouch(id: 5, at: try point(.numbers))
+        root.cancelTouches()
+        #expect(flow.router.inputState.layer == .alphabet && flow.host.textView.text == "Q7")
+    }
+
     @Test func nineKeyCanvasRoutesDigitsChoicesAndRejectsStaleChoiceBindings() throws {
         let flow = try CanvasFlowFixture(scheme: .nineKey)
         defer { flow.close() }

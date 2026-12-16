@@ -362,8 +362,8 @@ struct SettingsTests {
             "general", "candidateWindow", "chineseInput", "fuzzy", "cloud", "voice",
             "dictionary", "statistics", "advanced", "about"
         ])
-        #expect(SettingsCategoryRegistry.allItemIDs.count == 78)
-        #expect(Set(SettingsCategoryRegistry.allItemIDs).count == 78)
+        #expect(SettingsCategoryRegistry.allItemIDs.count == 80)
+        #expect(Set(SettingsCategoryRegistry.allItemIDs).count == 80)
         #expect(SettingsCategory.dictionary.itemIDs.contains("auxiliaryDictionary"))
         #expect(SettingsItemDispositionRegistry.descriptor(for: "auxiliaryDictionary") != nil)
         #expect(SettingsCategory.chineseInput.itemIDs.contains("auxiliarySettings"))
@@ -374,6 +374,25 @@ struct SettingsTests {
         #expect(SettingsCategoryRegistry.categories.allSatisfy { category in
             category.itemIDs.allSatisfy { SettingsItemDispositionRegistry.disposition(for: $0) != nil }
         })
+    }
+
+    @Test func typingShortcutsAreIndependentlyPersistedThroughTheirSwitches() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let controller = SettingsCategoryViewController(category: .chineseInput, model: SettingsModel(store: store))
+        controller.loadViewIfNeeded()
+        for id in ["doubleSpacePeriod", "autoCapitalization"] {
+            let control = try #require(allSubviews(of: controller.view).compactMap { $0 as? UISwitch }
+                .first { $0.accessibilityIdentifier == id })
+            #expect(control.isOn)
+            control.isOn = false
+            control.sendActions(for: .valueChanged)
+            let saved = SettingsModel(store: store).configuration
+            #expect(!saved.doubleSpacePeriod)
+            #expect(saved.autoCapitalization == (id == "doubleSpacePeriod"))
+        }
     }
 
     @Test func chineseInputLayoutSelectorIsRegisteredAndPersistsAcrossReload() throws {

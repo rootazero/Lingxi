@@ -21,8 +21,8 @@ func layoutTraits(
 }
 
 @Test("Measured portrait row structures include both compact arrangements", arguments: [
-    (440.0, 348.0, KeyboardTraits.Idiom.phone, KeyboardLayoutMode.iPhonePortrait, [10, 9, 9, 4]),
-    (756.0, 340.0, .pad, .iPadCompactPortrait, [11, 10, 11, 6]),
+    (440.0, 348.0, KeyboardTraits.Idiom.phone, KeyboardLayoutMode.iPhonePortrait, [10, 9, 9, 5]),
+    (756.0, 340.0, .pad, .iPadCompactPortrait, [11, 10, 11, 7]),
     (834.0, 340.0, .pad, .iPadCompactPortrait, [12, 11, 11, 6]),
     (1032.0, 403.0, .pad, .iPadFullPortrait, [14, 14, 13, 12, 6])
 ])
@@ -42,7 +42,7 @@ func measuredStructures(_ sample: (Double, Double, KeyboardTraits.Idiom, Keyboar
     #expect(layout.rows.flatMap { $0 }.filter { $0.action == .returnAction(.return) }.count == 1)
     #expect(layout.bottomActions.map(\.action) == [])
     if idiom == .phone {
-        #expect(layout.rows[3].map(\.action) == [.numbers, .emoji, .space, .returnAction(.return)])
+        #expect(layout.rows[3].map(\.action) == [.numbers, .emoji, .switchToLatin, .space, .returnAction(.return)])
         #expect(layout.rows[3].first { $0.action == .space }?.label == "拼")
     }
     if mode == .iPadFullPortrait {

@@ -6,6 +6,8 @@ protocol TextDocumentProxying: AnyObject {
     func setMarkedText(_ text: String, selectedRange: NSRange)
     func unmarkText()
     func deleteBackward()
+    func adjustTextPosition(byCharacterOffset offset: Int)
+    var permitsTypingShortcuts: Bool { get }
     var documentContextBeforeInput: String? { get }
     var documentContextAfterInput: String? { get }
     var documentIdentifier: UUID { get }
@@ -46,6 +48,21 @@ final class TextDocumentProxyAdapter: TextDocumentProxying {
     }
     func unmarkText() { currentProxy().unmarkText() }
     func deleteBackward() { currentProxy().deleteBackward() }
+    func adjustTextPosition(byCharacterOffset offset: Int) {
+        currentProxy().adjustTextPosition(byCharacterOffset: offset)
+    }
+    var permitsTypingShortcuts: Bool {
+        let proxy = currentProxy()
+        guard proxy.isSecureTextEntry != true, proxy.selectedText?.isEmpty != false else { return false }
+        switch proxy.textContentType {
+        case .password, .newPassword, .oneTimeCode, .emailAddress, .URL, .username, .creditCardNumber: return false
+        default: break
+        }
+        switch proxy.keyboardType ?? .default {
+        case .default, .asciiCapable, .twitter, .webSearch: return true
+        default: return false
+        }
+    }
     var documentContextBeforeInput: String? { currentProxy().documentContextBeforeInput }
     var documentContextAfterInput: String? { currentProxy().documentContextAfterInput }
     var documentIdentifier: UUID {

@@ -12,6 +12,85 @@ func keyboardTraits(width: Double = 440, height: Double = 348,
 
 @MainActor
 struct KeyboardAccessibilityTests {
+    @Test func trackpadMovesWithoutInsertingAndAcceleratedDeleteStops() throws {
+        let host = UIKitProxyHost(), clock = ManualRepeatScheduler()
+        host.replaceDocument("abcdefghijklmnopqrstuv")
+        let session = try scriptedSession(host, ScriptedEngine())
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        let root = KeyboardRootView(router: router, scheduleDeleteRepeat: clock.schedule)
+        let layout = KeyboardLayout.make(traits: keyboardTraits(), frame: testFrame(0))
+        root.render(layout: layout, frame: testFrame(0), tokens: [])
+        let space = try #require(layout.keys.first { $0.action == .space }).hitFrame.cgRect
+        let start = CGPoint(x: space.midX, y: space.midY)
+        #expect(!root.canShowSchemeChoices(at: start))
+        root.beginTouch(id: 1, at: start)
+        clock.fire()
+        root.endTouch(id: 1, at: CGPoint(x: start.x - 24, y: start.y - 60))
+        #expect(host.textView.selectedRange.location == 20)
+        #expect(host.textView.text == "abcdefghijklmnopqrstuv")
+        let delete = try #require(layout.keys.first { $0.action == .delete }).hitFrame.cgRect
+        root.beginTouch(id: 2, at: CGPoint(x: delete.midX, y: delete.midY))
+        for _ in 0..<12 { clock.fire() }
+        #expect((clock.entries.first?.delay ?? 500) < 50)
+        root.cancelTouches()
+        let writes = host.writes.count
+        clock.fire()
+        #expect(host.writes.count == writes)
+        try session.deactivate()
+    }
+
+    @Test func shortcutsRespectEditorTypeTimingAndPreferences() throws {
+        let host = UIKitProxyHost()
+        let session = try scriptedSession(host, ScriptedEngine())
+        var time: UInt64 = 1
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {}, nowMs: { time })
+        router.activate(.key(.switchToLatin))
+        #expect(router.typingState.letterCase == .upper)
+        router.activate(.key(.shift))
+        #expect(router.typingState.letterCase == .lower)
+        router.activate(.key(.literal("hi", raw: true)))
+        router.activate(.key(.space)); time += 301; router.activate(.key(.space))
+        #expect(host.textView.text == "hi  ")
+        for type in [UIKeyboardType.emailAddress, .URL, .default] {
+            host.keyboardType = type
+            session.autoCapitalization = type != .default
+            session.doubleSpacePeriod = type != .default
+            host.replaceDocument("")
+            #expect(router.typingState.letterCase == .lower)
+            router.activate(.key(.literal("name", raw: true)))
+            router.activate(.key(.space)); router.activate(.key(.space))
+            #expect(host.textView.text == "name  ")
+        }
+        session.doubleSpacePeriod = true
+        for address in ["name@example.com", "https://example.org/path", "example.com"] {
+            host.replaceDocument(address)
+            router.activate(.key(.space)); router.activate(.key(.space))
+            #expect(host.textView.text == address + "  ")
+        }
+        host.replaceDocument("one")
+        router.activate(.key(.space))
+        host.replaceDocument("two ")
+        router.activate(.key(.space))
+        #expect(host.textView.text == "two  ")
+        try session.deactivate()
+    }
+
+    @Test func doubleSpacePeriodIsLanguageAwareAndDoesNotReplacePunctuation() throws {
+        let host = UIKitProxyHost()
+        host.replaceDocument("你好")
+        let session = try scriptedSession(host, ScriptedEngine())
+        let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        router.activate(.key(.space)); router.activate(.key(.space))
+        #expect(host.textView.text == "你好。")
+        router.activate(.key(.space)); router.activate(.key(.space))
+        #expect(host.textView.text == "你好。  ")
+        router.activate(.key(.switchToLatin))
+        router.activate(.key(.literal("Hello", raw: true)))
+        router.activate(.key(.space)); router.activate(.key(.space))
+        #expect(host.textView.text.hasSuffix("Hello. "))
+        try session.deactivate()
+    }
+
     @Test func deleteDownRepeatAndAllTerminalPathsUseOneInjectedLoop() throws {
         let host = UIKitProxyHost(), engine = ScriptedEngine(), clock = ManualRepeatScheduler()
         host.replaceDocument("abcdef")
@@ -87,6 +166,7 @@ struct KeyboardAccessibilityTests {
         let host = UIKitProxyHost(), engine = ScriptedEngine()
         let session = try scriptedSession(host, engine)
         let router = KeyboardInteractionRouter(session: session, inputModeActions: .init(advance: {}, showList: { _, _ in }), hide: {})
+        session.autoCapitalization = false
         if latin { router.activate(.key(.switchToLatin)) }
         router.activate(.key(.shift))
         engine.frames = [testFrame(1, pending: reverse ? "q" : "w")]
@@ -161,15 +241,9 @@ struct KeyboardAccessibilityTests {
         let traits = keyboardTraits(width: width, height: width == 440 ? 348 : (width == 1032 ? 403 : 340), idiom: width == 440 ? .phone : .pad)
         let layout = KeyboardLayout.make(traits: traits, frame: session.frame!)
         root.render(layout: layout, frame: session.frame!, tokens: [])
-        let schemeAction: KeyboardKeyAction = width == 440 ? .space : .switchToLatin
-        if width == 756 {
-            // The narrow iPad profile has no language switch key.
-            #expect(!layout.keys.contains { $0.action == .switchToLatin })
-            let space = try #require(layout.keys.first { $0.action == .space })
-            #expect(!root.canShowSchemeChoices(at: CGPoint(x: space.hitFrame.x + 2, y: space.hitFrame.y + 2)))
-            try session.deactivate()
-            return
-        }
+        let schemeAction: KeyboardKeyAction = .switchToLatin
+        let space = try #require(layout.keys.first { $0.action == .space })
+        #expect(!root.canShowSchemeChoices(at: CGPoint(x: space.hitFrame.x + 2, y: space.hitFrame.y + 2)))
         let key = try #require(layout.keys.first { $0.action == schemeAction })
         let point = CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)
         var anchors: [CGRect] = []
@@ -190,13 +264,13 @@ struct KeyboardAccessibilityTests {
         // The phone row shifts during composition. Test the current hit frame, not the old one.
         let expandedPoint: CGPoint
         if width == 440 {
-            let hit = try #require(expanded.keys.first { $0.action == .space }).hitFrame.cgRect
+            let hit = try #require(expanded.keys.first { $0.action == .switchToLatin }).hitFrame.cgRect
             expandedPoint = CGPoint(x: hit.midX, y: hit.midY)
         } else {
             expandedPoint = point
         }
-        #expect(root.canShowSchemeChoices(at: expandedPoint) == (width == 440))
-        #expect(root.showSchemeChoices(at: expandedPoint) == (width == 440))
+        #expect(root.canShowSchemeChoices(at: expandedPoint) == (width == 440 || width == 756))
+        #expect(root.showSchemeChoices(at: expandedPoint) == (width == 440 || width == 756))
         root.render(layout: KeyboardLayout.make(traits: keyboardTraits(context: .email), frame: session.frame!), frame: session.frame!, tokens: [])
         #expect(!root.canShowSchemeChoices(at: point) && !root.showSchemeChoices(at: point))
         router.deactivate()
@@ -273,7 +347,7 @@ struct KeyboardAccessibilityTests {
         root.moveTouch(id: 1, to: .zero, forwardInputModeList: { phases.append("late") })
         root.endTouch(id: 2, at: letter)
         #expect(phases == ["began", "cancelled"] && advance == 0)
-        #expect(host.textView.text == "q")
+        #expect(host.textView.text == "Q")
         try session.deactivate()
     }
 
@@ -443,11 +517,11 @@ struct KeyboardAccessibilityTests {
         root.beginTouch(id: 1, at: CGPoint(x: q.x + 10, y: q.y + 10))
         for _ in 0..<30 { root.moveTouch(id: 1, to: CGPoint(x: w.x + 10, y: w.y + 10)) }
         root.endTouch(id: 1, at: CGPoint(x: w.x + 10, y: w.y + 10))
-        #expect(host.textView.text == "w")
+        #expect(host.textView.text == "W")
         root.beginTouch(id: 2, at: CGPoint(x: q.x + 10, y: q.y + 10))
         root.cancelTouches()
         root.endTouch(id: 2, at: .zero)
-        #expect(host.textView.text == "w")
+        #expect(host.textView.text == "W")
         #expect(root.layer.sublayers?.filter { $0 is CAShapeLayer }.count == 2)
         #expect(!root.subviews.contains { $0 is UIControl && !$0.isHidden })
         let image = UIGraphicsImageRenderer(size: root.bounds.size).image { root.layer.render(in: $0.cgContext) }

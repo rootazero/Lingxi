@@ -262,13 +262,14 @@ final class SettingsModel {
     func updateInputPreferences(
         showPinyin: Bool? = nil, jianpin: Bool? = nil, englishCandidates: Bool? = nil,
         emojiCandidates: Bool? = nil, chinesePunctuation: IOSPunctuationMode? = nil,
-        englishPunctuation: IOSPunctuationMode? = nil, smartPunctuation: Bool? = nil
+        englishPunctuation: IOSPunctuationMode? = nil, smartPunctuation: Bool? = nil, doubleSpacePeriod: Bool? = nil, autoCapitalization: Bool? = nil
     ) -> Bool {
         save { current in
             current.withInputPreferences(
                 showPinyin: showPinyin, jianpin: jianpin, englishCandidates: englishCandidates,
                 emojiCandidates: emojiCandidates, chinesePunctuation: chinesePunctuation,
-                englishPunctuation: englishPunctuation, smartPunctuation: smartPunctuation
+                englishPunctuation: englishPunctuation, smartPunctuation: smartPunctuation,
+                doubleSpacePeriod: doubleSpacePeriod, autoCapitalization: autoCapitalization
             )
         }
     }

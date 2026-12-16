@@ -38,7 +38,7 @@ enum SettingsCategory: String, CaseIterable, Sendable {
         case .chineseInput:
             ["inputMethod", "keyboardLayout", "iPadKeyboardForm", "shuangpinScheme",
              "inputModeSwitchKey", "chinesePunctuationMode", "englishPunctuationMode", "jianpinEnabled",
-             "smartPunctuationEnabled", "englishCandidatesEnabled", "emojiCandidatesEnabled", "auxiliarySettings",
+             "smartPunctuationEnabled", "doubleSpacePeriod", "autoCapitalization", "englishCandidatesEnabled", "emojiCandidatesEnabled", "auxiliarySettings",
              "inputSettingsApply", "pageKeyMapping"]
         case .fuzzy:
             ["fuzzy.z_zh", "fuzzy.c_ch", "fuzzy.s_sh", "fuzzy.n_l", "fuzzy.f_h", "fuzzy.r_l",
@@ -119,6 +119,8 @@ enum SettingsItemDispositionRegistry {
         "chinesePunctuationMode": runtime("IOSConfiguration.chinesePunctuationMode / KeyboardInputState"),
         "englishPunctuationMode": runtime("IOSConfiguration.englishPunctuationMode / KeyboardInputState"),
         "jianpinEnabled": runtime("IOSConfiguration.jianpinEnabled / RustFFIEngine"),
+        "doubleSpacePeriod": runtime("IOSConfiguration.doubleSpacePeriod / KeyboardSession"),
+        "autoCapitalization": runtime("IOSConfiguration.autoCapitalization / KeyboardInteractionRouter"),
         "smartPunctuationEnabled": runtime("IOSConfiguration.smartPunctuationEnabled / KeyboardInputState"),
         "englishCandidatesEnabled": runtime("RustFFIEngine optional resource gate"),
         "emojiCandidatesEnabled": runtime("RustFFIEngine optional resource gate"),
@@ -199,6 +201,7 @@ enum SettingsItemDispositionRegistry {
             "shuangpinScheme": "双拼方案", "iPadKeyboardForm": "iPad 键盘形态", "inputModeSwitchKey": "中/英切换",
             "chinesePunctuationMode": "中文标点", "englishPunctuationMode": "英文标点",
             "jianpinEnabled": "简拼", "smartPunctuationEnabled": "智能标点",
+            "doubleSpacePeriod": "双击空格输入句号", "autoCapitalization": "英文句首自动大写",
             "englishCandidatesEnabled": "英文候选", "emojiCandidatesEnabled": "Emoji 候选",
             "auxiliarySettings": "辅助码", "inputSettingsApply": "重新读取设置", "pageKeyMapping": "候选翻页",
             "fuzzyRuntimeStatus": "模糊音应用状态", "aiEnabled": "AI 总开关",

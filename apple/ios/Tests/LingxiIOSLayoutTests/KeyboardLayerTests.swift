@@ -18,9 +18,7 @@ struct KeyboardLayerTests {
             let layout = KeyboardLayout.make(traits: layoutTraits(width: width), frame: layoutFrame(),
                 inputState: .init(language: language), scheme: scheme)
             let bottom = layout.rows.last ?? []
-            let expected: [KeyboardKeyAction] = scheme == .nineKey
-                ? [.numbers, .emoji, .switchToLatin, .space, .returnAction(.return)]
-                : [.numbers, .emoji, .space, .returnAction(.return)]
+            let expected: [KeyboardKeyAction] = [.numbers, .emoji, .switchToLatin, .space, .returnAction(.return)]
             #expect(bottom.map(\.action) == expected)
             for key in bottom {
                 #expect(key.visualFrame.width >= 43)

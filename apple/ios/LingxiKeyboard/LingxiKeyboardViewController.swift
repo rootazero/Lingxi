@@ -145,6 +145,8 @@ class LingxiKeyboardViewController: UIInputViewController {
             }
             let configuration = try IOSRustHostConfiguration(resources: paths, configuration: effectiveConfiguration)
             NSLog("[LingxiKeyboard] Configuration created, calling session.activate")
+            session?.doubleSpacePeriod = effectiveConfiguration.doubleSpacePeriod
+            session?.autoCapitalization = effectiveConfiguration.autoCapitalization
             try session?.activate(configuration: configuration, nowMs: monotonicMilliseconds())
             if let diagnostic = session?.learningDiagnostic {
                 activationDiagnostic += diagnostic
@@ -344,7 +346,7 @@ class LingxiKeyboardViewController: UIInputViewController {
         let items = session.ai?.items ?? frame.candidates.map(IOSCandidatePresentation.init)
         let layout = KeyboardLayout.make(traits: traits, frame: presentationFrame,
             candidateScrollOffset: router.candidateScrollOffset, candidateTextWidths: widths,
-            candidatesExpanded: router.candidatesExpanded, inputState: router.inputState,
+            candidatesExpanded: router.candidatesExpanded, inputState: router.typingState,
             literalPolicy: session.literalPolicy.withConfiguration(effectiveConfiguration), textEnabled: session.isActive,
             revealHighlight: router.revealHighlight, showsDiagnostic: root.statusMessage != nil,
             showsPanelEcho: !presentationFrame.panelEchoText.isEmpty, wideDiagnostic: status?.wide == true,

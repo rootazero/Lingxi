@@ -58,10 +58,9 @@ enum KeyboardAccessibility {
                 }
             if case .width = key.action { element.accessibilityValue = key.label }
             if key.action == .shift { element.accessibilityValue = key.label }
-            let isSchemeKey = key.action == .switchToLatin ||
-                (key.action == .space && layout.mode == .iPhonePortrait)
-            if isSchemeKey {
-                element.accessibilityHint = key.action == .space ? "长按选择拼音方案" : "轻点切换中英文；长按选择拼音方案"
+            if key.action == .space { element.accessibilityHint = "长按后左右滑动移动光标" }
+            if key.action == .switchToLatin {
+                element.accessibilityHint = "轻点切换中英文，长按选择拼音方案"
                 element.accessibilityCustomActions = IOSInputScheme.allCases.map { scheme in
                     UIAccessibilityCustomAction(name: scheme.displayName) { _ in router.selectScheme(scheme) }
                 }

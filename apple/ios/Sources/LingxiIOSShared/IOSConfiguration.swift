@@ -130,6 +130,8 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
     public private(set) var chinesePunctuationMode: IOSPunctuationMode
     public private(set) var englishPunctuationMode: IOSPunctuationMode
     public private(set) var smartPunctuationEnabled: Bool
+    public private(set) var doubleSpacePeriod: Bool
+    public private(set) var autoCapitalization: Bool
     public private(set) var privacyMode: Bool
     public private(set) var learningPaused: Bool
     public private(set) var fuzzyZZH: Bool
@@ -204,6 +206,8 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         chinesePunctuationMode = .fullwidth
         englishPunctuationMode = .halfwidth
         smartPunctuationEnabled = true
+        doubleSpacePeriod = true
+        autoCapitalization = true
         privacyMode = false
         learningPaused = false
         fuzzyZZH = false
@@ -278,7 +282,7 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         showPinyin: Bool? = nil, jianpin: Bool? = nil, englishCandidates: Bool? = nil,
         emojiCandidates: Bool? = nil, inputModeSwitchKey: String? = nil,
         chinesePunctuation: IOSPunctuationMode? = nil, englishPunctuation: IOSPunctuationMode? = nil,
-        smartPunctuation: Bool? = nil
+        smartPunctuation: Bool? = nil, doubleSpacePeriod: Bool? = nil, autoCapitalization: Bool? = nil
     ) -> Self {
         var copy = self
         if let showPinyin { copy.showPinyinInCandidates = showPinyin }
@@ -289,6 +293,8 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         if let chinesePunctuation { copy.chinesePunctuationMode = chinesePunctuation }
         if let englishPunctuation { copy.englishPunctuationMode = englishPunctuation }
         if let smartPunctuation { copy.smartPunctuationEnabled = smartPunctuation }
+        if let doubleSpacePeriod { copy.doubleSpacePeriod = doubleSpacePeriod }
+        if let autoCapitalization { copy.autoCapitalization = autoCapitalization }
         return copy
     }
 
@@ -403,6 +409,7 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         case showPinyinInCandidates, page_size, jianpinEnabled
         case english_candidates_enabled, emoji_candidates_enabled, inputModeSwitchKey, auxiliaryCode
         case chinesePunctuationMode, englishPunctuationMode, smartPunctuationEnabled
+        case doubleSpacePeriod, autoCapitalization
         case privacy_mode, learning_paused
         case fuzzy_z_zh, fuzzy_c_ch, fuzzy_s_sh, fuzzy_n_l, fuzzy_f_h, fuzzy_r_l
         case fuzzy_an_ang, fuzzy_en_eng, fuzzy_in_ing, fuzzy_ian_iang, fuzzy_uan_uang
@@ -475,6 +482,8 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         inputModeSwitchKey = try values.decodeIfPresent(String.self, forKey: .inputModeSwitchKey) ?? "shift"
         chinesePunctuationMode = Self.decodePunctuation(values, key: .chinesePunctuationMode, fallback: .fullwidth)
         englishPunctuationMode = Self.decodePunctuation(values, key: .englishPunctuationMode, fallback: .halfwidth)
+        doubleSpacePeriod = try values.decodeIfPresent(Bool.self, forKey: .doubleSpacePeriod) ?? true
+        autoCapitalization = try values.decodeIfPresent(Bool.self, forKey: .autoCapitalization) ?? true
         smartPunctuationEnabled = try values.decodeIfPresent(Bool.self, forKey: .smartPunctuationEnabled) ?? true
         privacyMode = try values.decodeIfPresent(Bool.self, forKey: .privacy_mode) ?? false
         learningPaused = try values.decodeIfPresent(Bool.self, forKey: .learning_paused) ?? false
@@ -529,6 +538,8 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         try values.encode(inputModeSwitchKey, forKey: .inputModeSwitchKey)
         try values.encode(chinesePunctuationMode, forKey: .chinesePunctuationMode)
         try values.encode(englishPunctuationMode, forKey: .englishPunctuationMode)
+        try values.encode(doubleSpacePeriod, forKey: .doubleSpacePeriod)
+        try values.encode(autoCapitalization, forKey: .autoCapitalization)
         try values.encode(smartPunctuationEnabled, forKey: .smartPunctuationEnabled)
         try values.encode(privacyMode, forKey: .privacy_mode)
         try values.encode(learningPaused, forKey: .learning_paused)

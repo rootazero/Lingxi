@@ -101,8 +101,8 @@ func iPadPanelFooterMatchesRequestedNavigation(_ sample: (Double, Double)) {
         let layout = iPadPanelLayout(width: width, height: height, layer: layer)
         let actions = layout.rows.last!.map(\.action)
         let numberAction: KeyboardKeyAction = .numbers
-        #expect(actions == [.globe, .emoji, .dictation, .space, numberAction, .hideKeyboard])
-        #expect(!actions.contains(.switchToLatin))
+        let language: [KeyboardKeyAction] = width == 756 && layer == .alphabet ? [.switchToLatin] : []
+        #expect(actions == [.globe, .emoji, .dictation] + language + [.space, numberAction, .hideKeyboard])
     }
 }
 

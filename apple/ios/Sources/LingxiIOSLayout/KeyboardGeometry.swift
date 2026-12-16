@@ -217,7 +217,7 @@ enum KeyboardGeometry {
             Row(keys: text("asdfghjkl"), y: metrics.top + pitch, height: metrics.height, left: 28, right: 28, gap: 6),
             Row(keys: [key(.shift, 50.0 / (112.0 / 3))] + text("zxcvbnm") + [key(.delete, 151.0 / 112)],
                 y: metrics.top + 2 * pitch, height: metrics.height, left: edge, right: edge, gap: 6, outerGap: 44.0 / 3),
-            Row(keys: [key(.numbers, 48), key(.emoji, 48), key(.space, 210.667), key(.returnAction(action), 102.333)],
+            Row(keys: [key(.numbers, 48), key(.emoji, 48), key(.switchToLatin, 48), key(.space, 156.667), key(.returnAction(action), 102.333)],
                 y: metrics.top + 3 * pitch, height: metrics.height, left: edge, right: edge, gap: 6)
         ]
     }
@@ -234,7 +234,7 @@ enum KeyboardGeometry {
             key(.globe, 59.5), key(.emoji, 60), key(.dictation, 60), key(.space, 418.5),
             key(.numbers, 89), key(.hideKeyboard, 89)
         ] : [
-            key(.globe, 57), key(.emoji, 57), key(.dictation, 57), key(.space, 330),
+            key(.globe, 57), key(.emoji, 57), key(.dictation, 57), key(.switchToLatin, 57), key(.space, 266),
             key(.numbers, 91.5), key(.hideKeyboard, 91.5)
         ]
         return [

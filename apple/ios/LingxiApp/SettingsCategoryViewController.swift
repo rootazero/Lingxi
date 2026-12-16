@@ -185,6 +185,8 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         case "englishPunctuationMode":
             return row(title: descriptor.title, control: punctuationControl(id: descriptor.id, selected: model.configuration.englishPunctuationMode))
         case "jianpinEnabled": return row(title: descriptor.title, control: toggle(descriptor.id, model.configuration.jianpinEnabled))
+        case "doubleSpacePeriod": return row(title: descriptor.title, control: toggle(descriptor.id, model.configuration.doubleSpacePeriod))
+        case "autoCapitalization": return row(title: descriptor.title, control: toggle(descriptor.id, model.configuration.autoCapitalization))
         case "smartPunctuationEnabled": return row(title: descriptor.title, control: toggle(descriptor.id, model.configuration.smartPunctuationEnabled))
         case "englishCandidatesEnabled":
             return row(title: descriptor.title, detail: model.optionalCandidateResourceExplanation,
@@ -373,6 +375,8 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         case "learningPaused": saved = model.updateLearningPaused(sender.isOn)
         case "showPinyinInCandidates": saved = model.updateInputPreferences(showPinyin: sender.isOn)
         case "jianpinEnabled": saved = model.updateInputPreferences(jianpin: sender.isOn)
+        case "doubleSpacePeriod": saved = model.updateInputPreferences(doubleSpacePeriod: sender.isOn)
+        case "autoCapitalization": saved = model.updateInputPreferences(autoCapitalization: sender.isOn)
         case "smartPunctuationEnabled": saved = model.updateInputPreferences(smartPunctuation: sender.isOn)
         case "englishCandidatesEnabled": saved = model.updateInputPreferences(englishCandidates: sender.isOn)
         case "emojiCandidatesEnabled": saved = model.updateInputPreferences(emojiCandidates: sender.isOn)

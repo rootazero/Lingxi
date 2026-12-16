@@ -35,7 +35,7 @@ enum KeyboardKeyView {
         return font(for: traits)
     }
 
-    static func draw(_ key: KeyboardKeyLayout, pressed: Bool, traits: UITraitCollection) {
+    static func draw(_ key: KeyboardKeyLayout, pressed: Bool, traits: UITraitCollection, hideLabel: Bool = false) {
         let rect = key.visualFrame.cgRect
         if case .pinyinChoice = key.action {
             if pressed {
@@ -56,6 +56,7 @@ enum KeyboardKeyView {
             (disabledReturn ? .tertiarySystemFill : .systemBackground)
         (pressed ? fill.withAlphaComponent(0.55) : fill).setFill()
         path.fill()
+        guard !hideLabel else { return }
         let ink: UIColor = !key.isEnabled ? .tertiaryLabel : (search ? .white : .label)
         if key.symbolName == "return" {
             drawReturnGlyph(in: rect, color: ink)

@@ -159,14 +159,19 @@ fn whole_word_bonus_rejects_invalid_values_without_mutating_configuration() {
 #[test]
 fn invalid_whole_expression_heat_does_not_destroy_a_valid_sentence_score() {
     for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        let dictionary =
-            Dictionary::parse_tsv("是\tshi\t1000\n一\tyi\t1000\n是以\tshi yi\t1\n").unwrap();
+        // A rare domain word keeps competing with the sentence by score, so a broken heat
+        // value would show up as the sentence losing first place.
+        let dictionary = Dictionary::parse_tsv("是\tshi\t1000\n一\tyi\t1000\n").unwrap();
+        let domain = Dictionary::parse_tsv("是以\tshi yi\t1\n旁边\tpang bian\t100000\n").unwrap();
         let learner = FakeLearner {
             weights: std::collections::HashMap::from([("是一".into(), invalid)]),
             ..FakeLearner::default()
         };
-        let mut engine = Engine::new(Base::from_dictionary(dictionary), EngineConfig::default())
-            .with_learner(Box::new(learner));
+        let mut engine = Engine::new(
+            Base::from_dictionary(dictionary).with_domain(domain),
+            EngineConfig::default(),
+        )
+        .with_learner(Box::new(learner));
         let frame = type_keys(&mut engine, "shiyi");
         assert_eq!(
             engine.resolve(&frame.candidates[0].text),

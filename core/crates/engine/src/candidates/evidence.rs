@@ -313,6 +313,29 @@ fn keep_incumbent_head(entries: &mut [CandidateEvidence]) {
     }
 }
 
+/// librime's reliable-phrase rule: a sentence composed on the fly does not lead when the main or
+/// user dictionary has an exact word over every syllable (化妆盒, not 化妆+和). Domain words keep
+/// competing by score, and an established selection preference still leads.
+fn prefer_reliable_phrase(entries: &mut [CandidateEvidence]) {
+    let Some(head) = entries.first() else {
+        return;
+    };
+    if head.candidate.kind != CandidateKind::Sentence || head.established_tick.is_some() {
+        return;
+    }
+    let phrase = entries.iter().position(|entry| {
+        entry.candidate.kind == CandidateKind::Word
+            && entry.stable.word_id.is_some()
+            && matches!(entry.source.tier, SourceTier::Primary | SourceTier::User)
+            && coverage_cmp(&entry.coverage, &head.coverage).is_eq()
+            && entry.coverage.exact_reading
+            && entry.coverage.standard_reading == head.coverage.standard_reading
+    });
+    if let Some(index) = phrase {
+        entries[..=index].rotate_right(1);
+    }
+}
+
 pub(crate) fn sort_and_dedupe(entries: Vec<CandidateEvidence>) -> Vec<CandidateEvidence> {
     let entries = merge_evidence(entries);
     let mut best = HashMap::<&str, usize>::with_capacity(entries.len());
@@ -336,6 +359,7 @@ pub(crate) fn sort_and_dedupe(entries: Vec<CandidateEvidence>) -> Vec<CandidateE
         .collect::<Vec<_>>();
     sort_evidence(&mut entries);
     keep_incumbent_head(&mut entries);
+    prefer_reliable_phrase(&mut entries);
     // An exact whole-word leader exposes the longest exact word prefix for partial selection.
     // Sentence leaders keep their N-best paths first; shorter prefixes/chars keep their order.
     let Some(leader) = entries.first() else {
@@ -876,6 +900,41 @@ mod tests {
     }
 
     #[test]
+    fn exact_word_over_every_syllable_outranks_a_higher_scored_sentence() {
+        // 化妆盒 must not lose to the composed 化妆+和, even when the unlearned
+        // sentence score is higher (librime's reliable-phrase rule).
+        let reading = vec![1, 2, 3];
+        let mut sentence = entry(
+            "化妆和",
+            CandidateKind::Sentence,
+            complete(11),
+            SourceTier::Primary,
+            -14.0,
+            None,
+            0,
+        )
+        .with_reading(reading.clone());
+        sentence.unlearned = Some(-14.0);
+        let mut word = entry(
+            "化妆盒",
+            CandidateKind::Word,
+            complete(11),
+            SourceTier::Primary,
+            -15.0,
+            Some(1),
+            1,
+        )
+        .with_reading(reading);
+        word.unlearned = Some(-15.0);
+        let entries = sort_and_dedupe(vec![sentence, word]);
+
+        assert_eq!(
+            entries.iter().map(|entry| entry.text()).collect::<Vec<_>>(),
+            ["化妆盒", "化妆和"]
+        );
+    }
+
+    #[test]
     fn sentence_leader_keeps_its_nbest_paths_first() {
         let leader = entry(
             "想去字节上班",
@@ -888,7 +947,7 @@ mod tests {
         );
         let alternate = entry(
             "想去字节商办",
-            CandidateKind::Word,
+            CandidateKind::Sentence,
             complete(20),
             SourceTier::Primary,
             50.0,

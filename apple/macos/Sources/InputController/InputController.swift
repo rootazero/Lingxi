@@ -2550,7 +2550,7 @@ public final class InputController: IMKInputController {
         if !hasComposition, let lastKeyDownMs,
            nowMs &- lastKeyDownMs > UInt64(config.halfwidthPunctuationWindowMs) {
             asciiStructure.reset()
-            withPunctuation { $0.expireDigitContext() }
+            withPunctuation { $0.expireAlphanumericContext() }
         }
         lastKeyDownMs = nowMs
 
@@ -2722,7 +2722,7 @@ public final class InputController: IMKInputController {
                 hasComposition: hasComposition
            ) {
             // v2：结构化 ASCII 直通（URL / email / IP / date / time / 数字 / 路径）。
-            // 判定只依赖本次连续 token；token 未成结构时保持原 P4（全角）行为。
+            // 已上屏字母在半角窗口内也直通，组合中的拼音仍按结构判断。
             let smartDecision = smartAsciiPunctuationDecision(
                 characters: characters,
                 priorToken: asciiTokenBeforeEvent,
@@ -5080,8 +5080,7 @@ extension InputController {
     /// 判定本字符是否应保持半角直通。
     ///
     /// 保守原则（模糊即保持中文）：只有 token **已经**成结构、或本字符正好把
-    /// 结构边界（首个 `:` `@` `,` `.` `-` `/` 等）补齐时才直通；普通拼音 / 普通英文单词
-    /// 仍走原标点映射。
+    /// 结构边界补齐时才允许组合按原文提交。已上屏字母另按半角窗口处理。
     ///
     /// - `priorToken`：喂入本字符**之前**的 token（用于识别 `https` + `:` 这类首分隔符）。
     /// - 显式宽度优先：Ctrl+. 之后本会话内不再直通；`smartPunctuationEnabled = false` 同理。
@@ -5092,6 +5091,7 @@ extension InputController {
         }
         // 只有全角模式才需要介入；半角模式本来就不转换。
         guard chinesePunctuationMode == .fullwidth else { return .none }
+        if !hasComposition, withPunctuation({ $0.afterASCIILetter }) { return .rawPassthrough }
         let token = asciiStructure.token
         guard token.count > priorToken.count, AsciiStructureContext.classify(token) != .none
                 || AsciiStructureContext.isEmailAtBoundary(token)

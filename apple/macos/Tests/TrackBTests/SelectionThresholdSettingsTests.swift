@@ -50,11 +50,11 @@ struct SelectionThresholdSettingsTests {
         let root = try #require(preferences.window?.contentView)
         let popup = try #require(find("Preferences.halfwidthPunctuationWindowMs", in: root) as? NSPopUpButton)
         #expect(popup.itemTitles == ["200 毫秒", "300 毫秒", "500 毫秒", "1000 毫秒"])
-        #expect(popup.indexOfSelectedItem == 1)
-        popup.selectItem(at: 2)
+        #expect(popup.indexOfSelectedItem == 2)
+        popup.selectItem(at: 1)
         #expect(popup.sendAction(popup.action, to: popup.target))
-        #expect(try fixture.store.load().halfwidthPunctuationWindowMs == 500)
-        #expect(controller.config.halfwidthPunctuationWindowMs == 500)
+        #expect(try fixture.store.load().halfwidthPunctuationWindowMs == 300)
+        #expect(controller.config.halfwidthPunctuationWindowMs == 300)
     }
 
     @Test func popupDistinguishesSaveFailureFromSavedButRuntimeFailure() throws {

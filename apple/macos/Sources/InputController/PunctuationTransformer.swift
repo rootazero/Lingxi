@@ -27,6 +27,7 @@ public struct PunctuationTransformer: Equatable, Sendable {
 
     /// 上一个已上屏字符是 ASCII 数字：`.` 必须保持半角小数点。
     public private(set) var afterDigit = false
+    private(set) var afterASCIILetter = false
 
     /// 需要成对判定的引号（不在 ``CharacterWidthConverter`` 的无状态表里）。
     public static let pairedQuotes: Set<Character> = ["\"", "'"]
@@ -138,11 +139,13 @@ public struct PunctuationTransformer: Equatable, Sendable {
         }
         if let last = text.last {
             afterDigit = last.isASCII && last.isNumber
+            afterASCIILetter = last.isASCII && last.isLetter
         }
     }
 
-    /// 数字后停顿超过半角窗口：下一个 `.` 回到当前标点模式，引号配对不受影响。
-    public mutating func expireDigitContext() {
+    /// 超过半角窗口后清除字母和数字上下文，保留引号配对。
+    public mutating func expireAlphanumericContext() {
+        afterASCIILetter = false
         afterDigit = false
     }
 

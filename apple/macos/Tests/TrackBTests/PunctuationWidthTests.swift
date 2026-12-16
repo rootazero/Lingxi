@@ -593,6 +593,8 @@ final class PunctuationWidthTests: XCTestCase {
     func testHalfwidthAfterDigitExpiresAfterIdleWindow() throws {
         for (windowMs, slowGap, expected) in [
             (300, UInt64(301), ["3", ",", "4", "，", "5", ".", "。"]),
+            (500, UInt64(500), ["3", ",", "4", ",", "5", ".", "."]),
+            (500, UInt64(501), ["3", ",", "4", "，", "5", ".", "。"]),
             (1000, UInt64(301), ["3", ",", "4", ",", "5", ".", "."]),
         ] {
             let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-halfwidth-window")
@@ -625,10 +627,26 @@ final class PunctuationWidthTests: XCTestCase {
         }
     }
 
+    func testDefaultHalfwidthWindowAfterCommittedLetters() throws {
+        for (gap, expected) in [(500, ","), (501, "，")] {
+            let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-letter-window")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let client = RecordingInsertionClient()
+            let controller = makeController(store: ConfigTestSupport.makeStore(in: directory),
+                                            client: client, backend: ComposingPunctuationBackend())
+            controller.expressionClock = { 10_000 }
+            XCTAssertTrue(controller.handle(keyEvent(characters: "a", keyCode: 0), client: client))
+            XCTAssertTrue(controller.handle(keyEvent(characters: "\r", keyCode: 36), client: client))
+            controller.expressionClock = { 10_000 + UInt64(gap) }
+            XCTAssertTrue(controller.handle(keyEvent(characters: ",", keyCode: 43), client: client))
+            XCTAssertEqual(client.inserted, ["a", expected])
+        }
+    }
+
     func testHalfwidthPunctuationWindowConfigurationDefaultsAndValidates() throws {
-        XCTAssertEqual(LingxiConfiguration.default.halfwidthPunctuationWindowMs, 300)
+        XCTAssertEqual(LingxiConfiguration.default.halfwidthPunctuationWindowMs, 500)
         let legacy = try JSONDecoder().decode(LingxiConfiguration.self, from: Data("{}".utf8))
-        XCTAssertEqual(legacy.halfwidthPunctuationWindowMs, 300, "旧配置缺字段时使用默认窗口")
+        XCTAssertEqual(legacy.halfwidthPunctuationWindowMs, 500, "旧配置缺字段时使用默认窗口")
         for value in LingxiConfiguration.halfwidthPunctuationWindowOptions {
             var config = LingxiConfiguration()
             config.halfwidthPunctuationWindowMs = value
@@ -637,7 +655,7 @@ final class PunctuationWidthTests: XCTestCase {
         }
         let invalid = try JSONDecoder().decode(LingxiConfiguration.self,
                                                from: Data(#"{"halfwidthPunctuationWindowMs": 7}"#.utf8))
-        XCTAssertEqual(invalid.halfwidthPunctuationWindowMs, 300)
+        XCTAssertEqual(invalid.halfwidthPunctuationWindowMs, 500)
     }
 
     /// 英文模式（全角标点）：括号与成对引号与中文模式一致，字母数字绝不变宽。

@@ -2058,9 +2058,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         englishPunctuationPopup.selectItem(
             at: Self.punctuationPopupItems().firstIndex(of: fieldValues.englishPunctuationMode) ?? 0)
         smartPunctuationCheckbox.state = fieldValues.smartPunctuationEnabled ? .on : .off
-        halfwidthPunctuationWindowPopup.selectItem(
-            at: LingxiConfiguration.halfwidthPunctuationWindowOptions
-                .firstIndex(of: fieldValues.halfwidthPunctuationWindowMs) ?? 1)
+        let windows = LingxiConfiguration.halfwidthPunctuationWindowOptions
+        if let index = windows.firstIndex(of: fieldValues.halfwidthPunctuationWindowMs)
+            ?? windows.firstIndex(of: LingxiConfiguration.defaultHalfwidthPunctuationWindowMs) {
+            halfwidthPunctuationWindowPopup.selectItem(at: index)
+        }
     }
 
     /// P4 下拉目录（与 `CaseIterable` 顺序一致）；抽为静态函数供不实例化窗口的测试校验。

@@ -4,6 +4,7 @@ import android.content.Intent
 import android.inputmethodservice.InputMethodService
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -23,7 +24,9 @@ class LingxiInputMethodService : InputMethodService() {
     private var loading = false
     private var destroyed = false
     private var chinese = true
-    private var shifted = false
+    private var shift = ShiftState()
+    private var automatic = false
+    private val spelling = Spelling()
     private var layer = KeyLayer.Letters
     private var scheme = InputScheme.Quanpin
     private val store by lazy { LingxiResources.store(filesDir) }
@@ -48,13 +51,16 @@ class LingxiInputMethodService : InputMethodService() {
     override fun onEvaluateFullscreenMode() = false
 
     override fun onCreateInputView(): View = KeyboardView(
-        this, ::press, ::select, ::page, ::openSettings,
+        this, ::press, ::select, ::page, ::drag, ::chooseScheme, ::openSettings,
     ).also {
+        keyboard?.endSession()
         keyboard = it
         render()
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        keyboard?.endSession()
+        editor?.disarmSpace()
         if (restarting) activeEditor()?.finish()
         super.onStartInput(attribute, restarting)
         editor = null
@@ -65,7 +71,7 @@ class LingxiInputMethodService : InputMethodService() {
         if (attribute != null && connection != null) {
             editor = AndroidInputConnectionAdapter(connection, attribute.initialSelStart, attribute.initialSelEnd)
         }
-        shifted = false
+        shift = ShiftState()
         layer = when (attribute?.inputType?.and(InputType.TYPE_MASK_CLASS)) {
             InputType.TYPE_CLASS_NUMBER, InputType.TYPE_CLASS_PHONE, InputType.TYPE_CLASS_DATETIME -> KeyLayer.Numbers
             else -> KeyLayer.Letters
@@ -81,6 +87,8 @@ class LingxiInputMethodService : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        keyboard?.endSession()
+        editor?.disarmSpace()
         if (!finishingInput) {
             activeEditor()?.finish()
             resetEngine()
@@ -88,7 +96,15 @@ class LingxiInputMethodService : InputMethodService() {
         }
     }
 
+    override fun onWindowHidden() {
+        keyboard?.endSession()
+        editor?.disarmSpace()
+        super.onWindowHidden()
+    }
+
     override fun onFinishInput() {
+        keyboard?.endSession()
+        editor?.disarmSpace()
         activeEditor()?.finish()
         editor = null
         editorInfo = null
@@ -106,11 +122,13 @@ class LingxiInputMethodService : InputMethodService() {
         if (!target.updateSelection(newSelStart, newSelEnd, candidatesStart, candidatesEnd)) {
             target.finish()
             resetEngine()
-            render()
         }
+        render()
     }
 
     override fun onDestroy() {
+        keyboard?.endSession()
+        editor?.disarmSpace()
         destroyed = true
         store.removeListener(settingsChanged)
         loadRequest++
@@ -142,6 +160,7 @@ class LingxiInputMethodService : InputMethodService() {
             session.close()
             engine = null
             frame = null
+            spelling.reset()
             learningAllowed = false
         }
     }
@@ -162,7 +181,12 @@ class LingxiInputMethodService : InputMethodService() {
     private fun refreshResources(retry: Boolean = false) {
         if (frame?.active == true) return
         val next = try { store.read() } catch (_: Exception) { return }
-        if (next == resources && (loading || engine != null || !retry)) return
+        val previous = resources
+        if (previous != null && next == previous.copy(doubleSpace = next.doubleSpace, autoCap = next.autoCap) &&
+            (loading || engine != null || !retry)) {
+            resources = next
+            return
+        }
         resources = next
         scheme = next.scheme
         retireEngine()
@@ -192,9 +216,22 @@ class LingxiInputMethodService : InputMethodService() {
         }
     }
 
+    private fun chooseScheme(selected: InputScheme) {
+        engineLoader.execute { runCatching { store.update(selected, null) } }
+    }
+
+    private fun drag(delta: Int) {
+        val target = activeEditor() ?: return
+        target.disarmSpace()
+        val current = frame
+        if (current == null) target.moveDocument(delta)
+        else spelling.move(current, delta, target::moveComposition)
+    }
+
     private fun press(key: Key) {
         val target = activeEditor() ?: return
         val active = frame?.active == true
+        if (active || key.action != KeyAction.Space) target.disarmSpace()
         when (key.action) {
             KeyAction.Language -> {
                 if (active) {
@@ -202,17 +239,18 @@ class LingxiInputMethodService : InputMethodService() {
                     if (frame?.active == true) return
                 }
                 chinese = !chinese
-                shifted = false
+                shift = ShiftState()
                 layer = KeyLayer.Letters
             }
             KeyAction.Layer -> {
                 layer = if (layer == KeyLayer.Letters) KeyLayer.Numbers else KeyLayer.Letters
             }
-            KeyAction.Shift -> shifted = !shifted
+            KeyAction.Shift -> shift.tap(SystemClock.uptimeMillis(), automatic)
             KeyAction.Picker -> getSystemService(InputMethodManager::class.java).showInputMethodPicker()
             KeyAction.Escape -> clear(target)
             KeyAction.Backspace -> if (active) process(InputEvent(EventKind.Backspace)) else target.deleteBackward()
-            KeyAction.Space -> if (active) process(InputEvent(EventKind.Space)) else target.commit(" ")
+            KeyAction.Space -> if (active) process(InputEvent(EventKind.Space)) else target.space(
+                SystemClock.uptimeMillis(), canCompose() && resources?.doubleSpace != false, chinese)
             KeyAction.Confirm -> when {
                 active && scheme == InputScheme.NineKey -> process(InputEvent(EventKind.Space))
                 active -> process(InputEvent(EventKind.Enter))
@@ -220,7 +258,7 @@ class LingxiInputMethodService : InputMethodService() {
             }
             KeyAction.Text -> {
                 val code = key.value.singleOrNull()
-                val compose = chinese && layer == KeyLayer.Letters && engine != null && canCompose()
+                val compose = !key.literal && chinese && layer == KeyLayer.Letters && engine != null && canCompose()
                 when {
                     compose && scheme == InputScheme.NineKey && code != null && code in '1'..'9' ->
                         process(InputEvent(EventKind.Digit, code.digitToInt()))
@@ -228,7 +266,7 @@ class LingxiInputMethodService : InputMethodService() {
                     else -> {
                         if (active) process(InputEvent(EventKind.Space))
                         if (frame?.active != true && activeEditor() === target) {
-                            if (target.commit(key.value) && code?.isUpperCase() == true) shifted = false
+                            if (target.commit(key.value) && code?.isLetter() == true) shift.consume()
                         }
                     }
                 }
@@ -273,9 +311,11 @@ class LingxiInputMethodService : InputMethodService() {
         if (!canCompose()) return
         updateLearning()
         val session = engine ?: return
-        val next = try { session.process(event) } catch (_: NativeImeException) {
+        target.disarmSpace()
+        val next = try { spelling.edit(event, session::process) ?: return } catch (_: NativeImeException) {
             target.finish()
             learningDirty = false
+            spelling.reset()
             retireEngine()
             frame = null
             editorGeneration++
@@ -291,6 +331,7 @@ class LingxiInputMethodService : InputMethodService() {
             if (learningAllowed && next.commit != null &&
                 (event.kind == EventKind.Select || event.kind == EventKind.Space)) learningDirty = true
             frame = next.takeIf { it.active }
+            if (next.active) spelling.restore(next, target::moveComposition)
             if (frame == null) main.post { if (!destroyed) { refreshResources(); render() } }
         } else {
             target.finish()
@@ -309,6 +350,7 @@ class LingxiInputMethodService : InputMethodService() {
     }
 
     private fun resetEngine() {
+        spelling.reset()
         frame = null
         editorGeneration++
         try { engine?.process(InputEvent(EventKind.Reset)) } catch (_: NativeImeException) {
@@ -324,7 +366,10 @@ class LingxiInputMethodService : InputMethodService() {
             loading -> "正在加载词库…"
             else -> "打开设置安装基础词库"
         }
-        keyboard?.render(editorGeneration, frame, KeyboardLayout.rows(chineseLayout, scheme, layer, shifted), message)
+        automatic = !chinese && canCompose() && layer == KeyLayer.Letters && resources?.autoCap != false &&
+            activeEditor()?.sentenceBoundary() == true
+        keyboard?.render(editorGeneration, frame,
+            KeyboardLayout.rows(chineseLayout, scheme, layer, shift.upper(automatic), shift.locked), message)
     }
 
     private fun openSettings() {

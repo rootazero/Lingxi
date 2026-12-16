@@ -5,6 +5,10 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.Rect
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.widget.PopupMenu
 import android.view.Gravity
 import android.view.View
 import android.widget.HorizontalScrollView
@@ -16,6 +20,8 @@ internal class KeyboardView(
     private val onKey: (Key) -> Unit,
     private val onSelect: (CandidateToken) -> Unit,
     private val onPage: (Int, Long, Long, Long) -> Unit,
+    private val onDrag: (Int) -> Unit,
+    private val onScheme: (InputScheme) -> Unit,
     private val onOpenSettings: () -> Unit,
 ) : LinearLayout(context) {
     private val compact = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -60,18 +66,160 @@ internal class KeyboardView(
         }
         if (activeRows != rows) {
             activeRows = rows
-            keys.removeAllViews()
-            rows.forEach { row ->
-                val container = horizontal()
-                row.forEach { key ->
-                    container.addView(button(key.label, key.label, key.action != KeyAction.Text) { onKey(key) },
-                        LayoutParams(0, LayoutParams.MATCH_PARENT, if (key.action == KeyAction.Space) 1.5f else 1f).apply {
-                            setMargins(dp(2), dp(2), dp(2), dp(2))
-                        })
+            if (!temporary) drawRows(rows)
+        }
+    }
+
+    private val buttons = mutableMapOf<TextView, Key>()
+    private var origin: Key? = null
+    private var temporary = false
+    private val originBounds = Rect()
+    private var pad: Trackpad? = null
+    private var anchor = 0f
+    private var repeats = 0
+    private var menu: PopupMenu? = null
+
+    private fun drawRows(rows: List<List<Key>>) {
+        buttons.clear()
+        keys.removeAllViews()
+        rows.forEach { row ->
+            val container = horizontal()
+            row.forEach { key ->
+                val view = button(key.label, key.label, key.action != KeyAction.Text) { onKey(key) }
+                buttons[view] = key
+                container.addView(view,
+                    LayoutParams(0, LayoutParams.MATCH_PARENT, if (key.action == KeyAction.Space) 1.5f else 1f).apply {
+                        setMargins(dp(2), dp(2), dp(2), dp(2))
+                    })
+            }
+            keys.addView(container, LayoutParams(LayoutParams.MATCH_PARENT, dp(if (compact) 38 else 49)))
+        }
+        if (pad != null) fade(true)
+    }
+
+    private fun fade(enabled: Boolean) {
+        buttons.keys.forEach { it.setTextColor(if (enabled) Color.TRANSPARENT else
+            if (buttons[it]?.action == KeyAction.Text) keyTextColor else accent) }
+    }
+
+    private fun hit(event: MotionEvent, remember: Boolean = false): Key? {
+        val bounds = Rect()
+        val result = buttons.entries.firstOrNull { (view, _) ->
+            view.getDrawingRect(bounds)
+            offsetDescendantRectToMyCoords(view, bounds)
+            bounds.contains(event.x.toInt(), event.y.toInt())
+        }?.value
+        if (remember) originBounds.set(bounds)
+        return result
+    }
+
+    private val hold = object : Runnable {
+        override fun run() {
+            val key = origin ?: return
+            when (key.action) {
+                KeyAction.Space -> {
+                    pad = Trackpad(anchor, dp(12).toFloat())
+                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    fade(true)
                 }
-                keys.addView(container, LayoutParams(LayoutParams.MATCH_PARENT, dp(if (compact) 38 else 49)))
+                KeyAction.Backspace -> {
+                    onKey(key)
+                    if (origin === key) postDelayed(this, repeatDelay(repeats++))
+                }
+                KeyAction.Language -> {
+                    val view = buttons.entries.firstOrNull { it.value == key }?.key ?: return
+                    origin = null
+                    menu = PopupMenu(context, view).apply {
+                        InputScheme.entries.forEach { menu.add(0, it.ordinal, 0, it.label) }
+                        setOnMenuItemClickListener { onScheme(InputScheme.entries[it.itemId]); true }
+                        show()
+                    }
+                }
+                else -> Unit
             }
         }
+    }
+
+    private fun cancelGesture() {
+        removeCallbacks(hold)
+        origin = null
+        repeats = 0
+        if (pad != null) fade(false)
+        pad = null
+        if (temporary) {
+            temporary = false
+            activeRows?.let(::drawRows)
+        }
+    }
+
+    fun endSession() {
+        cancelGesture()
+        menu?.dismiss()
+        menu = null
+    }
+
+    override fun onDetachedFromWindow() {
+        endSession()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) cancelGesture()
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            cancelGesture()
+            val key = hit(event, remember = true) ?: return super.dispatchTouchEvent(event)
+            when (key.action) {
+                KeyAction.Backspace, KeyAction.Space, KeyAction.Language -> {
+                    anchor = event.x
+                    postDelayed(hold, HOLD_MS)
+                }
+                KeyAction.Shift, KeyAction.Layer -> {
+                    if (key.action == KeyAction.Layer && key.label != "123") return super.dispatchTouchEvent(event)
+                    temporary = true
+                    drawRows(KeyboardLayout.rows(false, InputScheme.Quanpin,
+                        if (key.action == KeyAction.Layer) KeyLayer.Numbers else KeyLayer.Letters, true))
+                }
+                else -> return super.dispatchTouchEvent(event)
+            }
+            origin = key
+            if (key.action == KeyAction.Backspace) onKey(key)
+            return true
+        }
+        val key = origin ?: return super.dispatchTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> cancelGesture()
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                val onOrigin = originBounds.contains(event.x.toInt(), event.y.toInt())
+                if (temporary && (event.x < keys.left || event.x >= keys.right ||
+                        event.y < keys.top || event.y >= keys.bottom)) {
+                    cancelGesture()
+                    return true
+                }
+                val target = if (onOrigin) key else hit(event)
+                val drag = pad
+                if (drag != null) {
+                    val delta = drag.move(event.x)
+                    if (delta != 0) onDrag(delta)
+                } else if (!temporary && target != key) {
+                    cancelGesture()
+                    return true
+                } else if (key.action == KeyAction.Space) anchor = event.x
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    val result = when {
+                        drag != null || key.action == KeyAction.Backspace -> null
+                        target?.action == key.action -> key
+                        else -> slideTarget(key.action, target)
+                    }
+                    cancelGesture()
+                    result?.let(onKey)
+                }
+            }
+        }
+        return true
     }
 
     private fun renderCandidates(editor: Long, frame: InputFrame?) {

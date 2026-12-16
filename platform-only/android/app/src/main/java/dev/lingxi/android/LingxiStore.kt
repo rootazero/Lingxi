@@ -11,6 +11,8 @@ internal data class SettingsSnapshot(
     val scheme: InputScheme,
     val learningEnabled: Boolean,
     val dictionary: InstalledDictionary?,
+    val doubleSpace: Boolean = true,
+    val autoCap: Boolean = true,
 )
 
 internal class LingxiStore(private val root: File) {
@@ -26,12 +28,14 @@ internal class LingxiStore(private val root: File) {
     }
 
     @Synchronized
-    fun update(scheme: InputScheme?, learning: Boolean?): SettingsSnapshot = change { json ->
+    fun update(scheme: InputScheme?, learning: Boolean?, doubleSpace: Boolean? = null, autoCap: Boolean? = null): SettingsSnapshot = change { json ->
         if (scheme != null) {
             json.put("inputMethod", if (scheme.abiValue in 1..7) "shuangpin" else "quanpin")
             json.put("keyboardLayout", if (scheme == InputScheme.NineKey) "nineKey" else "qwerty26")
             if (scheme.abiValue in 1..7) json.put("shuangpinScheme", scheme.name.lowercase())
         }
+        if (doubleSpace != null) json.put("androidDoubleSpace", doubleSpace)
+        if (autoCap != null) json.put("androidAutoCap", autoCap)
         if (learning != null) json.put("androidLearningEnabled", learning)
     }
 
@@ -96,7 +100,8 @@ internal class LingxiStore(private val root: File) {
             fileName.matches(Regex("[0-9a-f]{64}\\.lx")) -> InstalledDictionary(File(baseDirectory(), fileName), version)
             else -> null
         }
-        return SettingsSnapshot(scheme, json.optBoolean("androidLearningEnabled", false), dictionary)
+        return SettingsSnapshot(scheme, json.optBoolean("androidLearningEnabled", false), dictionary,
+            json.optBoolean("androidDoubleSpace", true), json.optBoolean("androidAutoCap", true))
     }
 }
 

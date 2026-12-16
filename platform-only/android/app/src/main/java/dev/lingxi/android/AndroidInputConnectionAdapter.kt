@@ -1,18 +1,84 @@
 package dev.lingxi.android
 
+import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
+
+private fun InputConnection.liveCursor(): Pair<Int, String>? {
+    val snapshot = getExtractedText(ExtractedTextRequest().apply { hintMaxChars = 256 }, 0) ?: return null
+    val text = snapshot.text ?: return null
+    val end = snapshot.selectionStart
+    if (end != snapshot.selectionEnd || end !in 1..text.length) return null
+    return (snapshot.startOffset + end) to text.subSequence(maxOf(0, end - 128), end).toString()
+}
 
 /** One adapter belongs to exactly one editor start. All offsets are UTF-16. */
 internal class AndroidInputConnectionAdapter(
     private val connection: InputConnection,
     initialStart: Int,
     initialEnd: Int,
+    private val liveCursor: () -> Pair<Int, String>? = connection::liveCursor,
 ) {
     private var selectionStart = initialStart
     private var selectionEnd = initialEnd
     private var composingStart = -1
     private var composingEnd = -1
     private val pendingSelections = ArrayDeque<Pair<Int, Int>>()
+
+    var pendingSpace: SpaceTap? = null
+        private set
+
+    fun disarmSpace() { pendingSpace = null }
+
+    fun sentenceBoundary(): Boolean = selectionStart >= 0 && selectionStart == selectionEnd &&
+        connection.getTextBeforeCursor(128, 0)?.toString()?.let(::sentenceStart) == true
+
+    fun space(now: Long, enabled: Boolean, chinese: Boolean) {
+        val prior = pendingSpace
+        disarmSpace()
+        val eligible = enabled && selectionStart >= 0 && selectionStart == selectionEnd && composingStart < 0
+        if (eligible && prior != null && prior.position == selectionStart) {
+            connection.beginBatchEdit()
+            try {
+                // Require a fresh editor snapshot even when selection callbacks are delayed.
+                val snapshot = liveCursor()
+                if (snapshot != null && prior.matches(now, snapshot.first, snapshot.second) &&
+                    connection.deleteSurroundingText(1, 0)) {
+                    selectionStart--
+                    selectionEnd--
+                    if (!commit(if (chinese) "。" else ". ")) commit(" ")
+                    return
+                }
+            } finally { connection.endBatchEdit() }
+        }
+        if (commit(" ") && eligible) pendingSpace = SpaceTap(now, selectionStart)
+    }
+
+    fun moveComposition(offset: Int): Boolean {
+        if (composingStart < 0 || offset !in 0..(composingEnd - composingStart)) return false
+        return moveTo(composingStart + offset)
+    }
+
+    fun moveDocument(delta: Int) {
+        if (delta == 0 || composingStart >= 0 || minOf(selectionStart, selectionEnd) < 0) return
+        if (selectionStart != selectionEnd) {
+            moveTo(if (delta < 0) minOf(selectionStart, selectionEnd) else maxOf(selectionStart, selectionEnd))
+            return
+        }
+        val count = kotlin.math.abs(delta).coerceAtMost(128)
+        val segment = (if (delta < 0) connection.getTextBeforeCursor(count * 2, 0)
+            else connection.getTextAfterCursor(count * 2, 0))?.toString() ?: return
+        val steps = count.coerceAtMost(segment.codePointCount(0, segment.length))
+        val from = if (delta < 0) segment.length else 0
+        val distance = segment.offsetByCodePoints(from, if (delta < 0) -steps else steps) - from
+        if (distance != 0) moveTo(selectionStart + distance)
+    }
+
+    private fun moveTo(position: Int): Boolean {
+        disarmSpace()
+        if (position < 0 || !connection.setSelection(position, position)) return false
+        predictSelection(position)
+        return true
+    }
 
     fun isBoundTo(other: InputConnection?): Boolean = connection === other
 
@@ -26,6 +92,7 @@ internal class AndroidInputConnectionAdapter(
     }
 
     fun commit(text: String): Boolean {
+        disarmSpace()
         val start = if (composingStart >= 0) composingStart else minOf(selectionStart, selectionEnd)
         if (!connection.commitText(text, 1)) return false
         clearComposition()
@@ -52,18 +119,19 @@ internal class AndroidInputConnectionAdapter(
     fun performAction(action: Int): Boolean = connection.performEditorAction(action)
 
     fun updateSelection(start: Int, end: Int, candidatesStart: Int, candidatesEnd: Int): Boolean {
+        if (start != selectionStart || end != selectionEnd) disarmSpace()
         if (composingStart < 0) {
             selectionStart = start
             selectionEnd = end
             pendingSelections.clear()
             return true
         }
-        if (start == composingEnd && end == composingEnd &&
+        if (start == selectionStart && end == selectionEnd &&
             candidatesStart == composingStart && candidatesEnd == composingEnd) {
             pendingSelections.clear()
             return true
         }
-        if (candidatesStart == composingStart && candidatesEnd == end && start == end &&
+        if (candidatesStart == composingStart && (candidatesEnd == end || candidatesEnd == composingEnd) && start == end &&
             pendingSelections.remove(start to end)) return true
         selectionStart = start
         selectionEnd = end

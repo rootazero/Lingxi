@@ -20,7 +20,12 @@ def test_pinned_sources_are_present():
         "esdb",
         "typos",
         "cspell-software-terms",
+        "fineweb-2",
     }
+    assert sources["fineweb-2"].kind == "hf"
+    assert sources["fineweb-2"].revision == "af9c13333eb981300149d5ca60a8e9d659b276b9"
+    assert sources["fineweb-2"].files == ("data/cmn_Hani/train/000_00000.parquet",)
+    assert sources["fineweb-2"].license == "ODC-By-1.0"
     assert sources["wikipedia"].revision == "b04c8d1ceb2f5cd4588862100d08de323dccfbaa"
     assert len(sources["wikipedia"].files) == 6
     assert sources["lccc"].revision == "5bd582fa28cd7143f2f9c852e08e23089d677c44"

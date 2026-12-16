@@ -1,4 +1,4 @@
-"""命令行入口：download / clean-wiki / clean-lccc / heldout / lexicon / check-policy。"""
+"""命令行入口：download / clean-wiki / clean-lccc / clean-web / heldout / lexicon / check-policy。"""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from . import policy
 from .clean import clean, iter_lccc_texts, iter_wiki_texts, opencc_t2s
 from .download import download_all
 from .heldout import split
-from .lexicon import emoji, english, thuocl, wanxiang
+from .lexicon import emoji, english, extensions, thuocl, wanxiang
 from .sources import load_sources
 
 
@@ -51,6 +51,40 @@ def _run_lexicon_thuocl(raw: Path, out: Path, report: Path | None) -> int:
         return 1
     stats = thuocl.convert(raw, out, report)
     print(f"thuocl: {stats}")
+    return 0
+
+
+#: CC-CEDICT 原始文件（相对 --raw）；CEDICT 扩展词库登记进注册表前，sources.toml 暂不收录，需手动放到此路径。
+CEDICT_FILE = ("cedict", "cedict_1_0_ts_utf-8_mdbg.txt.gz")
+
+
+def _run_lexicon_cedict(raw: Path, base_vocab: Path, out: Path) -> int:
+    """CC-CEDICT → import-tsv 三列；缺输入则报错退出，不产出文件。"""
+    path = raw.joinpath(*CEDICT_FILE)
+    if not path.is_file():
+        print(f"error: missing {path} — run `download` first", file=sys.stderr)
+        return 1
+    rows = extensions.cedict_rows(extensions.iter_cedict_lines(path), extensions.BaseVocab.load(base_vocab))
+    extensions.write_rows(rows, out)
+    print(f"cedict: {len(rows)} rows")
+    return 0
+
+
+def _run_lexicon_wiki_titles(raw: Path, base_vocab: Path, out: Path, min_article_chars: int) -> int:
+    """中文维基条目名 → import-tsv 三列；缺输入则报错退出，不产出文件。"""
+    directory = raw / "wikipedia"
+    paths = sorted(directory.rglob("*.parquet"))
+    if not paths:
+        print(f"error: no *.parquet files under {directory} — run `download` first", file=sys.stderr)
+        return 1
+    rows = extensions.wiki_title_rows(
+        extensions.iter_wiki_articles(paths),
+        extensions.BaseVocab.load(base_vocab),
+        opencc_t2s(),
+        min_article_chars,
+    )
+    extensions.write_rows(rows, out)
+    print(f"wiki-titles: {len(rows)} rows")
     return 0
 
 
@@ -103,9 +137,10 @@ def _run_lexicon_emoji(
     return status
 
 
-def _run_lexicon_wanxiang(raw: Path, out: Path, report: Path | None) -> int:
-    """清洗 rime-wanxiang 的三本词表；缺文件则报错退出，不产出文件。"""
-    missing = wanxiang.missing_files(raw)
+def _run_lexicon_wanxiang(raw: Path, out: Path, report: Path | None, file_set: str = "base") -> int:
+    """清洗 rime-wanxiang 的一组白名单词表；缺文件则报错退出，不产出文件。"""
+    names = wanxiang.FILE_SETS[file_set]
+    missing = wanxiang.missing_files(raw, names)
     if missing:
         directory = raw.joinpath(*wanxiang.DICT_DIR)
         print(
@@ -113,7 +148,7 @@ def _run_lexicon_wanxiang(raw: Path, out: Path, report: Path | None) -> int:
             file=sys.stderr,
         )
         return 1
-    stats = wanxiang.convert(raw, out, report)
+    stats = wanxiang.convert(raw, out, report, names)
     print(f"wanxiang: {stats}")
     return 0
 
@@ -126,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--sources", type=Path, required=True)
     p.add_argument("--raw", type=Path, required=True)
 
-    for name in ("clean-wiki", "clean-lccc"):
+    for name in ("clean-wiki", "clean-lccc", "clean-web"):
         p = sub.add_parser(name)
         p.add_argument("--raw", type=Path, required=True)
         p.add_argument("--out", type=Path, required=True)
@@ -176,6 +211,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--raw", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--report", type=Path, default=None)
+    p.add_argument("--set", dest="file_set", choices=sorted(wanxiang.FILE_SETS), default="base")
+
+    p = lex.add_parser("cedict")
+    p.add_argument("--raw", type=Path, required=True)
+    p.add_argument("--base-vocab", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+
+    p = lex.add_parser("wiki-titles")
+    p.add_argument("--raw", type=Path, required=True)
+    p.add_argument("--base-vocab", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--min-article-chars", type=int, default=extensions.WIKI_MIN_ARTICLE_CHARS)
 
     p = sub.add_parser("check-policy")
     p.add_argument("--core-dir", type=Path, default=None)
@@ -194,6 +241,18 @@ def main(argv: list[str] | None = None) -> int:
             recursive=True,
             iter_texts=iter_wiki_texts,
             label="wiki",
+        )
+    if args.command == "clean-web":
+        # FineWeb-2 shards share the Wikipedia parquet layout (a `text` column).
+        return _run_clean(
+            args.raw,
+            args.out,
+            args.limit,
+            subdir="fineweb-2",
+            pattern="*.parquet",
+            recursive=True,
+            iter_texts=iter_wiki_texts,
+            label="web",
         )
     if args.command == "clean-lccc":
         return _run_clean(
@@ -225,7 +284,11 @@ def main(argv: list[str] | None = None) -> int:
                 args.search_aliases, args.symbols, args.search_out,
             )
         if args.lexicon_command == "wanxiang":
-            return _run_lexicon_wanxiang(args.raw, args.out, args.report)
+            return _run_lexicon_wanxiang(args.raw, args.out, args.report, args.file_set)
+        if args.lexicon_command == "cedict":
+            return _run_lexicon_cedict(args.raw, args.base_vocab, args.out)
+        if args.lexicon_command == "wiki-titles":
+            return _run_lexicon_wiki_titles(args.raw, args.base_vocab, args.out, args.min_article_chars)
         return 1  # 防御性分支：argparse 的子命令是 required 的，实际不可达
     if args.command == "check-policy":
         argv = ["--core-dir", str(args.core_dir)] if args.core_dir is not None else []

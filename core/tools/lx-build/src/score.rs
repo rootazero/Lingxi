@@ -11,6 +11,9 @@ pub struct ScoreParams {
     pub max_entries: usize,
     /// 类别词（`FLAG_CATEGORY`）的原始语料计数门槛；0 表示不启用。
     pub min_category_count: u64,
+    /// logp 的分母。`None` = 本包保留条目的 c_eff 之和；扩展词库传基础词库报告里的
+    /// `total c_eff`，让旁路词条与基础词条同一量纲（否则小包的分母小，概率被整体抬高）。
+    pub logp_total: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -118,7 +121,7 @@ pub fn score(
         });
     }
     let kept = prune(effective, params.max_entries, &mut stats);
-    finish(kept, &mut stats)
+    finish(kept, &mut stats, params.logp_total)
 }
 
 /// 1–2 字词全留；`FLAG_BASIC` 词条预留名额；`FLAG_CATEGORY` 词条再预留名额；其余 ≥ 3 字词
@@ -193,7 +196,7 @@ fn prune(effective: Vec<Effective>, max_entries: usize, stats: &mut ScoreStats) 
     kept
 }
 
-fn finish(kept: Vec<Effective>, stats: &mut ScoreStats) -> Scored {
+fn finish(kept: Vec<Effective>, stats: &mut ScoreStats, logp_total: Option<f64>) -> Scored {
     // c_eff <= 0.0 is only reachable when κ = 0 and the text's corpus count and
     // this reading's prior are both 0: ln(0/total) is -inf, which
     // `Dictionary::from_scored` doesn't reject (it only checks NaN), so such
@@ -218,6 +221,7 @@ fn finish(kept: Vec<Effective>, stats: &mut ScoreStats) -> Scored {
     stats.pruned += zero_eff;
     let total: f64 = kept.iter().map(|e| e.c_eff).sum();
     stats.total_c_eff = total;
+    let total = logp_total.unwrap_or(total);
     stats.kept = kept.len();
     stats.zero_count = kept.iter().filter(|e| e.zero).count();
     // 按认领顺序统计：基础层先认领，所以带基础位的词条不再计入类别层的预留数。
@@ -281,6 +285,7 @@ mod tests {
             ambiguous_min_count: 5,
             max_entries: 1000,
             min_category_count: 0,
+            logp_total: None,
         }
     }
 
@@ -362,6 +367,7 @@ mod tests {
             &counts,
             &ScoreParams {
                 min_category_count: 2,
+                logp_total: None,
                 ..params()
             },
         );
@@ -399,6 +405,7 @@ mod tests {
                 ambiguous_min_count: 5,
                 max_entries: 4,
                 min_category_count: 0,
+                logp_total: None,
             },
         );
         assert_eq!(scored.stats.pruned, 3);
@@ -421,6 +428,7 @@ mod tests {
                 ambiguous_min_count: 5,
                 max_entries: 1,
                 min_category_count: 0,
+                logp_total: None,
             },
         );
         assert_eq!(scored.entries.len(), 2);
@@ -439,6 +447,7 @@ mod tests {
                 ambiguous_min_count: 5,
                 max_entries: 1000,
                 min_category_count: 0,
+                logp_total: None,
             },
         );
         assert_eq!(scored.stats.kept, 2);
@@ -465,6 +474,7 @@ mod tests {
                 ambiguous_min_count: 5,
                 max_entries: 1000,
                 min_category_count: 0,
+                logp_total: None,
             },
         );
         assert_eq!(scored.stats.pruned, 1);
@@ -496,6 +506,7 @@ mod tests {
                 ambiguous_min_count: 5,
                 max_entries: 5,
                 min_category_count: 0,
+                logp_total: None,
             },
         );
         let texts: Vec<&str> = scored.entries.iter().map(|e| e.text.as_str()).collect();
@@ -528,6 +539,7 @@ mod tests {
                 ambiguous_min_count: 5,
                 max_entries: 2,
                 min_category_count: 0,
+                logp_total: None,
             },
         );
         let texts: Vec<&str> = scored.entries.iter().map(|e| e.text.as_str()).collect();
@@ -550,6 +562,7 @@ mod tests {
                 ambiguous_min_count: 5,
                 max_entries: 2,
                 min_category_count: 0,
+                logp_total: None,
             },
         );
         let texts_again: Vec<&str> = again.entries.iter().map(|e| e.text.as_str()).collect();
@@ -582,6 +595,7 @@ mod tests {
                 ambiguous_min_count: 5,
                 max_entries: 1000,
                 min_category_count: 2,
+                logp_total: None,
             },
         );
         let texts: Vec<&str> = scored.entries.iter().map(|e| e.text.as_str()).collect();
@@ -620,6 +634,7 @@ mod tests {
                 ambiguous_min_count: 5,
                 max_entries: 5,
                 min_category_count: 0,
+                logp_total: None,
             },
         );
         let texts: Vec<&str> = scored.entries.iter().map(|e| e.text.as_str()).collect();
@@ -654,6 +669,7 @@ mod tests {
                 ambiguous_min_count: 5,
                 max_entries: 3,
                 min_category_count: 0,
+                logp_total: None,
             },
         );
         let texts: Vec<&str> = scored.entries.iter().map(|e| e.text.as_str()).collect();
@@ -688,6 +704,7 @@ mod tests {
                 ambiguous_min_count: 5,
                 max_entries: 2,
                 min_category_count: 0,
+                logp_total: None,
             },
         );
         assert_eq!(scored.entries.len(), 2);
@@ -713,6 +730,7 @@ mod tests {
                 ambiguous_min_count: 5,
                 max_entries: 1000,
                 min_category_count: 0,
+                logp_total: None,
             },
         );
         let texts: Vec<&str> = scored.entries.iter().map(|e| e.text.as_str()).collect();
@@ -741,6 +759,7 @@ mod tests {
                 ambiguous_min_count: 5,
                 max_entries: 0,
                 min_category_count: 0,
+                logp_total: None,
             },
         );
         assert_eq!(scored.entries.len(), 3);

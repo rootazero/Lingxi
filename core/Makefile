@@ -12,17 +12,20 @@ PY      := uv run --directory tools/corpus python -m corpus.cli
 LXB     := cargo run --release -q -p lx-build --
 LINGXI  := cargo run --release -q -p cli --
 DATE    ?= $(shell date +%F)
-# base 变体：make base BASE_NAME=base-b4 PACK_FLAGS="--min-bigram 4"
+# base 变体：make base BASE_NAME=base-b4 BASE_MIN_BIGRAM=4
 #           make base BASE_NAME=base-s512 BASE_SUCCESSORS=512（重建剪枝前的默认基线）
 #           make base BASE_NAME=base-600k BASE_MAX_ENTRIES=600000（旧 60 万上限；不要经 PACK_FLAGS 传 --max-entries，clap 拒绝重复参数）
 BASE_NAME ?= base
 BASE_SUCCESSORS ?= 256
+# 网页语料并入词间转移后，min-bigram 5 在体积与长句收益间折中：8 方案 × 3 集首选 1856 → 1936，
+# 不剪（3）为 1944 但体积 169 MB；见 ../docs/eval/2026-12-16-web-bigram-base.md。
+BASE_MIN_BIGRAM ?= 5
 # 大而全词库不裁词条（0 = 全量）。60 万上限会把低频三字词（捞好处、施害者）裁掉，而领域库只收
 # ≥4 字，这批词两头落空；全量后 8 种输入方案 × 3 个留出集无一格退步，
 # 见 ../docs/eval/2026-12-16-comprehensive-base-coverage.md。
 BASE_MAX_ENTRIES ?= 0
-# base.lx 体积门禁 104 MiB：全量实测 100,297,192 B（约 95.7 MiB），留约 9% 余量；防失控上限。
-BASE_SIZE_LIMIT ?= 109051904
+# base.lx 体积门禁 130 MiB：网页转移并入后实测 123,563,760 B（约 117.8 MiB），留约 10% 余量；防失控上限。
+BASE_SIZE_LIMIT ?= 136314880
 PACK_FLAGS ?=
 EVAL_DIR  := ../docs/eval
 HAND      := assets/eval/hand-200.tsv
@@ -52,6 +55,7 @@ V_THUOCL := a30ce79d
 V_WX     := 242d79e8
 V_WIKI   := 20231101.zh@b04c8d1c
 V_LCCC   := base@5bd582fa
+V_WEB    := cmn_Hani/000_00000@af9c1333
 
 # 词库层级（嵌套）：basic ⊂ category ⊂ comprehensive。
 #   basic        = pinyin-data + phrase-pinyin-data（seed.lx；新包不再捆绑，仅供构建与旧安装迁移）
@@ -86,12 +90,12 @@ RETAINED_BASE_MIN_BIGRAM ?= 3
 BASIC_DISPLAY       ?= 基础词库
 BASIC_DESC          ?= 高频基础词，供构建质量门禁与旧安装迁移，不进新安装包
 BASE_DISPLAY        ?= 大而全词库
-BASE_DESC           ?= 万象拼音词库全量词 + 基础词库 + 全部类别词的完整词库；语言模型派生自中文维基（share-alike）与 LCCC，整体按 CC-BY-SA-3.0 传播，首启下载，不进安装包
+BASE_DESC           ?= 万象拼音词库全量词 + 基础词库 + 全部类别词的完整词库；语言模型派生自中文维基（share-alike）与 LCCC，词间转移另计 FineWeb-2 中文网页一个分片，整体按 CC-BY-SA-3.0 传播，首启下载，不进安装包
 
 LIC := assets/licenses
 # 各 .lx 涉及的许可来源目录（assets/licenses/<x>/），顺序对应 NOTICE 里追加许可全文的顺序。
 NOTICE_SRCS_SEED     := pinyin-data unicode phrase-pinyin-data lccc
-NOTICE_SRCS_BASE     := rime-wanxiang pinyin-data unicode phrase-pinyin-data lccc wikipedia thuocl
+NOTICE_SRCS_BASE     := rime-wanxiang pinyin-data unicode phrase-pinyin-data lccc wikipedia thuocl fineweb-2
 NOTICE_SRCS_CATEGORY := thuocl pinyin-data unicode phrase-pinyin-data lccc
 # 领域层与 base 层同词源、同计数语料（counts/base 含维基），所以许可栈也完全相同。
 NOTICE_SRCS_DOMAIN   := rime-wanxiang pinyin-data unicode phrase-pinyin-data lccc thuocl wikipedia
@@ -133,6 +137,7 @@ download: dirs
 corpus: dirs download
 	$(PY) clean-wiki --raw ../../$(RAW) --out ../../$(CORPUS)/wiki.all.txt $(LIMIT_FLAG)
 	$(PY) clean-lccc --raw ../../$(RAW) --out ../../$(CORPUS)/lccc.all.txt $(LIMIT_FLAG)
+	$(PY) clean-web --raw ../../$(RAW) --out ../../$(CORPUS)/web.txt $(LIMIT_FLAG)
 	$(PY) heldout --input ../../$(CORPUS)/wiki.all.txt --train ../../$(CORPUS)/wiki.txt --heldout ../../$(CORPUS)/heldout-wiki.txt
 	$(PY) heldout --input ../../$(CORPUS)/lccc.all.txt --train ../../$(CORPUS)/lccc.txt --heldout ../../$(CORPUS)/heldout-lccc.txt
 
@@ -273,7 +278,7 @@ vocab: dirs download lexicon
 # 代价是这一层少了维基语料的覆盖（base.lx 有），可接受性靠 eval 判断。
 # 由 WX_GOALS 守卫，只有命令行直接点 base-wx 时才执行。
 counts: dirs corpus vocab
-	$(LXB) count --vocab $(GEN)/vocab-base.tsv --corpus $(CORPUS)/wiki.txt --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/base
+	$(LXB) count --vocab $(GEN)/vocab-base.tsv --corpus $(CORPUS)/wiki.txt --corpus $(CORPUS)/lccc.txt --bigram-corpus $(CORPUS)/web.txt --out $(GEN)/counts/base
 	$(LXB) count --vocab $(GEN)/vocab-basic.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/seed
 	$(LXB) count --vocab $(GEN)/vocab-category.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/category
 	@if [ -n "$(WX_GOALS)" ]; then $(WX_COUNT) ; fi
@@ -327,11 +332,12 @@ domain: dirs counts
 base: dirs counts
 	$(LXB) pack --vocab $(GEN)/vocab-base.tsv --counts $(GEN)/counts/base --out $(OUT)/$(BASE_NAME).lx \
 	  --name comprehensive --display-name $(BASE_DISPLAY) --description "$(BASE_DESC)" \
-	  --license "CC-BY-SA-3.0 AND GFDL-1.3-or-later AND MIT AND Unicode-3.0" \
-	  --attribution "lingxi 大而全词库 (comprehensive, base.lx): rime-wanxiang dictionaries (CC-BY-4.0, tag v18.1.4) plus the basic layer (pinyin-data / phrase-pinyin-data) and THUOCL domain terms (MIT). Language model derived from Chinese Wikipedia (CC-BY-SA-3.0 AND GFDL-1.3-or-later) and LCCC-base (MIT): because it contains Wikipedia-derived statistics, the whole artifact is distributed under CC-BY-SA-3.0 with attribution and share-alike obligations" \
+	  --license "CC-BY-SA-3.0 AND GFDL-1.3-or-later AND MIT AND Unicode-3.0 AND ODC-By-1.0" \
+	  --attribution "lingxi 大而全词库 (comprehensive, base.lx): rime-wanxiang dictionaries (CC-BY-4.0, tag v18.1.4) plus the basic layer (pinyin-data / phrase-pinyin-data) and THUOCL domain terms (MIT). Language model derived from Chinese Wikipedia (CC-BY-SA-3.0 AND GFDL-1.3-or-later) and LCCC-base (MIT); word-to-word transitions additionally counted from one FineWeb-2 cmn_Hani shard (HuggingFaceFW/fineweb-2, ODC-By-1.0, subject to the Common Crawl Terms of Use): because it contains Wikipedia-derived statistics, the whole artifact is distributed under CC-BY-SA-3.0 with attribution and share-alike obligations" \
 	  --source "rime-wanxiang=$(V_WX)=CC-BY-4.0" --source "pinyin-data=$(V_PYD)=MIT" --source "phrase-pinyin-data=$(V_PHR)=MIT" --source "thuocl=$(V_THUOCL)=MIT" \
 	  --source "wikipedia-zh=$(V_WIKI)=CC-BY-SA-3.0 AND GFDL-1.3-or-later" --source "LCCC=$(V_LCCC)=MIT" \
-	  --max-successors $(BASE_SUCCESSORS) --max-entries $(BASE_MAX_ENTRIES) \
+	  --source "FineWeb-2=$(V_WEB)=ODC-By-1.0" \
+	  --max-successors $(BASE_SUCCESSORS) --min-bigram $(BASE_MIN_BIGRAM) --max-entries $(BASE_MAX_ENTRIES) \
 	  --report $(GEN)/report-$(BASE_NAME).md --notice $(OUT)/NOTICE-$(BASE_NAME).txt --probe 我 --probe 你 --probe 好 --probe 的 $(PACK_FLAGS)
 	$(call append_licenses,$(OUT)/NOTICE-$(BASE_NAME).txt,$(NOTICE_SRCS_BASE))
 

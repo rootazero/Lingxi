@@ -12,7 +12,7 @@ use pinyin::TABLE_HASH;
 
 use crate::character::{CharacterStats, build_character_tables, character_paths};
 use crate::counts::read_unigram;
-use crate::error::{Error, Result, write_bytes};
+use crate::error::{Error, Result, read_to_string, write_bytes};
 use crate::hash::{Fnv1a, hash_file};
 use crate::lm_build::{LmParams, LmStats, build_lm, slot_map};
 use crate::report::{PackReport, render_notice, render_pack_report};
@@ -75,6 +75,15 @@ pub struct Options {
     /// 类别词（`FLAG_CATEGORY`）的原始语料单字计数门槛，低于它就从词库丢掉；0 = 关闭。
     #[arg(long, default_value_t = 0)]
     pub min_category_count: u64,
+    /// 把本包一元 logp 的分母（保留条目 c_eff 之和）写进这个文件，供扩展词库
+    /// `--logp-total-from` 共用。
+    #[arg(long)]
+    pub logp_total_out: Option<PathBuf>,
+    /// 一元 logp 改用这个文件里的分母（基础词库 `--logp-total-out` 写出）。只给不带语言
+    /// 模型的扩展词库用（要求 `--max-successors 0`）：小包自己的分母小，概率会被整体抬高，
+    /// 共用基础词库的分母才能让扩展词条与基础词条按同一量纲比较。
+    #[arg(long, conflicts_with = "logp_total_out")]
+    pub logp_total_from: Option<PathBuf>,
 }
 
 impl Options {
@@ -140,9 +149,17 @@ impl Options {
 pub fn run(options: &Options) -> Result<()> {
     // 先校验 --source，格式不对立刻失败，不去碰 vocab/counts 文件。
     let sources = options.sources()?;
+    let logp_total = options
+        .logp_total_from
+        .as_deref()
+        .map(|path| read_logp_total(path, options.max_successors))
+        .transpose()?;
     let unigram_path = options.counts_dir.join("unigram.tsv");
     let bigram_path = options.counts_dir.join("bigram.tsv");
-    let params = options.params();
+    let mut params = options.params();
+    if let Some(total) = logp_total {
+        params.push(("logp_total".into(), total.to_string()));
+    }
     let character = options
         .char_counts
         .as_deref()
@@ -156,7 +173,10 @@ pub fn run(options: &Options) -> Result<()> {
         options.char_counts.as_deref(),
     )?;
 
-    let scored = score_vocab(options, &unigram_path)?;
+    let scored = score_vocab(options, &unigram_path, logp_total)?;
+    if let Some(path) = &options.logp_total_out {
+        write_bytes(path, format!("{}\n", scored.stats.total_c_eff).as_bytes())?;
+    }
     if let Some(path) = &options.retained_vocab_out {
         let mut other_paths = vec![
             options.vocab.as_path(),
@@ -241,8 +261,27 @@ fn build_id(
     Ok(hasher.finish())
 }
 
+/// 读基础词库 `--logp-total-out` 写出的分母；只接受正的有限数，且只给无语言模型的包用。
+fn read_logp_total(path: &Path, max_successors: usize) -> Result<f64> {
+    if max_successors != 0 {
+        return Err(Error::Invalid(
+            "--logp-total-from is for entries-only extensions and requires --max-successors 0"
+                .to_string(),
+        ));
+    }
+    let text = read_to_string(path)?;
+    match text.trim().parse::<f64>() {
+        Ok(total) if total.is_finite() && total > 0.0 => Ok(total),
+        _ => Err(Error::Invalid(format!(
+            "{}: expected a positive finite logp total, got `{}`",
+            path.display(),
+            text.trim()
+        ))),
+    }
+}
+
 /// 读 vocab.tsv 与 unigram.tsv、打分，得到词条、先验与统计。
-fn score_vocab(options: &Options, unigram_path: &Path) -> Result<Scored> {
+fn score_vocab(options: &Options, unigram_path: &Path, logp_total: Option<f64>) -> Result<Scored> {
     let vocab = read_vocab(&options.vocab)?;
     let counts = read_unigram(unigram_path)?;
     Ok(score(
@@ -253,6 +292,7 @@ fn score_vocab(options: &Options, unigram_path: &Path) -> Result<Scored> {
             ambiguous_min_count: options.ambiguous_min_count,
             max_entries: options.max_entries,
             min_category_count: options.min_category_count,
+            logp_total,
         },
     ))
 }

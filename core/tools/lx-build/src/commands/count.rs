@@ -19,6 +19,11 @@ pub struct Options {
     pub vocab: PathBuf,
     #[arg(long = "corpus", required = true)]
     pub corpora: Vec<PathBuf>,
+    /// Corpora that only feed word-to-word statistics. Unigram rows still come from
+    /// `--corpus` alone, so a large web corpus can sharpen transitions without shifting
+    /// which homophone a bare syllable prefers.
+    #[arg(long = "bigram-corpus")]
+    pub bigram_corpora: Vec<PathBuf>,
     #[arg(long)]
     pub out: PathBuf,
     #[arg(long, default_value_t = 2)]
@@ -36,30 +41,20 @@ pub struct Options {
 
 pub fn run(options: &Options) -> Result<()> {
     let vocab = read_vocab(&options.vocab)?;
-    let passes = options.passes.max(1);
-    let mut lexicon = Lexicon::from_weights(&vocab);
-    let mut counts = Counts::default();
-    for pass in 1..=passes {
-        let with_bigram = pass == passes;
-        counts = run_pass(
-            &lexicon,
-            &options.corpora,
-            with_bigram,
-            options.chunk_lines,
-            options.character,
-        )?;
-        println!(
-            "pass {pass}: sentences: {}, tokens: {}, breaks: {}, unigram types: {}",
-            counts.sentences,
-            counts.tokens,
-            counts.breaks,
-            counts.unigram.len()
-        );
-        if pass < passes {
-            lexicon = Lexicon::from_counts(&vocab, &text_counts(&lexicon, &counts), options.kappa);
-        }
-    }
+    let (lexicon, counts) = count_corpora(&vocab, &options.corpora, options)?;
     write_unigram(&options.out.join("unigram.tsv"), &lexicon, &counts)?;
+    let unigram_rows = counts.unigram.len();
+    let (lexicon, counts) = if options.bigram_corpora.is_empty() {
+        (lexicon, counts)
+    } else {
+        let all: Vec<PathBuf> = options
+            .corpora
+            .iter()
+            .chain(&options.bigram_corpora)
+            .cloned()
+            .collect();
+        count_corpora(&vocab, &all, options)?
+    };
     write_bigram(
         &options.out.join("bigram.tsv"),
         &lexicon,
@@ -75,7 +70,7 @@ pub fn run(options: &Options) -> Result<()> {
     }
     println!(
         "wrote {} unigram rows and {} bigram pairs (>= {}) to {}",
-        counts.unigram.len(),
+        unigram_rows,
         counts
             .bigram
             .values()
@@ -85,6 +80,38 @@ pub fn run(options: &Options) -> Result<()> {
         options.out.display()
     );
     Ok(())
+}
+
+/// Segment `corpora` in `passes` rounds; each later round segments with the previous counts.
+fn count_corpora(
+    vocab: &[crate::vocab::VocabEntry],
+    corpora: &[PathBuf],
+    options: &Options,
+) -> Result<(Lexicon, Counts)> {
+    let passes = options.passes.max(1);
+    let mut lexicon = Lexicon::from_weights(vocab);
+    let mut counts = Counts::default();
+    for pass in 1..=passes {
+        let with_bigram = pass == passes;
+        counts = run_pass(
+            &lexicon,
+            corpora,
+            with_bigram,
+            options.chunk_lines,
+            options.character,
+        )?;
+        println!(
+            "pass {pass}: sentences: {}, tokens: {}, breaks: {}, unigram types: {}",
+            counts.sentences,
+            counts.tokens,
+            counts.breaks,
+            counts.unigram.len()
+        );
+        if pass < passes {
+            lexicon = Lexicon::from_counts(vocab, &text_counts(&lexicon, &counts), options.kappa);
+        }
+    }
+    Ok((lexicon, counts))
 }
 
 fn text_counts(lexicon: &Lexicon, counts: &Counts) -> HashMap<String, u64> {

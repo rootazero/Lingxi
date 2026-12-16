@@ -47,6 +47,7 @@ _VOCAB_COMMANDS = ("import-seed", "import-rime", "merge-vocab", "import-lexicon"
 _CORPUS_SOURCES = {
     "wiki.txt": "wikipedia",
     "lccc.txt": "lccc",
+    "web.txt": "fineweb-2",
 }
 
 # Makefile 里 `--source` 用的名字与 sources.toml 的块 id 不总是同一个字符串（历史命名）。
@@ -313,11 +314,13 @@ def _vocab_derivation(recipe: str) -> dict[str, dict[str, set[str]]]:
     return graph
 
 
-def _counts_sources(recipe: str) -> dict[str, set[str]]:
+def _counts_sources(recipe: str, *, transitions: bool = True) -> dict[str, set[str]]:
 
     """解析 counts 配方，得到「计数字典目录 → 语料来源 id 集合」。
     `count --vocab X --corpus <语料> --out <目录>`：目录名是 key，语料来源是 value。
     语料文件不认识时不猜（映射表在 `_CORPUS_SOURCES`）。
+    `--bigram-corpus` 只进词间转移：`transitions=False` 时不计，给不装语言模型
+    （`--max-successors 0`）的产物用。
     """
     result: dict[str, set[str]] = {}
     for line in _logical_lines(recipe):
@@ -327,6 +330,8 @@ def _counts_sources(recipe: str) -> dict[str, set[str]]:
             continue
         flags = _flags(line)
         corpora = {Path(value).name for value in flags.get("corpus", [])}
+        if transitions:
+            corpora.update(Path(value).name for value in flags.get("bigram-corpus", []))
         sources = {_CORPUS_SOURCES[name] for name in corpora if name in _CORPUS_SOURCES}
         for out in flags.get("out", []):
             result.setdefault(Path(out).name, set()).update(sources)
@@ -649,6 +654,7 @@ def _check_policy(core_dir: Path) -> tuple[list[str], Registry | None]:
 
     # --- check 10: 语料来源声明（用了哪份语料，产物就得声明哪个来源） ---------
     counts_sources = _counts_sources(recipes.get("counts", ""))
+    unigram_sources = _counts_sources(recipes.get("counts", ""), transitions=False)
     if "base-wx" in probes:
         wx_counts = _own_recipe(probes["base-wx"].stdout, "counts")
         wx_counts_sources = _counts_sources(wx_counts)
@@ -663,7 +669,12 @@ def _check_policy(core_dir: Path) -> tuple[list[str], Registry | None]:
         }
         for counts_dir in flags.get("counts", []):
             name = Path(counts_dir).name
-            used = (wx_counts_sources if target == "base-wx" else counts_sources).get(name)
+            if target == "base-wx":
+                used = wx_counts_sources.get(name)
+            elif flags.get("max-successors") == ["0"]:
+                used = unigram_sources.get(name)
+            else:
+                used = counts_sources.get(name)
             if used is None:
                 problems.append(
                     f"check10: {entry.id} 的目标 {target} 用了 {counts_dir}，"

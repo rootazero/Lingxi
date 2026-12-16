@@ -64,7 +64,7 @@ enum Command {
     /// 运行时音节及小鹤编码，TSV写至stdout，供历史键对恢复使用
     SyllableTable,
     /// vocab.tsv + counts/ → .lx（META、词库、语言模型）与报告
-    Pack(commands::pack::Options),
+    Pack(Box<commands::pack::Options>),
     /// 两份 vocab 合成一份：base 赢（行逐字节不动），add 里独有的 text 追加在后
     MergeVocab(commands::merge_vocab::Options),
     /// 按文本的 Unicode 字符数筛 vocab：留下的行逐字节原样写出

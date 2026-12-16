@@ -285,3 +285,35 @@ fn invalid_priors_fail() {
     assert!(!output.status.success());
     assert!(!paths.out.exists());
 }
+
+/// `--exclude-vocab` 按文本整组剔除另一份词表已有的词（多读音一起走），其余行逐字节不动。
+#[test]
+fn exclude_vocab_drops_known_texts_with_all_readings() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = write_inputs(dir.path());
+    let exclude = dir.path().join("base.tsv");
+    std::fs::write(
+        &exclude,
+        "# lx-build vocab v1\n渊海子平\tyuan hai zi ping\t1\t1.000000\t0\n打印机\tda yin ji\t1\t1.000000\t0\n",
+    )
+    .unwrap();
+    run_filter(
+        &paths,
+        &[
+            "--min-chars",
+            "1",
+            "--exclude-vocab",
+            exclude.to_str().unwrap(),
+        ],
+    );
+    let lines = lines_of(&paths.out);
+    assert_eq!(
+        &lines[1..],
+        &[
+            "我\two\t900\t1.000000\t0",
+            "你好\tni hao\t800\t1.000000\t0",
+            "3D打印\tsan di da yin\t600\t1.000000\t0",
+            "中国银行北京分行\tzhong guo yin hang bei jing fen hang\t400\t1.000000\t8",
+        ]
+    );
+}

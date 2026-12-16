@@ -122,3 +122,98 @@ fn flag_category_bit_survives_into_the_lx_and_reads_back() {
     assert_eq!(flags_of("好") & FLAG_CATEGORY, 0);
     assert_eq!(flags_of("吧") & FLAG_CATEGORY, 0);
 }
+
+fn logp_of(dict: &dict::Dictionary, text: &str) -> f32 {
+    dict.entries().find(|e| e.text == text).unwrap().logp
+}
+
+/// 扩展词库共用基础词库的分母：`--logp-total-out` 写出本包分母，`--logp-total-from`
+/// 读回后整体换分母，每个词条的 logp 平移 ln(新分母/旧分母)，分母也记进 META params。
+#[test]
+fn logp_total_round_trips_between_packs() {
+    let base_dir = tempfile::tempdir().unwrap();
+    let total_path = base_dir.path().join("logp-total.txt");
+    let (_lx, own) = pack_and_open(
+        base_dir.path(),
+        &[
+            "--max-successors",
+            "0",
+            "--logp-total-out",
+            total_path.to_str().unwrap(),
+        ],
+    );
+    let total: f64 = std::fs::read_to_string(&total_path)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(total.is_finite() && total > 0.0, "{total}");
+
+    let shared_dir = tempfile::tempdir().unwrap();
+    let shared_total = shared_dir.path().join("shared-total.txt");
+    std::fs::write(&shared_total, format!("{}\n", total * 2f64.exp())).unwrap();
+    let (lx, shared) = pack_and_open(
+        shared_dir.path(),
+        &[
+            "--max-successors",
+            "0",
+            "--logp-total-from",
+            shared_total.to_str().unwrap(),
+        ],
+    );
+    for text in ["好", "直播", "带货"] {
+        let shift = logp_of(&own, text) - logp_of(&shared, text);
+        assert!((shift - 2.0).abs() < 0.01, "{text}: shift {shift}");
+    }
+    let container = format::Container::open(&lx).unwrap();
+    let meta =
+        format::Meta::from_toml(std::str::from_utf8(container.section(*b"META").unwrap()).unwrap())
+            .unwrap();
+    assert!(
+        meta.params.iter().any(|(k, _)| k == "logp_total"),
+        "{:?}",
+        meta.params
+    );
+}
+
+/// 分母只给不带语言模型的扩展词库用；文件内容不是正的有限数就拒绝。
+#[test]
+fn logp_total_from_rejects_language_models_and_bad_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let (vocab, counts) = tiny_category_input(dir.path());
+    let total = dir.path().join("total.txt");
+    let pack = |total_text: &str, successors: &str| {
+        std::fs::write(&total, total_text).unwrap();
+        let output = lx_build(&[
+            "pack",
+            "--vocab",
+            vocab.to_str().unwrap(),
+            "--counts",
+            counts.to_str().unwrap(),
+            "--out",
+            dir.path().join("x.lx").to_str().unwrap(),
+            "--name",
+            "x",
+            "--license",
+            "MIT",
+            "--max-successors",
+            successors,
+            "--logp-total-from",
+            total.to_str().unwrap(),
+        ]);
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (ok, stderr) = pack("1000\n", "512");
+    assert!(
+        !ok && stderr.contains("requires --max-successors 0"),
+        "{stderr}"
+    );
+    for bad in ["0", "-5", "nan", "inf", "abc", ""] {
+        let (ok, stderr) = pack(bad, "0");
+        assert!(!ok && stderr.contains("positive finite"), "{bad}: {stderr}");
+    }
+    assert!(pack("1000\n", "0").0);
+}

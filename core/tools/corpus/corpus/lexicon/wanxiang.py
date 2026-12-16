@@ -36,11 +36,20 @@ from .common import MAX_SYLLABLES, is_han
 #: 取用的三本词表（不含扩展名），顺序即处理与报告顺序。
 FILE_NAMES = ("zi", "jichu", "diming")
 
-#: 每本词表的用途，写进报告，说明「为什么是这三本」。
+#: 人名扩展词库取用的三本人名表（白名单同样固定，不随上游新增文件扩张）。
+NAME_FILE_NAMES = ("mingren", "renming", "yiren")
+
+#: `--set` 取值 → 词表白名单。
+FILE_SETS = {"base": FILE_NAMES, "names": NAME_FILE_NAMES}
+
+#: 每本词表的用途，写进报告，说明「为什么是这几本」。
 PURPOSES = {
     "zi": "单字表（同时作为 import-rime --char-table）",
     "jichu": "基础词组表（主要词量来源）",
     "diming": "地名表（专名补充）",
+    "mingren": "名人表（人名扩展词库）",
+    "renming": "常见人名表（人名扩展词库）",
+    "yiren": "艺人表（人名扩展词库）",
 }
 
 #: 输入目录（相对 --raw）：rime-wanxiang 仓库的 dicts/。
@@ -65,15 +74,15 @@ REASON_BAD_WEIGHT = "bad-weight"
 REASON_MALFORMED = "malformed"
 
 
-def find_files(raw_dir: Path) -> list[Path]:
-    """列出取用的三本词表：<raw>/rime-wanxiang/dicts/{zi,jichu,diming}.dict.yaml。"""
+def find_files(raw_dir: Path, names: tuple[str, ...] = FILE_NAMES) -> list[Path]:
+    """列出取用的词表：<raw>/rime-wanxiang/dicts/<name>.dict.yaml（默认 zi/jichu/diming）。"""
     directory = Path(raw_dir).joinpath(*DICT_DIR)
-    return [directory / f"{name}{SUFFIX}" for name in FILE_NAMES]
+    return [directory / f"{name}{SUFFIX}" for name in names]
 
 
-def missing_files(raw_dir: Path) -> list[str]:
-    """返回缺失的词表名（空列表表示三本齐全）。"""
-    return [p.name for p in find_files(raw_dir) if not p.is_file()]
+def missing_files(raw_dir: Path, names: tuple[str, ...] = FILE_NAMES) -> list[str]:
+    """返回缺失的词表名（空列表表示齐全）。"""
+    return [p.name for p in find_files(raw_dir, names) if not p.is_file()]
 
 
 def normalize_weight(field_text: str) -> tuple[str | None, str | None]:
@@ -200,7 +209,7 @@ def write_report(stats: WanxiangStats, report_path: Path) -> None:
     lines = [
         "# 万象拼音词库清洗报告",
         "",
-        "输入：`rime-wanxiang` 仓库 `dicts/{zi,jichu,diming}.dict.yaml`（取用范围与许可",
+        f"输入：`rime-wanxiang` 仓库 `dicts/{{{','.join(stat.name for stat in stats.files)}}}.dict.yaml`（取用范围与许可",
         "风险见 `core/assets/licenses/rime-wanxiang/SOURCE.md`）。产物：清洗后的同名副本，",
         "保持上游 YAML 头与 Tab 三列，仅重写异常行、丢弃不可编码行。",
         "",
@@ -292,14 +301,21 @@ def write_report(stats: WanxiangStats, report_path: Path) -> None:
     report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def convert(raw_dir: Path, out_dir: Path, report_path: Path | None = None) -> WanxiangStats:
-    """清洗三本词表到 out_dir，可选写报告；缺文件时抛 FileNotFoundError。"""
-    missing = missing_files(raw_dir)
+def convert(
+    raw_dir: Path,
+    out_dir: Path,
+    report_path: Path | None = None,
+    names: tuple[str, ...] = FILE_NAMES,
+) -> WanxiangStats:
+    """清洗一组白名单词表到 out_dir，可选写报告；缺文件时抛 FileNotFoundError。"""
+    if names not in FILE_SETS.values():
+        raise ValueError(f"not a whitelisted rime-wanxiang dict set: {names}")
+    missing = missing_files(raw_dir, names)
     if missing:
         raise FileNotFoundError(f"missing rime-wanxiang dicts: {', '.join(missing)}")
     out_dir = Path(out_dir)
     stats = WanxiangStats()
-    for path in find_files(raw_dir):
+    for path in find_files(raw_dir, names):
         stats.files.append(clean_file(path, out_dir / path.name))
     if report_path is not None:
         write_report(stats, report_path)

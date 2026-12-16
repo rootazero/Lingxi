@@ -62,13 +62,13 @@ size_limit = 12582912
 [[dictionary]]
 id = "comprehensive"
 display_name = "大而全词库"
-description = "万象拼音词库全量词 + 基础词库 + 全部类别词的完整词库；语言模型派生自中文维基（share-alike）与 LCCC，整体按 CC-BY-SA-3.0 传播，首启下载，不进安装包"
+description = "万象拼音词库全量词 + 基础词库 + 全部类别词的完整词库；语言模型派生自中文维基（share-alike）与 LCCC，词间转移另计 FineWeb-2 中文网页一个分片，整体按 CC-BY-SA-3.0 传播，首启下载，不进安装包"
 file = "base.lx"
-license = "CC-BY-SA-3.0 AND GFDL-1.3-or-later AND MIT AND Unicode-3.0"
+license = "CC-BY-SA-3.0 AND GFDL-1.3-or-later AND MIT AND Unicode-3.0 AND ODC-By-1.0"
 delivery = "download"
 build_target = "base"
-sources = ["rime-wanxiang", "wikipedia", "lccc", "pinyin-data", "phrase-pinyin-data", "thuocl"]
-notice = ["rime-wanxiang", "wikipedia", "unicode", "lccc", "pinyin-data", "phrase-pinyin-data", "thuocl"]
+sources = ["rime-wanxiang", "wikipedia", "lccc", "pinyin-data", "phrase-pinyin-data", "thuocl", "fineweb-2"]
+notice = ["rime-wanxiang", "wikipedia", "unicode", "lccc", "pinyin-data", "phrase-pinyin-data", "thuocl", "fineweb-2"]
 # 领域层不是「更大的一层」，而是从 comprehensive 词表里筛出的长词条旁路词典：
 # 它的全部词条都在 comprehensive 里，所以记在 comprehensive 的 merged_into。
 merged_into = ["domain"]
@@ -76,8 +76,8 @@ vocab_file = "vocab-base.tsv"
 vocab_baseline = "basic"
 lexicon_words = "thuocl-words.tsv"
 min_count = 0
-# 不裁词条（BASE_MAX_ENTRIES=0）后全量实测约 95.7 MiB，门禁 104 MiB 与 Makefile BASE_SIZE_LIMIT 一致。
-size_limit = 109051904
+# 不裁词条且并入网页词间转移（min-bigram 5）后实测约 117.8 MiB，门禁 130 MiB 与 Makefile BASE_SIZE_LIMIT 一致。
+size_limit = 136314880
 
 [[dictionary]]
 id = "domain"

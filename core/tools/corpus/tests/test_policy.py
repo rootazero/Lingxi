@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from corpus.policy import check_policy, main
+from corpus.policy import _counts_sources, check_policy, main
 
 CORE_DIR = Path(__file__).resolve().parents[3]
 
@@ -494,3 +494,12 @@ def test_check9_baseline_cycle(tmp_path):
     core = make_repo(tmp_path)
     patch(core / "dictionaries.toml", 'vocab_file = "vocab-basic.tsv"', 'vocab_file = "vocab-basic.tsv"\nvocab_baseline = "comprehensive"')
     assert_fails(problems_of(core), 9, "成环")
+
+
+def test_bigram_corpus_counts_only_for_packs_with_transitions():
+    recipe = (
+        "lx-build count --vocab v.tsv --corpus data/corpus/wiki.txt "
+        "--bigram-corpus data/corpus/web.txt --out data/generated/counts/base"
+    )
+    assert _counts_sources(recipe) == {"base": {"wikipedia", "fineweb-2"}}
+    assert _counts_sources(recipe, transitions=False) == {"base": {"wikipedia"}}

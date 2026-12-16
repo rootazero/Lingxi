@@ -21,6 +21,16 @@ revision = "5bd582fa28cd7143f2f9c852e08e23089d677c44"
 files = ["lccc_base_train.jsonl.gz", "lccc_base_valid.jsonl.gz", "lccc_base_test.jsonl.gz"]
 license = "MIT"
 
+[fineweb-2]
+kind = "hf"
+repo = "HuggingFaceFW/fineweb-2"
+# 只取简繁中文（cmn_Hani）训练集第一个分片：1,973,000 篇网页、4,841,624,662 B，
+# LFS sha256 3e43fefabc3ee500f9874655ece1776f96b81568cf33e0a6376835425ce42598。
+# 只进 base 的词间转移（`count --bigram-corpus`），不进一元计数、不作词表来源。
+revision = "af9c13333eb981300149d5ca60a8e9d659b276b9"
+files = ["data/cmn_Hani/train/000_00000.parquet"]
+license = "ODC-By-1.0"
+
 [rime-wanxiang]
 kind = "git"
 url = "https://github.com/amzxyz/rime-wanxiang.git"

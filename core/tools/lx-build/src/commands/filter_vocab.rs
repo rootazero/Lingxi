@@ -11,6 +11,8 @@
 //!   所以 `3D打印`（4 字）留下、`打印机`（3 字，但 9 字节）不留；
 //! - 留下的行**逐字节原样**写回。常规条目保持原序，实验短词按原始计数降序、文本升序追加；
 //! - 同一个 text 的各读音字符数必然相同，所以要么整组留下、要么整组丢掉，先验和仍是 1。
+//! - `--exclude-vocab` 再按文本整组剔除另一份词表已有的词：扩展词库只收基础词库没有的词，
+//!   同样整组进出，先验和不变。
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -38,6 +40,9 @@ pub struct Options {
     /// 实验模式：与基础库打包使用的同一份 unigram.tsv
     #[arg(long, requires = "short_coverage_base")]
     pub short_coverage_unigram: Option<PathBuf>,
+    /// 剔除文本出现在这份词表里的条目（扩展词库只收基础词表没有的词）
+    #[arg(long, conflicts_with = "short_coverage_base")]
+    pub exclude_vocab: Option<PathBuf>,
     /// 统计报告：只有数字，不含任何词条正文
     #[arg(long)]
     pub report: Option<PathBuf>,
@@ -53,9 +58,18 @@ pub fn run(options: &Options) -> Result<()> {
     }
 
     let rows = read_vocab_rows(&options.vocab)?;
+    let excluded_rows = match &options.exclude_vocab {
+        Some(path) => read_vocab_rows(path)?,
+        None => Vec::new(),
+    };
+    let excluded: HashSet<&str> = excluded_rows
+        .iter()
+        .map(|row| row.entry.text.as_str())
+        .collect();
     let mut kept: Vec<&VocabRow> = rows
         .iter()
         .filter(|row| row.entry.text.chars().count() >= options.min_chars)
+        .filter(|row| !excluded.contains(row.entry.text.as_str()))
         .collect();
     let mut short_coverage_entries = 0;
     if let (Some(base), Some(unigram)) = (
@@ -74,9 +88,10 @@ pub fn run(options: &Options) -> Result<()> {
     // 空产物不是「筛得干净」，是门槛写错了：下游会拿到一本没有任何词的领域词典。
     if kept.is_empty() {
         return Err(Error::Invalid(format!(
-            "no eligible entry in {} (min chars: {})",
+            "no eligible entry in {} (min chars: {}, excluded texts: {})",
             options.vocab.display(),
-            options.min_chars
+            options.min_chars,
+            excluded.len()
         )));
     }
 

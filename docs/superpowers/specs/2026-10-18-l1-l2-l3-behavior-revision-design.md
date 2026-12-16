@@ -371,7 +371,7 @@ BoundedLocalCandidate {
 }
 ```
 
-`BoundedLingxiContext` 不是新的自由结构：它直接是经过 `ContextRecord::validate()` 的 `ContextRecord`，复用当前 Core 常量 `MAX_CONTEXT_SEGMENTS = 64`、`MAX_CONTEXT_SEGMENT_BYTES = 4096`、`MAX_CONTEXT_BYTES = 4096`，并额外受内部 owned 8 KiB/HTTP 64 KiB 总上限；`l1_preview` 固定最多 5 个当前 L1 候选（不足则全量），每项使用上述 `BoundedLocalCandidate` 的边界。L2 出站不含完整候选页、历史全文或剪贴板。
+`BoundedLingxiContext` 不是新的自由结构：它直接是经过 `ContextRecord::validate()` 的 `ContextRecord`，复用当前 Core 常量 `MAX_CONTEXT_SEGMENTS = 64`、`MAX_CONTEXT_SEGMENT_BYTES = 4096`、`MAX_CONTEXT_BYTES = 4096`，并额外受内部 owned 8 KiB/HTTP 64 KiB 总上限；`l1_preview` 固定最多 8 个当前 L1 候选，即一整行首行候选（页大小 5...8，不足则全量；2026-12-16 由 5 调至 8，让 provider 能避开首行所有可见词），每项使用上述 `BoundedLocalCandidate` 的边界。L2 出站不含完整候选页、历史全文或剪贴板。
 
 L3 的出站请求形状也必须冻结为有界 `L3ProviderRequest { schema_version: 1, correction_kind: "typo_only", expected_text: String, expected_utf8_digest, sentence_length_scalars, provider_scope: "cloud-l3-auto-v1:produced-sentence" | "cloud-l3-auto-v1:produced-sentence" }`。网络 wire 不携带内部 `request_id`、session、activation、handle 或 generation；这些只留在本地 request stamp，用于绑定返回结果。`expected_text` 是已证明的整句原文，长度受上表 1024 scalar/4096 UTF-8 限制；除该整句、digest、必要的 schema/request scope 外不得附加历史、剪贴板、其他 span、全文或 UI 解释。Provider 返回的 `L3ProviderResponse` 必须由本地 request stamp 绑定回同一 sentence/session/activation/generation，不能由网络字段自行指定宿主绝对范围。
 
@@ -384,7 +384,7 @@ L3 的出站请求形状也必须冻结为有界 `L3ProviderRequest { schema_ver
 | 每个候选文本 | 16 个 Unicode scalar、64 个 UTF-8 字节 | 必须非空、无空白和控制字符 |
 | 联想条数 | 0 | 生产发布恒为 0；旧 wire 上限 3 仅用于兼容解码的有界性，解码后立即清空 |
 | 每个联想文本 | 旧 wire 32 个 Unicode scalar、128 个 UTF-8 字节 | 仅用于兼容解码的有界性；不显示、不接受 |
-| L1 preview 候选 | 5 | 只取当前首行前 5 个 L1 候选；不足则全量；每项最多 16 scalar/64 UTF-8；不发送完整候选页或后续页 |
+| L1 preview 候选 | 8 | 只取当前首行前 8 个 L1 候选（一整行）；不足则全量；每项最多 16 scalar/64 UTF-8；不发送完整候选页或后续页 |
 | `page_capacity` | 宿主布局 | 只是输入校验门（`1..=MAX_CANDIDATE_ITEMS`）；不截断 L1，也不是首页容量上限 |
 | ContextRecord 段数 | 64 | 直接复用 `MAX_CONTEXT_SEGMENTS`；重复 id/空 id 拒绝 |
 | ContextRecord 单段 | 4096 UTF-8 字节 | 直接复用 `MAX_CONTEXT_SEGMENT_BYTES` |

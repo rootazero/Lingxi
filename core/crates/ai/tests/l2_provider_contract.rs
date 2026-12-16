@@ -622,7 +622,7 @@ fn association_dedupe_is_source_scoped_and_stops_at_three() {
 
 /// `L2_MAX_CANDIDATES` bounds the *proposal* pipeline only. The published slot
 /// count stays 1-2 and is decided later by the overlay, so the contract must
-/// accept four replacement candidates and reject a fifth.
+/// accept one full row of replacement candidates and reject one more.
 fn result_with_candidates(texts: &[&str], stamp: &L2RequestStamp) -> ai::L2Result {
     let registration = stamp.registration_stamp();
     let candidates = texts
@@ -653,12 +653,17 @@ fn result_with_candidates(texts: &[&str], stamp: &L2RequestStamp) -> ai::L2Resul
 }
 
 #[test]
-fn l2_result_accepts_four_replacement_candidates_and_rejects_five() {
+fn l2_result_accepts_cap_replacement_candidates_and_rejects_one_more() {
     let (_e, s) = setup();
-    let four = result_with_candidates(&["你好", "拟好", "你号", "拟号"], &s);
-    assert_eq!(four.validate_against(&s), Ok(()));
-    let five = result_with_candidates(&["你好", "拟好", "你号", "拟号", "泥好"], &s);
-    assert_eq!(five.validate_against(&s), Err(ai::TrackBCError::Budget));
+    let pool = [
+        "你好", "拟好", "你号", "拟号", "泥好", "泥号", "妮好", "妮号", "倪好",
+    ];
+    let cap = format::constants::L2_MAX_CANDIDATES;
+    assert_eq!(cap, 8, "one full candidate row");
+    let full = result_with_candidates(&pool[..cap], &s);
+    assert_eq!(full.validate_against(&s), Ok(()));
+    let over = result_with_candidates(&pool[..cap + 1], &s);
+    assert_eq!(over.validate_against(&s), Err(ai::TrackBCError::Budget));
 }
 
 fn ranking_claim(
@@ -794,7 +799,7 @@ fn ranks_expression_completion_last_despite_high_confidence() {
 }
 
 #[test]
-fn four_candidate_cap_keeps_best_exact_and_unique_completion() {
+fn candidate_cap_keeps_best_exacts_and_unique_completion() {
     let (_engine, engine_stamp) = example_engine(&[("床", "chuang")], b"chuangqianmingyue");
     let request = request_for_stamp(
         &engine_stamp,
@@ -802,36 +807,31 @@ fn four_candidate_cap_keeps_best_exact_and_unique_completion() {
         context_digest(None).unwrap(),
     );
     let stamp = request.registration_stamp();
-    let exacts = [
-        ranking_claim(
-            &stamp,
-            "床前明月",
-            &["chuang", "qian", "ming", "yue"],
-            &[],
-            ProofKind::Exact,
-        ),
-        ranking_claim(
-            &stamp,
-            "床前名月",
-            &["chuang", "qian", "ming", "yue"],
-            &[],
-            ProofKind::Exact,
-        ),
-        ranking_claim(
-            &stamp,
-            "窗前明月",
-            &["chuang", "qian", "ming", "yue"],
-            &[],
-            ProofKind::Exact,
-        ),
-        ranking_claim(
-            &stamp,
-            "窗前名月",
-            &["chuang", "qian", "ming", "yue"],
-            &[],
-            ProofKind::Exact,
-        ),
+    // One more exact than the cap: the lowest-confidence exact must yield its slot.
+    let texts = [
+        "床前明月",
+        "床前名月",
+        "窗前明月",
+        "窗前名月",
+        "床钱明月",
+        "床钱名月",
+        "窗钱明月",
+        "窗钱名月",
+        "床浅明月",
     ];
+    assert!(texts.len() > format::constants::L2_MAX_CANDIDATES);
+    let exacts: Vec<_> = texts[..format::constants::L2_MAX_CANDIDATES]
+        .iter()
+        .map(|text| {
+            ranking_claim(
+                &stamp,
+                text,
+                &["chuang", "qian", "ming", "yue"],
+                &[],
+                ProofKind::Exact,
+            )
+        })
+        .collect();
     let completion = ranking_claim(
         &stamp,
         "床前明月光",
@@ -867,12 +867,11 @@ fn four_candidate_cap_keeps_best_exact_and_unique_completion() {
             .iter()
             .map(|candidate| (candidate.proof_kind, candidate.text.as_str()))
             .collect::<Vec<_>>(),
-        vec![
-            (ProofKind::Exact, "床前明月"),
-            (ProofKind::Exact, "床前名月"),
-            (ProofKind::Exact, "窗前明月"),
-            (ProofKind::ExpressionCompletion, "床前明月光"),
-        ]
+        texts[..format::constants::L2_MAX_CANDIDATES - 1]
+            .iter()
+            .map(|text| (ProofKind::Exact, *text))
+            .chain([(ProofKind::ExpressionCompletion, "床前明月光")])
+            .collect::<Vec<_>>()
     );
 }
 

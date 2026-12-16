@@ -921,7 +921,7 @@ fn out_of_dictionary_wire_value_enters_l2_when_key_coverage_matches() {
 }
 
 #[test]
-fn local_preview_binds_twelve_and_cloud_preview_five() {
+fn local_preview_binds_twelve_and_cloud_preview_one_full_row() {
     let host = Host::new();
     let texts = [
         "你", "我", "他", "好", "是", "的", "在", "不", "人", "有", "这", "中",
@@ -943,7 +943,8 @@ fn local_preview_binds_twelve_and_cloud_preview_five() {
     let mut cloud_envelope = host.envelope();
     cloud_envelope.privacy = crate::ai_wire::l2_codec::PRIVACY_CLOUD;
     let cloud = host.inner().bind_l2_dispatch(cloud_envelope).unwrap();
-    assert_eq!(cloud.payload().l1_preview.len(), 5);
+    // The largest page (8) is one full first row: the provider must see every visible L1 word.
+    assert_eq!(cloud.payload().l1_preview.len(), 8);
 }
 
 #[test]

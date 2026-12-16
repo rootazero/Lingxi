@@ -113,8 +113,8 @@ public enum AIL2WireLimit {
     public static let contextSegments: Int = 64
     /// Structural L1 preview cap.
     public static let l1PreviewMaxItems: Int = 12
-    /// Cloud source/privacy cap remains unchanged.
-    public static let l1CloudPreviewMaxItems: Int = 5
+    /// One full first candidate row (page size 5...8); mirrors Rust `L1_CLOUD_PREVIEW_MAX_ITEMS`.
+    public static let l1CloudPreviewMaxItems: Int = 8
     /// normalized_syllables 数量上限。
     public static let textScalars: Int = 16
     /// 单段文本/单音节字节上限。
@@ -128,8 +128,8 @@ public enum AIL2WireLimit {
     /// 替换候选数上限（result 才用）。
     ///
     /// 与 Rust `core/crates/ffi/src/ai_wire/l2_codec.rs::L2_MAX_CANDIDATES`
-    /// （镜像 `format::constants::L2_MAX_CANDIDATES`）1:1 = 4。
-    public static let maxCandidates: Int = 4
+    /// （镜像 `format::constants::L2_MAX_CANDIDATES`）1:1 = 8。
+    public static let maxCandidates: Int = 8
     /// overlay（kind 28）内嵌候选数上限：Rust `L2OverlayView::validate` 的
     /// token 上限 = 2（publication 只有 2 个补充槽位），与 `maxCandidates` 不同。
     public static let overlayMaxCandidates: Int = 2

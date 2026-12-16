@@ -33,7 +33,7 @@ public enum AIL2WireResultError: Error, Equatable, Sendable {
 // MARK: - Limits mirror
 
 public enum AIL2WireResultLimit {
-    public static let maxCandidates: Int = 4
+    public static let maxCandidates: Int = 8
     public static let associationMaxItems: Int = 3
     public static let ownedBytes: Int = 16_384
     public static let textBytes: Int = 64

@@ -144,7 +144,7 @@ Swift 原生 scorer 是可信的模型计算边界，外部 Provider 输出是�
 
 **2026-11-10 修订（Task3 注册映射）**：复用现有 `ModelIdentity` 的三个字段，固定 `provider_revision = "onnxruntime-1.24.2-cpu-3ba85bd"`、`model_revision = "827d9ecae4fdfb8ac06d15fbcef827705a55f72ea5e39c96f805f2f1350ee58f"`、`prompt_revision = "local-context-v1"`（此处既有 prompt 字段承载数值策略版本，不引入模型 prompt）。numeric `policy_version = 1`。任一未知值拒绝；资源/ORT archive 的完整 checksum 仍由 §3 的清单和原生加载边界核验，不把这三个字符串冒充运行库证明。
 
-preview wire 的结构硬上限扩大到 12；**实际 cloud 请求仍最多 5 项**，不改变既有授权 `fieldScope`、prompt 数据量或 cloud 策略。既有 Apple FM adapter 同样保持最多 5 项，不把共享 CloudCodec 的 5 项限制全局放宽；本次生产 local 注入点替换为原生 scorer。Swift/Rust decoder、encoder、owned-byte budget 与 fixtures 同步更新，超限拒绝。当前通用 delivery 为 schema4/kind5；独立 local score kind 分配不复用该布局。
+preview wire 的结构硬上限扩大到 12；**实际 cloud 请求最多 8 项（一整行首行候选；2026-12-16 由 5 调至 8）**，不改变既有授权 `fieldScope`、prompt 数据量或 cloud 策略。既有 Apple FM adapter 同样最多 8 项，与共享 CloudCodec 一致；本次生产 local 注入点替换为原生 scorer。Swift/Rust decoder、encoder、owned-byte budget 与 fixtures 同步更新，超限拒绝。当前通用 delivery 为 schema4/kind5；独立 local score kind 分配不复用该布局。
 
 ### 5.2 本地决策，不伪造旧风险证据
 
@@ -183,7 +183,7 @@ preview wire 的结构硬上限扩大到 12；**实际 cloud 请求仍最多 5 �
 ### 8.1 TDD 和行为验证
 
 - 纯门：固定窗口后同字长过滤、1–4 字、与所有竞争者比较、阈值边界/并列、正向上下文增益、空上文、NaN/Inf、数量/身份不符、原首选不合法、模型/策略不匹配。
-- wire：12 项可解码、13 项拒绝、旧 cloud 5 项不变、旧 payload 不被误解释、cloud 提交本机 evidence 拒绝。
+- wire：12 项可解码、13 项拒绝、cloud 8 项可解码、9 项拒绝、旧 payload 不被误解释、cloud 提交本机 evidence 拒绝。
 - FFI/集成：stale 任一 stamp、focus/privacy/config/context 变更、deadline、导航冻结、人工选择偏好、重复投递、只置换一次、无 supplement 的 readiness/apply。
 - 原生：真实 25M 图、vocab/hash/NOTICE、Bool tensor、未知候选字符、加载失败、取消时物理 slot、输入期间持续 L1 可用；确定性 toy fixture 不含第三方词库条目。
 - **2026-11-10 修订（Task4 测试资源边界）**：不依赖真实权重的输入/错误/取消/toy 测试默认必跑。只有实际模型/真实资源复制等测试由测试专用 `LINGXI_LOCAL_CONTEXT_MODEL_DIR` 显式选择；未设置时显示具名 skip，不要求普通 L1 CI 下载权重。该变量一旦设置，空值/目录缺失/校验失败必须失败，不能转为 skip。Task4/Task6 正式验证命令必须设置到已核验目录并确认这些用例实际运行，不能把默认跳过冒充通过；生产加载不读取此测试变量。

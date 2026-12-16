@@ -197,11 +197,14 @@ final class AIL2WireCodecTests: XCTestCase {
         XCTAssertEqual(req.privacy, .cloud)
     }
 
-    func testLocalPreviewAcceptsTwelveAndCloudRejectsSix() throws {
+    func testLocalPreviewAcceptsTwelveAndCloudRejectsMoreThanOneRow() throws {
         let twelve = (0..<12).map { Self.previewCandidate(digestByte: UInt8($0 + 1)) }
         XCTAssertNoThrow(try AIL2WireCodec.decodeL2Request(
             Self.buildMinimalL2Envelope(privacy: .local, l1Preview: twelve)))
-        let cloud = Self.buildMinimalL2Envelope(privacy: .cloud, l1Preview: Array(twelve.prefix(6)))
+        let row = AIL2WireLimit.l1CloudPreviewMaxItems
+        XCTAssertNoThrow(try AIL2WireCodec.decodeL2Request(
+            Self.buildMinimalL2Envelope(privacy: .cloud, l1Preview: Array(twelve.prefix(row)))))
+        let cloud = Self.buildMinimalL2Envelope(privacy: .cloud, l1Preview: Array(twelve.prefix(row + 1)))
         XCTAssertThrowsError(try AIL2WireCodec.decodeL2Request(cloud)) { error in
             XCTAssertEqual(error as? AIL2WireError, .capacity)
         }

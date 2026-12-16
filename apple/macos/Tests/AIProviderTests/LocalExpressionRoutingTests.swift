@@ -306,7 +306,7 @@ struct LocalFoundationModelPreviewTests {
         }
     }
 
-    @Test func promptAndResponseUseTheSameFiveCandidateWindow() async throws {
+    @Test func promptAndResponseUseTheSameFullRowCandidateWindow() async throws {
         let digest = [UInt8](repeating: 0x22, count: 32)
         let stamp = AIL2RequestStamp(schema_version: 1, request_id: 1, session_id: 1, activation_id: 4,
             generation: 2, config_revision: 1, privacy_revision: 1, composition_revision: 1,
@@ -314,7 +314,7 @@ struct LocalFoundationModelPreviewTests {
             selected_prefix_digest: digest, l1_revision: 1, l1_candidate_digest: digest, engine_instance: 1,
             dictionary_epoch: 1, scheme: "quanpin", association_mode: .disabledWithoutContext,
             context_revision: 0, context_digest: digest)
-        let names = ["你", "泥", "妮", "倪", "拟", "逆"]
+        let names = ["你", "泥", "妮", "倪", "拟", "尼", "腻", "昵", "逆"]
         let preview = names.enumerated().map { index, text in
             AIL2BoundedLocalCandidate(text: text, normalized_syllables: ["ni"],
                 key_span: .init(start: 0, end: 2), source_digest: [UInt8](repeating: UInt8(index + 1), count: 32))
@@ -326,8 +326,9 @@ struct LocalFoundationModelPreviewTests {
         let backend = Backend()
         let result = try await LocalAILanguageModelProvider(backend: backend).run(request)
         let prompt = await backend.prompt
-        for name in names.prefix(5) { #expect(prompt.contains(name)) }
-        #expect(!prompt.contains(names[5]))
+        let window = AIL2WireLimit.l1CloudPreviewMaxItems
+        for name in names.prefix(window) { #expect(prompt.contains(name)) }
+        #expect(!prompt.contains(names[window]))
         #expect(result.stamp == stamp)
         #expect(result.words.map(\.text) == ["逆"])
     }

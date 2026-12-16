@@ -509,24 +509,47 @@ import Testing
         #expect(decoded.wordDiagnostics.acceptedCount == 0)
         #expect(decoded.wordDiagnostics.rejectionCounts[.pinyinSequenceMismatch] == 1)
     }
-    /// The wire carries at most 4 words; longer model lists are truncated in model order.
-    @Test func acceptsFourWordsAndTruncatesFive() throws {
-        let four = try Self.response(#"{"schema_version":1,"words":[{"text":"你","pinyin":"ni"},{"text":"拟","pinyin":"ni"},{"text":"泥","pinyin":"ni"},{"text":"尼","pinyin":"ni"}]}"#)
+    /// The wire carries at most one full row of words; longer model lists are truncated in model order.
+    @Test func acceptsFullRowAndTruncatesBeyondIt() throws {
+        let hanzi = ["你", "拟", "泥", "尼", "妮", "倪", "逆", "腻", "昵"]
+        func body(_ texts: ArraySlice<String>) throws -> Data {
+            let words = texts.map { #"{"text":"\#($0)","pinyin":"ni"}"# }.joined(separator: ",")
+            return try Self.response(#"{"schema_version":1,"words":["# + words + "]}")
+        }
+        let cap = AIL2WireResultLimit.maxCandidates
+        #expect(cap == 8)
         let request = Self.request()
-        let decoded = try CloudL2Codec.decodeL2(four, request: request)
-        #expect(decoded.words.map { $0.text } == ["你", "拟", "泥", "尼"])
+        #expect(try CloudL2Codec.decodeL2(body(hanzi.prefix(cap)), request: request).words.map(\.text)
+            == Array(hanzi.prefix(cap)))
+        #expect(try CloudL2Codec.decodeL2(body(hanzi.prefix(cap + 1)), request: request).words.map(\.text)
+            == Array(hanzi.prefix(cap)))
+    }
 
-        let five = try Self.response(#"{"schema_version":1,"words":[{"text":"你","pinyin":"ni"},{"text":"拟","pinyin":"ni"},{"text":"泥","pinyin":"ni"},{"text":"尼","pinyin":"ni"},{"text":"妮","pinyin":"ni"}]}"#)
-        #expect(try CloudL2Codec.decodeL2(five, request: request).words.map { $0.text } == ["你", "拟", "泥", "尼"])
+    /// Regression: L1 shows up to 8 words per row. When the model echoes visible L1 words (here
+    /// rows 4–8, which the old 5-item preview never told it about), the fresh words behind them
+    /// must still reach the wire instead of being truncated away before deduplication.
+    @Test func echoedFullRowL1WordsDoNotStarveFreshWords() throws {
+        let l1 = ["你", "拟", "泥", "尼", "妮", "倪", "逆", "腻"]
+        let fresh = ["昵", "睨", "伲", "旎"]
+        let echoed = Array(l1[3...]) + fresh
+        let words = echoed.map { #"{"text":"\#($0)","pinyin":"ni"}"# }.joined(separator: ",")
+        let decoded = try CloudL2Codec.decodeL2(
+            Self.response(#"{"schema_version":1,"words":["# + words + "]}"),
+            request: Self.request(l1: l1))
+        #expect(decoded.words.map(\.text) == fresh)
     }
 
     /// Words already shown in L1 do not consume wire slots; a completion keeps one slot.
     @Test func dropsL1DuplicatesBeforeCappingAndKeepsCompletionSlot() throws {
-        let body = try Self.response(#"{"schema_version":1,"words":[{"text":"甲乙丙","pinyin":"jia yi bing"},{"text":"假意病","pinyin":"jia yi bing"},{"text":"价一并","pinyin":"jia yi bing"},{"text":"佳亿兵","pinyin":"jia yi bing"},{"text":"嫁衣柄","pinyin":"jia yi bing"},{"text":"甲乙丙丁","pinyin":"jia yi bing ding","type":"expression_completion"}]}"#)
+        let exacts = ["甲乙丙", "假意病", "价一并", "佳亿兵", "嫁衣柄", "驾驿兵", "假衣冰", "家一兵", "价易饼", "加以并"]
+        let words = exacts.map { #"{"text":"\#($0)","pinyin":"jia yi bing"}"# }
+            + [#"{"text":"甲乙丙丁","pinyin":"jia yi bing ding","type":"expression_completion"}"#]
+        let body = try Self.response(#"{"schema_version":1,"words":["# + words.joined(separator: ",") + "]}")
         let request = Self.request(normalizedPinyin: "jia yi bing", l1: ["甲乙丙"])
-        let words = try CloudL2Codec.decodeL2(body, request: request).words.map { $0.text }
-        #expect(words.contains("甲乙丙") == false)
-        #expect(words == ["假意病", "价一并", "佳亿兵", "甲乙丙丁"])
+        let decoded = try CloudL2Codec.decodeL2(body, request: request).words.map { $0.text }
+        let cap = AIL2WireResultLimit.maxCandidates
+        #expect(decoded.contains("甲乙丙") == false)
+        #expect(decoded == Array(exacts.dropFirst().prefix(cap - 1)) + ["甲乙丙丁"])
     }
 
     @Test func sentenceCandidateRoundTripsAsTypedProviderData() throws {
@@ -564,8 +587,10 @@ import Testing
         #expect(decoded.words.count == 1)
         #expect(decoded.sentence_candidate == nil)
     }
-    @Test func cloudPreviewRejectsSixItems() throws {
-        let request = Self.request(l1: ["你", "我", "他", "好", "是", "的"])
+    @Test func cloudPreviewAcceptsOneFullRowAndRejectsMore() throws {
+        let row = ["你", "我", "他", "好", "是", "的", "在", "不"]
+        _ = try CloudL2Codec.encodeL2(Self.request(l1: row), configuration: Self.configuration)
+        let request = Self.request(l1: row + ["人"])
         #expect(throws: CloudL2CodecError.encodingFailed) {
             _ = try CloudL2Codec.encodeL2(request, configuration: Self.configuration)
         }

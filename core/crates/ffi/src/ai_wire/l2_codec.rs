@@ -56,7 +56,7 @@ pub const L2_LEN_FIELD_CAP: usize = L2_OWNED_WIRE_BYTES;
 // MARK: - Constants mirrored from `format::constants`
 
 const AI_CONTRACT_SCHEMA: u32 = 1;
-const L2_MAX_CANDIDATES: usize = 4;
+const L2_MAX_CANDIDATES: usize = format::constants::L2_MAX_CANDIDATES;
 const L2_TEXT_SCALARS: usize = 16;
 const L2_TEXT_BYTES: usize = 64;
 const L1_PREVIEW_MAX_ITEMS: usize = format::constants::L1_PREVIEW_MAX_ITEMS;

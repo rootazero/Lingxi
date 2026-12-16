@@ -281,8 +281,9 @@ public enum CloudL2Codec {
     /// `DECISION_CLAIM_TEXT_BYTES` in `core/crates/ai/src/constants.rs`.
     private static let decisionTextBytes = 96
 
-    /// Internal proposal-pipeline cap (not the published slot count).
-    private static let maxWords = 8
+    /// Decode window for model words (not the published slot count). It is wider than the
+    /// wire cap because models still echo L1 words; those are dropped before the cap applies.
+    private static let maxWords = 2 * AIL2WireResultLimit.maxCandidates
 
     /// Missing/null → `""`; present but not a string → nil (caller rejects).
     private static func optionalText(_ object: [String: JSONValue],

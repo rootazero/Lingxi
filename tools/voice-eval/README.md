@@ -43,6 +43,16 @@ python3 -m voice_eval.manifest verify
 
 每条：回车开始 → 朗读 → 回车停止，然后回车下一条或 `r` 重录；`s` 跳过，`q` 退出。已录条目自动跳过，可分多次录。首次运行时 macOS 会请求终端的麦克风权限。默认设备 `:0` 可能是连续互通的 iPhone 麦克风，请先用 `--list-devices` 确认。
 
+## 运行识别器
+
+每个平台的运行器读 `manifest list` 生成的 `说话人/条目<TAB>WAV路径` 列表，逐条输出一行 JSON，最后一行是摘要（字段见 `voice_eval/report.py` 顶部）。单条失败记 `error` 并继续，报表按全删除计 CER。`fast` 尽快送入音频，用于准确率和 RTF；`realtime` 每 100 ms 按墙钟送一块，用于首字与停止→最终延迟。首字从送入第一块音频开始计时，包含录音开头的静音。
+
+- Linux（sherpa-onnx）：在测试机上构建 `platform-only/linux/voice` 后运行
+  `LINGXI_VOICE_EVAL_DIR=… LINGXI_VOICE_BIN=…/lingxi-voice [LINGXI_VOICE_MODELS=…] scripts/run-linux.sh`，
+  跑 960ms greedy / beam / beam+热词（dev、names 两类的专名）和已安装时的 480ms greedy，各 fast 与 realtime。
+
+汇总：`python3 -m voice_eval.report --results $LINGXI_VOICE_EVAL_DIR/results/*.jsonl --out …`，只输出聚合表。
+
 ## 测试
 
 ```sh

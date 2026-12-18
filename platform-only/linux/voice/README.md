@@ -99,6 +99,8 @@ SHERPA_ONNX_ARCHIVE_DIR=/path/to/archives cargo build --release
 lingxi-voice serve [--model DIR]                                     # 输入法使用的协议模式
 lingxi-voice probe [--model DIR]                                     # 报告将使用的模型，找不到时退出码 1
 lingxi-voice transcribe FILE.wav [--model DIR] [--hotwords FILE]     # 离线识别 16 kHz 单声道 WAV，热词每行一个
+lingxi-voice transcribe --list FILE [--pace fast|realtime] [--decoding greedy|beam] [--name NAME]
+                                                                    # 批量评测，输出 tools/voice-eval 的 JSONL；见 tools/voice-eval/README.md
 ```
 
 ## 开发

@@ -242,6 +242,12 @@ let package = Package(
             dependencies: ["InputMethodServer"],
             exclude: ["Info.plist", "Localization", "Resources"]
         ),
+        // 语音真人评测运行器（tools/voice-eval）：只供 `swift run`，不作为 product、不进 .app。
+        .executableTarget(
+            name: "lingxi-voice-eval",
+            dependencies: ["LingxiVoiceHost"],
+            path: "Tools/VoiceEval"
+        ),
 
         .target(name: "LearningTestSupport", path: "Tests/LearningTestSupport"),
         .testTarget(name: "CloudAITests", dependencies: ["TranslationContracts", "CloudAI", "HostSupport"]),

@@ -1,0 +1,9 @@
+# 真人录音、派生音频与逐条识别结果是个人生物特征数据，只放在 $LINGXI_VOICE_EVAL_DIR（仓库外）。
+*.wav
+recordings/
+derived/
+results/
+manifest.json
+*.jsonl
+!corpus.jsonl
+__pycache__/

@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use sherpa_onnx::{OnlineRecognizer, OnlineRecognizerConfig, OnlineStream};
 
+use crate::Decoding;
 use crate::hotwords::Vocabulary;
 use crate::model::Model;
 use crate::session::{Capture, Failure, Recognizer, SAMPLE_RATE};
@@ -27,7 +28,8 @@ pub struct Sherpa {
 }
 
 impl Sherpa {
-    pub fn open(model: &Model) -> Result<Self, Failure> {
+    /// The product always opens with `Decoding::Beam`; `Greedy` exists only for evaluation.
+    pub fn open_with(model: &Model, decoding: Decoding) -> Result<Self, Failure> {
         let invalid = Failure::new("model_preparation", "model_invalid");
         let tokens = std::fs::read_to_string(&model.tokens).map_err(|_| invalid)?;
         let path = |p: &Path| p.to_str().map(str::to_owned);
@@ -39,8 +41,13 @@ impl Sherpa {
         config.model_config.num_threads = THREADS;
         config.model_config.provider = Some("cpu".into());
         // Hotwords need beam search; it costs about 15 ms per finalize over greedy (README).
-        config.decoding_method = Some("modified_beam_search".into());
-        config.max_active_paths = 4;
+        match decoding {
+            Decoding::Beam => {
+                config.decoding_method = Some("modified_beam_search".into());
+                config.max_active_paths = 4;
+            }
+            Decoding::Greedy => config.decoding_method = Some("greedy_search".into()),
+        }
         config.enable_endpoint = false;
         let engine = OnlineRecognizer::create(&config).ok_or(invalid)?;
         Ok(Self {

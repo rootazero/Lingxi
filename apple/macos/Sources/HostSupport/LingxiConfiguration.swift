@@ -140,7 +140,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     /// 默认 **开启**；关闭后完全回到 P4 的纯标点映射行为（显式 Ctrl+. 切换始终优先）。
     public var smartPunctuationEnabled: Bool = true
     /// 英文 / 数字之后的半角标点只在停顿不超过此毫秒数时生效；超时回到当前标点模式。
-    public static let defaultHalfwidthPunctuationWindowMs = 500
+    public static let defaultHalfwidthPunctuationWindowMs = 1000
     public static let halfwidthPunctuationWindowOptions = [200, 300, 500, 1000]
     public var halfwidthPunctuationWindowMs: Int = Self.defaultHalfwidthPunctuationWindowMs
     /// 本地英文候选（精确词与补全）开关；缺字段（旧配置）= true。

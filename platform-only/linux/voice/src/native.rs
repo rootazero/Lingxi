@@ -28,11 +28,7 @@ pub struct Sherpa {
 }
 
 impl Sherpa {
-    pub fn open(model: &Model) -> Result<Self, Failure> {
-        Self::open_with(model, Decoding::Beam)
-    }
-
-    /// `Greedy` exists only for evaluation; the product always uses beam search.
+    /// The product always opens with `Decoding::Beam`; `Greedy` exists only for evaluation.
     pub fn open_with(model: &Model, decoding: Decoding) -> Result<Self, Failure> {
         let invalid = Failure::new("model_preparation", "model_invalid");
         let tokens = std::fs::read_to_string(&model.tokens).map_err(|_| invalid)?;

@@ -55,12 +55,13 @@ internal class KeyboardView(
         frame: InputFrame?,
         rows: List<List<Key>>,
         message: String?,
+        messageOpensSettings: Boolean = message != null,
     ) {
         val echo = frame?.displayPinyin?.ifEmpty { frame.preedit }.orEmpty()
         composing.text = message ?: echo
         composing.visibility = if (composing.text.isEmpty()) GONE else VISIBLE
-        composing.setOnClickListener(if (message == null) null else OnClickListener { onOpenSettings() })
-        composing.isClickable = message != null
+        composing.setOnClickListener(if (messageOpensSettings) OnClickListener { onOpenSettings() } else null)
+        composing.isClickable = messageOpensSettings
         if (renderedEditor != editor || renderedFrame !== frame) {
             renderCandidates(editor, frame)
         }

@@ -1,11 +1,14 @@
 package dev.lingxi.android
 
-internal enum class KeyAction { Text, Backspace, Space, Confirm, Escape, Language, Layer, Picker, Shift }
+internal enum class KeyAction { Text, Backspace, Space, Confirm, Escape, Language, Layer, Picker, Shift, Voice }
 internal enum class KeyLayer { Letters, Numbers }
 internal data class Key(val label: String, val action: KeyAction = KeyAction.Text, val value: String = label, val literal: Boolean = false)
 
 internal object KeyboardLayout {
-    fun rows(chinese: Boolean, scheme: InputScheme, layer: KeyLayer, shifted: Boolean = false, locked: Boolean = false): List<List<Key>> {
+    fun rows(
+        chinese: Boolean, scheme: InputScheme, layer: KeyLayer, shifted: Boolean = false, locked: Boolean = false,
+        listening: Boolean = false,
+    ): List<List<Key>> {
         val nineKey = chinese && scheme == InputScheme.NineKey && layer == KeyLayer.Letters
         val main = when {
             layer == KeyLayer.Numbers -> listOf("1234567890", "@#$%&*+-=", "(),.!?/'\"")
@@ -25,6 +28,7 @@ internal object KeyboardLayout {
             Key(if (layer == KeyLayer.Letters) "123" else "ABC", KeyAction.Layer),
             Key(if (chinese) "中" else "英", KeyAction.Language),
             Key("切换", KeyAction.Picker),
+            Key(if (listening) "停止" else "语音", KeyAction.Voice),
             Key(punctuation),
             Key(if (chinese && layer == KeyLayer.Letters) "。" else "."),
             Key("空格", KeyAction.Space),

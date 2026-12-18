@@ -8,6 +8,7 @@ import android.text.InputType
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import java.util.Locale
 import java.util.concurrent.Executors
 
 class LingxiInputMethodService : InputMethodService() {
@@ -32,6 +33,7 @@ class LingxiInputMethodService : InputMethodService() {
     private var resources: SettingsSnapshot? = null
     private var learningAllowed = false
     private var learningDirty = false
+    private val voice = VoiceSession(::dictated, ::render)
     private val settingsChanged: () -> Unit = {
         main.post {
             if (!destroyed) {
@@ -58,6 +60,8 @@ class LingxiInputMethodService : InputMethodService() {
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        voice.cancel()
+        voice.clearFailure()
         keyboard?.endSession()
         editor?.disarmSpace()
         if (restarting) activeEditor()?.finish()
@@ -86,6 +90,7 @@ class LingxiInputMethodService : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        voice.cancel()
         keyboard?.endSession()
         editor?.disarmSpace()
         if (!finishingInput) {
@@ -96,12 +101,14 @@ class LingxiInputMethodService : InputMethodService() {
     }
 
     override fun onWindowHidden() {
+        voice.cancel()
         keyboard?.endSession()
         editor?.disarmSpace()
         super.onWindowHidden()
     }
 
     override fun onFinishInput() {
+        voice.cancel()
         keyboard?.endSession()
         editor?.disarmSpace()
         activeEditor()?.finish()
@@ -127,6 +134,7 @@ class LingxiInputMethodService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        voice.cancel()
         keyboard?.endSession()
         editor?.disarmSpace()
         destroyed = true
@@ -222,6 +230,7 @@ class LingxiInputMethodService : InputMethodService() {
 
     private fun drag(delta: Int) {
         val target = activeEditor() ?: return
+        interruptVoice()
         target.disarmSpace()
         val current = frame
         if (current == null) target.moveDocument(delta)
@@ -233,9 +242,11 @@ class LingxiInputMethodService : InputMethodService() {
 
     private fun press(key: Key, eventTime: Long) {
         val target = activeEditor() ?: return
+        if (key.action != KeyAction.Voice) interruptVoice()
         val active = frame?.active == true
         if (active || key.action != KeyAction.Space) target.disarmSpace()
         when (key.action) {
+            KeyAction.Voice -> toggleVoice()
             KeyAction.Language -> {
                 if (active) {
                     process(InputEvent(EventKind.Enter))
@@ -293,7 +304,49 @@ class LingxiInputMethodService : InputMethodService() {
         target.commit("\n")
     }
 
+    /** Typing, candidate taps and cursor drags take over from an unfinished dictation. */
+    private fun interruptVoice() {
+        voice.cancel()
+        voice.clearFailure()
+    }
+
+    private fun toggleVoice() {
+        when (voice.phase) {
+            VoicePhase.Listening -> return voice.stop()
+            VoicePhase.Stopping -> return voice.cancel()
+            VoicePhase.Idle -> voice.clearFailure()
+        }
+        if (frame?.active == true) {
+            process(InputEvent(EventKind.Enter))
+            if (frame?.active == true) return
+        }
+        if (!policy().canDictate) return voice.fail(VoiceFailure.Field)
+        SystemRecognizer.open(this).fold(
+            onSuccess = { recognizer ->
+                try {
+                    voice.start(recognizer, Locale.getDefault().toLanguageTag())
+                } catch (_: RuntimeException) {
+                    voice.fail(VoiceFailure.Failed)
+                }
+            },
+            onFailure = { error ->
+                val failure = (error as? VoiceUnavailable)?.failure ?: VoiceFailure.Failed
+                voice.fail(failure)
+                if (failure == VoiceFailure.Permission) {
+                    startActivity(Intent(this, VoicePermissionActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            },
+        )
+    }
+
+    /** Speech goes straight to the editor and never reaches the pinyin engine or its learning. */
+    private fun dictated(text: String) {
+        val target = activeEditor() ?: return
+        if (policy().canDictate && frame?.active != true) target.commit(text)
+    }
+
     private fun select(token: CandidateToken) {
+        interruptVoice()
         val current = frame ?: return
         if (!token.matches(editorGeneration, current)) return
         val kind = if (token.pinyin) EventKind.SelectPinyin else EventKind.Select
@@ -302,6 +355,7 @@ class LingxiInputMethodService : InputMethodService() {
     }
 
     private fun page(delta: Int, editor: Long, session: Long, generation: Long) {
+        interruptVoice()
         val current = frame ?: return
         if (!current.active || editor != editorGeneration || session != current.sessionId ||
             generation != current.generation) return
@@ -364,7 +418,11 @@ class LingxiInputMethodService : InputMethodService() {
 
     private fun render() {
         val chineseLayout = chinese && canCompose() && (engine != null || scheme != InputScheme.NineKey)
+        val failure = voice.failure
         val message = when {
+            voice.phase == VoicePhase.Listening -> "正在聆听… " + voice.partial
+            voice.phase == VoicePhase.Stopping -> "正在识别… " + voice.partial
+            failure != null -> failure.message
             !chinese || !canCompose() || engine != null -> null
             loading -> "正在加载词库…"
             else -> "打开设置安装基础词库"
@@ -372,7 +430,8 @@ class LingxiInputMethodService : InputMethodService() {
         automatic = !chinese && canCompose() && layer == KeyLayer.Letters && resources?.autoCap != false &&
             activeEditor()?.sentenceBoundary() == true
         keyboard?.render(editorGeneration, frame,
-            KeyboardLayout.rows(chineseLayout, scheme, layer, shift.upper(automatic), shift.locked), message)
+            KeyboardLayout.rows(chineseLayout, scheme, layer, shift.upper(automatic), shift.locked, voice.active),
+            message, messageOpensSettings = message != null && !voice.active && failure == null)
     }
 
     private fun openSettings() {

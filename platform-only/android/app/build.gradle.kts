@@ -51,7 +51,8 @@ val aar = layout.buildDirectory.file("nsh-runtime/nsh-0.10.0.aar")
 val prepareNshRuntime by tasks.registering {
     val expected = "d9d15c5fa2893718b47f308d44467ffa748c3b20a48a2e730219576ea9372db8"
     inputs.property("archiveSha256", expected)
-    inputs.files(archivePath.map { file(it) })
+    // The archive is optional; without it the task downloads the pinned release.
+    inputs.files(archivePath.map { listOf(file(it)) }.orElse(emptyList()))
     outputs.file(aar)
     doLast {
         val output = aar.get().asFile

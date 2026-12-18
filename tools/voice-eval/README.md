@@ -50,6 +50,7 @@ python3 -m voice_eval.manifest verify
 - Linux（sherpa-onnx）：在测试机上构建 `platform-only/linux/voice` 后运行
   `LINGXI_VOICE_EVAL_DIR=… LINGXI_VOICE_BIN=…/lingxi-voice [LINGXI_VOICE_MODELS=…] scripts/run-linux.sh`，
   跑 960ms greedy / beam / beam+热词（dev、names 两类的专名）和已安装时的 480ms greedy，各 fast 与 realtime。
+- macOS（Apple 端侧识别）：`LINGXI_VOICE_EVAL_DIR=… scripts/run-macos.sh`，分别强制 `SpeechTranscriber`（`apple-speech`）与 `DictationTranscriber`（`apple-dictation`），各 fast 与 realtime；模型未安装时先经 `AssetInventory` 安装，摘要 `installed_during_run` 记录。识别在系统语音服务进程内完成，运行器的内存只反映本进程，不含模型；`load_ms` 含一次预热识别。
 
 汇总：`python3 -m voice_eval.report --results $LINGXI_VOICE_EVAL_DIR/results/*.jsonl --out …`，只输出聚合表。
 

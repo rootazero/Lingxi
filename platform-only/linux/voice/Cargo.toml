@@ -1,0 +1,38 @@
+[package]
+name = "lingxi-voice-linux"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99.1"
+license = "MIT OR Apache-2.0"
+description = "Out-of-process offline streaming dictation helper for Lingxi on Linux (sherpa-onnx + PulseAudio protocol)"
+
+[[bin]]
+name = "lingxi-voice"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Statically links the prebuilt sherpa-onnx + onnxruntime release; see README for pinning the
+# archive with SHERPA_ONNX_ARCHIVE_DIR.
+[target.'cfg(target_os = "linux")'.dependencies]
+sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["static"] }
+
+[build-dependencies]
+pkg-config = "0.3"
+
+# A panic ends the helper instead of wedging a session; the input method sees EOF and can
+# restart it, exactly as for a native engine abort.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+
+[workspace]

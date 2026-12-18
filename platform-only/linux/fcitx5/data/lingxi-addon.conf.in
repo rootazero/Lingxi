@@ -1,0 +1,9 @@
+[Addon]
+Name=Lingxi
+Name[zh_CN]=灵犀
+Category=InputMethod
+Version=@PROJECT_VERSION@
+Library=lingxi
+Type=SharedLibrary
+OnDemand=True
+Configurable=True

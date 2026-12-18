@@ -51,6 +51,7 @@ python3 -m voice_eval.manifest verify
   `LINGXI_VOICE_EVAL_DIR=… LINGXI_VOICE_BIN=…/lingxi-voice [LINGXI_VOICE_MODELS=…] scripts/run-linux.sh`，
   跑 960ms greedy / beam / beam+热词（dev、names 两类的专名）和已安装时的 480ms greedy，各 fast 与 realtime。
 - macOS（Apple 端侧识别）：`LINGXI_VOICE_EVAL_DIR=… scripts/run-macos.sh`，分别强制 `SpeechTranscriber`（`apple-speech`）与 `DictationTranscriber`（`apple-dictation`），各 fast 与 realtime；模型未安装时先经 `AssetInventory` 安装，摘要 `installed_during_run` 记录。识别在系统语音服务进程内完成，运行器的内存只反映本进程，不含模型；`load_ms` 含一次预热识别。
+- Windows（SAPI，产品同一条 `VoiceOwner` + zh-CN 识别器路径）：在 Mac 上 `manifest derive --rate 22050` 并用 `manifest list --rate 22050 --root <远端数据目录>` 生成列表，同步源码（含根 `Cargo.toml`/`Cargo.lock`）与 WAV 后在测试机运行 `pwsh -NoProfile -File scripts/run-windows.ps1 -Source … -List … -Out …`。合成输入是整段内存流，SAPI 尽快读取，只有 fast，没有 realtime 延迟数据；`first_partial_ms` 仅供参考。
 
 汇总：`python3 -m voice_eval.report --results $LINGXI_VOICE_EVAL_DIR/results/*.jsonl --out …`，只输出聚合表。
 

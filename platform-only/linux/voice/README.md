@@ -4,7 +4,7 @@ Ubuntu 和 Fedora 都没有系统级的语音识别服务，IBus 和 fcitx5 也�
 
 `lingxi-voice` 作为独立进程运行，由输入法启动，通过 stdin/stdout 交换 JSON 行。模型损坏、识别崩溃或任何 panic 都只会让这个进程退出（release 和 dev 构建均设置 `panic = "abort"`），键盘输入不受影响（键盘输入规范铁律 1）。语音不经过拼音引擎，也不进入学习。
 
-仓库目前还没有 Linux 输入法宿主，本目录只提供识别辅助进程和协议。接入 fcitx5 宿主是下一步工作。
+本目录只提供识别辅助进程和协议。fcitx5 输入法宿主在 [`../fcitx5`](../fcitx5/README.md)，按住快捷键时启动并常驻本进程。
 
 ## 依赖
 

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Instant;
 
-use windows::core::{IUnknown, Interface, GUID, PCWSTR, PWSTR};
+use windows::core::{w, IUnknown, Interface, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows::Win32::Media::{Audio::WAVEFORMATEX, Speech::*};
 use windows::Win32::System::Com::{
@@ -17,8 +17,9 @@ use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleO
 
 use super::{SyntheticPcm, VoiceError, VoiceEvents, VoiceSession, Worker, WorkerEvent, WorkerMessage};
 
-const TOKEN: &str =
-    r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Recognizers\Tokens\MS-2052-80-DESK";
+/// SAPI recognizer tokens publish the LCID they recognize as a hexadecimal `Language`
+/// attribute; 804 is zh-CN. Token names differ across Windows builds, so never hard-code one.
+const RECOGNIZER_LANGUAGE: PCWSTR = w!("Language=804");
 const WAVE_FORMAT: GUID = GUID::from_u128(0xc31adbae_527f_4ff5_a230_f62bb61ff70c);
 
 fn native<T>(value: windows::core::Result<T>) -> Result<T, VoiceError> {
@@ -378,34 +379,7 @@ fn run(
         cbSize: 0,
     };
     native(unsafe { stream.inner.SetBaseStream(&base, &WAVE_FORMAT, &format) })?;
-    let recognizer: ISpRecognizer =
-        native(unsafe { CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_INPROC_SERVER) })?;
-    let token: ISpObjectToken =
-        native(unsafe { CoCreateInstance(&SpObjectToken, None, CLSCTX_INPROC_SERVER) })?;
-    let token_id: Vec<u16> = TOKEN.encode_utf16().chain([0]).collect();
-    native(unsafe { token.SetId(SPCAT_RECOGNIZERS, PCWSTR(token_id.as_ptr()), false) }).map_err(
-        |e| {
-            if e == VoiceError::Permission {
-                e
-            } else {
-                VoiceError::RecognizerUnavailable
-            }
-        },
-    )?;
-    native(unsafe { recognizer.SetRecognizer(&token) }).map_err(|e| {
-        if e == VoiceError::Permission {
-            e
-        } else {
-            VoiceError::RecognizerUnavailable
-        }
-    })?;
-    let selected = native(unsafe { recognizer.GetRecognizer() })?;
-    let actual = ComString(native(unsafe { selected.GetId() })?).copy(1024)?;
-    if actual != TOKEN {
-        return Err(VoiceError::RecognizerUnavailable);
-    }
-    #[cfg(test)]
-    eprintln!("SAPI exact token readback={actual}");
+    let recognizer = chinese_recognizer()?;
     native(unsafe { recognizer.SetInput(&stream.inner, true) })?;
     let context = native(unsafe { recognizer.CreateRecoContext() })?;
     native(unsafe { context.SetNotifyWin32Event() })?;
@@ -449,8 +423,6 @@ fn run(
     }
     let stopped = active.stop();
     drop(active);
-    drop(selected);
-    drop(token);
     // Explicit close failures must not become successful recognized finals.
     stream.close()?;
     drop(stream);
@@ -462,6 +434,47 @@ fn run(
     );
     stopped?;
     result
+}
+
+/// Keeps access denial distinguishable; any other failure becomes `fallback`.
+fn or_unavailable(fallback: VoiceError) -> impl Fn(VoiceError) -> VoiceError {
+    move |error| {
+        if error == VoiceError::Permission {
+            error
+        } else {
+            fallback
+        }
+    }
+}
+
+/// In-process recognizer bound to the first installed desktop SAPI recognizer for zh-CN,
+/// found the way `SpEnumTokens(SPCAT_RECOGNIZERS, L"Language=804", ...)` does.
+fn chinese_recognizer() -> Result<ISpRecognizer, VoiceError> {
+    let unavailable = or_unavailable(VoiceError::RecognizerUnavailable);
+    let category: ISpObjectTokenCategory =
+        native(unsafe { CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_INPROC_SERVER) })?;
+    native(unsafe { category.SetId(SPCAT_RECOGNIZERS, false) }).map_err(&unavailable)?;
+    let tokens = native(unsafe { category.EnumTokens(RECOGNIZER_LANGUAGE, PCWSTR::null()) })
+        .map_err(&unavailable)?;
+    let mut token = None;
+    let mut fetched = 0;
+    // S_FALSE with zero fetched means no matching recognizer is installed.
+    native(unsafe { tokens.Next(1, &mut token, Some(&mut fetched)) }).map_err(&unavailable)?;
+    let token = token
+        .filter(|_| fetched == 1)
+        .ok_or(VoiceError::RecognizerUnavailable)?;
+    let expected = ComString(native(unsafe { token.GetId() })?).copy(1024)?;
+    let recognizer: ISpRecognizer =
+        native(unsafe { CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_INPROC_SERVER) })?;
+    native(unsafe { recognizer.SetRecognizer(&token) }).map_err(&unavailable)?;
+    let selected = native(unsafe { recognizer.GetRecognizer() })?;
+    let actual = ComString(native(unsafe { selected.GetId() })?).copy(1024)?;
+    if actual != expected {
+        return Err(VoiceError::RecognizerUnavailable);
+    }
+    #[cfg(test)]
+    eprintln!("SAPI enumerated recognizer token readback={actual}");
+    Ok(recognizer)
 }
 
 fn check_cancel_deadline(cancel: &Cancellation, deadline: Instant) -> Result<(), VoiceError> {
@@ -488,48 +501,12 @@ fn run_microphone(
         inner: native(unsafe {
             CoCreateInstance::<_, ISpMMSysAudio>(&SpMMAudioIn, None, CLSCTX_INPROC_SERVER)
         })
-        .map_err(|e| {
-            if e == VoiceError::Permission {
-                e
-            } else {
-                VoiceError::MicrophoneUnavailable
-            }
-        })?,
+        .map_err(or_unavailable(VoiceError::MicrophoneUnavailable))?,
         closed: false,
     };
-    let recognizer: ISpRecognizer =
-        native(unsafe { CoCreateInstance(&SpInprocRecognizer, None, CLSCTX_INPROC_SERVER) })?;
-    let token: ISpObjectToken =
-        native(unsafe { CoCreateInstance(&SpObjectToken, None, CLSCTX_INPROC_SERVER) })?;
-    let token_id: Vec<u16> = TOKEN.encode_utf16().chain([0]).collect();
-    native(unsafe { token.SetId(SPCAT_RECOGNIZERS, PCWSTR(token_id.as_ptr()), false) }).map_err(
-        |e| {
-            if e == VoiceError::Permission {
-                e
-            } else {
-                VoiceError::RecognizerUnavailable
-            }
-        },
-    )?;
-    native(unsafe { recognizer.SetRecognizer(&token) }).map_err(|e| {
-        if e == VoiceError::Permission {
-            e
-        } else {
-            VoiceError::RecognizerUnavailable
-        }
-    })?;
-    let selected = native(unsafe { recognizer.GetRecognizer() })?;
-    let actual = ComString(native(unsafe { selected.GetId() })?).copy(1024)?;
-    if actual != TOKEN {
-        return Err(VoiceError::RecognizerUnavailable);
-    }
-    native(unsafe { recognizer.SetInput(&microphone.inner, true) }).map_err(|e| {
-        if e == VoiceError::Permission {
-            e
-        } else {
-            VoiceError::MicrophoneUnavailable
-        }
-    })?;
+    let recognizer = chinese_recognizer()?;
+    native(unsafe { recognizer.SetInput(&microphone.inner, true) })
+        .map_err(or_unavailable(VoiceError::MicrophoneUnavailable))?;
     let context = native(unsafe { recognizer.CreateRecoContext() })?;
     native(unsafe { context.SetNotifyWin32Event() })?;
     let notify = unsafe { context.GetNotifyEventHandle() };
@@ -558,13 +535,9 @@ fn run_microphone(
     check_cancel_deadline(cancel, deadline)?;
     native(unsafe { active.grammar.SetDictationState(SPRS_ACTIVE) })?;
     native(unsafe { active.recognizer.SetRecoState(SPRST_ACTIVE_ALWAYS) })?;
-    microphone.start().map_err(|e| {
-        if e == VoiceError::Permission {
-            e
-        } else {
-            VoiceError::MicrophoneUnavailable
-        }
-    })?;
+    microphone
+        .start()
+        .map_err(or_unavailable(VoiceError::MicrophoneUnavailable))?;
     let result = observe_microphone(
         &active,
         notify,
@@ -577,8 +550,6 @@ fn run_microphone(
     );
     let stopped = active.stop();
     drop(active);
-    drop(selected);
-    drop(token);
     microphone.close()?;
     drop(microphone);
     stopped?;

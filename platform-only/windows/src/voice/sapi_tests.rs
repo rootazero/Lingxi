@@ -92,7 +92,7 @@ fn join_in_test(owner: &mut VoiceOwner) {
 }
 
 #[test]
-#[ignore = "Requires exact installed Chinese desktop SAPI and synthesis tokens; explicit synthetic PCM only"]
+#[ignore = "Requires an installed zh-CN desktop SAPI recognizer and the exact Chinese synthesis voice; explicit synthetic PCM only"]
 fn native_sapi_synthetic_final_and_started_cancellation() {
     let pcm = synthetic_pcm();
     let mut owner = VoiceOwner::default();

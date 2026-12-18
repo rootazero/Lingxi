@@ -1,0 +1,50 @@
+# 语音识别真人评测（voice-eval）
+
+用同一套朗读语料和同一套指标，比较各平台语音识别器。设计见
+`docs/superpowers/specs/2026-12-18-voice-eval-baseline-design.md`。只依赖 Python 3 标准库和 ffmpeg。
+
+## 隐私规则
+
+真人录音是朗读者的生物特征数据。录音、派生音频、manifest 和逐条识别结果：
+
+- 只存放在环境变量 `LINGXI_VOICE_EVAL_DIR` 指向的**仓库外**目录；未设置或指向仓库内时脚本直接退出；
+- 不提交 Git（本目录 `.gitignore` 兜底）、不写日志、不上传任何外部服务；
+- 复制到测试机只走已授权 SSH，跑完即删；
+- 说话人只用匿名代号（`spk1`、`spk2`…），不写真实姓名。
+
+仓库只提交聚合表（`docs/voice-eval/`）。
+
+## 语料
+
+`corpus.jsonl` 共 200 条，每行一个 JSON：`id`、`category`、`text`，可选 `numbers`（归一化后的阿拉伯数字形式）和 `entities`（文本中的专名或术语原样）。
+
+| 分类 | 条数 | 说明 |
+| --- | --- | --- |
+| daily | 40 | 日常普通话 |
+| mixed | 40 | 中英文混合 |
+| dev | 20 | 软件开发术语 |
+| names | 20 | 人名、地名 |
+| numbers | 20 | 数字、日期、金额 |
+| accent | 20 | 地方口音：需由带口音的朗读者用自己的口音读 |
+| noise | 20 | 环境噪声：在真实噪声环境里录，不做后期混音 |
+| long | 20 | 长句、停顿、自我修正：保留改口，省略号不读 |
+
+## 录音
+
+```sh
+cd tools/voice-eval
+export LINGXI_VOICE_EVAL_DIR=~/lingxi-voice-eval
+python3 -m voice_eval.record --list-devices          # 找到要用的麦克风编号
+python3 -m voice_eval.record --speaker spk1 --device :1
+python3 -m voice_eval.record --speaker spk1 --category noise   # 只录某一类
+python3 -m voice_eval.manifest build                 # 录完生成 manifest（含 SHA-256）
+python3 -m voice_eval.manifest verify
+```
+
+每条：回车开始 → 朗读 → 回车停止，然后回车下一条或 `r` 重录；`s` 跳过，`q` 退出。已录条目自动跳过，可分多次录。首次运行时 macOS 会请求终端的麦克风权限。默认设备 `:0` 可能是连续互通的 iPhone 麦克风，请先用 `--list-devices` 确认。
+
+## 测试
+
+```sh
+cd tools/voice-eval && python3 -m unittest discover -s tests -t .
+```

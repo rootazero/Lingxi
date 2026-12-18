@@ -1,6 +1,5 @@
 import AppKit
 import AVFAudio
-import Speech
 import LingxiVoiceHost
 import UniformTypeIdentifiers
 import CandidatePanelController
@@ -1572,12 +1571,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             voiceLocalePopup.select(item)
         }
         voiceRouteLabel.stringValue = Self.voiceRouteSummary(configuration: (try? configStore.load()) ?? .default)
-        let speech = SystemVoicePermissionSource().permissionStatus()
-        switch speech {
-        case .authorized: voicePermissionsLabel.stringValue = "麦克风与语音识别权限：已允许"
-        case .notDetermined: voicePermissionsLabel.stringValue = "首次开始语音输入时请求麦克风与语音识别权限。"
-        case .denied: voicePermissionsLabel.stringValue = "麦克风或语音识别权限被拒绝，请在系统设置中允许。"
-        case .restricted: voicePermissionsLabel.stringValue = "系统限制了语音识别权限。"
+        switch SystemVoicePermissionSource().permissionStatus() {
+        case .authorized: voicePermissionsLabel.stringValue = "麦克风权限：已允许（语音在本机识别）"
+        case .notDetermined: voicePermissionsLabel.stringValue = "首次开始语音输入时请求麦克风权限。"
+        case .denied: voicePermissionsLabel.stringValue = "麦克风权限被拒绝，请在系统设置中允许。"
+        case .restricted: voicePermissionsLabel.stringValue = "系统限制了麦克风权限。"
         }
     }
 
@@ -1732,9 +1730,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     @objc private func openVoiceCloudSettings(_ sender: Any?) { select(category: .cloud) }
 
     @objc private func openVoiceSystemSettings(_ sender: Any?) {
-        let destination = SFSpeechRecognizer.authorizationStatus() == .denied || SFSpeechRecognizer.authorizationStatus() == .restricted
-            ? "Privacy_SpeechRecognition" : "Privacy_Microphone"
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(destination)") {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
             NSWorkspace.shared.open(url)
         }
     }

@@ -175,17 +175,26 @@ private final class WiringTextInput: NSObject, IMKTextInput {
 struct VoiceHostWiringTests {
     @Test
     func testSystemPermissionRequestsSurviveBackgroundCallbacks() async {
-        // Speech and microphone authorization callbacks arrive on arbitrary queues.
+        // Microphone authorization callbacks arrive on arbitrary queues.
         let permissions = SystemVoicePermissionSource(
-            requestSpeechAuthorization: { completion in
-                DispatchQueue.global().async { completion(.authorized) }
-            },
             requestMicrophone: { completion in
                 DispatchQueue.global().async { completion(true) }
             }
         )
 
         #expect(await permissions.requestPermissions() == .authorized)
+    }
+
+    @Test
+    func testDictationNeedsOnlyMicrophonePermission() async {
+        // SpeechAnalyzer recognizes on device: the Speech Recognition switch never gates dictation.
+        let granted = SystemVoicePermissionSource(requestMicrophone: { $0(true) }, currentMicrophone: { .granted })
+        #expect(granted.permissionStatus() == .authorized)
+        let undetermined = SystemVoicePermissionSource(requestMicrophone: { $0(false) }, currentMicrophone: { .undetermined })
+        #expect(undetermined.permissionStatus() == .notDetermined)
+        #expect(await undetermined.requestPermissions() == .denied)
+        let denied = SystemVoicePermissionSource(requestMicrophone: { $0(true) }, currentMicrophone: { .denied })
+        #expect(denied.permissionStatus() == .denied)
     }
 
     @Test

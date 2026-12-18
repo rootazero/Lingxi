@@ -6,7 +6,6 @@ import InputMethodKit
 import LingxiVoiceHost
 import LingxiVoiceIMK
 import RustVoiceBridgeFFI
-import Speech
 import HostSupport
 import os
 
@@ -448,56 +447,44 @@ public final class VoicePipelineTargetAdapter: NSObject, IMKVoiceTargetSource, I
     }
 }
 
+/// Microphone permission only. Recognition runs through `SpeechAnalyzer`, whose transcriber
+/// modules work on device; Apple scopes speech-recognition authorization to `SFSpeechRecognizer`
+/// ("Asking Permission to Use Speech Recognition"), and its official SpeechAnalyzer sample asks
+/// for the microphone alone. A denied Speech Recognition switch must not disable dictation.
 @MainActor
 public final class SystemVoicePermissionSource: IMKVoicePermissionSource {
-    // TCC invokes these completions on background queues. Keep them @Sendable so they never
-    // inherit the caller's MainActor isolation; an isolated closure traps in
-    // dispatch_assert_queue when the system calls it off-main.
-    public typealias SpeechAuthorizationRequest = (@escaping @Sendable (SFSpeechRecognizerAuthorizationStatus) -> Void) -> Void
+    // TCC invokes this completion on a background queue. Keep it @Sendable so it never inherits
+    // the caller's MainActor isolation; an isolated closure traps in dispatch_assert_queue when
+    // the system calls it off-main.
     public typealias MicrophoneRequest = (@escaping @Sendable (Bool) -> Void) -> Void
 
-    private let requestSpeechAuthorization: SpeechAuthorizationRequest
     private let requestMicrophone: MicrophoneRequest
+    private let currentMicrophone: () -> AVAudioApplication.recordPermission
 
     public init(
-        requestSpeechAuthorization: @escaping SpeechAuthorizationRequest = { SFSpeechRecognizer.requestAuthorization($0) },
-        requestMicrophone: @escaping MicrophoneRequest = { AVAudioApplication.requestRecordPermission(completionHandler: $0) }
+        requestMicrophone: @escaping MicrophoneRequest = { AVAudioApplication.requestRecordPermission(completionHandler: $0) },
+        currentMicrophone: @escaping () -> AVAudioApplication.recordPermission = { AVAudioApplication.shared.recordPermission }
     ) {
-        self.requestSpeechAuthorization = requestSpeechAuthorization
         self.requestMicrophone = requestMicrophone
+        self.currentMicrophone = currentMicrophone
     }
 
     public func permissionStatus() -> VoicePermissionStatus {
-        Self.status(
-            speech: SFSpeechRecognizer.authorizationStatus(),
-            microphoneDenied: AVAudioApplication.shared.recordPermission == .denied,
-            microphoneUndetermined: AVAudioApplication.shared.recordPermission == .undetermined
-        )
+        switch currentMicrophone() {
+        case .granted: return .authorized
+        case .denied: return .denied
+        default: return .notDetermined
+        }
     }
 
     public func requestPermissions() async -> VoicePermissionStatus {
         let log = Logger(subsystem: "com.lingxi.inputmethod", category: "VoiceStartup")
-        log.notice("request speech permission")
-        let speech = await withCheckedContinuation { continuation in
-            requestSpeechAuthorization { continuation.resume(returning: $0) }
-        }
-        log.notice("speech permission=\(speech.rawValue); request microphone permission")
+        log.notice("request microphone permission")
         let microphone = await withCheckedContinuation { continuation in
             requestMicrophone { continuation.resume(returning: $0) }
         }
         log.notice("microphone permission=\(microphone)")
-        return Self.status(speech: speech, microphoneDenied: !microphone, microphoneUndetermined: false)
-    }
-
-    private static func status(
-        speech: SFSpeechRecognizerAuthorizationStatus,
-        microphoneDenied: Bool,
-        microphoneUndetermined: Bool
-    ) -> VoicePermissionStatus {
-        if speech == .denied || microphoneDenied { return .denied }
-        if speech == .restricted { return .restricted }
-        if speech == .notDetermined || microphoneUndetermined { return .notDetermined }
-        return .authorized
+        return microphone ? .authorized : .denied
     }
 }
 

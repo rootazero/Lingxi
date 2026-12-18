@@ -12,45 +12,49 @@ public extension SpeechAssetInventory {
     func supportedLocales() async -> [Locale] { [] }
 }
 
+/// Asset state for whichever on-device module `AppleTranscriberRouter` picks for a locale, so the
+/// model the user downloads is the model the recognizer later runs.
 public struct AppleSpeechAssetInventory: SpeechAssetInventory {
-    public init() {}
+    private let router: AppleTranscriberRouter
+
+    public init() {
+        router = AppleTranscriberRouter()
+    }
+
+    init(router: AppleTranscriberRouter) {
+        self.router = router
+    }
 
     public func supportedLocales() async -> [Locale] {
-        guard SpeechTranscriber.isAvailable else { return [] }
-        return await SpeechTranscriber.supportedLocales
+        await router.supportedLocales()
     }
 
     public func canonicalLocale(for locale: Locale) async -> Locale? {
-        guard SpeechTranscriber.isAvailable else { return nil }
-        return await SpeechTranscriber.supportedLocale(equivalentTo: locale)
+        await router.route(for: locale)?.locale
     }
 
     public func status(for locale: Locale) async -> SpeechModelStatus {
-        guard let canonical = await canonicalLocale(for: locale) else {
+        guard let route = await router.route(for: locale) else {
             return .unavailable(reason: "unsupported locale")
         }
-
-        let transcriber = SpeechTranscriber(
-            locale: canonical,
-            preset: .progressiveTranscription
-        )
-        return mapStatus(await AssetInventory.status(forModules: [transcriber]))
+        // `AssetInventory.status` reported `.supported` for a zh-CN model that `installedLocales`
+        // listed and `SpeechAnalyzer` ran (macOS 27.2), so an installed locale counts as ready.
+        if route.isInstalled { return .ready }
+        let transcriber = AppleTranscriber(route: route)
+        return mapStatus(await AssetInventory.status(forModules: [transcriber.module]))
     }
 
     public func download(locale: Locale) async throws -> SpeechModelStatus {
-        guard let canonical = await canonicalLocale(for: locale) else {
+        guard let route = await router.route(for: locale) else {
             return .unavailable(reason: "unsupported locale")
         }
-
-        let transcriber = SpeechTranscriber(
-            locale: canonical,
-            preset: .progressiveTranscription
-        )
-        guard let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) else {
-            return await status(for: canonical)
+        let transcriber = AppleTranscriber(route: route)
+        // The request reserves the locale itself; reserving it again by hand is not needed.
+        guard let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber.module]) else {
+            return await status(for: route.locale)
         }
         try await request.downloadAndInstall()
-        return await status(for: canonical)
+        return await status(for: route.locale)
     }
 
     private func mapStatus(_ status: AssetInventory.Status) -> SpeechModelStatus {

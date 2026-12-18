@@ -257,42 +257,47 @@ public struct ContinuousVoiceClock: VoiceClock {
 
 public struct AppleSpeechRecognitionBackend: SpeechRecognitionBackend {
     private let clock: any VoiceClock
+    private let router: AppleTranscriberRouter
 
     public init() {
         clock = ContinuousVoiceClock()
+        router = AppleTranscriberRouter()
     }
 
     public init(clock: any VoiceClock) {
         self.clock = clock
+        router = AppleTranscriberRouter()
     }
 
     public func prepare(locale: Locale) async throws -> SpeechModelStatus {
-        guard SpeechTranscriber.isAvailable else {
-            return .unavailable(reason: "SpeechTranscriber is unavailable")
-        }
-        guard await SpeechTranscriber.supportedLocale(equivalentTo: locale) != nil else {
+        guard await router.route(for: locale) != nil else {
             return .unavailable(reason: "unsupported locale")
         }
         return .ready
     }
 
     public func start(locale: Locale, audio: AsyncStream<AudioSegment>) async throws -> any SpeechRecognitionSession {
-        guard SpeechTranscriber.isAvailable else {
+        guard let route = await router.route(for: locale) else {
             throw SpeechRecognitionBackendError.unavailable
         }
-        let transcriber = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)
+        let transcriber = AppleTranscriber(route: route)
         // `nil` means no installed asset can analyze this locale (observed on macOS 27.2 for a
         // supported-but-not-installed locale), which is a model problem rather than an audio one.
-        guard let bestFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else {
+        guard let bestFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber.module]) else {
             throw SpeechRecognitionBackendError.unavailable
         }
         guard !Task.isCancelled else { throw CancellationError() }
         let target = SpeechAudioFormat(bestFormat)
-        voiceDiagnosticsLog.notice("analyzer locale=\(locale.identifier, privacy: .public) format=\(String(describing: target), privacy: .public)")
+        voiceDiagnosticsLog.notice("analyzer module=\(route.kind.rawValue, privacy: .public) locale=\(route.locale.identifier, privacy: .public) format=\(String(describing: target), privacy: .public)")
         guard target.isAnalyzerInputCompatible else {
             throw SpeechRecognitionBackendError.incompatibleAudioFormat
         }
-        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        // Interactive dictation: user-initiated priority, and keep the model warm briefly so the
+        // next take in the same typing burst starts without reloading it.
+        let analyzer = SpeechAnalyzer(
+            modules: [transcriber.module],
+            options: SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .lingering)
+        )
         do { try await analyzer.prepareToAnalyze(in: target.makeAVAudioFormat()) }
         catch {
             await analyzer.cancelAndFinishNow()
@@ -328,7 +333,7 @@ actor AppleSpeechRecognitionSession: SpeechRecognitionSession {
     nonisolated let results: AsyncThrowingStream<SpeechRecognitionResult, Error>
     private let resultContinuation: AsyncThrowingStream<SpeechRecognitionResult, Error>.Continuation
     private let analyzer: SpeechAnalyzer
-    private let transcriber: SpeechTranscriber
+    private let transcriber: AppleTranscriber
     private let input: AsyncThrowingStream<AnalyzerInput, Error>
     private let feeder: AnalyzerInputFeeder
     private var state = State.created
@@ -337,7 +342,7 @@ actor AppleSpeechRecognitionSession: SpeechRecognitionSession {
 
     init(
         analyzer: SpeechAnalyzer,
-        transcriber: SpeechTranscriber,
+        transcriber: AppleTranscriber,
         audio: AsyncStream<AudioSegment>,
         target: SpeechAudioFormat,
         clock: any VoiceClock
@@ -405,29 +410,29 @@ actor AppleSpeechRecognitionSession: SpeechRecognitionSession {
         var count = 0
         var finalCount = 0
         defer { voiceDiagnosticsLog.notice("results ended count=\(count) final=\(finalCount)") }
+        let continuation = resultContinuation
         do {
-            for try await result in transcriber.results {
+            var stopped = false
+            try await transcriber.forEachResult { result in
                 count += 1
                 if result.isFinal { finalCount += 1 }
                 let mapped = SpeechRecognitionResult(
                     range: SpeechTimeRange(result.range),
-                    text: String(result.text.characters),
+                    text: result.text,
                     isFinal: result.isFinal
                 )
-                switch resultContinuation.yield(mapped) {
+                switch continuation.yield(mapped) {
                 case .enqueued:
-                    continue
-                case .dropped:
-                    resultContinuation.finish(throwing: SpeechRecognitionBackendError.backpressure)
-                    return
+                    return true
                 case .terminated:
-                    return
-                @unknown default:
-                    resultContinuation.finish(throwing: SpeechRecognitionBackendError.backpressure)
-                    return
+                    break
+                default:
+                    continuation.finish(throwing: SpeechRecognitionBackendError.backpressure)
                 }
+                stopped = true
+                return false
             }
-            resultContinuation.finish()
+            if !stopped { continuation.finish() }
         } catch {
             voiceDiagnosticsLog.notice("results failed error=\(voiceDiagnosticErrorCode(error), privacy: .public)")
             resultContinuation.finish(throwing: error)

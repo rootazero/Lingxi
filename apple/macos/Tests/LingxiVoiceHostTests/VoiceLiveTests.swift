@@ -1,10 +1,10 @@
 import AVFAudio
-import Speech
 import XCTest
 @testable import LingxiVoiceHost
 
 /// Optional transport smoke through the actual Apple backend. No permission prompt,
-/// model download, microphone recording or transcript-accuracy assertion.
+/// model download, microphone recording or transcript-accuracy assertion. Replayed audio and
+/// on-device SpeechAnalyzer need neither microphone nor Speech Recognition authorization.
 @MainActor
 final class VoiceLiveTests: XCTestCase {
     func testInstalledChineseModelTransport() async throws { try await replay(locale: "zh-CN") }
@@ -14,10 +14,6 @@ final class VoiceLiveTests: XCTestCase {
     private func replay(locale: String) async throws {
         guard ProcessInfo.processInfo.environment["LINGXI_VOICE_LIVE_TEST"] == "1" else {
             throw XCTSkip("Live Apple test disabled; opt in with LINGXI_VOICE_LIVE_TEST=1")
-        }
-        guard SFSpeechRecognizer.authorizationStatus() == .authorized,
-              AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
-            throw XCTSkip("Unavailable: existing speech/microphone authorization required; test does not prompt")
         }
         let models = SpeechModelController()
         let status = await models.status(locale: Locale(identifier: locale))

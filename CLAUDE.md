@@ -202,6 +202,7 @@ Windows 已批准的 L3 自动纠错仅限进程内 Workbench 自有只读输出
 - **spec 是唯一真相**。先 brainstorm 再立 spec，spec 逐节确认后写计划，计划按任务 TDD 实施。设计变更先改 spec 并标「YYYY-MM-DD 修订」，再改代码。
 - Rust 子系统、平台宿主、云端、方向与仓库治理的 spec / 计划统一放在 `docs/superpowers/{specs,plans}/`；这是文档集中位置，不再按仓库拆分。
 - 计划用 superpowers `writing-plans` 格式，实施用 `subagent-driven-development` 或 `executing-plans`，代码改动在 git worktree 里做，`--ff-only` 合回 main。
+- **worktree 与构建产物位置（2026-12-24 制定）**：开发分支的 worktree 只能建在本项目根目录的 `.worktrees/` 下，禁止建在用户目录、系统临时目录或其他任何位置。构建缓存与生成物留在所属 worktree 内，不得指向系统盘；测试产生的临时目录须在测试结束时删除，分支用完后清理其 worktree 与构建产物。
 - 代码之外的决定（取舍、停放的发现、数据状态）记入 Claude 持久记忆、`docs/decisions/` 或 spec，不靠对话记忆。
 - 提交 `<type>: <description>`，type ∈ feat fix refactor docs test chore perf ci；不加署名行。
 - 每个子项目的验收指标写进 spec 并可复现测量（引擎的样板：spec §4 + `lingxi eval`）。

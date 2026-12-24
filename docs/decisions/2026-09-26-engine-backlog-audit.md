@@ -120,7 +120,7 @@
 
 ## 核对依据
 
-- `CLAUDE.md` §6、§9、§10。
+- [系统契约](../architecture/system-contract.md)「Rust / Swift 边界」「语音路由」与[开发工作流](../governance/development-workflow.md)「工作流」（原 `CLAUDE.md` §6、§9、§10）。
 - `docs/decisions/2026-09-24-phase-4-open-items.md`。
 - `docs/decisions/2026-09-24-parked-for-later-specs.md`。
 - `docs/superpowers/specs/2026-09-19-core-engine-design.md` §4、§7.3、§8、§13。

@@ -1447,3 +1447,53 @@ struct SettingsTests {
         view.subviews + view.subviews.flatMap(allSubviews)
     }
 }
+
+@MainActor
+struct SettingsAuxiliaryTableTests {
+    private func temporaryDirectory() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }
+
+    /// Import does not parse, so this also installs tables the engine cannot read.
+    private func importTable(_ name: String, _ text: String, in root: URL) throws -> AuxiliaryTableReference {
+        let library = AuxiliaryTableLibrary.configured(directory: root)
+        let draft = try library.stageImport(data: Data(text.utf8), sourceName: "\(name).tsv", rule: .none)
+        return try library.commitImport(draft, stats: .init(read: 1, usable: 1)).reference
+    }
+
+    @Test func unparseableAuxiliaryTableIsNeverSaved() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let good = try importTable("good", "星\tab\n", in: root)
+        let bad = try importTable("bad", "no tab, so no usable record\n", in: root)
+        let store = AppGroupStore(sharedDirectoryURL: root)
+        _ = try store.mutate { current in
+            var settings = current.auxiliaryCode
+            settings.select(good)
+            return current.withAuxiliaryCode(settings)
+        }
+        let model = SettingsModel(store: store)
+
+        #expect(!model.selectAuxiliaryTable(bad))
+        #expect(try store.load().auxiliaryCode.selectedTable == good)
+        #expect(model.configuration.auxiliaryCode.selectedTable == good)
+        #expect(model.diagnostic.contains("无法解析"), "\(model.diagnostic)")
+    }
+
+    @Test func auxiliaryMigrationFailureIsShownUntilATableIsSelected() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let good = try importTable("good", "星\tab\n", in: root)
+        let store = AppGroupStore(sharedDirectoryURL: root)
+        _ = try store.mutate { $0.withAuxiliaryCode(.init(customFileName: "gone.tsv")) }
+        let model = SettingsModel(store: store)
+        #expect(model.diagnostic.contains("旧辅助码表迁移失败"), "\(model.diagnostic)")
+
+        #expect(model.selectAuxiliaryTable(good))
+        #expect(try store.load().auxiliaryCode.selectedTable == good)
+        #expect(!model.diagnostic.contains("旧辅助码表迁移失败"), "\(model.diagnostic)")
+    }
+}

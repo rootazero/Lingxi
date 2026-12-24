@@ -143,7 +143,10 @@ if [[ "$*" == *--verify* && "$*" == *"$LINGXI_INSTALL_ROOT/Lingxi.app"* && "${TE
 exec "$TEST_CODESIGN" "$@"
 ''')
         self.tool('cp', '''if [[ "$*" == *.staged.* && "${TEST_COPY_FAIL:-0}" == 1 ]]; then exit 96; fi
-exec "$TEST_CP" "$@"
+"$TEST_CP" "$@"
+if [[ -n "${TEST_FORBIDDEN_RESOURCE:-}" && "${@: -1}" == */Contents/Resources/MenuBarIcon.tiff ]]; then
+  printf 'stale generated dictionary sidecar\\n' > "$(dirname "${@: -1}")/${TEST_FORBIDDEN_RESOURCE}"
+fi
 ''')
         self.tool('mv', '''"$TEST_MV" "$@" || exit $?
 if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill -"$TEST_SWAP_SIGNAL" "$TEST_BUILD_PID"; fi
@@ -419,6 +422,16 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn('图标与 SVG 不一致', result.stdout)
         self.assertFalse((self.root / 'events').exists(), result.stdout)
+
+    def test_build_rejects_auxiliary_metadata_and_notices_in_bundle(self):
+        for name in ['aux-strokes-manifest.json', 'aux-strokes-metadata.json',
+                     'wanxiang-metadata.json', 'moqi-metadata.json', 'NOTICE-wanxiang.txt',
+                     'NOTICE-moqi.txt', 'NOTICE-auxiliary.txt', 'manifest.json',
+                     'dictionary-manifest.json', 'NOTICE-base.txt']:
+            with self.subTest(name=name):
+                result = self.run_build('--no-sign', TEST_FORBIDDEN_RESOURCE=name)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn('词库不得编译打包进 App', result.stdout)
 
     def test_verifier_rejects_dictionary_assets_in_bundle(self):
         self.good_build()

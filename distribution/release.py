@@ -2,6 +2,7 @@
 """Build and verify immutable dictionary releases; never uploads by default."""
 import argparse
 import hashlib
+from importlib.util import module_from_spec, spec_from_file_location
 import json
 from pathlib import Path
 import re
@@ -17,6 +18,21 @@ else:
 
 MAX_LEXICONS = 256  # native distribution adapter, excluding sidecars
 KINDS = {"base", "extension", "english", "emoji", "emoji_search", "levels", "auxiliary", "metadata", "license", "wubi86"}
+OFFICIAL_AUXILIARY_IDS = {"builtin-strokes", "wanxiang", "moqi"}
+MAX_METADATA_BYTES = 64 * 1024
+PUBLICATION_FILENAME_PATTERNS = {
+    "base": r".+\.lx",
+    "extension": r".+\.lx",
+    "wubi86": r".+\.lx",
+    "english": r"english-words\.tsv",
+    "emoji": r"emoji-annotations\.tsv",
+    "emoji_search": r"emoji-search\.tsv",
+    "levels": r"levels-en\.tsv",
+    "metadata": r".+\.json",
+    "auxiliary": r".+\.tsv",
+    "license": r"(?!.*(?:\.tsv|\.lx|\.json)$).+",
+}
+AUXILIARY_ROW = re.compile(r"[^\x00-\x7F]\t[a-z]+")
 
 
 def require_url(value):
@@ -29,6 +45,20 @@ def require_url(value):
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def looks_like_auxiliary_table(path: Path) -> bool:
+    with path.open("rb") as stream:
+        data = stream.read(64 * 1024)
+    if path.stat().st_size > len(data) and not data.endswith(b"\n"):
+        data = data[:data.rfind(b"\n")] if b"\n" in data else b""
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return False
+    rows = [line.rstrip() for line in text.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
+    return bool(rows) and all(AUXILIARY_ROW.fullmatch(row) for row in rows)
 
 
 def write_json(path, value):
@@ -94,6 +124,96 @@ def validate_manifest(manifest):
     return manifest
 
 
+def validate_publication(manifest: dict, directory: Path) -> None:
+    """Enforce gates for newly built or promoted releases, not legacy verification."""
+    resources = {resource["id"]: resource for resource in manifest["resources"]}
+    for resource in manifest["resources"]:
+        resource_id = resource["id"]
+        kind = resource["kind"]
+        if resource_id in OFFICIAL_AUXILIARY_IDS and kind != "auxiliary":
+            raise ValueError(f"official auxiliary ID has the wrong kind: {resource_id}")
+        if not re.fullmatch(PUBLICATION_FILENAME_PATTERNS[kind], resource["filename"]):
+            raise ValueError(f"resource filename does not match its kind: {resource_id}")
+        if kind != "auxiliary":
+            try:
+                auxiliary_content = looks_like_auxiliary_table(directory / resource["filename"])
+            except OSError as error:
+                raise ValueError(f"cannot inspect resource content: {resource_id}: {error}") from error
+            if auxiliary_content:
+                raise ValueError(f"non-auxiliary resource contains an auxiliary table: {resource_id}")
+    pending = list(manifest["default_resource_ids"])
+    defaults = set()
+    while pending:
+        resource_id = pending.pop()
+        if resource_id in defaults:
+            continue
+        resource = resources[resource_id]
+        if resource["kind"] in {"auxiliary", "wubi86"}:
+            raise ValueError(f"default resources cannot include optional kind {resource['kind']}: {resource_id}")
+        if resource["kind"] == "extension" and resource_id != "official-domain":
+            raise ValueError(f"default resources and dependencies only allow official-domain, got {resource_id}")
+        defaults.add(resource_id)
+        pending.extend(resource["dependencies"])
+
+    metadata_documents = {}
+    for resource in manifest["resources"]:
+        if resource["kind"] != "metadata":
+            continue
+        path = directory / resource["filename"]
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(f"missing or linked metadata: {resource['filename']}")
+        if path.stat().st_size > MAX_METADATA_BYTES:
+            raise ValueError(f"metadata exceeds 64 KiB: {resource['filename']}")
+        try:
+            metadata_documents[resource["id"]] = json.loads(path.read_text(encoding="utf-8"))
+        except (UnicodeError, json.JSONDecodeError) as error:
+            raise ValueError(f"invalid metadata JSON: {resource['filename']}: {error}") from error
+        if not isinstance(metadata_documents[resource["id"]], dict):
+            raise ValueError(f"metadata must be a JSON object: {resource['filename']}")
+
+    auxiliary = [resource for resource in manifest["resources"] if resource["kind"] == "auxiliary"]
+    metadata_parents = {resource["id"]: set() for resource in manifest["resources"]
+                        if resource["kind"] == "metadata"}
+    for resource in auxiliary:
+        for dependency in resource["dependencies"]:
+            if dependency in metadata_parents:
+                metadata_parents[dependency].add(resource["id"])
+    for metadata_id, parents in metadata_parents.items():
+        if len(parents) != 1:
+            raise ValueError(f"metadata requires exactly one auxiliary parent: {metadata_id}")
+    if not auxiliary:
+        return
+    verifier_path = Path(__file__).resolve().parents[1] / "core/tools/auxiliary/verify_manifest.py"
+    if not verifier_path.is_file():
+        raise RuntimeError(
+            "auxiliary publication requires the full pinned Lingxi tools checkout; "
+            "core/tools/auxiliary/verify_manifest.py is missing"
+        )
+    spec = spec_from_file_location("_lingxi_auxiliary_verify_manifest", verifier_path)
+    verifier = module_from_spec(spec)
+    spec.loader.exec_module(verifier)
+    validate_auxiliary_manifest = verifier.validate
+
+    for resource in auxiliary:
+        resource_id = resource["id"]
+        if resource_id not in OFFICIAL_AUXILIARY_IDS:
+            raise ValueError(f"unapproved official auxiliary table: {resource_id}")
+        metadata_ids = [dependency for dependency in resource["dependencies"]
+                        if resources[dependency]["kind"] == "metadata"]
+        if len(metadata_ids) != 1:
+            raise ValueError(f"auxiliary resource requires exactly one metadata dependency: {resource_id}")
+        metadata = metadata_documents[metadata_ids[0]]
+        if metadata.get("id") != resource_id:
+            raise ValueError(f"auxiliary metadata ID does not match resource: {resource_id}")
+        if metadata.get("source_kind") != "bundled" or metadata.get("redistribution") != "bundled_audited":
+            raise ValueError(f"auxiliary resource must be bundled and bundled_audited: {resource_id}")
+        metadata_resource = resources[metadata_ids[0]]
+        try:
+            validate_auxiliary_manifest(directory / metadata_resource["filename"], directory / resource["filename"])
+        except (ValueError, TypeError) as error:
+            raise ValueError(f"invalid auxiliary metadata: {resource_id}: {error}") from error
+
+
 def build_release(source: Path, output: Path, release_id: str, base_url: str) -> dict:
     if output.exists():
         raise FileExistsError(f"release output already exists: {output}")
@@ -119,6 +239,7 @@ def build_release(source: Path, output: Path, release_id: str, base_url: str) ->
             shutil.copyfile(source / resource["filename"], pending / resource["filename"])
         write_json(pending / "manifest.json", manifest)
         verify_release(pending)
+        validate_publication(manifest, pending)
         # mkdir reserves the destination. A concurrent publisher cannot replace it.
         output.mkdir()
         try:
@@ -156,6 +277,7 @@ def promote_channel(channel: dict, directory: Path, series: str, manifest_url: s
     manifest = verify_release(directory, series=series)
     if manifest["release_id"] in channel.get("withdrawn_release_ids", []):
         raise ValueError("cannot promote withdrawn release")
+    validate_publication(manifest, directory)
     entry = dict(series=series, release_id=manifest["release_id"], manifest_url=manifest_url,
                  manifest_sha256=digest(directory / "manifest.json"), capabilities=manifest["capabilities"])
     return {**channel, "releases": [r for r in channel["releases"] if r["series"] != series] + [entry]}

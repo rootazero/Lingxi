@@ -1,13 +1,14 @@
 //! Blocking HTTPS and hashing live on one platform worker, never in key processing.
 use crate::distribution::{
     atomic_json, read_json, sha256, Channel, Installation, InstalledRelease, ReleaseManifest,
-    Result, UpdatePolicy,
+    Resource, Result, UpdatePolicy,
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::{self, File},
     io::{Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
@@ -31,6 +32,99 @@ pub struct UpdateSnapshot {
     pub can_rollback: bool,
     pub last_http_status: Option<u16>,
     pub completed_checks: u64,
+    /// The installed files are still being verified, so `optional_resources` is not filled yet.
+    pub resources_pending: bool,
+    /// Every optional resource of the installed release, in manifest order.
+    pub optional_resources: Vec<OptionalResourceState>,
+    /// Wanted resources of the installed release that the offered release no longer publishes.
+    pub dropped_resource_ids: Vec<String>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OptionalPhase {
+    NotDownloaded,
+    Queued,
+    Downloading,
+    Installed,
+    Failed,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptionalResourceState {
+    pub id: String,
+    pub kind: String,
+    /// Size of the resource and whatever it needs beyond the required set.
+    pub byte_length: u64,
+    pub phase: OptionalPhase,
+    /// Removing it would change something: it has files beyond the required set, usable or
+    /// not, or it is still wanted although they are gone.
+    pub removable: bool,
+    /// Why the last download or removal of this resource did not happen.
+    pub message: Option<String>,
+    pub name: String,
+    pub record_count: Option<u64>,
+    pub source: Option<String>,
+    /// Bytes received by the download that is running for this resource.
+    pub downloaded_bytes: u64,
+    /// Why this resource cannot be downloaded at all.
+    pub unavailable_reason: Option<String>,
+}
+
+const NOT_CONFIGURED: &str = "尚未配置官方词库更新地址";
+const NO_DICTIONARY: &str = "词库尚未安装，请先完成基础词库下载";
+const NOT_OPTIONAL: &str = "当前词库版本不提供这个可选资源";
+const REQUIRED_DAMAGED: &str = "基础词库文件缺失或损坏，请先检查更新完成修复";
+const IN_USE: &str = "正在使用，请先改选其他项再删除";
+const INVALID_OPTIONAL: &str = "下载的内容无法使用，请重试或更新 App";
+const DAMAGED_OPTIONAL: &str = "文件缺失或损坏，请重新下载";
+const INVALID_METADATA: &str = "码表说明缺失或无效，请更新词库或 App";
+const BUSY_REMOVAL: &str = "正在下载或检查更新，请稍后再删除";
+const NO_LICENSE: &str = "无法读取许可证文件，请检查更新完成修复";
+/// Hosts list the names next to it.
+const MORE_DROPPED: &str = "这次更新会去掉的词库有变化，请核对后再次安装。";
+const CANCELLED: &str = "Dictionary update cancelled";
+const NETWORK: &str = "Dictionary network: ";
+const VALIDATION: &str = "Dictionary validation: ";
+
+/// The raw cause goes to the log. The user gets Chinese text without local paths.
+pub(crate) fn user_message(raw: &str) -> String {
+    eprintln!("Dictionary update: {raw}");
+    for known in [
+        NOT_CONFIGURED,
+        NO_DICTIONARY,
+        NOT_OPTIONAL,
+        REQUIRED_DAMAGED,
+        IN_USE,
+        INVALID_OPTIONAL,
+        INVALID_METADATA,
+        NO_LICENSE,
+    ] {
+        if raw == known {
+            return known.into();
+        }
+    }
+    if let Some(status) = raw.strip_prefix("Dictionary server HTTP ") {
+        return format!("词库服务器返回错误（HTTP {status}），请稍后重试");
+    }
+    let message = if raw == CANCELLED {
+        "已取消下载"
+    } else if raw.starts_with(NETWORK) {
+        "网络连接失败，请检查网络后重试"
+    } else if raw.starts_with("Dictionary size/hash mismatch")
+        || raw.starts_with("Dictionary manifest SHA-256")
+        || raw.starts_with("Dictionary exceeds declared size")
+    {
+        "下载内容校验失败，请重试"
+    } else if raw.starts_with(VALIDATION) {
+        "词库格式校验未通过，请重试或更新 App"
+    } else if raw.starts_with("Unsupported optional resource list") {
+        "可选词库列表由更新版本的灵犀保存，请先更新 App"
+    } else if raw.starts_with("Dictionary removal failed") {
+        "删除失败，请稍后重试"
+    } else {
+        "词库操作失败，请稍后重试"
+    };
+    message.into()
 }
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -42,29 +136,79 @@ struct Persistent {
     manifest_hash: Option<String>,
     manifest: Option<ReleaseManifest>,
 }
+struct Prepared {
+    release: InstalledRelease,
+    rollback: bool,
+    /// An automatic update never drops a wanted resource.
+    automatic: bool,
+}
+struct Download {
+    id: String,
+    cancelled: Arc<AtomicBool>,
+    downloaded_bytes: u64,
+}
+/// The last download or removal of a resource that did not happen.
+struct Notice {
+    download_failed: bool,
+    message: String,
+}
 struct Shared {
     view: UpdateSnapshot,
-    prepared: Option<(InstalledRelease, bool)>,
+    prepared: Option<Prepared>,
+    queued: VecDeque<String>,
+    running: Option<Download>,
+    /// Checks, installs and rollbacks that were requested and have not finished.
+    operations: usize,
+    /// Cancels the newest of them.
+    operation_cancelled: Arc<AtomicBool>,
+    /// The worker has a command in hand. Cleared together with the state it publishes.
+    busy: bool,
+    notices: BTreeMap<String, Notice>,
+    /// Counts changes to the installed optional resources, so hosts know to reload.
+    revision: u64,
+}
+impl Shared {
+    /// The token for a new check, install or rollback, or `None` when one is already pending.
+    /// A request made while the pending one is being cancelled is a new request.
+    fn begin_operation(&mut self) -> Option<Arc<AtomicBool>> {
+        if self.operations > 0 && !self.operation_cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.operations += 1;
+        self.operation_cancelled = Arc::default();
+        Some(self.operation_cancelled.clone())
+    }
+    fn idle(&self) -> bool {
+        !self.busy && self.operations == 0 && self.running.is_none() && self.queued.is_empty()
+    }
+}
+enum Operation {
+    Check,
+    Install(BTreeSet<String>),
+    Rollback,
 }
 enum Command {
-    Check,
-    Install,
+    Run(Operation, Arc<AtomicBool>),
+    /// Runs the next queued optional download.
+    Optional,
+    /// Removes an optional resource; the sender is answered once that is published.
+    Remove(String, BTreeSet<String>, Sender<()>),
+    /// The host activated a prepared release.
+    Activated,
     Policy(bool, bool),
     Ignore,
-    Rollback,
     Stop,
 }
 struct Handle {
     worker: Mutex<Option<thread::JoinHandle<()>>>,
     shared: Arc<Mutex<Shared>>,
     tx: Sender<Command>,
-    cancelled: Arc<AtomicBool>,
-    operating: Arc<AtomicBool>,
+    stopping: Arc<AtomicBool>,
     installation: Installation,
 }
 impl Drop for Handle {
     fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        self.stopping.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Command::Stop);
         if let Ok(worker) = self.worker.get_mut() {
             if let Some(worker) = worker.take() {
@@ -94,23 +238,30 @@ impl DictionaryUpdater {
         let shared = Arc::new(Mutex::new(Shared {
             view: UpdateSnapshot {
                 phase: "idle".into(),
-                active_release_id: installation.active()?.map(|r| r.manifest.release_id),
-                can_rollback: installation.previous()?.is_some(),
+                resources_pending: true,
+                active_release_id: installation.active_id()?,
+                can_rollback: installation.has_previous()?,
                 policy: persistent.policy.clone(),
                 ..UpdateSnapshot::default()
             },
             prepared: None,
+            queued: VecDeque::new(),
+            running: None,
+            operations: 0,
+            operation_cancelled: Arc::default(),
+            busy: false,
+            notices: BTreeMap::new(),
+            revision: 0,
         }));
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let operating = Arc::new(AtomicBool::new(false));
+        let stopping = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let worker = Worker {
             installation: installation.clone(),
             channel_url: channel_url.clone(),
             persistent,
             shared: shared.clone(),
-            cancelled: cancelled.clone(),
-            operating: operating.clone(),
+            cancelled: Arc::default(),
+            stopping: stopping.clone(),
             available: None,
             agent: ureq::Agent::config_builder()
                 .http_status_as_error(false)
@@ -139,8 +290,7 @@ impl DictionaryUpdater {
                 worker: Mutex::new(Some(worker)),
                 shared,
                 tx,
-                cancelled,
-                operating,
+                stopping,
                 installation,
             }),
         };
@@ -148,47 +298,151 @@ impl DictionaryUpdater {
         Ok(updater)
     }
     pub fn snapshot(&self) -> UpdateSnapshot {
-        let mut view = self
-            .handle
-            .shared
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .view
-            .clone();
+        let shared = self.shared();
+        let mut view = shared.view.clone();
+        for item in &mut view.optional_resources {
+            match &shared.running {
+                Some(download) if download.id == item.id => {
+                    item.phase = OptionalPhase::Downloading;
+                    item.downloaded_bytes = download.downloaded_bytes;
+                    item.message = None;
+                }
+                _ if shared.queued.contains(&item.id) => {
+                    item.phase = OptionalPhase::Queued;
+                    item.message = None;
+                }
+                _ => {
+                    if let Some(notice) = shared.notices.get(&item.id) {
+                        if notice.download_failed {
+                            item.phase = OptionalPhase::Failed;
+                        }
+                        item.message = Some(notice.message.clone());
+                    }
+                }
+            }
+        }
         // A terminal phase also means persisted policy and coalescing ownership are complete.
-        if self.handle.operating.load(Ordering::Relaxed)
-            && !matches!(view.phase.as_str(), "checking" | "downloading")
-        {
+        if shared.operations > 0 && !matches!(view.phase.as_str(), "checking" | "downloading") {
             view.phase = "checking".into();
         }
         view
+    }
+    fn shared(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.handle.shared.lock().unwrap_or_else(|e| e.into_inner())
     }
     pub fn check(&self, manual: bool) {
         if !manual && !self.snapshot().policy.should_check(now(), false) {
             return;
         }
-        self.operation(Command::Check);
+        self.operation(Operation::Check);
     }
-    fn operation(&self, command: Command) {
-        if self.handle.operating.swap(true, Ordering::Relaxed) {
+    fn operation(&self, operation: Operation) {
+        let mut shared = self.shared();
+        let Some(cancelled) = shared.begin_operation() else {
+            return;
+        };
+        if self
+            .handle
+            .tx
+            .send(Command::Run(operation, cancelled))
+            .is_err()
+        {
+            shared.operations -= 1;
+        }
+    }
+    /// `confirmed_dropped` are the wanted resources the user was shown as going away. Nothing
+    /// else may be dropped, even when the list grew while the question was open.
+    pub fn install(&self, confirmed_dropped: &BTreeSet<String>) {
+        self.operation(Operation::Install(confirmed_dropped.clone()));
+    }
+    /// Adds one optional resource to the installed release. A failure is reported on that
+    /// resource only. Downloads wait behind the running work; a repeated request is queued once.
+    pub fn download_optional(&self, id: &str) {
+        let mut shared = self.shared();
+        let running = shared.running.as_ref().is_some_and(|download| {
+            download.id == id && !download.cancelled.load(Ordering::Relaxed)
+        });
+        if running || shared.queued.iter().any(|queued| queued == id) {
             return;
         }
-        self.handle.cancelled.store(false, Ordering::Relaxed);
-        if self.handle.tx.send(command).is_err() {
-            self.handle.operating.store(false, Ordering::Relaxed);
+        shared.queued.push_back(id.to_owned());
+        let _ = self.handle.tx.send(Command::Optional);
+    }
+    /// Stops the download of one optional resource, whether it is running or waiting.
+    pub fn cancel_optional(&self, id: &str) {
+        let mut shared = self.shared();
+        shared.queued.retain(|queued| queued != id);
+        if let Some(download) = shared.running.as_ref().filter(|d| d.id == id) {
+            download.cancelled.store(true, Ordering::Relaxed);
         }
     }
-    pub fn install(&self) {
-        self.operation(Command::Install);
+    /// Removes a downloaded optional resource. `active_ids` are the resource IDs in use; they
+    /// and their dependencies stay. It is accepted only while no other work is pending and has
+    /// happened when this returns, so nothing can select the resource in between.
+    pub fn remove_optional(&self, id: &str, active_ids: &BTreeSet<String>) {
+        let (done, finished) = mpsc::channel();
+        {
+            let mut shared = self.shared();
+            if !shared.idle() {
+                shared.notices.insert(
+                    id.to_owned(),
+                    Notice {
+                        download_failed: false,
+                        message: BUSY_REMOVAL.into(),
+                    },
+                );
+                return;
+            }
+            shared.busy = true;
+            let command = Command::Remove(id.to_owned(), active_ids.clone(), done);
+            if self.handle.tx.send(command).is_err() {
+                shared.busy = false;
+                return;
+            }
+        }
+        let _ = finished.recv();
+    }
+    /// The license texts that come with one optional resource.
+    pub fn license_text(&self, id: &str) -> Result<String> {
+        let release = self.handle.installation.active()?.ok_or(NO_DICTIONARY)?;
+        let manifest = &release.manifest;
+        if !manifest.optional_resources().any(|r| r.id == id) {
+            return Err(NOT_OPTIONAL.into());
+        }
+        let own = manifest.closure([&id.to_owned()]);
+        let texts = manifest
+            .resources
+            .iter()
+            .filter(|r| r.kind == "license" && own.contains(&r.id))
+            .map(|r| {
+                release
+                    .intact(r)
+                    .and_then(|()| fs::read_to_string(release.path(r)).map_err(|e| e.to_string()))
+            })
+            .collect::<Result<Vec<_>>>()
+            .map_err(|error| {
+                eprintln!("Dictionary license: {error}");
+                NO_LICENSE.to_owned()
+            })?;
+        if texts.is_empty() {
+            return Err(NO_LICENSE.into());
+        }
+        Ok(texts.join("\n\n"))
     }
     pub fn rollback(&self) {
-        self.operation(Command::Rollback);
+        self.operation(Operation::Rollback);
     }
+    /// Stops the work in progress and nothing that waits behind it.
     pub fn cancel(&self) {
-        self.handle.cancelled.store(true, Ordering::Relaxed);
+        let shared = self.shared();
+        match &shared.running {
+            Some(download) => download.cancelled.store(true, Ordering::Relaxed),
+            None => shared.operation_cancelled.store(true, Ordering::Relaxed),
+        }
     }
     pub fn set_policy(&self, checks: bool, install: bool) {
-        if !install && self.snapshot().policy.automatic_install {
+        let view = self.snapshot();
+        if !install && view.policy.automatic_install && view.phase == "downloading" {
             self.cancel();
         }
         let _ = self.handle.tx.send(Command::Policy(checks, install));
@@ -198,43 +452,55 @@ impl DictionaryUpdater {
     }
     /// Small record publication only. The caller must first build its replacement host at an idle boundary.
     pub fn activate_prepared(&self) -> Result<Option<InstalledRelease>> {
-        if self.handle.operating.load(Ordering::Relaxed) {
+        let mut shared = self.shared();
+        // A running download may still have to be added to the prepared release.
+        if shared.operations > 0
+            || shared.view.phase != "readyToActivate"
+            || shared.running.is_some()
+        {
             return Ok(None);
         }
-        let mut shared = self.handle.shared.lock().unwrap_or_else(|e| e.into_inner());
-        if shared.view.phase != "readyToActivate" {
-            return Ok(None);
-        }
-        let Some((release, rollback)) = shared.prepared.as_ref() else {
+        let Some(prepared) = shared.prepared.as_ref() else {
             return Ok(None);
         };
-        if *rollback {
-            self.handle.installation.rollback_prepared(release)?;
+        if prepared.rollback {
+            self.handle
+                .installation
+                .rollback_prepared(&prepared.release)?;
         } else {
-            self.handle.installation.activate(release)?;
+            self.handle.installation.activate(&prepared.release)?;
         }
-        let release = release.clone();
+        let release = prepared.release.clone();
         shared.prepared = None;
         shared.view.phase = "current".into();
         shared.view.active_release_id = Some(release.manifest.release_id.clone());
         shared.view.available_release_id = None;
         shared.view.active_withdrawn = false;
-        shared.view.can_rollback = self.handle.installation.previous()?.is_some();
+        shared.view.can_rollback = self.handle.installation.has_previous()?;
         shared.view.message = None;
+        shared.view.dropped_resource_ids.clear();
+        let _ = self.handle.tx.send(Command::Activated);
         Ok(Some(release))
     }
     pub fn prepared(&self) -> Option<InstalledRelease> {
-        if self.handle.operating.load(Ordering::Relaxed) {
+        let shared = self.shared();
+        if shared.operations > 0
+            || shared.view.phase != "readyToActivate"
+            || shared.running.is_some()
+        {
             return None;
         }
-        let shared = self.handle.shared.lock().unwrap_or_else(|e| e.into_inner());
-        if shared.view.phase != "readyToActivate" {
-            return None;
-        }
-        shared.prepared.as_ref().map(|(release, _)| release.clone())
+        shared.prepared.as_ref().map(|p| p.release.clone())
     }
     pub fn active(&self) -> Result<Option<InstalledRelease>> {
         self.handle.installation.active()
+    }
+    /// Reads only the activation record, for callers that poll.
+    pub(crate) fn active_release_id(&self) -> Result<Option<String>> {
+        self.handle.installation.active_id()
+    }
+    pub(crate) fn resources_revision(&self) -> u64 {
+        self.shared().revision
     }
 }
 struct Worker {
@@ -242,8 +508,9 @@ struct Worker {
     channel_url: Option<String>,
     persistent: Persistent,
     shared: Arc<Mutex<Shared>>,
+    /// Cancels the work in hand.
     cancelled: Arc<AtomicBool>,
-    operating: Arc<AtomicBool>,
+    stopping: Arc<AtomicBool>,
     available: Option<ReleaseManifest>,
     agent: ureq::Agent,
     validate: fn(&InstalledRelease) -> Result<()>,
@@ -260,28 +527,56 @@ impl Worker {
         )
     }
     fn run(mut self, rx: Receiver<Command>) {
+        // Verifying installed files hashes them, so it happens here and not while polling.
+        self.refresh(None);
         loop {
             let command = match rx.recv_timeout(Duration::from_secs(5)) {
                 Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => return,
                 Ok(command) => command,
                 Err(RecvTimeoutError::Timeout) => {
-                    if !self.persistent.policy.should_check(now(), false)
-                        || self.operating.swap(true, Ordering::Relaxed)
-                    {
+                    if !self.persistent.policy.should_check(now(), false) {
                         continue;
                     }
-                    self.cancelled.store(false, Ordering::Relaxed);
-                    Command::Check
+                    let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                    // A removal that was just accepted goes first.
+                    match (!shared.busy).then(|| shared.begin_operation()).flatten() {
+                        Some(cancelled) => Command::Run(Operation::Check, cancelled),
+                        None => continue,
+                    }
                 }
             };
-            let operation = matches!(
-                command,
-                Command::Check | Command::Install | Command::Rollback
-            );
+            // Queued work must not delay shutdown.
+            if self.stopping.load(Ordering::Relaxed) {
+                return;
+            }
+            self.update(|s| s.busy = true);
+            self.cancelled = Arc::default();
+            let mut operation = false;
+            let mut changed = false;
+            let mut answer = None;
             let result = match command {
-                Command::Check => self.check(),
-                Command::Install => self.install(),
-                Command::Rollback => self.rollback(),
+                Command::Run(requested, cancelled) => {
+                    operation = true;
+                    self.cancelled = cancelled;
+                    match requested {
+                        Operation::Check => self.check(),
+                        Operation::Install(confirmed) => self.install_listed(&confirmed),
+                        Operation::Rollback => self.rollback(),
+                    }
+                }
+                Command::Optional => {
+                    changed = self.run_optional();
+                    Ok(())
+                }
+                Command::Remove(id, active_ids, done) => {
+                    changed = self.run_removal(&id, &active_ids);
+                    answer = Some(done);
+                    Ok(())
+                }
+                Command::Activated => {
+                    self.update(|s| s.notices.clear());
+                    Ok(())
+                }
                 Command::Policy(checks, install) => {
                     self.persistent.policy.automatic_checks = checks;
                     self.persistent.policy.automatic_install = install;
@@ -306,10 +601,22 @@ impl Worker {
                 }
                 Command::Stop => return,
             };
+            // Stopping is not an outcome to record.
+            if self.stopping.load(Ordering::Relaxed) {
+                return;
+            }
             if let Err(message) = result {
-                self.persistent
-                    .policy
-                    .failed(now(), self.retry_after.take());
+                // What the user cancelled is not a failing network, so it is not retried early.
+                let message = if self.cancelled.load(Ordering::Relaxed) {
+                    self.persistent.policy.postponed(now());
+                    self.retry_after = None;
+                    user_message(CANCELLED)
+                } else {
+                    self.persistent
+                        .policy
+                        .failed(now(), self.retry_after.take());
+                    user_message(&message)
+                };
                 let policy = self.persistent.policy.clone();
                 self.update(|s| {
                     s.view.phase = "failed".into();
@@ -320,8 +627,9 @@ impl Worker {
             }
             let policy = self.persistent.policy.clone();
             self.update(|s| s.view.policy = policy);
-            if operation {
-                self.operating.store(false, Ordering::Relaxed);
+            self.refresh(Some((operation, changed)));
+            if let Some(done) = answer {
+                let _ = done.send(());
             }
         }
     }
@@ -338,7 +646,7 @@ impl Worker {
                 request = request.header("If-Modified-Since", modified);
             }
         }
-        let response = request.call().map_err(|e| e.to_string())?;
+        let response = request.call().map_err(|e| format!("{NETWORK}{e}"))?;
         let status = response.status().as_u16();
         self.update(|s| s.view.last_http_status = Some(status));
         if status != 200 && status != 304 {
@@ -360,7 +668,7 @@ impl Worker {
         Ok(response)
     }
     fn check(&mut self) -> Result<()> {
-        let url = self.channel_url.clone().ok_or("尚未配置官方词库更新地址")?;
+        let url = self.channel_url.clone().ok_or(NOT_CONFIGURED)?;
         self.persistent.policy.last_attempt = Some(now());
         self.retry_after = None;
         self.save()?;
@@ -389,7 +697,7 @@ impl Worker {
             response
                 .body_mut()
                 .read_to_string()
-                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{NETWORK}{e}"))?
         };
         self.check_cancelled()?;
         let channel: Channel = serde_json::from_str(&body).map_err(|e| e.to_string())?;
@@ -412,16 +720,24 @@ impl Worker {
             s.view.available_release_id = None;
         });
         self.available = None;
+        let (wanted, list_problem) = self.wanted_ids();
         let result = if let Some(entry) = entry {
-            if active
+            let installed = active
                 .as_ref()
-                .is_some_and(|r| r.manifest.release_id == entry.release_id)
-            {
+                .filter(|r| r.manifest.release_id == entry.release_id);
+            // The current release is offered again while something it should hold is damaged.
+            if installed.is_some_and(|r| {
+                self.installation
+                    .missing(&r.manifest, &r.manifest.expected_ids(&wanted))
+                    .is_empty()
+            }) {
                 self.update(|s| s.view.phase = "current".into());
                 Ok(())
-            } else if self.installation.blocked()?.contains(&entry.release_id)
-                || !withdrawn
-                    && self.persistent.policy.ignored_release_id.as_ref() == Some(&entry.release_id)
+            } else if installed.is_none()
+                && (self.installation.blocked()?.contains(&entry.release_id)
+                    || !withdrawn
+                        && self.persistent.policy.ignored_release_id.as_ref()
+                            == Some(&entry.release_id))
             {
                 self.update(|s| s.view.phase = "current".into());
                 Ok(())
@@ -441,7 +757,7 @@ impl Worker {
                     let bytes = response
                         .body_mut()
                         .read_to_vec()
-                        .map_err(|e| e.to_string())?;
+                        .map_err(|e| format!("{NETWORK}{e}"))?;
                     if sha256(&bytes) != entry.manifest_sha256 {
                         return Err("Dictionary manifest SHA-256 mismatch".into());
                     }
@@ -461,8 +777,11 @@ impl Worker {
                     s.view.phase = "available".into();
                     s.view.available_release_id = Some(id);
                 });
-                if active.is_none() || self.persistent.policy.automatic_install {
-                    self.install()
+                // Losing a wanted resource needs the user's confirmation.
+                if active.is_none()
+                    || self.persistent.policy.automatic_install && self.dropped_ids().is_empty()
+                {
+                    self.install(active.is_some())
                 } else {
                     Ok(())
                 }
@@ -475,22 +794,150 @@ impl Worker {
             Ok(())
         };
         result?;
+        if let Some(problem) = list_problem {
+            let message = user_message(&problem);
+            self.update(|s| {
+                s.view.message.get_or_insert(message);
+            });
+        }
         self.persistent.channel = Some(body);
         self.persistent.policy.succeeded(now(), now() % 7201);
         self.save()
     }
     fn check_cancelled(&self) -> Result<()> {
-        if self.cancelled.load(Ordering::Relaxed) {
-            Err("Dictionary update cancelled".into())
+        if self.cancelled.load(Ordering::Relaxed) || self.stopping.load(Ordering::Relaxed) {
+            Err(CANCELLED.into())
         } else {
             Ok(())
         }
     }
-    fn install(&mut self) -> Result<()> {
-        let manifest = self
-            .available
-            .clone()
-            .ok_or("No compatible dictionary update available")?;
+    /// The wanted list, or what the installed release holds when there is no list. A list this
+    /// version cannot read also carries what is installed, and says why.
+    fn wanted_ids(&self) -> (BTreeSet<String>, Option<String>) {
+        let installed = || match self.installation.active() {
+            Ok(Some(active)) => self.installation.installed_optional_ids(&active),
+            _ => BTreeSet::new(),
+        };
+        match self.installation.recorded_wanted() {
+            Ok(Some(wanted)) => (wanted, None),
+            Ok(None) => (installed(), None),
+            Err(problem) => (installed(), Some(problem)),
+        }
+    }
+    fn dropped_ids(&self) -> Vec<String> {
+        let (Some(available), Ok(Some(active))) = (&self.available, self.installation.active())
+        else {
+            return Vec::new();
+        };
+        let has = |manifest: &ReleaseManifest, id: &String| {
+            manifest.resources.iter().any(|r| &r.id == id)
+        };
+        self.wanted_ids()
+            .0
+            .into_iter()
+            .filter(|id| has(&active.manifest, id) && !has(available, id))
+            .collect()
+    }
+    fn optional_states(&self) -> Vec<OptionalResourceState> {
+        let Ok(Some(active)) = self.installation.active() else {
+            return Vec::new();
+        };
+        let manifest = &active.manifest;
+        let required = manifest.required_ids();
+        let wanted = self.wanted_ids().0;
+        let mut auxiliary_position = 0;
+        manifest
+            .optional_resources()
+            .map(|optional| {
+                let own = manifest.closure([&optional.id]);
+                let parts: Vec<_> = manifest
+                    .resources
+                    .iter()
+                    .filter(|r| own.contains(&r.id) && !required.contains(&r.id))
+                    .collect();
+                let listed = wanted.contains(&optional.id);
+                let present = parts
+                    .iter()
+                    .any(|r| active.path(r).symlink_metadata().is_ok());
+                let intact = parts.iter().all(|r| {
+                    active.intact(r).is_ok()
+                        && crate::ffi_host::validate_resource(&active, r).is_ok()
+                });
+                let (phase, message) = if intact && listed {
+                    (OptionalPhase::Installed, None)
+                } else if !intact && present {
+                    (OptionalPhase::Failed, Some(DAMAGED_OPTIONAL.to_owned()))
+                } else {
+                    (OptionalPhase::NotDownloaded, None)
+                };
+                let mut state = OptionalResourceState {
+                    id: optional.id.clone(),
+                    kind: optional.kind.clone(),
+                    byte_length: parts.iter().map(|r| r.byte_length).sum(),
+                    phase,
+                    removable: present || listed,
+                    message,
+                    name: Path::new(&optional.filename)
+                        .file_stem()
+                        .map(|stem| stem.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| optional.id.clone()),
+                    record_count: None,
+                    source: None,
+                    downloaded_bytes: 0,
+                    unavailable_reason: None,
+                };
+                if optional.kind == "auxiliary" {
+                    auxiliary_position += 1;
+                    match crate::ffi_host::auxiliary_description(&active, optional) {
+                        Ok(description) => {
+                            state.name = description.display_name;
+                            state.record_count = Some(description.record_counts.usable);
+                            state.source = description.source;
+                        }
+                        Err(error) => {
+                            eprintln!("Auxiliary table {}: {error}", optional.id);
+                            // Numbered so that several unreadable rows stay distinguishable.
+                            state.name = format!("未知辅助码表 {auxiliary_position}");
+                            state.unavailable_reason = Some(INVALID_METADATA.to_owned());
+                        }
+                    }
+                }
+                state
+            })
+            .collect()
+    }
+    /// Rebuilds what the snapshot takes from disk. `finished` is the command this ends, as
+    /// (was a check, install or rollback; changed the installed resources), so that both are
+    /// published together.
+    fn refresh(&self, finished: Option<(bool, bool)>) {
+        let states = self.optional_states();
+        let dropped = self.dropped_ids();
+        let total = self.available.as_ref().map(|manifest| {
+            let ids = manifest.expected_ids(&self.wanted_ids().0);
+            total_bytes(&self.installation.missing(manifest, &ids))
+        });
+        self.update(|s| {
+            s.view.resources_pending = false;
+            s.view.optional_resources = states;
+            s.view.dropped_resource_ids = dropped;
+            if s.view.phase == "available" {
+                if let Some(total) = total {
+                    s.view.total_bytes = total;
+                }
+            }
+            let Some((operation, changed)) = finished else {
+                return;
+            };
+            s.running = None;
+            s.revision += u64::from(changed);
+            s.operations -= usize::from(operation);
+            s.busy = false;
+            if s.queued.is_empty() && s.operations == 0 {
+                s.notices.retain(|_, notice| notice.message != BUSY_REMOVAL);
+            }
+        });
+    }
+    fn stage(&self) -> Result<PathBuf> {
         let stage = self
             .installation
             .root
@@ -500,62 +947,334 @@ impl Worker {
             fs::remove_dir_all(&stage).map_err(|e| e.to_string())?;
         }
         fs::create_dir_all(&stage).map_err(|e| e.to_string())?;
-        let total = manifest.resources.iter().map(|r| r.byte_length).sum();
+        Ok(stage)
+    }
+    fn fetch(
+        &mut self,
+        resource: &Resource,
+        stage: &Path,
+        mut progress: impl FnMut(&Self, u64),
+    ) -> Result<()> {
+        self.check_cancelled()?;
+        let mut response = self.response(&resource.url, false)?;
+        if response.status().as_u16() != 200 {
+            return Err("Unexpected dictionary download status".into());
+        }
+        let mut file = File::create(stage.join(&resource.filename)).map_err(|e| {
+            format!(
+                "Cannot create staged {} in {}: {e}",
+                resource.filename,
+                stage.display()
+            )
+        })?;
+        let mut reader = response.body_mut().as_reader();
+        let mut buffer = vec![0; 1024 * 1024];
+        let mut size = 0;
+        loop {
+            self.check_cancelled()?;
+            let count = reader
+                .read(&mut buffer)
+                .map_err(|e| format!("{NETWORK}{e}"))?;
+            if count == 0 {
+                break;
+            }
+            size += count as u64;
+            if size > resource.byte_length {
+                return Err("Dictionary exceeds declared size".into());
+            }
+            file.write_all(&buffer[..count])
+                .map_err(|e| e.to_string())?;
+            progress(self, count as u64);
+        }
+        file.sync_all().map_err(|e| e.to_string())
+    }
+    fn validate_release(&self, release: &InstalledRelease) -> Result<()> {
+        (self.validate)(release).map_err(|e| format!("{VALIDATION}{e}"))
+    }
+    /// A user's install, unless what it would drop has grown since they asked for it.
+    fn install_listed(&mut self, confirmed: &BTreeSet<String>) -> Result<()> {
+        if !self.dropped_ids().iter().all(|id| confirmed.contains(id)) {
+            self.offer_again(Some(MORE_DROPPED.into()));
+            return Ok(());
+        }
+        self.install(false)
+    }
+    /// Discards the prepared release, leaving the update available.
+    fn offer_again(&self, message: Option<String>) {
+        // The list of dropped resources is what the user confirms, so it changes with the phase.
+        let dropped = self.dropped_ids();
         self.update(|s| {
+            s.prepared = None;
+            s.view.phase = "available".into();
+            s.view.message = message;
+            s.view.dropped_resource_ids = dropped;
+        });
+    }
+    fn install(&mut self, automatic: bool) -> Result<()> {
+        let manifest = self
+            .available
+            .clone()
+            .ok_or("No compatible dictionary update available")?;
+        let stage = self.stage()?;
+        let ids = manifest.expected_ids(&self.wanted_ids().0);
+        let missing = self.installation.missing(&manifest, &ids);
+        let total = total_bytes(&missing);
+        self.update(|s| {
+            s.prepared = None;
             s.view.phase = "downloading".into();
             s.view.message = None;
             s.view.downloaded_bytes = 0;
             s.view.total_bytes = total;
         });
         let result = (|| {
-            let mut downloaded = 0;
-            for resource in &manifest.resources {
-                self.check_cancelled()?;
-                let mut response = self.response(&resource.url, false)?;
-                if response.status().as_u16() != 200 {
-                    return Err("Unexpected dictionary download status".into());
-                }
-                let mut file = File::create(stage.join(&resource.filename)).map_err(|e| {
-                    format!(
-                        "Cannot create staged {} in {}: {e}",
-                        resource.filename,
-                        stage.display()
-                    )
+            for resource in &missing {
+                self.fetch(resource, &stage, |worker, count| {
+                    worker.update(|s| s.view.downloaded_bytes += count)
                 })?;
-                let mut reader = response.body_mut().as_reader();
-                let mut buffer = vec![0; 1024 * 1024];
-                let mut size = 0;
-                loop {
-                    self.check_cancelled()?;
-                    let count = reader.read(&mut buffer).map_err(|e| e.to_string())?;
-                    if count == 0 {
-                        break;
-                    }
-                    size += count as u64;
-                    if size > resource.byte_length {
-                        return Err("Dictionary exceeds declared size".into());
-                    }
-                    file.write_all(&buffer[..count])
-                        .map_err(|e| e.to_string())?;
-                    downloaded += count as u64;
-                    self.update(|s| s.view.downloaded_bytes = downloaded);
-                }
-                file.sync_all().map_err(|e| e.to_string())?;
             }
             self.check_cancelled()?;
-            let installed = self.installation.prepare(&stage, &manifest)?;
-            (self.validate)(&installed)?;
+            let installed = self.installation.prepare(&stage, &manifest, &ids)?;
+            self.validate_release(&installed)?;
             self.check_cancelled()?;
             self.update(|s| {
-                s.prepared = Some((installed, false));
+                s.prepared = Some(Prepared {
+                    release: installed,
+                    rollback: false,
+                    automatic,
+                });
                 s.view.phase = "readyToActivate".into();
             });
             Ok(())
         })();
-        if result.is_err() {
-            let _ = fs::remove_dir_all(stage);
-        }
+        let _ = fs::remove_dir_all(stage);
         result
+    }
+    /// True when this changed what is installed.
+    fn run_optional(&mut self) -> bool {
+        let id = {
+            let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(id) = shared.queued.pop_front() else {
+                return false;
+            };
+            shared.notices.remove(&id);
+            shared.running = Some(Download {
+                id: id.clone(),
+                cancelled: self.cancelled.clone(),
+                downloaded_bytes: 0,
+            });
+            id
+        };
+        let changed = match self.download_optional(&id) {
+            Ok(changed) => changed,
+            Err(error) => {
+                // A cancelled download is not a failure of the resource.
+                if !self.cancelled.load(Ordering::Relaxed) {
+                    self.notice(&id, true, &error);
+                }
+                false
+            }
+        };
+        if changed {
+            self.extend_prepared(&id);
+        }
+        // A server delay asked of this job must not postpone the next update check.
+        self.retry_after = None;
+        changed
+    }
+    /// True when this changed what is installed.
+    fn run_removal(&mut self, id: &str, active_ids: &BTreeSet<String>) -> bool {
+        self.update(|s| {
+            s.notices.remove(id);
+        });
+        self.remove_optional(id, active_ids)
+            .unwrap_or_else(|error| {
+                self.notice(id, false, &error);
+                false
+            })
+    }
+    fn notice(&self, id: &str, download_failed: bool, error: &str) {
+        let message = user_message(error);
+        self.update(|s| {
+            s.notices.insert(
+                id.to_owned(),
+                Notice {
+                    download_failed,
+                    message,
+                },
+            );
+        });
+    }
+    /// True when this changed what is installed.
+    fn download_optional(&mut self, id: &str) -> Result<bool> {
+        let active = self.installation.active()?.ok_or(NO_DICTIONARY)?;
+        let manifest = &active.manifest;
+        if !manifest.optional_resources().any(|r| r.id == id) {
+            return Err(NOT_OPTIONAL.into());
+        }
+        let id = id.to_owned();
+        let only = BTreeSet::from([id.clone()]);
+        // Fails before any request when this version cannot read the list.
+        let recorded = self.installation.recorded_wanted()?;
+        let wanted = self.installation.wanted()?;
+        let required = manifest.required_ids();
+        let closure = manifest.closure([&id]);
+        let own = |id: &String| -> BTreeSet<String> {
+            manifest
+                .closure([id])
+                .difference(&required)
+                .cloned()
+                .collect()
+        };
+        if manifest
+            .resources
+            .iter()
+            .filter(|r| r.id == id && r.kind == "auxiliary")
+            .any(|r| crate::ffi_host::auxiliary_description(&active, r).is_err())
+        {
+            return Err(INVALID_METADATA.into());
+        }
+        // Matching the checksum is not enough to call a resource installed.
+        let usable = || {
+            manifest
+                .resources
+                .iter()
+                .filter(|r| own(&id).contains(&r.id))
+                .all(|r| crate::ffi_host::validate_resource(&active, r).is_ok())
+        };
+        let present = self.installation.missing(manifest, &closure).is_empty();
+        if wanted.contains(&id) && present && usable() {
+            if recorded.is_some_and(|list| list.contains(&id)) {
+                return Ok(false);
+            }
+            // Without a list, installed files count as wanted only until something is recorded.
+            self.installation.record_wanted(&only)?;
+            return Ok(true);
+        }
+        if !self.installation.missing(manifest, &required).is_empty() {
+            return Err(REQUIRED_DAMAGED.into());
+        }
+        // A file that has the right checksum and the wrong format is fetched again.
+        if present && !usable() {
+            self.installation.delete(&active, &own(&id))?;
+        }
+        // Another damaged resource must not block this one; it keeps its own state.
+        let mut kept: BTreeSet<_> = wanted
+            .iter()
+            .filter(|other| self.installation.missing(manifest, &own(other)).is_empty())
+            .cloned()
+            .collect();
+        kept.insert(id.clone());
+        let ids = manifest.expected_ids(&kept);
+        let stage = self.stage()?;
+        let installed = (|| {
+            for resource in self.installation.missing(manifest, &closure) {
+                self.fetch(&resource, &stage, |worker, count| {
+                    worker.update(|s| {
+                        if let Some(download) = &mut s.running {
+                            download.downloaded_bytes += count;
+                        }
+                    })
+                })?;
+            }
+            self.check_cancelled()?;
+            self.installation.prepare(&stage, manifest, &ids)
+        })();
+        let _ = fs::remove_dir_all(&stage);
+        let installed = installed?;
+        let new = own(&id);
+        for resource in manifest.resources.iter().filter(|r| new.contains(&r.id)) {
+            if let Err(error) = crate::ffi_host::validate_resource(&installed, resource) {
+                eprintln!("Dictionary update: {error}");
+                self.installation.delete(&installed, &new)?;
+                return Err(INVALID_OPTIONAL.into());
+            }
+        }
+        // Files first, then the list.
+        self.installation.record_wanted(&only)?;
+        Ok(true)
+    }
+    fn remove_optional(&mut self, id: &str, active_ids: &BTreeSet<String>) -> Result<bool> {
+        let active = self.installation.active()?.ok_or(NO_DICTIONARY)?;
+        if !active.manifest.optional_resources().any(|r| r.id == id) {
+            return Err(NOT_OPTIONAL.into());
+        }
+        if active.manifest.closure(active_ids).contains(id) {
+            return Err(IN_USE.into());
+        }
+        if !self.installation.remove_optional(id)? {
+            return Ok(false);
+        }
+        self.forget_prepared(&active, id)?;
+        Ok(true)
+    }
+    /// A prepared update must not bring back a removed resource.
+    fn forget_prepared(&self, active: &InstalledRelease, id: &str) -> Result<()> {
+        let wanted = self.installation.wanted()?;
+        let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(prepared) = shared.prepared.as_mut().filter(|p| !p.rollback) else {
+            return Ok(());
+        };
+        let release = &mut prepared.release;
+        let unused: BTreeSet<_> = release
+            .manifest
+            .closure([&id.to_owned()])
+            .difference(&release.manifest.expected_ids(&wanted))
+            .cloned()
+            .collect();
+        release.expected.retain(|id| !unused.contains(id));
+        if release.manifest.release_id != active.manifest.release_id {
+            // The removal is done; a copy that cannot be deleted is only logged.
+            if let Err(error) = self.installation.delete(release, &unused) {
+                eprintln!("Dictionary update: {error}");
+            }
+        }
+        Ok(())
+    }
+    /// A prepared update must also hold what was downloaded after it was prepared.
+    fn extend_prepared(&mut self, id: &str) {
+        let (mut release, automatic) = {
+            let shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            match shared.prepared.as_ref().filter(|p| !p.rollback) {
+                Some(p) => (p.release.clone(), p.automatic),
+                None => return,
+            }
+        };
+        // Whoever asked for this update never saw the new resource listed as dropped.
+        let drops_download = !release.manifest.resources.iter().any(|r| r.id == id);
+        if drops_download || automatic && !self.dropped_ids().is_empty() {
+            self.offer_again(drops_download.then(|| MORE_DROPPED.to_owned()));
+            return;
+        }
+        let result = (|| {
+            let manifest = release.manifest.clone();
+            if Some(&manifest.release_id) == self.installation.active_id()?.as_ref() {
+                // A prepared repair shares the installed files, which now include the download.
+                release.expected.extend(manifest.closure([&id.to_owned()]));
+                return Ok(release);
+            }
+            let ids = manifest.expected_ids(&self.wanted_ids().0);
+            let stage = self.stage()?;
+            let updated = (|| {
+                for resource in self.installation.missing(&manifest, &ids) {
+                    self.fetch(&resource, &stage, |_, _| {})?;
+                }
+                let updated = self.installation.prepare(&stage, &manifest, &ids)?;
+                self.validate_release(&updated)?;
+                Ok::<_, String>(updated)
+            })();
+            let _ = fs::remove_dir_all(&stage);
+            updated
+        })();
+        match result {
+            Ok(release) => self.update(|s| {
+                s.prepared = Some(Prepared {
+                    release,
+                    rollback: false,
+                    automatic,
+                })
+            }),
+            Err(error) => self.offer_again(Some(user_message(&error))),
+        }
     }
     fn rollback(&mut self) -> Result<()> {
         let installed = self
@@ -563,13 +1282,21 @@ impl Worker {
             .previous()?
             .ok_or("No previous dictionary version")?;
         installed.verify()?;
-        (self.validate)(&installed)?;
+        self.validate_release(&installed)?;
         self.update(|s| {
+            s.notices.clear();
             s.view.phase = "readyToActivate".into();
-            s.prepared = Some((installed, true));
+            s.prepared = Some(Prepared {
+                release: installed,
+                rollback: true,
+                automatic: false,
+            });
         });
         Ok(())
     }
+}
+fn total_bytes(resources: &[Resource]) -> u64 {
+    resources.iter().map(|r| r.byte_length).sum()
 }
 fn now() -> u64 {
     SystemTime::now()

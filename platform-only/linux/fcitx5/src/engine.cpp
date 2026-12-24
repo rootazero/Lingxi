@@ -18,6 +18,23 @@
 #include "paths.h"
 
 namespace lingxi {
+
+// Everything a frame borrows, copied before the next call on the handle invalidates it.
+struct FrameCopy {
+    uint64_t generation = 0;
+    std::string commit;
+    std::string committed;
+    std::string pending;
+    std::vector<std::string> candidates;
+    uint32_t windowStart = 0;
+    uint32_t highlight = 0;
+    bool persist = false;
+    // Filled by readDisplay: the trigger while auxiliary codes can be used, and the typed
+    // "trigger + code" while the auxiliary segment is open.
+    uint32_t auxiliaryTrigger = 0;
+    std::string auxiliarySegment;
+};
+
 namespace {
 
 static_assert(static_cast<uint32_t>(EngineEvent::Char) == LX_EV_CHAR);
@@ -28,6 +45,9 @@ static_assert(static_cast<uint32_t>(EngineEvent::Select) == LX_EV_SELECT);
 static_assert(static_cast<uint32_t>(EngineEvent::MoveSelection) == LX_EV_MOVE_SELECTION);
 static_assert(static_cast<uint32_t>(EngineEvent::MovePage) == LX_EV_MOVE_PAGE);
 static_assert(static_cast<uint32_t>(EngineEvent::Escape) == LX_EV_ESCAPE);
+static_assert(static_cast<uint32_t>(AuxiliaryRule::None) == LX_AUXILIARY_RULE_NONE);
+static_assert(static_cast<uint32_t>(AuxiliaryRule::FirstLast) == LX_AUXILIARY_RULE_FIRST_LAST);
+static_assert(static_cast<uint32_t>(AuxiliaryRule::Stroke) == LX_AUXILIARY_RULE_STROKE);
 
 constexpr uint32_t PageSize = 8; // matches the Windows host default
 constexpr uint64_t PersistDelayUs = 2'000'000;
@@ -49,18 +69,6 @@ std::optional<std::string> env(const char *name) {
     const char *value = std::getenv(name);
     return value ? std::optional<std::string>(value) : std::nullopt;
 }
-
-// Everything a frame borrows, copied before the next call on the handle invalidates it.
-struct FrameCopy {
-    uint64_t generation = 0;
-    std::string commit;
-    std::string committed;
-    std::string pending;
-    std::vector<std::string> candidates;
-    uint32_t windowStart = 0;
-    uint32_t highlight = 0;
-    bool persist = false;
-};
 
 std::optional<FrameCopy> copyFrame(const LxFrame *frame) {
     if (!frame || frame->size != sizeof(LxFrame) || frame->version != LX_ABI_VERSION ||
@@ -117,6 +125,13 @@ void refresh(fcitx::InputContext *ic) {
     ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
 }
 
+// Shown while Lingxi is being activated. Not AuxUp: fcitx5 writes the input method name there
+// right after activation.
+void showNotice(fcitx::InputContext *ic, const std::string &message) {
+    ic->inputPanel().setAuxDown(fcitx::Text(message));
+    ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+}
+
 std::string voiceFailure(const json::Object &event) {
     static const std::map<std::string, std::string, std::less<>> messages = {
         {"no_speech", "没有听到语音"},
@@ -151,6 +166,7 @@ Engine::Engine(fcitx::Instance *instance)
         hostError_ = "无法确定配置目录（HOME 未设置）";
         return;
     }
+    auxiliaryTables_ = paths->auxiliaryTables;
     std::error_code ec;
     std::filesystem::create_directories(paths->learning, ec);
     LxHostConfig config{};
@@ -176,6 +192,7 @@ Engine::Engine(fcitx::Instance *instance)
     }
     lx_host_set_learning_day(host_, learningDay());
     FCITX_INFO() << "lingxi: dictionary " << paths->base << (withDomain ? " + domain" : "");
+    applyAuxiliary();
 }
 
 Engine::~Engine() {
@@ -185,21 +202,116 @@ Engine::~Engine() {
     }
 }
 
-void Engine::reloadConfig() { fcitx::readAsIni(config_, ConfigFile); }
+void Engine::reloadConfig() {
+    fcitx::readAsIni(config_, ConfigFile);
+    applyAuxiliary();
+}
 
 void Engine::setConfig(const fcitx::RawConfig &raw) {
     config_.load(raw, true);
     fcitx::safeSaveAsIni(config_, ConfigFile);
+    applyAuxiliary();
+}
+
+const fcitx::Configuration *Engine::getConfig() const {
+    config_.auxiliaryTable.annotation().choices =
+        auxiliaryChoices(scanAuxiliaryTables(auxiliaryTables_), *config_.auxiliaryTable);
+    return &config_;
+}
+
+void Engine::applyAuxiliary() {
+    if (!host_) {
+        return;
+    }
+    const AuxiliaryPlan plan =
+        planAuxiliary(*config_.auxiliaryEnabled, *config_.auxiliaryTrigger,
+                      *config_.auxiliaryTable, auxiliaryTables_);
+    AppliedAuxiliary next{.enabled = plan.enabled, .trigger = plan.trigger};
+    if (plan.table) {
+        std::error_code ec;
+        next.table = plan.table->path;
+        next.rule = plan.table->rule;
+        next.usable = plan.table->usable;
+        next.modified = std::filesystem::last_write_time(next.table, ec);
+        next.size = std::filesystem::file_size(next.table, ec);
+    }
+    const auto report = [this](const std::string &problem) {
+        if (!problem.empty() && problem != auxiliaryProblem_) {
+            FCITX_WARN() << "lingxi: auxiliary codes unavailable: " << problem;
+        }
+        auxiliaryProblem_ = problem;
+    };
+    if (next == applied_) {
+        // With a table in place its load result still stands.
+        if (!plan.table) {
+            report(plan.problem);
+        }
+        return;
+    }
+    applied_ = next;
+
+    std::string problem = plan.problem;
+    // A disabled setup still needs a trigger the core accepts.
+    const LxAuxiliaryConfig config{sizeof(LxAuxiliaryConfig),
+                                   LX_AUXILIARY_VERSION,
+                                   plan.enabled,
+                                   plan.enabled ? plan.trigger : uint32_t{';'},
+                                   0,  // show_annotations
+                                   1,  // keep_empty
+                                   0,
+                                   0};
+    if (lx_host_set_auxiliary_config(host_, &config) != Ok) {
+        problem = "内核拒绝了辅助码设置";
+        applied_.reset();
+    }
+    LxAuxiliaryImportStats stats{};
+    bool loaded = false;
+    if (plan.table && problem.empty()) {
+        const std::string path = plan.table->path.string();
+        const std::string name = "码表“" + plan.table->id + "”";
+        if (lx_host_load_auxiliary_table(host_, bytes(path),
+                                         static_cast<uint32_t>(plan.table->rule), &stats) != Ok) {
+            problem = name + "无法载入";
+        } else if (stats.usable != plan.table->usable) {
+            problem = name + "的记录数与元数据不符";
+        } else {
+            loaded = true;
+        }
+    }
+    // A failed load keeps the previous table in the core; no other table may stand in.
+    if (!loaded) {
+        if (plan.table) {
+            applied_.reset();
+        }
+        lx_host_load_auxiliary_table(host_, LxBytes{}, LX_AUXILIARY_RULE_NONE, &stats);
+    }
+    report(problem);
+
+    // The core dropped any open auxiliary segment and republished; show that, committing nothing.
+    auto *ic = compositionTarget_.get();
+    if (!composition_.active || !ic) {
+        return;
+    }
+    const LxFrame *frame = nullptr;
+    if (lx_host_current_frame(host_, &frame) != Ok) {
+        return;
+    }
+    if (auto copy = copyFrame(frame)) {
+        readDisplay(*copy);
+        render(ic, std::move(*copy));
+    }
 }
 
 void Engine::activate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
-    if (host_) {
-        lx_host_set_learning_day(host_, learningDay());
+    auto *ic = event.inputContext();
+    if (!host_) {
+        showNotice(ic, hostError_);
         return;
     }
-    auto *ic = event.inputContext();
-    ic->inputPanel().setAuxUp(fcitx::Text(hostError_));
-    ic->updateUserInterface(fcitx::UserInterfaceComponent::InputPanel);
+    lx_host_set_learning_day(host_, learningDay());
+    if (!auxiliaryProblem_.empty()) {
+        showNotice(ic, "辅助码已暂停：" + auxiliaryProblem_);
+    }
 }
 
 void Engine::deactivate(const fcitx::InputMethodEntry &entry, fcitx::InputContextEvent &event) {
@@ -243,7 +355,20 @@ void Engine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &event) {
                          states.test(fcitx::KeyState::Ctrl), states.test(fcitx::KeyState::Alt),
                          states.test(fcitx::KeyState::Super) ||
                              states.test(fcitx::KeyState::Super2)};
-    const KeyDecision decision = decide(press, composition_);
+    if (leavesAuxiliary(press, composition_)) {
+        process(ic, EngineEvent::Escape);
+    }
+    Composition composition = composition_;
+    if (composition.active && composition.auxiliaryTrigger != 0 &&
+        press.sym == composition.auxiliaryTrigger) {
+        // Pinyin with an unfinished syllable cannot take a code; the key then stays punctuation.
+        uint8_t accepted = 0;
+        if (lx_host_can_accept_input_key(host_, static_cast<uint8_t>(press.sym), &accepted) != Ok ||
+            !accepted) {
+            composition.auxiliaryTrigger = 0;
+        }
+    }
+    const KeyDecision decision = decide(press, composition);
     switch (decision.action) {
     case KeyAction::Pass:
         return;
@@ -288,47 +413,71 @@ bool Engine::process(fcitx::InputContext *ic, EngineEvent kind, uint64_t arg0, i
                      << ") failed: " << status;
         return false;
     }
-    if (!copy->pending.empty()) {
-        LxBytes display{};
-        if (lx_host_display_pinyin(host_, copy->generation, &display) == Ok && display.len) {
-            copy->pending = text(display);
-        }
-    }
+    readDisplay(*copy);
     const uint64_t coreDone = fcitx::now(CLOCK_MONOTONIC);
     if (!copy->commit.empty()) {
         ic->commitString(copy->commit);
     }
-    const std::string preedit = copy->committed + copy->pending;
-    composition_ = {!preedit.empty(), copy->windowStart,
-                    static_cast<uint32_t>(copy->candidates.size())};
-
-    auto &panel = ic->inputPanel();
-    panel.reset();
-    setPreedit(ic, preedit);
-    if (!copy->candidates.empty()) {
-        auto list = std::make_unique<fcitx::CommonCandidateList>();
-        list->setPageSize(static_cast<int>(copy->candidates.size()));
-        std::vector<std::string> labels;
-        for (size_t i = 0; i < copy->candidates.size(); ++i) {
-            labels.push_back(std::to_string(i + 1) + ". ");
-            list->append<Candidate>(this, std::move(copy->candidates[i]),
-                                    copy->windowStart + static_cast<uint32_t>(i));
-        }
-        list->setLabels(labels);
-        if (copy->highlight >= copy->windowStart &&
-            copy->highlight - copy->windowStart < labels.size()) {
-            list->setGlobalCursorIndex(static_cast<int>(copy->highlight - copy->windowStart));
-        }
-        panel.setCandidateList(std::move(list));
-    }
-    refresh(ic);
-    if (copy->persist) {
+    const bool persist = copy->persist;
+    render(ic, std::move(*copy));
+    if (persist) {
         schedulePersist();
     }
     FCITX_DEBUG() << "lingxi: key " << static_cast<uint32_t>(kind) << " took "
                   << fcitx::now(CLOCK_MONOTONIC) - started << "us core "
                   << coreDone - started << "us";
     return true;
+}
+
+void Engine::readDisplay(FrameCopy &copy) {
+    if (!copy.pending.empty()) {
+        LxBytes display{};
+        if (lx_host_display_pinyin(host_, copy.generation, &display) == Ok && display.len) {
+            copy.pending = text(display);
+        }
+    }
+    LxAuxiliaryView view{};
+    if (lx_host_auxiliary_view(host_, copy.generation, &view) != Ok ||
+        view.size != sizeof(LxAuxiliaryView) || view.version != LX_AUXILIARY_VERSION) {
+        return;
+    }
+    constexpr uint32_t usable = LX_AUXILIARY_ENABLED | LX_AUXILIARY_AVAILABLE;
+    if ((view.flags & usable) == usable) {
+        copy.auxiliaryTrigger = view.trigger;
+    }
+    if (view.flags & LX_AUXILIARY_ACTIVE) {
+        copy.auxiliarySegment = static_cast<char>(view.trigger) + text(view.code);
+    }
+}
+
+void Engine::render(fcitx::InputContext *ic, FrameCopy copy) {
+    // The frame's preedit holds the pinyin keys only, never the auxiliary segment.
+    const std::string preedit = copy.committed + copy.pending + copy.auxiliarySegment;
+    composition_ = {!preedit.empty(), copy.windowStart,
+                    static_cast<uint32_t>(copy.candidates.size()), copy.auxiliaryTrigger,
+                    !copy.auxiliarySegment.empty()};
+    compositionTarget_ = ic->watch();
+
+    auto &panel = ic->inputPanel();
+    panel.reset();
+    setPreedit(ic, preedit);
+    if (!copy.candidates.empty()) {
+        auto list = std::make_unique<fcitx::CommonCandidateList>();
+        list->setPageSize(static_cast<int>(copy.candidates.size()));
+        std::vector<std::string> labels;
+        for (size_t i = 0; i < copy.candidates.size(); ++i) {
+            labels.push_back(std::to_string(i + 1) + ". ");
+            list->append<Candidate>(this, std::move(copy.candidates[i]),
+                                    copy.windowStart + static_cast<uint32_t>(i));
+        }
+        list->setLabels(labels);
+        if (copy.highlight >= copy.windowStart &&
+            copy.highlight - copy.windowStart < labels.size()) {
+            list->setGlobalCursorIndex(static_cast<int>(copy.highlight - copy.windowStart));
+        }
+        panel.setCandidateList(std::move(list));
+    }
+    refresh(ic);
 }
 
 void Engine::schedulePersist() {

@@ -8,7 +8,8 @@ import shutil
 import tempfile
 import unittest
 
-from verify_strokes import validate, validate_provenance
+from verify_manifest import REQUIRED_FIELDS
+from verify_strokes import validate, validate_metadata, validate_provenance
 
 GF_HASH = "0ff0890afc34c5e486edeebafb05350dec69a7bf0d1d75044d7d3f7b722ec3d0"
 ROLES = ["CNS_strokes_sequence.txt", "CNS2UNICODE_Unicode 15.txt", "CNS2UNICODE_Unicode 2.txt",
@@ -83,7 +84,8 @@ class StrokeVerificationTests(unittest.TestCase):
         self.assertEqual(validate(pack)["mainland"], 8105)
         with tempfile.TemporaryDirectory() as temporary:
             pending = Path(temporary)
-            for name in ["aux-strokes.tsv", "aux-strokes-manifest.json", "NOTICE-auxiliary.txt", "LICENSE-OFL-1.1.txt"]:
+            for name in ["aux-strokes.tsv", "aux-strokes-manifest.json", "aux-strokes-metadata.json",
+                         "NOTICE-auxiliary.txt", "LICENSE-OFL-1.1.txt"]:
                 shutil.copyfile(pack / name, pending / name)
             notice = pending / "NOTICE-auxiliary.txt"
             notice.write_text(notice.read_text().replace(GF_HASH, "0" * 64))
@@ -94,6 +96,68 @@ class StrokeVerificationTests(unittest.TestCase):
             (pending / "aux-strokes-manifest.json").write_text(json.dumps(manifest))
             with self.assertRaisesRegex(ValueError, "synthetic"):
                 validate(pending)
+
+
+class PublishedMetadataTests(unittest.TestCase):
+    """The published slim metadata is validated against the table and the audit manifest."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.table = self.root / "aux-strokes.tsv"
+        self.table.write_text("# synthetic stroke table\n星\th\n", encoding="utf-8")
+        self.audit = {
+            "schema_version": 1,
+            "id": "builtin-strokes",
+            "display_name": "Lingxi 内置笔画",
+            "format": "lingxi-aux-tsv-v1",
+            "word_rule": "stroke",
+            "table_sha256": hashlib.sha256(self.table.read_bytes()).hexdigest(),
+            "source_kind": "bundled",
+            "source_name": "aux-strokes.tsv",
+            "redistribution": "bundled_audited",
+            "license_evidence": "CNS11643:OFL-1.1;GF0023-2020:source-fact",
+            "record_counts": {"read": 1, "usable": 1, "skipped": 0},
+            "source_urls": ["https://example.invalid/strokes"],
+        }
+        self.metadata = {field: self.audit[field] for field in REQUIRED_FIELDS}
+        self.metadata["source_urls"] = self.audit["source_urls"]
+
+    def write_metadata(self, metadata=None):
+        payload = self.metadata if metadata is None else metadata
+        path = self.root / "aux-strokes-metadata.json"
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return path
+
+    def test_matching_metadata_is_accepted(self):
+        self.write_metadata()
+        self.assertEqual(validate_metadata(self.root, self.audit)["id"], "builtin-strokes")
+
+    def test_missing_metadata_file_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "missing aux-strokes-metadata.json"):
+            validate_metadata(self.root, self.audit)
+
+    def test_metadata_with_wrong_table_digest_is_rejected(self):
+        metadata = dict(self.metadata)
+        metadata["table_sha256"] = "0" * 64
+        self.write_metadata(metadata)
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            validate_metadata(self.root, self.audit)
+
+    def test_metadata_field_disagreeing_with_audit_manifest_is_rejected(self):
+        metadata = dict(self.metadata)
+        metadata["record_counts"] = {"read": 9, "usable": 9, "skipped": 0}
+        self.write_metadata(metadata)
+        with self.assertRaisesRegex(ValueError, "record_counts"):
+            validate_metadata(self.root, self.audit)
+
+    def test_metadata_with_unexpected_extra_field_is_rejected(self):
+        metadata = dict(self.metadata)
+        metadata["characters"] = {"星": "GF0023-2020"}
+        self.write_metadata(metadata)
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            validate_metadata(self.root, self.audit)
 
 
 if __name__ == "__main__":

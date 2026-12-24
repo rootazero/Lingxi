@@ -47,6 +47,10 @@ struct Composition {
     bool active = false;
     uint32_t windowStart = 0;
     uint32_t candidateCount = 0;
+    // Key that enters the auxiliary code segment; 0 when auxiliary codes are unavailable.
+    uint32_t auxiliaryTrigger = 0;
+    // The auxiliary code segment is open.
+    bool inAuxiliary = false;
 };
 
 enum class KeyAction {
@@ -68,6 +72,7 @@ struct KeyDecision {
 };
 
 constexpr bool isLower(uint32_t s) { return s >= 'a' && s <= 'z'; }
+constexpr bool isUpper(uint32_t s) { return s >= 'A' && s <= 'Z'; }
 constexpr bool isPrintable(uint32_t s) { return s >= 0x20 && s <= 0x7e; }
 
 constexpr KeyDecision decide(const KeyPress &key, const Composition &composition) {
@@ -80,7 +85,11 @@ constexpr KeyDecision decide(const KeyPress &key, const Composition &composition
         return isLower(key.sym) && !key.shift ? KeyDecision::engine(Char, key.sym) : KeyDecision{};
     }
     const uint32_t s = key.sym;
-    if (isLower(s) || (s >= 'A' && s <= 'Z') || s == '\'') {
+    // First, so that a `-` or `=` trigger is not taken for paging.
+    if (composition.auxiliaryTrigger != 0 && s == composition.auxiliaryTrigger) {
+        return KeyDecision::engine(Char, s);
+    }
+    if (isLower(s) || isUpper(s) || s == '\'') {
         return KeyDecision::engine(Char, s);
     }
     if (s >= '1' && s <= '9') {
@@ -119,6 +128,17 @@ constexpr KeyDecision decide(const KeyPress &key, const Composition &composition
     default:
         return {isPrintable(s) ? KeyAction::CommitThenPass : KeyAction::Consume};
     }
+}
+
+// Keys that mean nothing inside the auxiliary segment close it first and then act on the plain
+// pinyin, so that they are neither swallowed nor confirm a filtered candidate.
+constexpr bool leavesAuxiliary(const KeyPress &key, const Composition &composition) {
+    if (!composition.active || !composition.inAuxiliary || key.ctrl || key.alt || key.super ||
+        key.sym == composition.auxiliaryTrigger) {
+        return false;
+    }
+    return isUpper(key.sym) || key.sym == '\'' ||
+           decide(key, composition).action == KeyAction::CommitThenPass;
 }
 
 } // namespace lingxi

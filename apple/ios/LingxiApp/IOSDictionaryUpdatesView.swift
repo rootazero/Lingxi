@@ -10,14 +10,29 @@ final class IOSDictionaryUpdatesView: UIStackView {
     private let download = UIButton(type: .system)
     private let ignore = UIButton(type: .system)
     private let rollback = UIButton(type: .system)
+    private let dropped = UILabel()
+    private let names: ([String]) -> [String]
+    /// Runs the last argument when the user agrees.
+    private let confirm: (_ title: String, _ message: String, _ button: String, _ agreed: @escaping () -> Void) -> Void
 
-    init(coordinator: IOSDictionaryUpdateCoordinator) {
+    init(coordinator: IOSDictionaryUpdateCoordinator, names: @escaping ([String]) -> [String],
+         confirm: @escaping (_ title: String, _ message: String, _ button: String, _ agreed: @escaping () -> Void) -> Void) {
         self.coordinator = coordinator
+        self.names = names
+        self.confirm = confirm
         super.init(frame: .zero)
         axis = .vertical
         spacing = 10
         status.numberOfLines = 0
         status.font = .preferredFont(forTextStyle: .subheadline)
+        status.adjustsFontForContentSizeCategory = true
+        status.accessibilityIdentifier = "dictionary.update.status"
+        dropped.numberOfLines = 0
+        dropped.font = .preferredFont(forTextStyle: .subheadline)
+        dropped.adjustsFontForContentSizeCategory = true
+        dropped.textColor = .systemRed
+        dropped.accessibilityIdentifier = "dictionary.update.dropped"
+        download.accessibilityIdentifier = "dictionary.update.install"
         addArrangedSubview(status)
         addToggle("自动检查词库更新", control: automaticChecks)
         addToggle("自动下载并安装更新", control: automaticInstall)
@@ -30,10 +45,15 @@ final class IOSDictionaryUpdatesView: UIStackView {
         ignore.addTarget(self, action: #selector(ignoreVersion), for: .touchUpInside)
         rollback.setTitle("恢复上一词库版本", for: .normal)
         rollback.addTarget(self, action: #selector(rollbackNow), for: .touchUpInside)
-        [check, download, ignore, rollback].forEach(addArrangedSubview)
+        addArrangedSubview(dropped)
+        for button in [check, download, ignore, rollback] {
+            button.followTextSize()
+            addArrangedSubview(button)
+        }
         let note = UILabel()
         note.numberOfLines = 0
         note.font = .preferredFont(forTextStyle: .footnote)
+        note.adjustsFontForContentSizeCategory = true
         note.textColor = .secondaryLabel
         note.text = "打开灵犀 App 时检查更新。安装完成后，键盘在下次启用时采用新词库；键盘扩展不下载资源。"
         addArrangedSubview(note)
@@ -48,6 +68,11 @@ final class IOSDictionaryUpdatesView: UIStackView {
         let label = UILabel()
         label.text = title
         label.numberOfLines = 0
+        label.font = .preferredFont(forTextStyle: .body)
+        label.adjustsFontForContentSizeCategory = true
+        control.accessibilityLabel = title
+        control.setContentCompressionResistancePriority(.required, for: .horizontal)
+        control.setContentHuggingPriority(.required, for: .horizontal)
         control.addTarget(self, action: #selector(automaticChanged), for: .valueChanged)
         let row = UIStackView(arrangedSubviews: [label, control])
         row.alignment = .center
@@ -55,8 +80,19 @@ final class IOSDictionaryUpdatesView: UIStackView {
         addArrangedSubview(row)
     }
 
-    @objc private func refresh() {
+    private func droppedIDs() -> [String] {
+        guard let view = coordinator.snapshot, view.phase == .available else { return [] }
+        return view.droppedResourceIDs
+    }
+
+    private func droppedText(_ ids: [String]) -> String? {
+        ids.isEmpty ? nil : "新版本不再提供：\(names(ids).joined(separator: "、"))。"
+    }
+
+    @objc func refresh() {
         let snapshot = coordinator.snapshot
+        dropped.text = droppedText(droppedIDs())
+        dropped.isHidden = dropped.text == nil
         automaticChecks.isOn = snapshot?.policy.automaticChecks ?? true
         automaticInstall.isOn = snapshot?.policy.automaticInstall ?? false
         download.isEnabled = snapshot?.phase == .available
@@ -80,7 +116,14 @@ final class IOSDictionaryUpdatesView: UIStackView {
     }
 
     @objc private func checkNow() { coordinator.check() }
-    @objc private func installNow() { coordinator.install() }
+    @objc private func installNow() {
+        // Exactly what the question listed, not what the snapshot says by now.
+        let ids = droppedIDs()
+        guard let text = droppedText(ids) else { coordinator.install(dropping: []); return }
+        confirm("更新将去掉部分词库", "\(text)正在使用的码表去掉后需要重新选择。", "继续更新") { [coordinator] in
+            coordinator.install(dropping: Set(ids))
+        }
+    }
     @objc private func ignoreVersion() { coordinator.ignoreAvailable() }
     @objc private func rollbackNow() { coordinator.rollback() }
     @objc private func automaticChanged() { coordinator.setAutomatic(checks: automaticChecks.isOn, install: automaticInstall.isOn) }

@@ -392,16 +392,14 @@ impl Runtime {
         let accepts = |options: &OfflineOptions| match key.with_options(draft, options) {
             Some(Key::Punctuation(value)) => match draft {
                 Some(draft) => {
-                    draft
-                        .candidates
-                        .get(
-                            view.as_ref()
-                                .map_or(fallback.index, |view| view.selection.index),
-                        )
-                        .is_some()
+                    let (raw, word) = draft.before_punctuation(
+                        view.as_ref()
+                            .map_or(fallback.index, |view| view.selection.index),
+                    );
+                    word.is_some()
                         || self.punctuation.borrow().is_structure_start(
                             &char::from(value).to_string(),
-                            std::str::from_utf8(&draft.raw).unwrap_or_default(),
+                            std::str::from_utf8(raw).unwrap_or_default(),
                             options.smart_punctuation,
                         )
                 }
@@ -707,18 +705,8 @@ impl Runtime {
             Command::Hit(_) => true,
             Command::Key(key, _) => {
                 let offline = self.offline.borrow();
-                matches!(
-                    key.with_options(draft.as_deref(), offline.options()),
-                    Some(
-                        Key::Number(_)
-                            | Key::Expand
-                            | Key::Collapse
-                            | Key::PageForward
-                            | Key::PageBackward
-                            | Key::Next
-                            | Key::Previous
-                    )
-                )
+                key.with_options(draft.as_deref(), offline.options())
+                    .is_some_and(|key| key.needs_anchor(draft.as_deref()))
             }
         };
         let bounds = needs_anchor
@@ -784,21 +772,15 @@ impl Runtime {
                     (Some(draft), Some(Key::Punctuation(value))) => {
                         let text = char::from(value).to_string();
                         let mut state = self.punctuation.borrow().clone();
-                        let raw = std::str::from_utf8(&draft.raw).map_err(|_| E_FAIL)?;
+                        let (raw, word) = draft.before_punctuation(
+                            candidate_view
+                                .as_ref()
+                                .map_or(fallback.index, |view| view.selection.index),
+                        );
+                        let raw = std::str::from_utf8(raw).map_err(|_| E_FAIL)?;
                         let structured =
                             state.is_structure_start(&text, raw, options.smart_punctuation);
-                        let word = if structured {
-                            raw
-                        } else {
-                            draft
-                                .candidates
-                                .get(
-                                    candidate_view
-                                        .as_ref()
-                                        .map_or(fallback.index, |view| view.selection.index),
-                                )
-                                .ok_or(E_FAIL)?
-                        };
+                        let word = if structured { raw } else { word.ok_or(E_FAIL)? };
                         state.did_commit(word);
                         let (mark, next) = if structured {
                             state.did_commit(&text);

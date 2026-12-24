@@ -4,18 +4,44 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import sys
+import threading
 import time
 
 root = Path(sys.argv[1])
-manifest = json.loads((root / "release/manifest.json").read_text())
 mode = sys.argv[2] if len(sys.argv) > 2 else "normal"
+# Optional control directory: requests.log records every GET, hold/<name> blocks that
+# response while it exists, and fail/<name> holds "<corrupt|interrupt> [requests to pass first]".
+control = Path(sys.argv[3]) if len(sys.argv) > 3 else None
+served = {}
+lock = threading.Lock()
 
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def injected(self, name):
+        """Records the request, waits while it is held, and returns the failure to inject."""
+        if control is None:
+            return None
+        with lock:
+            served[name] = served.get(name, 0) + 1
+            count = served[name]
+            with (control / "requests.log").open("a") as log:
+                log.write(name + "\n")
+        deadline = time.monotonic() + 30
+        while (control / "hold" / name).exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        rule = control / "fail" / name
+        if not rule.is_file():
+            return None
+        kind, *passing = rule.read_text().split()
+        return kind if count > int(passing[0] if passing else 0) else None
+
     def do_GET(self):
+        failure = self.injected(self.path.removeprefix("/"))
+        # Reloaded per request so a test can publish another release mid-run.
+        manifest = json.loads((root / "release/manifest.json").read_text())
         origin = f"http://127.0.0.1:{self.server.server_port}"
         etag = f'"{manifest["release_id"]}"'
         if mode == "slow" and self.path == "/channel.json":
@@ -47,14 +73,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_error(404)
                 return
             body = path.read_bytes()
-            if mode == "bad-file" and self.path == "/base.lx":
+            if (mode == "bad-file" and self.path == "/base.lx") or failure == "corrupt":
                 body = b"corrupt"
         self.send_response(200)
         if self.path == "/channel.json":
             self.send_header("ETag", etag)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(body[:len(body) // 2] if failure == "interrupt" else body)
 
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

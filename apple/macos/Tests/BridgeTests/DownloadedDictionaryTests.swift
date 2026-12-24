@@ -58,7 +58,7 @@ final class DownloadedDictionaryTests: XCTestCase {
             release.defaultResourceIDs.append(preferred.id)
         }
         let installation = DictionaryInstallation(root: dictionaries)
-        let installed = try installation.prepare(stage: stage, release: release, capabilities: ["lx": 1, "english": 1, "emoji": 1, "auxiliary": 1])
+        let installed = try installation.prepare(stage: stage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: ["lx": 1, "english": 1, "emoji": 1, "auxiliary": 1])
         try installation.finalize(installed) { _, _ in }
         try installation.activate(installed)
         let config = HostConfig.installedBundle(configurationDirectory: root)
@@ -105,7 +105,7 @@ final class DownloadedDictionaryTests: XCTestCase {
         let auxiliaryIndex = try XCTUnwrap(resources.firstIndex(where: { $0["kind"] as? String == "auxiliary" }))
         let id = try XCTUnwrap(resources[auxiliaryIndex]["id"] as? String)
         let hash = try XCTUnwrap(resources[auxiliaryIndex]["sha256"] as? String)
-        let metadata = try JSONEncoder().encode(AuxiliaryTableManifest(id: id, displayName: "官方笔画", compatibility: .none,
+        let metadata = try JSONEncoder().encode(AuxiliaryTableManifest(id: id, displayName: "官方笔画",
             wordRule: .firstLast, tableSHA256: hash, sourceKind: .bundled, sourceName: "Synthetic licensed test data",
             redistribution: .bundledAudited, licenseEvidence: "Synthetic-Test-Only", recordCounts: .init(read: 1, usable: 1)))
         try metadata.write(to: stage.appendingPathComponent("aux-metadata.json"))
@@ -121,36 +121,37 @@ final class DownloadedDictionaryTests: XCTestCase {
         document["resources"] = resources
         let release = try JSONDecoder().decode(DictionaryRelease.self, from: JSONSerialization.data(withJSONObject: document))
         let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
-        let installed = try installation.prepare(stage: stage, release: release, capabilities: ["lx": 1, "english": 1, "emoji": 1, "auxiliary": 1])
+        let installed = try installation.prepare(stage: stage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: ["lx": 1, "english": 1, "emoji": 1, "auxiliary": 1])
         try installation.finalize(installed) { _, _ in }
         try installation.activate(installed)
-        let library = AuxiliaryTableLibrary.configured(configurationDirectory: root)
-        let item = try XCTUnwrap(library.snapshot().items.first(where: { $0.id == id }))
+        let library = AuxiliaryTableLibrary.configured(directory: root)
+        let official = AuxiliaryTableReference(origin: .official, id: id)
+        let item = try XCTUnwrap(library.resolve(official).item)
         XCTAssertEqual(item.sourceKind, .officialDownload)
         XCTAssertTrue(item.isOfficial)
-        XCTAssertThrowsError(try library.remove(id))
+        XCTAssertThrowsError(try library.remove(official, inUse: nil))
         let descriptorURL = try XCTUnwrap(installed.url(for: "aux-metadata"))
         try metadata.write(to: descriptorURL, options: .atomic)
-        XCTAssertFalse(try library.snapshot().items.contains { $0.id == id })
+        XCTAssertNil(try library.resolve(official).item)
+        XCTAssertFalse(try library.items().contains { $0.reference == official })
         try FileManager.default.removeItem(at: installation.root.appendingPathComponent("receipts.json"))
-        XCTAssertTrue(try library.snapshot().items.contains { $0.id == id })
+        XCTAssertNotNil(try library.resolve(official).item)
 
-        let draft = try library.stageImport(data: Data("星\tns\n".utf8), sourceName: "user.tsv", compatibility: .none, rule: .none)
-        let snapshot = try library.commitImport(draft, stats: .init(read: 1, usable: 1))
-        let imported = try XCTUnwrap(snapshot.items.first { !$0.isOfficial })
+        let draft = try library.stageImport(data: Data("星\tns\n".utf8), sourceName: "user.tsv", rule: .none)
+        let imported = try library.commitImport(draft, stats: .init(read: 1, usable: 1))
         let files = FileManager.default
         for resourceURL in [item.tableURL, descriptorURL] {
             let parent = resourceURL.deletingLastPathComponent()
             let saved = parent.appendingPathExtension("saved")
             try files.moveItem(at: parent, to: saved)
             try files.createSymbolicLink(at: parent, withDestinationURL: saved)
-            let filtered = try library.snapshot()
-            XCTAssertFalse(filtered.items.contains { $0.isDownloaded && $0.id == id }, resourceURL.lastPathComponent)
-            XCTAssertTrue(filtered.items.contains(imported))
+            XCTAssertNil(try library.resolve(official).item, resourceURL.lastPathComponent)
+            XCTAssertFalse(try library.items().contains { $0.reference == official }, resourceURL.lastPathComponent)
+            XCTAssertTrue(try library.items().contains(imported))
             XCTAssertEqual(try installation.hostResources()?.base.url, installed.url(kind: "base"))
             try files.removeItem(at: parent)
             try files.moveItem(at: saved, to: parent)
-            XCTAssertTrue(try library.snapshot().items.contains(item))
+            XCTAssertEqual(try library.resolve(official).item, item)
         }
     }
 
@@ -184,17 +185,19 @@ final class DownloadedDictionaryTests: XCTestCase {
     func testAuxiliaryImportsFollowConfigRootAndMigrateWithoutRemovingOriginal() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let legacy = AuxiliaryTableLibrary(root: root.appendingPathComponent("auxiliary-tables"))
-        let draft = try legacy.stageImport(data: Data("你\tn\n".utf8), sourceName: "personal.tsv", compatibility: .none, rule: .firstLast)
-        _ = try legacy.commitImport(draft, stats: .init(read: 1, usable: 1, skipped: 0))
-        _ = try legacy.select(draft.id)
-        let migrated = try AuxiliaryTableLibrary.configured(configurationDirectory: root).snapshot()
-        XCTAssertEqual(migrated.activeTableID, draft.id)
-        let item = try XCTUnwrap(migrated.items.first(where: { $0.id == draft.id }))
-        XCTAssertTrue(item.tableURL.resolvingSymlinksInPath().path.hasPrefix(root.appendingPathComponent("dict/auxiliary/imported").resolvingSymlinksInPath().path))
-        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("auxiliary-tables").path))
-        try FileManager.default.removeItem(at: root.appendingPathComponent("auxiliary-tables"))
-        XCTAssertEqual(try AuxiliaryTableLibrary.configured(configurationDirectory: root).snapshot().activeTableID, draft.id)
+        let old = root.appendingPathComponent("auxiliary-tables")
+        let legacy = AuxiliaryTableLibrary(root: old)
+        let draft = try legacy.stageImport(data: Data("你\tn\n".utf8), sourceName: "personal.tsv", rule: .firstLast)
+        let item = try legacy.commitImport(draft, stats: .init(read: 1, usable: 1, skipped: 0))
+        try Data("{\"activeTableID\":\"\(item.reference.id)\"}".utf8).write(to: old.appendingPathComponent("state.json"))
+
+        let library = AuxiliaryTableLibrary.configured(directory: root)
+        XCTAssertEqual(try library.migrate(.never), item.reference)
+        let migrated = try XCTUnwrap(library.resolve(item.reference).item)
+        XCTAssertTrue(migrated.tableURL.resolvingSymlinksInPath().path.hasPrefix(root.appendingPathComponent("dict/auxiliary/imported").resolvingSymlinksInPath().path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: old.path))
+        try FileManager.default.removeItem(at: old)
+        XCTAssertNotNil(try AuxiliaryTableLibrary.configured(directory: root).resolve(item.reference).item)
     }
 
     func testLegacyLibraryMigratesIntoCategorizedConfigTree() throws {

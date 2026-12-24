@@ -951,3 +951,34 @@ test("real native AI persistence failures stay on the cloud page", async () => {
   expect(app.texts().join(" · ")).toContain("保存失败：");
   expect(app.texts().join(" · ")).not.toContain("synthetic-failed-key");
 });
+
+test("auxiliary tables download from the input page, then are selected on the dictionary page", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 1000, height: 2400,
+    host: {
+      params: { auxiliaryTables: true, returnedSettings: { auxiliary: { enabled: true, trigger: ";", showAnnotations: false, keepEmpty: true } } },
+      handlers: { applySettings: null, dictionaryResourceCommand: null },
+    },
+  });
+  await app.keyboard.press("ctrl+,");
+  await app.press("设置分类：中文输入");
+  await app.press("启用辅助码");
+  await app.press("下载笔画码表");
+  expect(app.host.posts().filter((post) => post.name === "dictionaryResourceCommand").map((post) => post.data))
+    .toEqual([{ action: "download", id: "builtin-strokes" }]);
+  expect(app.texts()).toContain("没有可用的已选辅助词库。");
+
+  await app.press("设置分类：词库");
+  expect(app.texts()).toContain("笔画 · 官方 · 3 条 · 2.0 KB · 可用");
+  await app.press("查看许可证 笔画");
+  expect(app.texts()).toContain("builtin-strokes 许可证全文");
+  await app.press("选择辅助词库 笔画");
+  expect(app.texts()).toContain("笔画 · 官方 · 3 条 · 2.0 KB · 使用中");
+
+  // A pending removal does not survive leaving the page.
+  await app.press("删除 笔画");
+  expect(app.shows("确认删除 笔画")).toBe(true);
+  await app.press("设置分类：通用");
+  await app.press("设置分类：词库");
+  expect(app.shows("确认删除 笔画")).toBe(false);
+});

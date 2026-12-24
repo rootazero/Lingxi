@@ -219,6 +219,8 @@ pub fn sha256_file(file: &Path) -> Result<String> {
 pub struct InstalledRelease {
     pub root: PathBuf,
     pub manifest: ReleaseManifest,
+    /// Resources this install should hold: the required ones plus those the user keeps.
+    pub expected: BTreeSet<String>,
 }
 impl InstalledRelease {
     pub fn resource(&self, id: &str) -> Option<PathBuf> {
@@ -252,9 +254,20 @@ impl InstalledRelease {
             .unwrap_or_else(|| self.root.join("releases").join(&self.manifest.release_id));
         directory.join(&resource.filename)
     }
+    pub(crate) fn intact(&self, resource: &Resource) -> Result<()> {
+        verify_file(&self.path(resource), resource)
+    }
+    /// Damage in a required resource fails the release. An optional one only disables itself,
+    /// so callers check those one at a time.
     pub(crate) fn verify(&self) -> Result<()> {
-        for r in &self.manifest.resources {
-            verify_file(&self.path(r), r)?;
+        let required = self.manifest.required_ids();
+        for r in self
+            .manifest
+            .resources
+            .iter()
+            .filter(|r| required.contains(&r.id))
+        {
+            self.intact(r)?;
         }
         Ok(())
     }
@@ -291,13 +304,36 @@ impl Installation {
     pub fn active(&self) -> Result<Option<InstalledRelease>> {
         self.load(self.state()?.active.as_deref())
     }
+    /// Reads only the activation record, for callers that poll.
+    pub(crate) fn active_id(&self) -> Result<Option<String>> {
+        Ok(self.state()?.active)
+    }
+    pub(crate) fn has_previous(&self) -> Result<bool> {
+        Ok(self.state()?.previous.is_some())
+    }
     pub fn previous(&self) -> Result<Option<InstalledRelease>> {
         self.load(self.state()?.previous.as_deref())
     }
     pub fn blocked(&self) -> Result<BTreeSet<String>> {
         Ok(self.state()?.blocked)
     }
+    pub(crate) fn release(&self, id: &str) -> Result<Option<InstalledRelease>> {
+        self.load_record(Some(id))
+    }
     fn load(&self, id: Option<&str>) -> Result<Option<InstalledRelease>> {
+        let Some(mut release) = self.load_record(id)? else {
+            return Ok(None);
+        };
+        // An unreadable list must not take the required dictionaries down with it.
+        let wanted = self.wanted_for(&release).unwrap_or_else(|problem| {
+            eprintln!("Optional resource list: {problem}");
+            self.installed_optional_ids(&release)
+        });
+        release.expected = release.manifest.expected_ids(&wanted);
+        Ok(Some(release))
+    }
+    /// The published manifest, expecting only its required resources.
+    fn load_record(&self, id: Option<&str>) -> Result<Option<InstalledRelease>> {
         let Some(id) = id else { return Ok(None) };
         if !release_id(id) {
             return Err("Invalid installed release identity".into());
@@ -312,11 +348,22 @@ impl Installation {
         }
         Ok(Some(InstalledRelease {
             root: self.root.clone(),
+            expected: manifest.required_ids(),
             manifest,
         }))
     }
-    pub fn prepare(&self, stage: &Path, manifest: &ReleaseManifest) -> Result<InstalledRelease> {
+    /// Publishes the resources in `ids` from `stage`. A release that is already installed only
+    /// needs the missing or damaged files staged, and keeps every intact one.
+    pub fn prepare(
+        &self,
+        stage: &Path,
+        manifest: &ReleaseManifest,
+        ids: &BTreeSet<String>,
+    ) -> Result<InstalledRelease> {
         manifest.validate()?;
+        if !ids.is_superset(&manifest.required_ids()) || manifest.closure(ids) != *ids {
+            return Err("Incomplete dictionary resource selection".into());
+        }
         if !fs::canonicalize(stage)
             .map_err(error)?
             .starts_with(fs::canonicalize(self.root.join("staging")).map_err(error)?)
@@ -327,25 +374,54 @@ impl Installation {
         {
             return Err("Invalid staging directory".into());
         }
-        for resource in &manifest.resources {
-            verify_file(&stage.join(&resource.filename), resource)?;
-        }
-        let installed = InstalledRelease {
-            root: self.root.clone(),
-            manifest: manifest.clone(),
-        };
+        let selected: Vec<_> = manifest
+            .resources
+            .iter()
+            .filter(|r| ids.contains(&r.id))
+            .collect();
         let directory = self.root.join("releases").join(&manifest.release_id);
-        if directory.join("manifest.json").exists() {
+        let prior = if directory.join("manifest.json").exists() {
             let prior = self
-                .load(Some(&manifest.release_id))?
+                .load_record(Some(&manifest.release_id))?
                 .ok_or("Missing installed manifest")?;
             if prior.manifest != *manifest {
                 return Err("Cannot overwrite immutable dictionary release".into());
             }
-            prior.verify()?;
+            Some(prior)
+        } else {
+            None
+        };
+        for resource in &selected {
+            let file = stage.join(&resource.filename);
+            if prior.is_none() || fs::symlink_metadata(&file).is_ok() {
+                verify_file(&file, resource)?;
+            }
+        }
+        if let Some(mut prior) = prior {
+            let damaged: Vec<_> = selected
+                .into_iter()
+                .filter(|r| prior.intact(r).is_err())
+                .collect();
+            // Every replacement is checked before the first installed file changes.
+            for resource in &damaged {
+                verify_file(&stage.join(&resource.filename), resource)?;
+            }
+            for resource in damaged {
+                let installed = prior.path(resource);
+                let parent = installed.parent().ok_or("Missing resource parent")?;
+                self.reject_links(parent)?;
+                fs::create_dir_all(parent).map_err(error)?;
+                replace_file(&stage.join(&resource.filename), &installed).map_err(error)?;
+            }
             fs::remove_dir_all(stage).map_err(error)?;
+            prior.expected = ids.clone();
             return Ok(prior);
         }
+        let installed = InstalledRelease {
+            root: self.root.clone(),
+            manifest: manifest.clone(),
+            expected: ids.clone(),
+        };
         for category in ["base", "extensions", "auxiliary"] {
             let destination = self
                 .root
@@ -358,16 +434,27 @@ impl Installation {
             fs::create_dir_all(&destination).map_err(error)?;
         }
         fs::create_dir_all(&directory).map_err(error)?;
-        for resource in &manifest.resources {
+        for resource in selected {
             fs::rename(stage.join(&resource.filename), installed.path(resource)).map_err(error)?;
         }
         atomic_json(&directory.join("manifest.json"), manifest)?;
         fs::remove_dir_all(stage).map_err(error)?;
         Ok(installed)
     }
+    /// A linked directory below the root would redirect writes or deletions outside it.
+    pub(crate) fn reject_links(&self, directory: &Path) -> Result<()> {
+        let linked = directory
+            .ancestors()
+            .take_while(|path| *path != self.root)
+            .any(|path| fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()));
+        if linked {
+            return Err("Linked dictionary directory".into());
+        }
+        Ok(())
+    }
     pub fn activate(&self, release: &InstalledRelease) -> Result<()> {
         let prepared = self
-            .load(Some(&release.manifest.release_id))?
+            .load_record(Some(&release.manifest.release_id))?
             .ok_or("Release was not prepared")?;
         if prepared.manifest != release.manifest || release.root != self.root {
             return Err("Invalid prepared release".into());
@@ -376,6 +463,7 @@ impl Installation {
         if state.active.as_ref() == Some(&release.manifest.release_id) {
             return Ok(());
         }
+        self.adopt_installed_optionals(state.active.as_deref())?;
         state.previous = state.active;
         state.active = Some(release.manifest.release_id.clone());
         atomic_json(&self.root.join("active.json"), &state)
@@ -395,6 +483,7 @@ impl Installation {
         {
             return Err("Previous release changed before rollback".into());
         }
+        self.adopt_installed_optionals(state.active.as_deref())?;
         if let Some(id) = state.active {
             state.blocked.insert(id);
         }
@@ -464,6 +553,10 @@ impl UpdatePolicy {
         self.last_success = Some(now);
         self.next_check = now + 86400 + jitter.min(7200);
         self.failure_count = 0;
+    }
+    /// Waits the normal day before the next automatic check, without counting a failure.
+    pub fn postponed(&mut self, now: u64) {
+        self.next_check = now + 86400;
     }
     pub fn failed(&mut self, now: u64, retry_after: Option<u64>) {
         let delay = [300, 1800, 7200, 86400][self.failure_count.min(3)];

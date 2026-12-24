@@ -38,7 +38,7 @@
 ### 2.1 跨平台共享与 `platform-only`（2026-11-07）
 
 - `core/` 的 Rust 引擎、词库与 C ABI 全平台共享；平台 UI、生命周期、资源装载、签名与特性适配必须留在各自 `platform-only` 边界，禁止混入共享 target。
-- 词库独立构建分发，App 禁止内置基础 / 扩展 / 辅助码词库与配套词表；来源仍统一为 `core/data/out`。宿主首次启动下载到各平台配置根的 `dict/base`、`dict/extensions`、`dict/auxiliary`，键盘输入路径不得联网；整体配置目录可备份迁移。执行细则见[跨平台边界](platform-boundary.md)与[独立分发设计](../superpowers/specs/2026-11-13-dictionary-distribution-design.md)。
+- 词库独立构建分发，App 禁止内置基础 / 扩展 / 辅助码词库与配套词表；来源仍统一为 `core/data/out`。宿主首次启动只自动下载基础词库、官方 domain 及其依赖，其余词库（含全部辅助码表）由用户按需下载，存放于各平台配置根的 `dict/base`、`dict/extensions`、`dict/auxiliary`；键盘输入路径不得联网；Linux 尚无下载器，词库需手动放置；整体配置目录可备份迁移。执行细则见[跨平台边界](platform-boundary.md)、[独立分发设计](../superpowers/specs/2026-11-13-dictionary-distribution-design.md)与[辅助码与按需下载设计](../superpowers/specs/2026-12-22-auxiliary-code-tables-design.md)。
 
 ## 3. AI 铁律
 

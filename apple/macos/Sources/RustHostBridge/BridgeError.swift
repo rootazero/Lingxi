@@ -8,7 +8,7 @@ import Foundation
 ///
 /// `status` 是入口返回的 `LxStatus`；`stage` 是 `LX_STAGE_*`；`code` 是帧内的
 /// `error_code`（仅帧级错误使用）。创建 / 落盘这类**无帧**入口只用 `status` + `stage`。
-public struct BridgeError: Error, Equatable, Sendable {
+public struct BridgeError: LocalizedError, Equatable, Sendable {
     /// `LxStatus` 原始值（0 = OK；非 0 由各入口返回）。
     public let status: UInt32
     /// `LX_STAGE_*`。
@@ -17,6 +17,8 @@ public struct BridgeError: Error, Equatable, Sendable {
     public let code: UInt32
     /// 宿主侧生成的**非敏感**描述。
     public let detail: String
+
+    public var errorDescription: String? { detail }
 
     public init(status: UInt32, stage: UInt32, code: UInt32? = nil, detail: String) {
         self.status = status

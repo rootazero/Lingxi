@@ -29,7 +29,9 @@ class StrokeBuildTests(unittest.TestCase):
         self.assertEqual(manifest["format"], "lingxi-aux-tsv-v1")
         self.assertEqual(manifest["schema_version"], 1)
         self.assertEqual(manifest["id"], "builtin-strokes")
-        self.assertEqual(manifest["compatibility"], "none")
+        self.assertNotIn("compatibility", manifest)
+        # Settings pages show this as the table's origin.
+        self.assertEqual(manifest["source_name"], "CNS11643 / GF0023-2020")
         self.assertEqual(manifest["source_kind"], "bundled")
         self.assertEqual(manifest["redistribution"], "bundled_audited")
         self.assertEqual(manifest["record_counts"], {"read": 3, "usable": 3, "skipped": 0})

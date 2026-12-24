@@ -1031,17 +1031,21 @@ unsafe fn distribution_snapshot(
         &excluded_extensions,
     )
     .map_err(|_| LxStatus::Internal)?;
-    let official_wubi = DistributionAdapter {
-        root: &root,
-        manifest_bytes: manifest,
-        active_release_id: active_ref,
-        previous_release_id: previous_ref,
-        imported_selection_ids: &selection,
-        imported: &imported,
-        receipts: &receipts,
-    }
-    .wubi86_resource()
-    .map_err(|_| LxStatus::InvalidArgument)?;
+    let official_wubi = if selected_wubi.is_some() {
+        DistributionAdapter {
+            root: &root,
+            manifest_bytes: manifest,
+            active_release_id: active_ref,
+            previous_release_id: previous_ref,
+            imported_selection_ids: &selection,
+            imported: &imported,
+            receipts: &receipts,
+        }
+        .wubi86_resource()
+        .map_err(|_| LxStatus::InvalidArgument)?
+    } else {
+        None
+    };
     let wubi86 = match (official_wubi, selected_wubi) {
         (None, None) => None,
         (Some(official), Some((id, path))) if id == official.id && path == official.path => {

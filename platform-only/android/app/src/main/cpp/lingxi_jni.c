@@ -82,21 +82,28 @@ static void release(JNIEnv *env, BorrowedArray buffer) {
 
 JNIEXPORT jlong JNICALL Java_dev_lingxi_android_NativeIme_createDistribution(
     JNIEnv *env, jobject self, jbyteArray base, jbyteArray root, jbyteArray manifest, jbyteArray release_id,
-    jint scheme, jbyteArray learn_dir, jobjectArray fields, jlongArray metadata
+    jint scheme, jbyteArray learn_dir, jobjectArray fields, jlongArray metadata, jobjectArray excluded
 ) {
     (void)self;
-    enum { max_resources = 64, fields_per_resource = 4 };
+    enum { max_resources = 64, fields_per_resource = 4, max_sidecars = 64 };
     jsize field_count = (*env)->GetArrayLength(env, fields);
     if (field_count == 0 || field_count > max_resources * fields_per_resource ||
         field_count % fields_per_resource != 0 || (*env)->GetArrayLength(env, metadata) != field_count) {
         fail(env, "Invalid release metadata", InvalidArgument);
         return 0;
     }
-    if ((*env)->PushLocalFrame(env, field_count) != 0) return 0;
+    /* Pairs of resource ID and official path. */
+    jsize excluded_count = (*env)->GetArrayLength(env, excluded);
+    if (excluded_count % 2 != 0 || excluded_count > max_sidecars * 2) {
+        fail(env, "Invalid excluded extensions", InvalidArgument);
+        return 0;
+    }
+    if ((*env)->PushLocalFrame(env, field_count + excluded_count) != 0) return 0;
     BorrowedArray inputs[5] = {0};
     BorrowedArray values[max_resources * fields_per_resource] = {0};
     LxHostVerificationReceiptV1 receipts[max_resources] = {0};
-    LxHostSidecarV1 sidecars[3] = {0};
+    BorrowedArray exclusions[max_sidecars * 2] = {0};
+    LxHostSidecarV1 sidecars[max_sidecars] = {0};
     jlong numeric[max_resources * fields_per_resource];
     (*env)->GetLongArrayRegion(env, metadata, 0, field_count, numeric);
     LxHostConfig config = {
@@ -126,7 +133,7 @@ JNIEXPORT jlong JNICALL Java_dev_lingxi_android_NativeIme_createDistribution(
         jlong role = numeric[offset + 3];
         if (numeric[offset] <= 0 || numeric[offset + 1] < 0 || numeric[offset + 2] < 0 ||
             numeric[offset + 2] >= 1000000000 || (role != 0 && role != 2 && role != 3 && role != 6) ||
-            (role != 0 && distribution.sidecars_count == 3)) {
+            (role != 0 && distribution.sidecars_count == max_sidecars)) {
             fail(env, "Invalid release receipt", InvalidArgument);
             break;
         }
@@ -140,8 +147,24 @@ JNIEXPORT jlong JNICALL Java_dev_lingxi_android_NativeIme_createDistribution(
             .resource_id = fields_at_index[0], .path = fields_at_index[3], .role = (uint32_t)role,
         };
     }
-    jlong handle = open_host(env, &config, &distribution);
+    for (jsize i = 0; i < excluded_count && !(*env)->ExceptionCheck(env); i += 2) {
+        if (distribution.sidecars_count == max_sidecars) {
+            fail(env, "Invalid excluded extensions", InvalidArgument);
+            break;
+        }
+        LxBytes pair[2];
+        for (jsize field = 0; field < 2 && !(*env)->ExceptionCheck(env); ++field) {
+            jbyteArray value = (*env)->GetObjectArrayElement(env, excluded, i + field);
+            pair[field] = borrow(env, &exclusions[i + field], value);
+        }
+        if ((*env)->ExceptionCheck(env)) break;
+        sidecars[distribution.sidecars_count++] = (LxHostSidecarV1){
+            .resource_id = pair[0], .path = pair[1], .role = LX_HOST_SIDECAR_EXCLUDED_OFFICIAL_EXTENSION,
+        };
+    }
+    jlong handle = (*env)->ExceptionCheck(env) ? 0 : open_host(env, &config, &distribution);
     for (jsize i = 0; i < field_count; ++i) release(env, values[i]);
+    for (jsize i = 0; i < excluded_count; ++i) release(env, exclusions[i]);
     for (size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); ++i) release(env, inputs[i]);
     (*env)->PopLocalFrame(env, NULL);
     return handle;
@@ -295,14 +318,53 @@ JNIEXPORT jobject JNICALL Java_dev_lingxi_android_NativeIme_process(
     }
     jstring display = make_string(env, strings, display_bytes);
     if (display == NULL) return NULL;
+    LxAuxiliaryView auxiliary = {0};
+    status = lx_host_auxiliary_view(host, (uint64_t)generation, &auxiliary);
+    if (status != Ok || auxiliary.size != sizeof(LxAuxiliaryView) || auxiliary.version != LX_AUXILIARY_VERSION) {
+        fail(env, "Read auxiliary state", status);
+        return NULL;
+    }
+    jboolean auxiliary_active = (auxiliary.flags & LX_AUXILIARY_ACTIVE) != 0;
+    jboolean auxiliary_available = (auxiliary.flags & LX_AUXILIARY_AVAILABLE) != 0;
+    const uint8_t trigger = (uint8_t)auxiliary.trigger;
+    // The code is borrowed until the next call on the host; copy it first.
+    jstring auxiliary_code = make_string(env, strings, auxiliary.code);
+    if (auxiliary_code == NULL) return NULL;
+    uint8_t accepts_trigger = 0;
+    status = lx_host_can_accept_input_key(host, trigger, &accepts_trigger);
+    if (status != Ok) {
+        fail(env, "Read trigger state", status);
+        return NULL;
+    }
     jclass type = (*env)->FindClass(env, "dev/lingxi/android/InputFrame");
     if (type == NULL) return NULL;
     jmethodID constructor = (*env)->GetMethodID(env, type, "<init>",
         "(JJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
-        "[Ljava/lang/String;[Ljava/lang/String;IZZ)V");
+        "[Ljava/lang/String;[Ljava/lang/String;IZZZZLjava/lang/String;Z)V");
     if (constructor == NULL) return NULL;
     return (*env)->NewObject(env, type, constructor, session, generation, preedit, raw, display, committed,
-        candidates, pinyin, start, more, active);
+        candidates, pinyin, start, more, active, auxiliary_active, auxiliary_available, auxiliary_code,
+        (jboolean)(accepts_trigger != 0));
+}
+
+/* A null path unloads the table. A table the core rejects leaves the previous one and the settings in place. */
+JNIEXPORT jint JNICALL Java_dev_lingxi_android_NativeIme_setAuxiliary(
+    JNIEnv *env, jobject self, jlong handle, jboolean enabled, jint trigger, jbyteArray table_path, jint rule
+) {
+    (void)self;
+    struct lx_host *host = (struct lx_host *)(intptr_t)handle;
+    jbyte *borrowed = NULL;
+    LxBytes path = borrow_array(env, table_path, &borrowed);
+    if ((*env)->ExceptionCheck(env)) return Internal;
+    LxAuxiliaryImportStats stats = {0};
+    LxStatus status = lx_host_load_auxiliary_table(host, path, (uint32_t)rule, &stats);
+    if (borrowed != NULL) (*env)->ReleaseByteArrayElements(env, table_path, borrowed, JNI_ABORT);
+    if (status != Ok) return (jint)status;
+    const LxAuxiliaryConfig config = {
+        .size = sizeof(LxAuxiliaryConfig), .version = LX_AUXILIARY_VERSION,
+        .enabled = enabled == JNI_TRUE, .trigger = (uint32_t)trigger, .keep_empty = 1,
+    };
+    return (jint)lx_host_set_auxiliary_config(host, &config);
 }
 
 JNIEXPORT jint JNICALL Java_dev_lingxi_android_NativeIme_dictionaryEntryCount(

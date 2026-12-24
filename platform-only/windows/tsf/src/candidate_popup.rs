@@ -730,7 +730,7 @@ fn measurement_test_draft() -> Draft {
         page_size: 5,
         annotations: Vec::new(),
         auxiliary_trigger: None,
-        auxiliary_active: false,
+        segment: None,
         accepts_semicolon: false,
         pinyin: String::new(),
         vertical: false,

@@ -1,6 +1,8 @@
 import LingxiIOSAI
 import LingxiIOSRustBridge
 import LingxiIOSShared
+import LingxiDictionaryDistribution
+import LingxiDictionaryStorage
 import LingxiIOSVoice
 import UniformTypeIdentifiers
 import UIKit
@@ -15,6 +17,10 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     private(set) var unavailableItemIDs: Set<String> = []
     var exportConfirmationPresenter: ((String, @escaping () -> Void) -> Void)?
     var clearLearningConfirmationPresenter: ((String, @escaping (Bool) -> Void) -> Void)?
+    /// Title, message and what to do when the user agrees.
+    var dictionaryConfirmationPresenter: ((String, String, @escaping () -> Void) -> Void)?
+    /// Replaces the model's read, so a test can decide the order in which reads finish.
+    var dictionaryPageReader: ((SettingsModel.DictionaryPageInputs) async -> DictionaryResourcePage?)?
     var sharePresenter: ((Data) -> Void)?
     var noticePresenter: ((String, Bool) -> Void)?
     var settingsURLOpener: MainAppSettingsRecovery.URLOpener = MainAppSettingsRecovery.openURL
@@ -24,7 +30,18 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     private let scrollView = UIScrollView()
     private let stack = UIStackView()
     private let statusLabel = UILabel()
-    private var auxiliaryImportRule = IOSAuxiliaryWordRule.none
+    private var auxiliaryImportRule = AuxiliaryRule.none
+    private let auxiliaryTableList = DictionaryResourceListView(identifierPrefix: "dictionary.auxiliary")
+    private let otherResourceList = DictionaryResourceListView(identifierPrefix: "dictionary.resource")
+    private let dictionaryMessageLabel = UILabel()
+    private lazy var dictionaryUpdatesView = IOSDictionaryUpdatesView(coordinator: model.dictionaryUpdates,
+        names: { [weak self] ids in self?.dictionaryPage?.displayNames(of: ids) ?? ids },
+        confirm: { [weak self] title, message, button, agreed in self?.confirm(title, message, button, agreed: agreed) })
+    private var dictionaryPage: DictionaryResourcePage?
+    private var dictionaryPageInputs: SettingsModel.DictionaryPageInputs?
+    private var dictionaryPageRevision = 0
+    private var shownDictionaryPageRevision = 0
+    private var dictionaryMessage: (text: String, isError: Bool)?
 
     init(
         category: SettingsCategory,
@@ -49,7 +66,10 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         view.backgroundColor = .systemBackground
         view.accessibilityIdentifier = "settings.category.\(category.rawValue)"
         if category == .statistics { model.refreshStatistics() }
-        if category == .dictionary { model.refreshDictionary() }
+        if category == .dictionary {
+            model.refreshDictionary()
+            configureDictionaryPage()
+        }
         configureContent()
     }
 
@@ -57,7 +77,10 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         super.viewWillAppear(animated)
         model.reload()
         if category == .statistics { model.refreshStatistics() }
-        if category == .dictionary { model.refreshDictionary() }
+        if category == .dictionary {
+            model.refreshDictionary()
+            reloadDictionaryPage()
+        }
         refresh()
     }
 
@@ -195,7 +218,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             return row(title: descriptor.title, detail: model.optionalCandidateResourceExplanation,
                        control: toggle(descriptor.id, model.configuration.emojiCandidatesEnabled))
         case "auxiliarySettings":
-            return row(title: descriptor.title, detail: "显式辅助段、内置笔画与自定义码表。",
+            return row(title: descriptor.title, detail: "辅助码开关、触发符与候选注释。",
                        control: actionButton("设置…", id: descriptor.id, action: #selector(openAuxiliarySettings)))
         case "inputSettingsApply":
             return row(title: descriptor.title, control: actionButton("重新读取设置", id: descriptor.id, action: #selector(applyCurrentSettings)))
@@ -235,7 +258,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             return row(title: descriptor.title, detail: "打开灵犀的系统设置以检查权限；不表示权限已获准。",
                        control: actionButton("打开系统设置", id: descriptor.id, action: #selector(openSystemSettings)))
         case "dictionaryUpdates":
-            return row(title: descriptor.title, control: IOSDictionaryUpdatesView(coordinator: model.dictionaryUpdates))
+            return row(title: descriptor.title, control: dictionaryUpdatesView)
         case "dictionaryCurrentPath":
             return row(title: descriptor.title, detail: dictionaryDetails())
         case "dictionarySourceStatus":
@@ -458,71 +481,155 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     }
 
     private func auxiliaryDictionaryRow(title: String) -> UIView {
-        let snapshot = model.auxiliaryTableSnapshot()
-        let activeID = snapshot?.activeTableID
-        let active = snapshot?.items.first(where: { $0.id == activeID })
-        let detail: String
-        if let active {
-            let source = active.isDownloaded ? "官方下载" : (active.isBundled ? "内置" : "用户导入")
-            let rule = auxiliaryRuleName(active.manifest.wordRule)
-            detail = "当前：\(active.manifest.displayName)；来源=\(source)；规则=\(rule)。"
-        } else {
-            detail = "当前没有可读的辅助词库；内置资源将在键盘资源可用时显示。"
-        }
-        let select = UIButton(type: .system)
-        select.setTitle("选择辅助词库", for: .normal)
-        select.accessibilityIdentifier = "dictionary.auxiliary.select"
-        select.menu = UIMenu(children: (snapshot?.items ?? []).map { item in
-            UIAction(title: item.manifest.displayName, state: item.id == activeID ? .on : .off) { [weak self] _ in
-                guard let self else { return }
-                if !model.selectAuxiliaryTable(item.id) { statusLabel.text = model.diagnostic }
-                refresh()
-            }
-        })
-        select.showsMenuAsPrimaryAction = true
         let rule = UIButton(type: .system)
-        rule.setTitle("导入规则：\(auxiliaryRuleName(auxiliaryImportRule))", for: .normal)
+        rule.setTitle("导入取码规则：\(auxiliaryImportRule.displayName)", for: .normal)
         rule.accessibilityIdentifier = "dictionary.auxiliary.rule"
-        rule.menu = UIMenu(children: IOSAuxiliaryWordRule.allCases.map { candidate in
-            UIAction(title: auxiliaryRuleName(candidate), state: candidate == auxiliaryImportRule ? .on : .off) { [weak self] _ in
+        rule.menu = UIMenu(children: AuxiliaryRule.allCases.map { candidate in
+            UIAction(title: candidate.displayName, state: candidate == auxiliaryImportRule ? .on : .off) { [weak self] _ in
                 self?.auxiliaryImportRule = candidate
                 self?.refresh()
             }
         })
         rule.showsMenuAsPrimaryAction = true
-        let importButton = actionButton("导入…", id: "dictionary.auxiliary.import", action: #selector(importAuxiliaryDictionary))
-        let removeButton = actionButton("移除当前用户词库", id: "dictionary.auxiliary.remove", action: #selector(removeAuxiliaryDictionary))
-        removeButton.isEnabled = active?.isOfficial == false
-        return row(title: title, detail: detail, controls: [select, rule, importButton, removeButton])
+        let importButton = actionButton("导入辅助码表…", id: "dictionary.auxiliary.import", action: #selector(importAuxiliaryDictionary))
+        for button in [rule, importButton] { button.followTextSize() }
+        return row(title: title, detail: "同一时间只用一张码表。下载后需自行选择；自然码、小鹤等未获再分发授权的码表请自行导入。",
+                   controls: [dictionaryMessageLabel, auxiliaryTableList, rule, importButton, otherResourceList])
     }
 
-    private func auxiliaryRuleName(_ rule: IOSAuxiliaryWordRule) -> String {
-        switch rule {
-        case .none: "仅显式条目"
-        case .firstLast: "首尾字取码"
-        case .stroke: "笔画组词"
+    // MARK: - Dictionary page
+
+    /// The views outlive `renderRows`, so rebuilding the page keeps their contents.
+    private func configureDictionaryPage() {
+        dictionaryMessageLabel.numberOfLines = 0
+        dictionaryMessageLabel.font = .preferredFont(forTextStyle: .footnote)
+        dictionaryMessageLabel.adjustsFontForContentSizeCategory = true
+        dictionaryMessageLabel.accessibilityIdentifier = "dictionary.auxiliary.status"
+        dictionaryMessageLabel.isHidden = true
+        otherResourceList.isHidden = true
+        auxiliaryTableList.onSelect = { [weak self] in self?.selectAuxiliaryTable(rowID: $0) }
+        auxiliaryTableList.onAction = { [weak self] in self?.performAuxiliaryAction(rowID: $0) }
+        auxiliaryTableList.onLicense = { [weak self] id in
+            guard let self, let row = auxiliaryRow(id) else { return }
+            showLicense(title: row.title, source: row.sourceDescription, files: row.licenseURLs)
         }
+        otherResourceList.onAction = { [weak self] in self?.performResourceAction(id: $0) }
+        otherResourceList.onLicense = { [weak self] id in
+            guard let self, let row = dictionaryPage?.others.first(where: { $0.id == id }) else { return }
+            showLicense(title: row.title, source: nil, files: row.licenseURLs)
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(dictionaryUpdatesChanged),
+            name: IOSDictionaryUpdateCoordinator.changed, object: model.dictionaryUpdates)
+    }
+
+    /// Sent every few seconds, mostly without a change.
+    @objc private func dictionaryUpdatesChanged() { reloadDictionaryPage(onlyIfChanged: true) }
+
+    /// Reads the tables off the main thread; an answer that a later request overtook is dropped.
+    private func reloadDictionaryPage(onlyIfChanged: Bool = false) {
+        guard category == .dictionary else { return }
+        guard let inputs = model.dictionaryPageInputs() else {
+            showDictionaryMessage("共享配置目录不可用，无法读取辅助码表。", isError: true)
+            return
+        }
+        if onlyIfChanged, inputs == dictionaryPageInputs { return }
+        dictionaryPageInputs = inputs
+        dictionaryPageRevision += 1
+        let revision = dictionaryPageRevision
+        let read = dictionaryPageReader ?? model.loadDictionaryPage
+        Task { [weak self] in
+            let page = await read(inputs)
+            guard let self, revision == dictionaryPageRevision else { return }
+            shownDictionaryPageRevision = revision
+            dictionaryPage = page
+            auxiliaryTableList.show(page?.tables.map(DictionaryListRow.init) ?? [])
+            otherResourceList.show(page?.others.map(DictionaryListRow.init) ?? [])
+            otherResourceList.isHidden = page?.others.isEmpty != false
+            refreshDictionaryMessage()
+            dictionaryUpdatesView.refresh()
+        }
+    }
+
+    var dictionaryPageIsLoaded: Bool {
+        dictionaryPageRevision > 0 && shownDictionaryPageRevision == dictionaryPageRevision
+    }
+
+    private func showDictionaryMessage(_ text: String, isError: Bool = false) {
+        dictionaryMessage = (text, isError)
+        refreshDictionaryMessage()
+    }
+
+    private func refreshDictionaryMessage() {
+        let problem = dictionaryPageInputs?.tableInUse == true ? dictionaryPage?.selectionProblem : nil
+        let text = [problem, dictionaryMessage?.text].compactMap { $0 }.joined(separator: "\n")
+        dictionaryMessageLabel.text = text
+        dictionaryMessageLabel.isHidden = text.isEmpty
+        dictionaryMessageLabel.textColor = problem != nil || dictionaryMessage?.isError == true ? .systemRed : .secondaryLabel
+    }
+
+    private func auxiliaryRow(_ rowID: String) -> AuxiliaryTableRow? {
+        dictionaryPage?.tables.first { DictionaryListRow($0).id == rowID }
+    }
+
+    private func selectAuxiliaryTable(rowID: String) {
+        guard let row = auxiliaryRow(rowID), row.canSelect else { return }
+        if model.selectAuxiliaryTable(row.reference) {
+            showDictionaryMessage("已选择 \(row.title)，键盘下次启用时生效。")
+        } else {
+            showDictionaryMessage(model.auxiliarySelectionDiagnostic.isEmpty ? model.diagnostic : model.auxiliarySelectionDiagnostic,
+                                  isError: true)
+        }
+        reloadDictionaryPage()
+    }
+
+    private func performAuxiliaryAction(rowID: String) {
+        guard let row = auxiliaryRow(rowID), let action = row.action else { return }
+        dictionaryMessage = nil
+        refreshDictionaryMessage()
+        switch action {
+        case .download, .retry: model.dictionaryUpdates.downloadOptional(row.reference.id)
+        case .remove:
+            confirm("删除辅助码表“\(row.title)”？", row.reference.origin == .official
+                ? "删除后可以重新下载，不会改用其他码表。" : "将删除已导入的副本，不会改用其他码表。", "删除") { [weak self] in
+                guard let self else { return }
+                if !model.removeAuxiliaryTable(row.reference) {
+                    showDictionaryMessage(model.diagnostic, isError: true)
+                } else if row.reference.origin == .imported {
+                    showDictionaryMessage("已删除 \(row.title)。")
+                }
+                reloadDictionaryPage()
+            }
+        }
+    }
+
+    private func performResourceAction(id: String) {
+        guard let row = dictionaryPage?.others.first(where: { $0.id == id }), let action = row.action else { return }
+        switch action {
+        case .download, .retry: model.dictionaryUpdates.downloadOptional(id)
+        case .remove:
+            confirm("删除词库“\(row.title)”？", "键盘将不再使用这个词库，可以重新下载。", "删除") { [weak self] in
+                self?.model.dictionaryUpdates.removeOptional(id, activeIDs: [])
+            }
+        }
+    }
+
+    private func confirm(_ title: String, _ message: String, _ button: String, agreed: @escaping () -> Void) {
+        if let dictionaryConfirmationPresenter { dictionaryConfirmationPresenter(title, message, agreed); return }
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: button, style: .destructive) { _ in agreed() })
+        present(alert, animated: true)
+    }
+
+    private func showLicense(title: String, source: String?, files: [URL]) {
+        navigationController?.pushViewController(DictionaryLicenseViewController(
+            title: "\(title)的来源与许可证", text: DictionaryResourcePage.licenseText(source: source, files: files)), animated: true)
     }
 
     @objc private func importAuxiliaryDictionary() {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.plainText, .data], asCopy: true)
         picker.delegate = self
         present(picker, animated: true)
-    }
-
-    @objc private func removeAuxiliaryDictionary() {
-        guard let snapshot = model.auxiliaryTableSnapshot(),
-              let activeID = snapshot.activeTableID,
-              let active = snapshot.items.first(where: { $0.id == activeID }),
-              !active.isOfficial else { return }
-        let alert = UIAlertController(title: "移除辅助词库", message: "将移除“\(active.manifest.displayName)”并切回内置辅助词库。", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "移除", style: .destructive) { [weak self] _ in
-            guard let self else { return }
-            if !model.removeAuxiliaryTable(active.id) { statusLabel.text = model.diagnostic }
-            refresh()
-        })
-        present(alert, animated: true)
     }
 
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
@@ -536,22 +643,25 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             try data.write(to: preview, options: .atomic)
             defer { try? FileManager.default.removeItem(at: preview) }
             #if os(iOS) || LINGXI_IOS_NATIVE_FFI_TESTS
-            let counts = try RustFFIEngine.inspectAuxiliaryTable(path: preview.path, rule: auxiliaryImportRule)
+            let rule = auxiliaryImportRule
+            let counts = try RustFFIEngine.inspectAuxiliaryTable(path: preview.path, rule: rule)
             let alert = UIAlertController(title: "确认导入辅助词库", message: "读取 \(counts.read) 条，可用 \(counts.usable) 条，跳过 \(counts.skipped) 条。", preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "取消", style: .cancel))
             alert.addAction(UIAlertAction(title: "导入并切换", style: .default) { [weak self] _ in
                 guard let self else { return }
-                if !model.installAuxiliaryTable(data, rule: auxiliaryImportRule, counts: IOSAuxiliaryImportCounts(read: counts.read, usable: counts.usable, skipped: counts.skipped)) {
-                    statusLabel.text = model.diagnostic
+                if model.installAuxiliaryTable(data, name: url.lastPathComponent, rule: rule, counts: counts) {
+                    showDictionaryMessage("已导入并选中码表。")
+                } else {
+                    showDictionaryMessage(model.diagnostic, isError: true)
                 }
-                refresh()
+                reloadDictionaryPage()
             })
             present(alert, animated: true)
             #else
-            statusLabel.text = "当前构建未链接原生辅助码导入接口。"
+            showDictionaryMessage("当前构建未链接原生辅助码导入接口。", isError: true)
             #endif
         } catch {
-            statusLabel.text = "导入辅助词库失败：\(error.localizedDescription)"
+            showDictionaryMessage("导入辅助码表失败：\(error.localizedDescription)", isError: true)
         }
     }
 

@@ -1,5 +1,7 @@
 # Independent dictionary repository bootstrap
 
+> Current decision (2026-12-22): release assets are hosted in the GitHub Releases of the Lingxi application repository, tagged `dict-<release_id>`; no separate `lingxi-dictionaries` repository is planned. While that repository is private, anonymous downloads fail, so nothing can be released to users yet. The bootstrap below still describes the release procedure, and where it assumes a separate data repository it must be adapted before the first release. On first launch clients download only `official-base`, `official-domain` and their dependencies, plus metadata and licence files; every other resource is downloaded on request.
+
 Copy this directory into a **public data repository**. The workflow belongs there, not in App CI. Set repository variable `LINGXI_TOOL_REPOSITORY` to the application/tools repository. Configure the `dictionary-stable` environment with required maintainer approval **before** enabling releases. `channels/stable.json` starts as `{"schema_version":1,"releases":[],"withdrawn_release_ids":[]}`. Protect that channel branch; allow the workflow's normal fast-forward channel commit or replace the last step with a reviewed PR if branch protection requires one.
 
 The data repository supplies a reviewed `build.sh`, `recipe.json`, `CHANGELOG.md`, source pins and license evidence. `build.sh` runs fixed tool code from `$LINGXI_TOOLS`, generates canonical resources and writes `output/recipe.json` plus the files it describes. Do not leave source pins on floating branches. Generation is deliberately owned by this repository's reviewed recipe rather than an App build script.
@@ -13,7 +15,7 @@ Recipe format (see `distribution/fixtures` for a complete **synthetic, non-shipp
   "tool_revision": "<40-character fixed tool commit>",
   "source_revision": "<40-character fixed recipe/source commit>",
   "capabilities": {"lx": 1, "english": 1, "emoji": 1, "auxiliary": 1, "lexical_tables": 1},
-  "default_resource_ids": ["official-base", "official-domain", "builtin-strokes"],
+  "default_resource_ids": ["official-base", "official-domain"],
   "resources": [
     {
       "id": "official-base", "kind": "base", "filename": "base.lx",
@@ -24,7 +26,13 @@ Recipe format (see `distribution/fixtures` for a complete **synthetic, non-shipp
 }
 ```
 
-Include the complete dependency set: base/domain, english-words.tsv, emoji-annotations.tsv, emoji-search.tsv (kind `emoji_search`), levels-en.tsv (kind `levels`), audited aux-strokes.tsv **and its original aux-strokes-manifest.json**, every applicable NOTICE and license file. Every non-license file must directly depend on a license resource; dependencies may also include other resources. Only authorized `builtin-strokes` is an official auxiliary table. User imports are never republished.
+Include the complete dependency set: base/domain, english-words.tsv, emoji-annotations.tsv, emoji-search.tsv (kind `emoji_search`), levels-en.tsv (kind `levels`), optional audited auxiliary tables and their published metadata, every applicable NOTICE and license file. The original aux-strokes-manifest.json is retained as audit evidence, not published as a release resource. Every non-license file must directly depend on a license resource; dependencies may also include other resources. Only `builtin-strokes`, `wanxiang` and `moqi` are authorized official auxiliary tables. User imports are never republished.
+
+New builds and channel promotions enforce the first-download scope: neither `auxiliary` nor `wubi86` may be a default or a dependency of a default, and `official-domain` is the only extension allowed in that dependency closure. Metadata and licence resources are required sidecars even when their optional tables are not downloaded. Shared, language-neutral examples are in `distribution/fixtures/resource-scope/cases.json` in the tools repository.
+
+New builds and channel promotions also bind each filename to its kind: `base`, `extension` and `wubi86` use `*.lx`; `english`, `emoji`, `emoji_search` and `levels` use exactly `english-words.tsv`, `emoji-annotations.tsv`, `emoji-search.tsv` and `levels-en.tsv`; `metadata` uses `*.json`; `auxiliary` uses `*.tsv`; a `license` file must not end in `.tsv`, `.lx` or `.json`. The first 64 KiB of every non-auxiliary resource is checked too: it is rejected if each complete line that is neither blank nor a `#` comment is one non-ASCII character, a tab and lowercase ASCII letters (a UTF-8 BOM and trailing whitespace are ignored). This catches a relabelled auxiliary table; it is not a general content classifier.
+
+Every `metadata` resource must be a direct dependency of exactly one `auxiliary` resource. An auxiliary table needs exactly one direct metadata dependency and a direct licence dependency. Every metadata file is at most 64 KiB. Auxiliary metadata must identify the same resource, declare `source_kind: bundled` and `redistribution: bundled_audited`, and pass `core/tools/auxiliary/verify_manifest.py` against the actual table bytes. Publication therefore requires the full pinned tools checkout (including `core/`); the workflow above provides it. The standalone data-repository series verifier remains usable without `core/`. Legacy releases can still be verified, but these gates also apply when an old release is promoted, so a legacy release with an auxiliary default cannot be promoted as a rollback target.
 
 A Wubi 86 release adds exactly one `wubi86` resource (`wubi86.lx`, format version 1), advertises `"wubi86": 1`, and is promoted only to `wubi86-v1`. Keep the existing compatibility series for older clients. Build `core/data/out/wubi86.lx` with `lingxi wubi build --input <normalized-tsv> --output <file> --build-id <u64>` from an audited input. The TSV columns are text, code and unsigned weight; preserve reviewed source order because it breaks ranking ties. Do not expand `import_tables` automatically. See [the Wubi 86 source review record](../wubi86-source-review.md) for the release gate.
 

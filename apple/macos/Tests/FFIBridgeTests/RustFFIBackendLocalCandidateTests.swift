@@ -1,5 +1,6 @@
 import Dispatch
 import Foundation
+import LingxiDictionaryStorage
 import RustHostBridge
 import RustHostBridgeFFI
 import XCTest
@@ -137,7 +138,7 @@ final class RustFFIBackendLocalCandidateTests: XCTestCase {
         defer { backend.destroy() }
         let bridge = RustHostBridge(config: config(), queue: DispatchQueue(label: "auxiliary-runtime-state"), backend: backend)
         let options = AuxiliaryConfig(enabled: true, trigger: 59, showAnnotations: false, keepEmpty: true)
-        try bridge.applyAuxiliaryRuntime(config: options, tablePath: table.path, rule: .none, builtinPath: nil)
+        try bridge.applyAuxiliaryRuntime(config: options, table: .available(auxiliaryItem(table)))
         let baseline = try type("haha", into: backend)
         XCTAssertTrue(try XCTUnwrap(backend.auxiliaryView(expectedGeneration: baseline.generation)).isAvailable)
         let missing = url("missing-auxiliary.tsv").path
@@ -145,7 +146,8 @@ final class RustFFIBackendLocalCandidateTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(backend.auxiliaryView(expectedGeneration: baseline.generation)).isAvailable)
         XCTAssertTrue(backend.canAcceptInputKey(59))
 
-        XCTAssertThrowsError(try bridge.applyAuxiliaryRuntime(config: options, tablePath: missing, rule: .none, builtinPath: nil))
+        XCTAssertThrowsError(try bridge.applyAuxiliaryRuntime(
+            config: options, table: .available(auxiliaryItem(URL(fileURLWithPath: missing)))))
         _ = try backend.process(.escape(nowMs: 2))
         let plain = try type("haha", into: backend)
         XCTAssertFalse(try XCTUnwrap(plain.auxiliaryView).isAvailable)
@@ -155,6 +157,16 @@ final class RustFFIBackendLocalCandidateTests: XCTestCase {
     }
 
     // MARK: - fixtures
+
+    private func auxiliaryItem(_ table: URL) -> AuxiliaryTableLibraryItem {
+        let id = table.deletingPathExtension().lastPathComponent
+        return .init(reference: .init(origin: .imported, id: id),
+                     manifest: .init(id: id, displayName: id, wordRule: .none, tableSHA256: "0",
+                                     sourceKind: .userImport, sourceName: table.lastPathComponent,
+                                     redistribution: .userSupplied, licenseEvidence: "test",
+                                     recordCounts: .init(read: 1, usable: 1)),
+                     tableURL: table, manifestURL: nil)
+    }
 
     /// 宿主默认从 bundle 读取的本地候选资源名由 Rust 后端持有（打包脚本按同名注入）。
     func testBundleResourceNamesAreOwnedByRustBackend() {

@@ -1,30 +1,32 @@
 import LingxiDictionaryStorage
 import Foundation
 
-public enum IOSAuxiliaryWordRule: UInt32, Codable, CaseIterable, Sendable {
-    case none = 0, firstLast = 1, stroke = 2
-}
-
 /// Platform-owned selection; code lookup and derivation belong to the Rust host.
 public struct IOSAuxiliarySettings: Codable, Equatable, Sendable {
     public var enabled: Bool
     public var trigger: String
     public var showAnnotations: Bool
     public var keepEmpty: Bool
+    /// Saved by older versions: a bare file under `auxiliary/`, or `catalog:<id>` for an import.
     public var customFileName: String?
-    public var activeTableID: String?
-    public var wordRule: IOSAuxiliaryWordRule
+    /// Stored as `activeTableID` and `activeTableOrigin`.
+    public var selectedTable: AuxiliaryTableReference?
+    /// An `activeTableID` saved without an origin.
+    public var unclassifiedTableID: String?
+    /// The rule of a legacy `customFileName`; a managed table takes its rule from its manifest.
+    public var wordRule: AuxiliaryRule
 
     public init(enabled: Bool = false, trigger: String = ";", showAnnotations: Bool = false,
                 keepEmpty: Bool = true, customFileName: String? = nil,
-                activeTableID: String? = nil,
-                wordRule: IOSAuxiliaryWordRule = .none) {
+                selectedTable: AuxiliaryTableReference? = nil, unclassifiedTableID: String? = nil,
+                wordRule: AuxiliaryRule = .none) {
         self.enabled = enabled
         self.trigger = trigger
         self.showAnnotations = showAnnotations
         self.keepEmpty = keepEmpty
         self.customFileName = customFileName
-        self.activeTableID = activeTableID
+        self.selectedTable = selectedTable
+        self.unclassifiedTableID = unclassifiedTableID
         self.wordRule = wordRule
     }
 
@@ -35,32 +37,68 @@ public struct IOSAuxiliarySettings: Codable, Equatable, Sendable {
         return byte
     }
 
-    public func tableURL(bundle: Bundle, sharedDirectory: URL?) -> URL? {
-        guard let customFileName else {
-            if let sharedDirectory,
-               let installed = try? DictionaryInstallation(root: sharedDirectory.appendingPathComponent("dict")).active(),
-               let table = installed.url(for: activeTableID ?? "builtin-strokes") { return table }
-            return bundle.url(forResource: "aux-strokes", withExtension: "tsv")
+    /// A table is only needed while codes or their annotations are on.
+    public var usesTable: Bool { enabled || showAnnotations }
+
+    public func storedSelection(sharedDirectory: URL) -> AuxiliaryStoredSelection {
+        if let selectedTable { return .reference(selectedTable) }
+        if let customFileName {
+            if customFileName.hasPrefix("catalog:") {
+                return .reference(.init(origin: .imported, id: String(customFileName.dropFirst("catalog:".count))))
+            }
+            guard customFileName == (customFileName as NSString).lastPathComponent,
+                  !["", ".", ".."].contains(customFileName) else { return .invalidLegacyFile(customFileName) }
+            return .legacyFile(sharedDirectory.appendingPathComponent("auxiliary", isDirectory: true)
+                .appendingPathComponent(customFileName), wordRule)
         }
-        if customFileName.hasPrefix("catalog:") {
-            let id = String(customFileName.dropFirst("catalog:".count))
-            guard id.range(of: "^[a-z0-9]+(?:-[a-z0-9]+)*$", options: .regularExpression) != nil,
-                  let sharedDirectory else { return nil }
-            let installed = sharedDirectory.appendingPathComponent("dict/auxiliary/imported/tables", isDirectory: true)
-                .appendingPathComponent(id, isDirectory: true).appendingPathComponent("table.tsv")
-            if FileManager.default.isReadableFile(atPath: installed.path) { return installed }
-            return sharedDirectory.appendingPathComponent("auxiliary-tables", isDirectory: true)
-                .appendingPathComponent("tables", isDirectory: true)
-                .appendingPathComponent(id, isDirectory: true)
-                .appendingPathComponent("table.tsv")
-        }
-        guard customFileName == (customFileName as NSString).lastPathComponent,
-              !customFileName.isEmpty, let sharedDirectory else { return nil }
-        return sharedDirectory.appendingPathComponent("auxiliary", isDirectory: true)
-            .appendingPathComponent(customFileName)
+        if let unclassifiedTableID { return .unclassified(unclassifiedTableID) }
+        return .never
     }
 
-    public var effectiveWordRule: IOSAuxiliaryWordRule { customFileName == nil ? .stroke : wordRule }
+    /// Records an explicit choice and drops the forms older versions saved.
+    public mutating func select(_ reference: AuxiliaryTableReference) {
+        selectedTable = reference
+        unclassifiedTableID = nil
+        customFileName = nil
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, trigger, showAnnotations, keepEmpty, customFileName
+        case activeTableID, activeTableOrigin, wordRule
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try values.decode(Bool.self, forKey: .enabled)
+        trigger = try values.decode(String.self, forKey: .trigger)
+        showAnnotations = try values.decode(Bool.self, forKey: .showAnnotations)
+        keepEmpty = try values.decode(Bool.self, forKey: .keepEmpty)
+        customFileName = try values.decodeIfPresent(String.self, forKey: .customFileName)
+        wordRule = try values.decode(AuxiliaryRule.self, forKey: .wordRule)
+        let tableID = try values.decodeIfPresent(String.self, forKey: .activeTableID).flatMap { $0.isEmpty ? nil : $0 }
+        // A missing or unknown origin is classified during migration instead of failing the whole configuration.
+        let origin = (try? values.decodeIfPresent(String.self, forKey: .activeTableOrigin))
+            .flatMap { $0 }.flatMap(AuxiliaryTableOrigin.init(rawValue:))
+        if let tableID, let origin {
+            selectedTable = .init(origin: origin, id: tableID)
+            unclassifiedTableID = nil
+        } else {
+            selectedTable = nil
+            unclassifiedTableID = tableID
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(enabled, forKey: .enabled)
+        try values.encode(trigger, forKey: .trigger)
+        try values.encode(showAnnotations, forKey: .showAnnotations)
+        try values.encode(keepEmpty, forKey: .keepEmpty)
+        try values.encodeIfPresent(customFileName, forKey: .customFileName)
+        try values.encode(wordRule, forKey: .wordRule)
+        try values.encodeIfPresent(selectedTable?.id ?? unclassifiedTableID, forKey: .activeTableID)
+        try values.encodeIfPresent(selectedTable?.origin, forKey: .activeTableOrigin)
+    }
 }
 
 public struct IOSAuxiliaryState: Equatable, Sendable {
@@ -80,13 +118,4 @@ public struct IOSAuxiliaryState: Equatable, Sendable {
     }
 
     public var displaySegment: String { active ? trigger + code : "" }
-}
-
-public struct IOSAuxiliaryImportCounts: Codable, Equatable, Sendable {
-    public let read: UInt32
-    public let usable: UInt32
-    public let skipped: UInt32
-    public init(read: UInt32, usable: UInt32, skipped: UInt32) {
-        self.read = read; self.usable = usable; self.skipped = skipped
-    }
 }

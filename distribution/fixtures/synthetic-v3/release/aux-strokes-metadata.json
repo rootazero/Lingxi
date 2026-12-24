@@ -1,0 +1,20 @@
+{
+  "display_name": "Synthetic builtin strokes",
+  "format": "lingxi-aux-tsv-v1",
+  "id": "builtin-strokes",
+  "license_evidence": "synthetic-fixture-only",
+  "record_counts": {
+    "read": 1,
+    "skipped": 0,
+    "usable": 1
+  },
+  "redistribution": "bundled_audited",
+  "schema_version": 1,
+  "source_kind": "bundled",
+  "source_name": "invented synthetic-v3 strokes",
+  "source_urls": [
+    "https://example.invalid/synthetic-v3"
+  ],
+  "table_sha256": "a0f3d6c5cbc815146cf76386c7269fe41f346fd5f5ec315b98e3acb90791f10f",
+  "word_rule": "stroke"
+}

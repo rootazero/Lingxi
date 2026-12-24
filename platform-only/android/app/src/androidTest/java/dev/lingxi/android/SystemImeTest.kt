@@ -13,10 +13,12 @@ import androidx.test.uiautomator.Until
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
@@ -39,14 +41,14 @@ class SystemImeTest {
             find("First editor").click()
             awaitKeyboard()
             typeNihaoAndSelect()
-            assertEquals("你好", find("First editor").text)
+            awaitText("First editor", "你好")
             find("Second editor").click()
             awaitKeyboard()
             val learned = checkNotNull(learningGeneration()) { "Ordinary field did not persist learning" }
             assertTrue("Ordinary field did not add a learning generation", learned != beforeLearning)
             typeNihaoAndSelect()
-            assertEquals("你好", find("First editor").text)
-            assertEquals("你好", find("Second editor").text)
+            awaitText("First editor", "你好")
+            awaitText("Second editor", "你好")
             find("Password editor").click()
             awaitKeyboard()
             "ni".forEach { click(it.toString()) }
@@ -75,7 +77,7 @@ class SystemImeTest {
             click("2 ABC")
             click("6 MNO")
             click("候选 你好")
-            assertEquals("你好", find("Second editor").text)
+            awaitText("Second editor", "你好")
         }
     }
 
@@ -85,20 +87,132 @@ class SystemImeTest {
             editor.click()
             awaitKeyboard()
             "ni".forEach { click(it.toString()) }
-            assertEquals("ni", editor.text)
-            find("123").click()
-            assertEquals("ni", editor.text)
-            find("ABC").click()
-            find("中").click()
-            assertEquals("ni", editor.text)
-            find("英").click()
+            awaitText("First editor", "ni")
+            click("123")
+            awaitText("First editor", "ni")
+            click("ABC")
+            click("中")
+            awaitText("First editor", "ni")
+            click("英")
             "hao".forEach { click(it.toString()) }
             find("Restart first editor").click()
             awaitKeyboard()
             "ni".forEach { click(it.toString()) }
-            find("确认").click()
-            assertEquals("nihaoni", editor.text)
+            click("确认")
+            awaitText("First editor", "nihaoni")
         }
+    }
+
+    @Test fun auxiliarySegmentNeverReachesExternalEditor() {
+        withAuxiliaryTable {
+            // What the same keys rank first without a code; the second commit follows the first.
+            val (first, second) = RustSession.open(dictionary(), InputScheme.Quanpin).use { session ->
+                fun top() = "zhong".map { session.process(InputEvent(EventKind.Char, it.code)) }.last()
+                    .candidates.first()
+                val first = top()
+                session.process(InputEvent(EventKind.Space))
+                first to top()
+            }
+            // A code that leaves only a candidate other than the first one.
+            val (code, filtered) = if (first == "中") "w" to "种" else "q" to "中"
+            withEditor(InputScheme.Quanpin) {
+                click("First editor")
+                awaitKeyboard()
+                assertNull(resources.auxiliaryProblem)
+                var committed = ""
+                fun compose(code: String) {
+                    "zhong".forEach { click(it.toString()) }
+                    click("辅助码")
+                    code.forEach { click(it.toString()) }
+                    // The editor's composing text never carries the segment.
+                    awaitText("First editor", committed + "zhong")
+                }
+                fun noCandidates() =
+                    assertTrue(device.wait(Until.gone(By.descStartsWith("候选 ")), 8_000))
+
+                compose(code)
+                find("候选 $filtered")
+                assertTrue(device.wait(Until.gone(By.desc("候选 $first")), 8_000))
+                click("，")
+                committed = "$first，"
+                awaitText("First editor", committed)
+
+                compose("yy")
+                noCandidates()
+                click("，")
+                committed += "$second，"
+                awaitText("First editor", committed)
+
+                compose(code)
+                click("中")
+                committed += "zhong"
+                awaitText("First editor", committed)
+                click("英")
+
+                compose(code)
+                click("确认")
+                committed += "zhong"
+                awaitText("First editor", committed)
+                noCandidates()
+
+                compose(code)
+                click("清空")
+                awaitText("First editor", committed)
+                noCandidates()
+
+                compose(code)
+                click("Second editor")
+                awaitKeyboard()
+                committed += "zhong"
+                awaitText("First editor", committed)
+                noCandidates()
+
+                click("Password editor")
+                awaitKeyboard()
+                find("英")
+                click("n")
+                assertFalse(device.hasObject(By.desc("辅助码")))
+                assertFalse(device.hasObject(By.desc("分号")))
+                noCandidates()
+            }
+        }
+    }
+
+    /**
+     * Runs [exercise] with a release holding a made-up auxiliary table active and chosen, then puts the
+     * previous dictionary and choice back. The release is installed aside and only moved in, so that the
+     * app's own release and its list of wanted downloads are not touched.
+     */
+    private fun withAuxiliaryTable(exercise: () -> Unit) {
+        val previous = resources.read()
+        val original = checkNotNull(previous.dictionary) { "No dictionary to restore afterwards" }
+        val staging = Files.createTempDirectory(
+            instrumentation.targetContext.cacheDir.toPath(), "auxiliary-ime-").toFile()
+        var adopted: File? = null
+        try {
+            val prepared = AuxiliaryRelease(LingxiStore(staging)).install()
+            val dictionary = checkNotNull(prepared.dictionary)
+            val root = checkNotNull(dictionary.distributionRoot)
+            val release = File(resources.releaseDirectory(), root.name)
+            assertTrue(resources.releaseDirectory().isDirectory || resources.releaseDirectory().mkdirs())
+            assertTrue(root.renameTo(release))
+            adopted = release
+            resources.activate(InstalledDictionary(
+                File(release, dictionary.file.relativeTo(root).path), dictionary.version, release))
+            resources.update(null, null, auxiliaryEnabled = true, auxiliaryTableId = prepared.auxiliaryTableId)
+            exercise()
+        } finally {
+            resources.activate(original)
+            resources.update(null, null, auxiliaryEnabled = previous.auxiliaryEnabled,
+                auxiliaryTableId = previous.auxiliaryTableId)
+            adopted?.deleteRecursively()
+            staging.deleteRecursively()
+        }
+    }
+
+    private fun awaitText(editor: String, expected: String) {
+        assertTrue("Expected $expected in $editor, saw ${find(editor).text}",
+            device.wait(Until.hasObject(By.desc(editor).text(expected)), 8_000))
     }
 
     private fun learningGeneration(): String? = File(resources.learningDirectory(), "learning-current")
@@ -145,20 +259,20 @@ class SystemImeTest {
                 device.waitForIdle()
             }
             slide("⇧", "q")
-            assertEquals("AQ", editor.text)
+            awaitText("First editor", "AQ")
             slide("123", "u")
-            assertEquals("AQ7", editor.text)
+            awaitText("First editor", "AQ7")
             doubleTap("空格")
-            assertEquals("AQ7. ", editor.text)
+            awaitText("First editor", "AQ7. ")
             click("B")
-            assertEquals("AQ7. B", editor.text)
+            awaitText("First editor", "AQ7. B")
             doubleTap("⇧")
             find("⇪")
             click("C")
             click("D")
             click("⇪")
             click("e")
-            assertEquals("AQ7. BCDe", editor.text)
+            awaitText("First editor", "AQ7. BCDe")
             val delete = find("退格").visibleCenter
             assertTrue(device.swipe(delete.x, delete.y, delete.x, delete.y, 230))
             device.waitForIdle()
@@ -167,7 +281,7 @@ class SystemImeTest {
             val remaining = editor.text.orEmpty().takeUnless { it == "First editor" }.orEmpty()
             assertTrue("Unexpected text after hold: $remaining", remaining.length < 8 && "AQ7. BCDe".startsWith(remaining))
             click(".")
-            assertEquals("$remaining.", editor.text)
+            awaitText("First editor", "$remaining.")
         }
     }
 
@@ -177,19 +291,15 @@ class SystemImeTest {
             editor.click()
             awaitKeyboard()
             "nhao".forEach { click(it.toString()) }
-            fun awaitText(expected: String) {
-                val updated = device.wait(Until.hasObject(By.desc("First editor").text(expected)), 8_000)
-                assertTrue("Expected $expected, saw ${editor.text}", updated)
-            }
-            awaitText("nhao")
+            awaitText("First editor", "nhao")
             val point = find("空格").visibleCenter
             val step = (12 * instrumentation.targetContext.resources.displayMetrics.density).toInt()
             val path = Array(7) { point } + android.graphics.Point(point.x - step * 3 - step / 2, point.y)
             assertTrue(device.swipe(path, 20))
             click("i")
-            awaitText("nihao")
+            awaitText("First editor", "nihao")
             click("退格")
-            awaitText("nhao")
+            awaitText("First editor", "nhao")
         }
     }
 

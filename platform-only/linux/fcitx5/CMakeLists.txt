@@ -26,8 +26,9 @@ if(NOT Fcitx5Core_FOUND)
 endif()
 find_package(Threads REQUIRED)
 
-set(LINGXI_CORE_LIB "${LINGXI_REPO}/target/release/libffi.a" CACHE FILEPATH
-    "Lingxi core static library, from `cargo build --release -p ffi`")
+# .cargo/config.toml at the repository root puts cargo's output under core/target.
+set(LINGXI_CORE_LIB "${LINGXI_REPO}/core/target/release/libffi.a" CACHE FILEPATH
+    "Lingxi core static library, from `cargo build --release -p ffi` at the repository root")
 if(NOT EXISTS "${LINGXI_CORE_LIB}")
     message(FATAL_ERROR "Missing ${LINGXI_CORE_LIB}; run `cargo build --release -p ffi` first")
 endif()

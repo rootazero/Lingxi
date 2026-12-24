@@ -8,8 +8,17 @@ import Glibc
 
 public enum DictionaryDistributionError: Error, LocalizedError, Sendable {
     case invalid(String)
+    /// Failures the user is told about specifically; the texts here are for logs.
+    case tooManyLexicons, noPreviousRelease
+    case newerWantedList(schema: Int), resourceMismatch(String)
     public var errorDescription: String? {
-        switch self { case .invalid(let message): message }
+        switch self {
+        case .invalid(let message): message
+        case .tooManyLexicons: "Dictionary selection exceeds the 256 lexicon limit"
+        case .noPreviousRelease: "No previous dictionary installation"
+        case .newerWantedList(let schema): "Unsupported optional dictionary list schema: \(schema)"
+        case .resourceMismatch(let filename): "Dictionary resource mismatch: \(filename)"
+        }
     }
 }
 
@@ -60,7 +69,7 @@ public struct DictionaryRelease: Codable, Equatable, Sendable {
 
     func validateLexiconCount(selectedExtensions: Int) throws {
         guard lexiconCount + selectedExtensions <= Self.maxLexicons else {
-            throw DictionaryDistributionError.invalid("Dictionary selection exceeds the 256 lexicon limit")
+            throw DictionaryDistributionError.tooManyLexicons
         }
     }
 

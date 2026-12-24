@@ -5,6 +5,8 @@
 工作区：`/Volumes/TBU/Workspace/Lingxi.worktrees/auxiliary-rebuild`
 基线：`main` / `1bacc7fd`
 
+> `compatibility` 字段与官方码表种类已由 [辅助码词库与按需下载设计](2026-12-22-auxiliary-code-tables-design.md) 修订：该字段不再有含义，可发布的官方表为笔画、万象、墨奇。本文的再分发授权规则仍然有效。
+
 ## 1. 意图
 
 Lingxi 当前的辅助码运行时已经具备独立辅助段、稳定候选过滤、原始拼音上屏、generation 绑定视图、C ABI、macOS/iOS 设置与笔画资源管线。本轮要解决的是资源治理和功能连线：把活动码表从一个散落的文件路径提升为有身份、来源、版本、哈希和安装状态的资源；让自然码与小鹤作为明确的用户导入兼容方案接入；保持现有 L1 行为和跨平台运行时契约。

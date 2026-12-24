@@ -510,6 +510,228 @@ fn v1_create_preserves_case_sensitive_official_ids_and_skips_bad_extension() {
 }
 
 #[test]
+fn undownloaded_wubi_leaves_pinyin_usable() {
+    use ffi::host::{lx_host_set_scheme, lx_host_wubi86_ready};
+
+    const RELEASE: &str = "2026.11.25.6";
+    let root = tempfile::tempdir().unwrap();
+    let base_rel = format!("base/official/{RELEASE}/base.lx");
+    let base = root.path().join(&base_rel);
+    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+    write_dictionary(&base);
+    let mut base_receipt = imported(&base, "Base", &base_rel, 0).receipt;
+    base_receipt.release_id = bytes(RELEASE);
+    let receipts = [base_receipt];
+    let manifest = serde_json::json!({
+        "schema_version":1,
+        "release_id":RELEASE,
+        "capabilities":{"wubi86":1},
+        "resources":[
+            {"id":"Base", "kind":"base", "filename":"base.lx", "version":RELEASE,
+             "byte_length":receipts[0].byte_length, "sha256":SHA256_ZERO},
+            {"id":"Shape", "kind":"wubi86", "filename":"shape.lx", "version":RELEASE,
+             "byte_length":1, "sha256":SHA256_ZERO}
+        ]
+    })
+    .to_string();
+    let mut input = distribution(root.path(), &[], &[], &[]);
+    input.manifest_bytes = bytes(&manifest);
+    input.active_release_id = bytes(RELEASE);
+    input.receipts = receipts.as_ptr();
+    input.receipts_count = receipts.len() as u32;
+
+    let mut host = ptr::null_mut();
+    assert_eq!(
+        unsafe { lx_host_create_v1(&config(&base), &input, &mut host) },
+        LxStatus::Ok
+    );
+    for reload in [false, true] {
+        if reload {
+            assert_eq!(unsafe { lx_host_reload_v1(host, &input) }, LxStatus::Ok);
+        }
+        feed(host, "ni");
+        assert!(
+            frame_content(host)
+                .candidates
+                .iter()
+                .any(|(text, ..)| text == "你")
+        );
+        let mut ready = 1;
+        assert_eq!(
+            unsafe { lx_host_wubi86_ready(host, &mut ready) },
+            LxStatus::Ok
+        );
+        assert_eq!(ready, 0);
+        assert_eq!(unsafe { lx_host_set_scheme(host, 9) }, LxStatus::NotFound);
+    }
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn undownloaded_auxiliary_and_excluded_extension_do_not_block_creation() {
+    const RELEASE: &str = "2026.11.25.7";
+    let root = tempfile::tempdir().unwrap();
+    let base_rel = format!("base/official/{RELEASE}/base.lx");
+    let base = root.path().join(&base_rel);
+    std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+    write_dictionary(&base);
+    let mut base_receipt = imported(&base, "Base", &base_rel, 0).receipt;
+    base_receipt.release_id = bytes(RELEASE);
+    let domain_rel = format!("extensions/official/{RELEASE}/domain.lx");
+    let domain = root.path().join(&domain_rel);
+    std::fs::create_dir_all(domain.parent().unwrap()).unwrap();
+    Dictionary::parse_tsv("郝\thao\t9000\n")
+        .unwrap()
+        .save(&domain, 1)
+        .unwrap();
+    let mut domain_receipt = imported(&domain, "Domain", &domain_rel, 0).receipt;
+    domain_receipt.release_id = bytes(RELEASE);
+    let receipts = [base_receipt, domain_receipt];
+    let extension = root
+        .path()
+        .join(format!("extensions/official/{RELEASE}/extra.lx"));
+    let manifest = serde_json::json!({
+        "schema_version":1,
+        "release_id":RELEASE,
+        "resources":[
+            {"id":"Base", "kind":"base", "filename":"base.lx", "version":RELEASE,
+             "byte_length":receipts[0].byte_length, "sha256":SHA256_ZERO},
+            {"id":"Domain", "kind":"extension", "filename":"domain.lx", "version":RELEASE,
+             "byte_length":receipts[1].byte_length, "sha256":SHA256_ZERO},
+            {"id":"Auxiliary", "kind":"auxiliary", "filename":"auxiliary.json",
+             "byte_length":1, "sha256":SHA256_ZERO},
+            {"id":"Extra", "kind":"extension", "filename":"extra.lx", "version":RELEASE,
+             "byte_length":1, "sha256":SHA256_ZERO}
+        ]
+    })
+    .to_string();
+    let exclusions = [sidecar(
+        "Extra",
+        &extension,
+        ffi::abi::LX_HOST_SIDECAR_EXCLUDED_OFFICIAL_EXTENSION,
+    )];
+    let mut input = distribution(root.path(), &[], &[], &exclusions);
+    input.manifest_bytes = bytes(&manifest);
+    input.active_release_id = bytes(RELEASE);
+    input.receipts = receipts.as_ptr();
+    input.receipts_count = receipts.len() as u32;
+
+    let mut host = ptr::null_mut();
+    assert_eq!(
+        unsafe { lx_host_create_v1(&config(&base), &input, &mut host) },
+        LxStatus::Ok
+    );
+    for reload in [false, true] {
+        if reload {
+            assert_eq!(unsafe { lx_host_reload_v1(host, &input) }, LxStatus::Ok);
+        }
+        process(host, LX_EV_RESET, 0);
+        feed(host, "ni");
+        assert!(
+            frame_content(host)
+                .candidates
+                .iter()
+                .any(|(text, ..)| text == "你")
+        );
+        process(host, LX_EV_RESET, 0);
+        feed(host, "hao");
+        assert!(
+            frame_content(host)
+                .candidates
+                .iter()
+                .any(|(text, ..)| text == "郝")
+        );
+    }
+    unsafe { lx_host_destroy(host) };
+}
+
+#[test]
+fn supplied_wubi_with_missing_receipt_is_rejected() {
+    use dict::wubi::{Wubi86Row, Wubi86Table};
+    use ffi::host::lx_host_wubi86_ready;
+    use ffi::host::resources::LX_RESOURCE_KIND_WUBI86;
+
+    const RELEASE: &str = "2026.11.25.8";
+    for manifest_lists_wubi in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let base_rel = format!("base/official/{RELEASE}/base.lx");
+        let base = root.path().join(&base_rel);
+        std::fs::create_dir_all(base.parent().unwrap()).unwrap();
+        write_dictionary(&base);
+        let shape = root
+            .path()
+            .join(format!("wubi86/official/{RELEASE}/shape.lx"));
+        std::fs::create_dir_all(shape.parent().unwrap()).unwrap();
+        std::fs::write(
+            &shape,
+            Wubi86Table::encode(
+                &[Wubi86Row {
+                    code: "a".into(),
+                    text: "甲".into(),
+                    weight: 1,
+                }],
+                1,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let shape_byte_length = std::fs::metadata(&shape).unwrap().len();
+        let mut base_receipt = imported(&base, "Base", &base_rel, 0).receipt;
+        base_receipt.release_id = bytes(RELEASE);
+        let receipts = [base_receipt];
+        let mut resources = vec![serde_json::json!({
+            "id":"Base", "kind":"base", "filename":"base.lx", "version":RELEASE,
+            "byte_length":receipts[0].byte_length, "sha256":SHA256_ZERO
+        })];
+        if manifest_lists_wubi {
+            resources.push(serde_json::json!({
+                "id":"Shape", "kind":"wubi86", "filename":"shape.lx", "version":RELEASE,
+                "byte_length":shape_byte_length, "sha256":SHA256_ZERO
+            }));
+        }
+        let mut manifest = serde_json::json!({
+            "schema_version":1, "release_id":RELEASE, "resources":resources
+        });
+        if manifest_lists_wubi {
+            manifest["capabilities"] = serde_json::json!({"wubi86":1});
+        }
+        let manifest = manifest.to_string();
+        let sidecars = [sidecar("Shape", &shape, LX_RESOURCE_KIND_WUBI86)];
+        let mut input = distribution(root.path(), &[], &[], &sidecars);
+        input.manifest_bytes = bytes(&manifest);
+        input.active_release_id = bytes(RELEASE);
+        input.receipts = receipts.as_ptr();
+        input.receipts_count = receipts.len() as u32;
+
+        let mut host = ptr::null_mut();
+        assert_eq!(
+            unsafe { lx_host_create_v1(&config(&base), &input, &mut host) },
+            LxStatus::InvalidArgument
+        );
+        assert!(host.is_null());
+
+        assert_eq!(
+            unsafe { lx_host_create(&config(&base), &mut host) },
+            LxStatus::Ok
+        );
+        feed(host, "ni");
+        let before = frame_content(host);
+        assert_eq!(
+            unsafe { lx_host_reload_v1(host, &input) },
+            LxStatus::InvalidArgument
+        );
+        assert_eq!(frame_content(host), before);
+        let mut ready = 1;
+        assert_eq!(
+            unsafe { lx_host_wubi86_ready(host, &mut ready) },
+            LxStatus::Ok
+        );
+        assert_eq!(ready, 0);
+        unsafe { lx_host_destroy(host) };
+    }
+}
+
+#[test]
 fn wubi_release_reload_validates_before_adoption() {
     use dict::wubi::{Wubi86Row, Wubi86Table};
     use ffi::host::resources::{LX_RESOURCE_KIND_WUBI86, lx_resource_validate_file};
@@ -653,6 +875,14 @@ fn wubi_release_reload_validates_before_adoption() {
             assert_eq!(unsafe { lx_host_set_scheme(host, 9) }, LxStatus::NotFound);
             assert_eq!(unsafe { lx_host_set_scheme(host, 1) }, LxStatus::Ok);
             assert_eq!(frame_content(host), frame);
+            feed(host, "ni");
+            let pinyin = frame_content(host);
+            assert!(
+                pinyin.candidates.iter().any(|(text, ..)| text == "你"),
+                "reload without Wubi must fall back to a usable pinyin session"
+            );
+            assert_eq!(unsafe { lx_host_set_scheme(host, 9) }, LxStatus::NotFound);
+            assert_eq!(frame_content(host), pinyin);
         }
     }
     unsafe { lx_host_destroy(host) };

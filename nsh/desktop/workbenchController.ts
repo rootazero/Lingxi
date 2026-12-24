@@ -1,5 +1,5 @@
 import { decodeDictionaryUpdate } from "./dictionaryUpdates";
-import type { DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
+import type { DictionaryResourceAction, DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
 import type {
   VoiceState,
   DesktopInfo,
@@ -89,6 +89,9 @@ export type WorkbenchHost = {
   clearPersonalExpressions(): LearningOperationResult;
   dictionaryUpdates?(): string;
   dictionaryUpdateCommand?(action: string, checks: boolean, install: boolean): string;
+  dictionaryInstall?(confirmedDropped: string[]): string;
+  dictionaryResourceCommand?(action: string, id: string): string;
+  dictionaryLicense?(id: string): string;
 };
 
 export type Scheduler = (callback: () => void, delayMs: number) => () => void;
@@ -227,11 +230,25 @@ export class WorkbenchController {
     this.readDictionaryUpdates(this.host.dictionaryUpdateCommand(action, checks ?? policy?.automaticChecks ?? true, install ?? policy?.automaticInstall ?? false));
   }
 
+  dictionaryInstall(confirmedDropped: string[]): void {
+    if (this.disposed || !this.host.dictionaryInstall) return;
+    this.readDictionaryUpdates(this.host.dictionaryInstall(confirmedDropped));
+  }
+
+  dictionaryResource(action: DictionaryResourceAction, id: string): void {
+    if (this.disposed || !this.host.dictionaryResourceCommand) return;
+    this.readDictionaryUpdates(this.host.dictionaryResourceCommand(action, id));
+  }
+
+  dictionaryLicense(id: string): string {
+    return (!this.disposed && this.host.dictionaryLicense?.(id)) || "无法读取许可证";
+  }
+
   private readDictionaryUpdates(text: string): void {
-    const previous = this.state.dictionaryUpdates?.activeReleaseId;
+    const previous = this.state.dictionaryUpdates;
     const update = decodeDictionaryUpdate(text);
     this.state.dictionaryUpdates = update;
-    if (update.activeReleaseId && update.activeReleaseId !== previous) {
+    if (update.activeReleaseId && (update.activeReleaseId !== previous?.activeReleaseId || update.loadedRevision !== previous.loadedRevision)) {
       const info = this.host.info();
       this.state.dictionary = info.error ? null : info.info;
       this.state.startupError = info.error;

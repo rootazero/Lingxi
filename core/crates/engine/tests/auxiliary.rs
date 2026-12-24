@@ -236,6 +236,46 @@ fn derivation_requires_every_scalar_to_be_a_covered_han_character() {
     assert_eq!(explicit.first_code("一A二").as_deref(), Some("aa"));
 }
 
+/// 多码字：首末规则下首字与末字的任一码组合都必须匹配。
+#[test]
+fn first_last_matches_every_code_of_the_first_and_last_character() {
+    let index = AuxiliaryIndex::parse(
+        "甲\tab\n甲\tcd\n乙\tef\n乙\tgh\n",
+        AuxiliaryWordRule::FirstLast,
+    )
+    .unwrap();
+    for code in ["ae", "ag", "ce", "cg"] {
+        assert!(index.any_code_starts_with("甲乙", code.as_bytes()));
+        assert_eq!(
+            index.matching_code("甲乙", code.as_bytes()).as_deref(),
+            Some(code)
+        );
+    }
+    assert!(index.any_code_starts_with("甲乙", b"c"));
+    assert_eq!(index.matching_code("甲乙", b"c").as_deref(), Some("ce"));
+    assert_eq!(index.first_code("甲乙").as_deref(), Some("ae"));
+    assert!(!index.any_code_starts_with("甲乙", b"ax"));
+    assert!(!index.any_code_starts_with("甲乙", b"aea"));
+    assert!(!index.any_code_starts_with("甲丙乙", b"ae")); // 中间字缺码仍不派生
+}
+
+/// 笔画规则仍只用每个字的首码，不枚举多码组合。
+#[test]
+fn stroke_rule_keeps_using_the_canonical_first_code() {
+    let index = AuxiliaryIndex::parse(
+        "甲\tab\n甲\tcd\n乙\tef\n乙\tgh\n",
+        AuxiliaryWordRule::Stroke,
+    )
+    .unwrap();
+    assert!(index.any_code_starts_with("甲乙", b"ae"));
+    assert_eq!(index.matching_code("甲乙", b"ae").as_deref(), Some("ae"));
+    assert_eq!(index.first_code("甲乙").as_deref(), Some("ae"));
+    for code in ["ag", "ce", "cg"] {
+        assert!(!index.any_code_starts_with("甲乙", code.as_bytes()));
+        assert_eq!(index.matching_code("甲乙", code.as_bytes()), None);
+    }
+}
+
 #[test]
 fn imports_report_invalid_and_duplicate_records_and_reject_all_invalid_input() {
     let table = AuxiliaryIndex::parse(

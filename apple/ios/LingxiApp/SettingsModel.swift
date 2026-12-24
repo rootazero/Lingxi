@@ -1,6 +1,8 @@
 import Foundation
 import LingxiIOSRustBridge
 import LingxiIOSShared
+import LingxiDictionaryDistribution
+import LingxiDictionaryStorage
 
 private enum SettingsMutationError: Error, LocalizedError {
     case l2Unavailable
@@ -37,6 +39,8 @@ final class SettingsModel {
     private(set) var learningDiagnostic = ""
     private(set) var dictionaryDiagnostic = ""
     private(set) var advancedDiagnostic = ""
+    /// A failed auxiliary table migration or switch; a successful selection makes it obsolete.
+    private(set) var auxiliarySelectionDiagnostic = ""
     private(set) var exportRequiresConfirmation = false
     private(set) var noticeContent: String?
     private(set) var noticeDiagnostic = ""
@@ -50,10 +54,11 @@ final class SettingsModel {
         resourceDiagnostics: IOSResourceDiagnostics? = nil,
         runtimeOwner: (any SettingsConfigurationOwner)? = nil,
         statisticsHostFactory: StatisticsHostFactory? = nil,
-        noticeBundle: Bundle? = nil
+        noticeBundle: Bundle? = nil,
+        dictionaryUpdates: IOSDictionaryUpdateCoordinator? = nil
     ) {
         self.store = store
-        dictionaryUpdates = IOSDictionaryUpdateCoordinator(configurationDirectory: store.configurationDirectoryURL)
+        self.dictionaryUpdates = dictionaryUpdates ?? IOSDictionaryUpdateCoordinator(configurationDirectory: store.configurationDirectoryURL)
         self.runtimeOwner = runtimeOwner
         self.statisticsHostFactory = statisticsHostFactory
         if let resourceDiagnostics {
@@ -63,64 +68,104 @@ final class SettingsModel {
             loadResourceDiagnostics()
         }
         loadNoticeDiagnostics(bundle: noticeBundle)
-        dictionaryUpdates.didActivate = { [weak self] in
+        self.dictionaryUpdates.didActivate = { [weak self] in
             self?.loadResourceDiagnostics()
             self?.refreshDictionary()
         }
         reload()
     }
 
-    func auxiliaryTableSnapshot() -> IOSAuxiliaryTableLibrarySnapshot? {
-        do { return try auxiliaryTableLibrary().snapshot() }
-        catch {
-            advancedDiagnostic = "辅助词库目录不可用：\(error.localizedDescription)"
+    /// What the dictionary page depends on; the page is read again only when this changes.
+    struct DictionaryPageInputs: Equatable, Sendable {
+        let stored: AuxiliaryStoredSelection
+        let tableInUse: Bool
+        let states: [DictionaryOptionalResourceState]
+    }
+
+    func dictionaryPageInputs() -> DictionaryPageInputs? {
+        guard let shared = store.configurationDirectoryURL else { return nil }
+        let settings = configuration.auxiliaryCode
+        return .init(stored: settings.storedSelection(sharedDirectory: shared), tableInUse: settings.usesTable,
+                     // iOS has no Wubi input yet, so its table is not offered.
+                     states: dictionaryUpdates.snapshot?.optionalResources.filter { $0.kind != "wubi86" } ?? [])
+    }
+
+    /// Hashes the installed tables, so it runs off the main thread.
+    func loadDictionaryPage(_ inputs: DictionaryPageInputs) async -> DictionaryResourcePage? {
+        guard let shared = store.configurationDirectoryURL else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            // iOS has no switch for extensions: a downloaded one is loaded and removing it turns it off.
+            DictionaryResourcePage.load(library: .configured(directory: shared),
+                                        dictionaryRoot: shared.appendingPathComponent("dict"), stored: inputs.stored,
+                                        tableInUse: inputs.tableInUse, states: inputs.states, activeIDs: [])
+        }.value
+    }
+
+    /// The selected table, or why it cannot be used. Nil when that cannot be determined.
+    func auxiliarySelection() -> AuxiliaryTableResolution? {
+        do {
+            guard let shared = store.configurationDirectoryURL else { return nil }
+            return try auxiliaryTableLibrary()
+                .resolve(stored: configuration.auxiliaryCode.storedSelection(sharedDirectory: shared))
+        } catch {
+            advancedDiagnostic = "辅助词库状态读取失败：\(error.localizedDescription)"
             rebuildDiagnostic()
             return nil
         }
     }
 
+    /// The table is parsed before the choice is saved, so a failure keeps the previous one.
     @discardableResult
-    func selectAuxiliaryTable(_ id: String) -> Bool {
+    func selectAuxiliaryTable(_ reference: AuxiliaryTableReference, successMessage: String = "已保存") -> Bool {
+        #if os(iOS) || LINGXI_IOS_NATIVE_FFI_TESTS
         do {
-            let library = try auxiliaryTableLibrary()
-            let before = try library.snapshot()
-            let selected = try library.select(id)
-            guard let item = selected.items.first(where: { $0.id == id }) else { throw IOSAuxiliaryTableLibraryError.unknownTable(id) }
-            let saved = save { current in
-                var settings = current.auxiliaryCode
-                settings.activeTableID = id
-                settings.customFileName = item.isOfficial ? nil : "catalog:\(id)"
-                settings.wordRule = item.manifest.wordRule
-                return current.withAuxiliaryCode(settings)
-            }
-            if !saved, let previous = before.activeTableID { _ = try? library.select(previous) }
+            let saved = try auxiliaryTableLibrary().saveSelection(reference, inspect: {
+                _ = try RustFFIEngine.inspectAuxiliaryTable(path: $0, rule: $1)
+            }, save: { _ in
+                save({ current in
+                    var settings = current.auxiliaryCode
+                    settings.select(reference)
+                    return current.withAuxiliaryCode(settings)
+                }, successMessage: successMessage)
+            })
+            if saved { clearAuxiliarySelectionDiagnostic() }
             return saved
         } catch {
-            advancedDiagnostic = "辅助词库切换失败：\(error.localizedDescription)"
-            diagnostic = advancedDiagnostic
+            auxiliarySelectionDiagnostic = "辅助词库切换失败：\(error.localizedDescription)"
+            diagnostic = auxiliarySelectionDiagnostic
             return false
         }
+        #else
+        auxiliarySelectionDiagnostic = "辅助词库切换失败：当前构建未链接原生辅助码解析接口。"
+        diagnostic = auxiliarySelectionDiagnostic
+        return false
+        #endif
     }
 
+    private func clearAuxiliarySelectionDiagnostic() {
+        auxiliarySelectionDiagnostic = ""
+        rebuildDiagnostic()
+    }
+
+    /// The selection is never changed here: a removed selected table stays selected and unavailable.
     @discardableResult
-    func removeAuxiliaryTable(_ id: String) -> Bool {
+    func removeAuxiliaryTable(_ reference: AuxiliaryTableReference) -> Bool {
         do {
-            let library = try auxiliaryTableLibrary()
-            let snapshot = try library.snapshot()
-            guard let item = snapshot.items.first(where: { $0.id == id }), !item.isOfficial else {
-                throw IOSAuxiliaryTableLibraryError.cannotRemoveBundledTable
+            let settings = configuration.auxiliaryCode
+            var inUse: AuxiliaryTableReference?
+            if settings.usesTable {
+                guard let selected = auxiliarySelection()?.reference else { throw AuxiliaryTableLibraryError.tableInUse }
+                inUse = selected
             }
-            let next = try library.remove(id)
-            let fallback = next.items.first(where: { $0.isOfficial })
-            let saved = save { current in
-                var settings = current.auxiliaryCode
-                settings.activeTableID = fallback?.id
-                settings.customFileName = nil
-                settings.wordRule = .none
-                return current.withAuxiliaryCode(settings)
+            if reference.origin == .official {
+                guard reference != inUse else { throw AuxiliaryTableLibraryError.tableInUse }
+                dictionaryUpdates.removeOptional(reference.id, activeIDs: Set([inUse].compactMap {
+                    $0?.origin == .official ? $0?.id : nil
+                }))
+                return true
             }
-            if !saved, let previous = snapshot.activeTableID { _ = try? library.select(previous) }
-            return saved
+            try auxiliaryTableLibrary().remove(reference, inUse: inUse)
+            return true
         } catch {
             advancedDiagnostic = "辅助词库移除失败：\(error.localizedDescription)"
             diagnostic = advancedDiagnostic
@@ -128,35 +173,13 @@ final class SettingsModel {
         }
     }
 
-    @discardableResult
-    func useBuiltinAuxiliaryTable() -> Bool {
-        save { current in
-            var settings = current.auxiliaryCode
-            settings.activeTableID = "builtin-strokes"
-            settings.customFileName = nil
-            settings.wordRule = .none
-            return current.withAuxiliaryCode(settings)
-        }
-    }
-
-    func installAuxiliaryTable(_ data: Data, rule: IOSAuxiliaryWordRule,
-                               counts: IOSAuxiliaryImportCounts = .init(read: 0, usable: 0, skipped: 0)) -> Bool {
+    func installAuxiliaryTable(_ data: Data, name: String = "imported.tsv", rule: AuxiliaryRule,
+                               counts: AuxiliaryTableImportStats = .init()) -> Bool {
         do {
             let library = try auxiliaryTableLibrary()
-            let draft = try library.stageImport(data: data, sourceName: "imported.tsv", compatibility: .none, rule: rule)
-            let snapshot = try library.commitImport(draft, stats: counts)
-            guard let item = snapshot.items.first(where: { $0.id == draft.id }) else {
-                throw IOSAuxiliaryTableLibraryError.unknownTable(draft.id)
-            }
-            _ = try library.select(item.id)
-            let saved = save({ current in
-                var settings = current.auxiliaryCode
-                settings.customFileName = "catalog:\(item.id)"
-                settings.activeTableID = item.id
-                settings.wordRule = item.manifest.wordRule
-                return current.withAuxiliaryCode(settings)
-            }, successMessage: "已导入并选中辅助码表。")
-            return saved
+            let draft = try library.stageImport(data: data, sourceName: name, rule: rule)
+            let item = try library.commitImport(draft, stats: counts)
+            return selectAuxiliaryTable(item.reference, successMessage: "已导入并选中辅助码表。")
         } catch {
             advancedDiagnostic = "辅助码表安装失败：\(error.localizedDescription)"
             diagnostic = advancedDiagnostic
@@ -164,19 +187,37 @@ final class SettingsModel {
         }
     }
 
-    private func auxiliaryTableLibrary() throws -> IOSAuxiliaryTableLibrary {
+    private func auxiliaryTableLibrary() throws -> AuxiliaryTableLibrary {
         guard let shared = store.configurationDirectoryURL else {
             throw IOSConfigurationStoreError.sharedContainerUnavailable
         }
-        let bundledDirectory = IOSResourcePaths.embeddedKeyboardBundle()?.resourceURL?
-            .appendingPathComponent("Dictionaries", isDirectory: true)
-        return IOSAuxiliaryTableLibrary.configured(sharedDirectory: shared, bundledDirectory: bundledDirectory)
+        return AuxiliaryTableLibrary.configured(directory: shared)
+    }
+
+    /// Only the host app adopts older tables and records what an older selection meant.
+    private func migrateAuxiliarySelection() {
+        guard let shared = store.configurationDirectoryURL else { return }
+        let settings = configuration.auxiliaryCode
+        do {
+            let reference = try auxiliaryTableLibrary().migrate(settings.storedSelection(sharedDirectory: shared))
+            guard settings.selectedTable == nil, let reference else { return }
+            let saved = save({ current in
+                var settings = current.auxiliaryCode
+                guard settings.selectedTable == nil else { return current }
+                settings.select(reference)
+                return current.withAuxiliaryCode(settings)
+            }, successMessage: configurationDiagnostic)
+            if saved { clearAuxiliarySelectionDiagnostic() }
+        } catch {
+            auxiliarySelectionDiagnostic = "旧辅助码表迁移失败：\(error.localizedDescription)"
+        }
     }
 
     func reload(successMessage: String? = nil) {
         do {
             configuration = try store.load()
             configurationDiagnostic = successMessage ?? "设置已读取"
+            migrateAuxiliarySelection()
         } catch {
             configuration = IOSConfiguration()
             configurationDiagnostic = "设置读取失败"
@@ -515,7 +556,7 @@ final class SettingsModel {
 
     private func rebuildDiagnostic() {
         diagnostic = [configurationDiagnostic, resourceDiagnostic, learningDiagnostic, dictionaryDiagnostic,
-                      advancedDiagnostic, noticeDiagnostic]
+                      advancedDiagnostic, auxiliarySelectionDiagnostic, noticeDiagnostic]
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
     }

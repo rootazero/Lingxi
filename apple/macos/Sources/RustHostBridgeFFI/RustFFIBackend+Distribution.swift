@@ -6,7 +6,7 @@ import LingxiDictionaryStorage
 extension RustFFIBackend {
     /// Installation preflight uses the same parsers as actual input hosts.
     public static func validateDictionaryRelease(_ installed: InstalledDictionaryRelease) throws {
-        for resource in installed.release.resources {
+        for resource in installed.expectedResources {
             try validateDictionaryResource(installed.url(resource: resource), resource: resource, installed: installed)
         }
     }

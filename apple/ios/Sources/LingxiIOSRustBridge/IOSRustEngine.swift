@@ -87,7 +87,8 @@ public struct IOSRustHostConfiguration: Sendable {
     /// Calendar day is supplied by the Swift host; Rust never reads a clock.
     public let statisticsDay: UInt32
     public let auxiliary: IOSAuxiliarySettings
-    public let auxiliaryTablePath: String?
+    /// Nil while auxiliary codes and annotations are both off.
+    public let auxiliaryTable: AuxiliaryTableResolution?
 
     public init(
         dictionaryPath: String, domainPath: String? = nil, learningDirectoryPath: String? = nil,
@@ -99,7 +100,7 @@ public struct IOSRustHostConfiguration: Sendable {
         englishPunctuationMode: IOSPunctuationMode = .halfwidth,
         smartPunctuationEnabled: Bool = true, englishPath: String? = nil, emojiPath: String? = nil,
         statisticsDay: UInt32 = IOSStatisticsDay.current(),
-        auxiliary: IOSAuxiliarySettings = IOSAuxiliarySettings(), auxiliaryTablePath: String? = nil,
+        auxiliary: IOSAuxiliarySettings = IOSAuxiliarySettings(), auxiliaryTable: AuxiliaryTableResolution? = nil,
         distribution: DictionaryHostResources? = nil, levelsPath: String? = nil
     ) throws(IOSHostError) {
         guard Self.isAbsolutePath(dictionaryPath) else {
@@ -155,7 +156,7 @@ public struct IOSRustHostConfiguration: Sendable {
         self.smartPunctuationEnabled = smartPunctuationEnabled
         self.statisticsDay = statisticsDay
         self.auxiliary = auxiliary
-        self.auxiliaryTablePath = auxiliaryTablePath
+        self.auxiliaryTable = auxiliaryTable
     }
 
     func withoutLearningDirectory() -> Self {
@@ -184,13 +185,13 @@ public struct IOSRustHostConfiguration: Sendable {
         emojiPath = source.emojiPath
         statisticsDay = source.statisticsDay
         auxiliary = source.auxiliary
-        auxiliaryTablePath = source.auxiliaryTablePath
+        auxiliaryTable = source.auxiliaryTable
     }
 
     public init(
         dictionaryPath: String, domainPath: String? = nil, learningDirectoryPath: String? = nil,
         configuration: IOSConfiguration, englishPath: String? = nil, emojiPath: String? = nil,
-        statisticsDay: UInt32 = IOSStatisticsDay.current(), auxiliaryTablePath: String? = nil,
+        statisticsDay: UInt32 = IOSStatisticsDay.current(), auxiliaryTable: AuxiliaryTableResolution? = nil,
         distribution: DictionaryHostResources? = nil, levelsPath: String? = nil
     ) throws(IOSHostError) {
         try self.init(dictionaryPath: dictionaryPath, domainPath: domainPath,
@@ -205,7 +206,7 @@ public struct IOSRustHostConfiguration: Sendable {
             englishPunctuationMode: configuration.englishPunctuationMode,
             smartPunctuationEnabled: configuration.smartPunctuationEnabled,
             englishPath: englishPath, emojiPath: emojiPath, statisticsDay: statisticsDay,
-            auxiliary: configuration.auxiliaryCode, auxiliaryTablePath: auxiliaryTablePath,
+            auxiliary: configuration.auxiliaryCode, auxiliaryTable: auxiliaryTable,
             distribution: distribution, levelsPath: levelsPath)
     }
 
@@ -213,22 +214,27 @@ public struct IOSRustHostConfiguration: Sendable {
         resources: IOSResourcePaths, configuration: IOSConfiguration,
         statisticsDay: UInt32 = IOSStatisticsDay.current()
     ) throws(IOSHostError) {
-        let auxiliary = configuration.auxiliaryCode
-        let auxiliaryPath: String?
-        if auxiliary.customFileName != nil {
-            auxiliaryPath = auxiliary.tableURL(bundle: .main, sharedDirectory: resources.sharedDirectoryURL)?.path
-        } else if let distribution = resources.distribution, distribution.activeReleaseID != nil {
-            auxiliaryPath = distribution.auxiliary.first { $0.id == (auxiliary.activeTableID ?? "builtin-strokes") }?.url.path
-        } else if auxiliary.activeTableID != nil {
-            auxiliaryPath = auxiliary.tableURL(bundle: .main, sharedDirectory: resources.sharedDirectoryURL)?.path
-        } else {
-            auxiliaryPath = resources.auxiliaryPath
-        }
+        let auxiliaryTable = Self.auxiliaryTable(for: configuration.auxiliaryCode,
+                                                 sharedDirectory: resources.sharedDirectoryURL)
         try self.init(dictionaryPath: resources.dictionaryPath, domainPath: resources.domainPath,
             learningDirectoryPath: resources.learningDirectoryPath, configuration: configuration,
             englishPath: resources.englishPath, emojiPath: resources.emojiPath,
-            statisticsDay: statisticsDay, auxiliaryTablePath: auxiliaryPath,
+            statisticsDay: statisticsDay, auxiliaryTable: auxiliaryTable,
             distribution: resources.distribution, levelsPath: resources.levelsPath)
+    }
+
+    /// Read-only: the keyboard extension resolves here and must not migrate or create anything.
+    private static func auxiliaryTable(for settings: IOSAuxiliarySettings,
+                                       sharedDirectory: URL?) -> AuxiliaryTableResolution? {
+        guard settings.usesTable else { return nil }
+        let reference = settings.selectedTable ?? .defaultTable
+        guard let sharedDirectory else { return .unavailable(reference, reason: "无法访问共享容器，辅助码表不可用。") }
+        do {
+            return try AuxiliaryTableLibrary.configured(directory: sharedDirectory, access: .readOnly)
+                .resolve(stored: settings.storedSelection(sharedDirectory: sharedDirectory))
+        } catch {
+            return .unavailable(reference, reason: "无法读取辅助码表：\(error.localizedDescription)")
+        }
     }
 
     private static func isReadableRegularFile(_ path: String, files: FileManager) -> Bool {

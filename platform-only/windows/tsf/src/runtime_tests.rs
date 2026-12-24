@@ -18,6 +18,40 @@ fn write(context: &ITfContext, client: u32, edit: impl FnOnce(u32) -> Result<()>
     result.take().expect("real TSF write callback").unwrap();
 }
 
+/// Gives the bare test context a window, as a real edit control has. It reports no text layout.
+#[implement(windows::Win32::UI::TextServices::ITfContextOwner)]
+struct ContextWindow(windows::Win32::Foundation::HWND);
+
+impl windows::Win32::UI::TextServices::ITfContextOwner_Impl for ContextWindow_Impl {
+    fn GetACPFromPoint(&self, _: *const windows::Win32::Foundation::POINT, _: u32) -> Result<i32> {
+        Err(windows::Win32::Foundation::E_NOTIMPL.into())
+    }
+    fn GetTextExt(
+        &self,
+        _: i32,
+        _: i32,
+        _: *mut windows::Win32::Foundation::RECT,
+        _: *mut windows_core::BOOL,
+    ) -> Result<()> {
+        Err(windows::Win32::Foundation::E_NOTIMPL.into())
+    }
+    fn GetScreenExt(&self) -> Result<windows::Win32::Foundation::RECT> {
+        Err(windows::Win32::Foundation::E_NOTIMPL.into())
+    }
+    fn GetStatus(&self) -> Result<windows::Win32::UI::TextServices::TS_STATUS> {
+        Ok(Default::default())
+    }
+    fn GetWnd(&self) -> Result<windows::Win32::Foundation::HWND> {
+        Ok(self.0)
+    }
+    fn GetAttribute(
+        &self,
+        _: *const windows_core::GUID,
+    ) -> Result<windows::Win32::System::Variant::VARIANT> {
+        Ok(Default::default())
+    }
+}
+
 struct Active {
     runtime: Rc<Runtime>,
     sink: ITfTextLayoutSink,
@@ -28,6 +62,20 @@ struct Active {
 }
 
 fn active(manager: ITfThreadMgr, doc: ITfDocumentMgr, context: &ITfContext, client: u32) -> Active {
+    let active = active_with(manager, doc, context, client, candidate_draft());
+    let view = measured_view(10, &active.draft, Selection::default(), 96, 800, 600);
+    active.candidates.set_test_view(Rc::new(view));
+    active
+}
+
+/// A composition of `draft` between the two characters `XY`, without a candidate window.
+fn active_with(
+    manager: ITfThreadMgr,
+    doc: ITfDocumentMgr,
+    context: &ITfContext,
+    client: u32,
+    draft: Draft,
+) -> Active {
     let engine = LocalPinyin::new(Base::from_tsv("你\tni\t100").unwrap());
     let offline = Refresh::start(
         std::env::temp_dir().join(format!("lingxi-tsf-runtime-tests-{}", std::process::id())),
@@ -41,9 +89,19 @@ fn active(manager: ITfThreadMgr, doc: ITfDocumentMgr, context: &ITfContext, clie
     )
     .unwrap();
     let owner = unsafe { GetForegroundWindow() };
+    let window: windows::Win32::UI::TextServices::ITfContextOwner = ContextWindow(owner).into();
+    let source: ITfSource = context.cast().unwrap();
+    unsafe {
+        source.AdviseSink(
+            &windows::Win32::UI::TextServices::ITfContextOwner::IID,
+            &window,
+        )
+    }
+    .unwrap();
     let candidates = Rc::new(Candidates::begin_for_test(&manager, doc, owner).unwrap());
     let runtime = Runtime::new(manager, client, engine, offline);
     let view = unsafe { context.GetActiveView() }.unwrap();
+    assert_eq!(unsafe { view.GetWnd() }.unwrap(), owner);
     let id = runtime.next_id();
     let alive = Rc::new(Cell::new(true));
     let sink: ITfTextLayoutSink = Layout {
@@ -57,9 +115,8 @@ fn active(manager: ITfThreadMgr, doc: ITfDocumentMgr, context: &ITfContext, clie
     .into();
     let source: ITfSource = context.cast().unwrap();
     let listener = unsafe { source.AdviseSink(&ITfTextLayoutSink::IID, &sink) }.unwrap();
-    let draft = Rc::new(candidate_draft());
+    let draft = Rc::new(draft);
     let selected = Selection::default();
-    candidates.set_test_view(Rc::new(measured_view(10, &draft, selected, 96, 800, 600)));
     let edit = context.clone();
     let init = runtime.clone();
     let draft_copy = draft.clone();
@@ -210,4 +267,41 @@ fn matching_view_destroy_cleans_exact_raw_without_redirecting_moved_caret() {
         });
         runtime.stop();
     });
+}
+
+#[test]
+fn punctuation_inside_a_segment_replaces_it_with_the_unfiltered_word() {
+    for filtered in [&["同"][..], &[]] {
+        with_document(move |manager, doc, context, client| {
+            let mut draft = candidate_draft();
+            draft.raw = b"ni;c".to_vec();
+            draft.candidates = filtered.iter().map(|word| (*word).to_owned()).collect();
+            draft.segment = Some(crate::l1::Segment {
+                pinyin: b"ni".to_vec(),
+                first: Some("你".to_owned()),
+            });
+            let Active { runtime, .. } = active_with(manager, doc, &context, client, draft);
+            assert!(
+                runtime.test(&context, Key::Punctuation(b',')),
+                "{filtered:?}"
+            );
+            assert!(
+                runtime.key(&context, Key::Punctuation(b',')),
+                "{filtered:?}"
+            );
+            assert!(runtime.current.borrow().is_none());
+            let edit = context.clone();
+            write(&context, client, move |cookie| unsafe {
+                let range = edit.GetStart(cookie)?;
+                let mut moved = 0;
+                range.ShiftEnd(cookie, 8, &mut moved, std::ptr::null())?;
+                let mut text = [0; 8];
+                let mut len = 0;
+                range.GetText(cookie, 0, &mut text, &mut len)?;
+                assert_eq!(String::from_utf16_lossy(&text[..len as usize]), "X你，Y");
+                Ok(())
+            });
+            runtime.stop();
+        });
+    }
 }

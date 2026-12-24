@@ -132,6 +132,7 @@ fn dictionary_replacement_waits_for_composition_and_commit_and_preserves_old_hos
     let mut current = host(&dir, DesktopConfig::default());
     let unavailable = lingxi_windows::distribution::InstalledRelease {
         root: dir.0.join("missing-dictionary-release"),
+        expected: Default::default(),
         manifest: serde_json::from_slice(
             &fs::read(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -191,6 +192,7 @@ fn ready_real_candidates_and_number_space_commit_selected_text() {
                 emoji_search: None,
                 statistics_levels: None,
                 auxiliary: Vec::new(),
+                auxiliary_errors: Default::default(),
                 english: OptionalResourcePath {
                     path: None,
                     error: "test unavailable".to_owned(),
@@ -218,6 +220,7 @@ fn ready_real_candidates_and_number_space_commit_selected_text() {
                 emoji_search: None,
                 statistics_levels: None,
                 auxiliary: Vec::new(),
+                auxiliary_errors: Default::default(),
                 english: OptionalResourcePath {
                     path: None,
                     error: "test unavailable".to_owned(),
@@ -405,6 +408,9 @@ fn workbench_auxiliary_settings_use_the_selected_core_table_after_restart() {
     assert_eq!(filtered.candidates.first().unwrap().text, "你");
     assert!(!workbench.remove_auxiliary_dictionary(&id).saved);
     assert_eq!(workbench.process_key(key("Space", "")).commit, "你");
+    // A table in use stays until it is switched away from or auxiliary codes are off.
+    assert!(!workbench.remove_auxiliary_dictionary(&id).saved);
+    assert!(workbench.select_auxiliary_dictionary(None).saved);
     assert!(workbench.remove_auxiliary_dictionary(&id).saved);
     let draft = type_text(&mut workbench, "ni");
     assert!(!draft.auxiliary_available);

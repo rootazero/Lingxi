@@ -1,6 +1,7 @@
 """Packaging boundaries: App builds do not need or contain dictionary artifacts."""
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -9,10 +10,27 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 LEXICAL_FILES = ("base.lx", "domain.lx", "seed.lx", "lingxi_dictionary.lx",
                  "english-words.tsv", "emoji-annotations.tsv", "emoji-search.tsv", "levels-en.tsv",
-                 "aux-strokes.tsv", "aux-strokes-manifest.json", "dictionary-manifest.json", "NOTICE-base.txt")
+                 "aux-strokes.tsv", "aux-strokes-metadata.json", "aux-strokes-manifest.json",
+                 "wanxiang.tsv", "wanxiang-metadata.json", "moqi.tsv", "moqi-metadata.json", "table.tsv",
+                 "dictionary-manifest.json", "NOTICE-base.txt", "NOTICE-wanxiang.txt", "NOTICE-moqi.txt",
+                 "NOTICE-auxiliary.txt")
+
+
+def windows_forbidden_names(script: Path) -> list[str]:
+    """Names the Windows package script rejects by exact match, read without PowerShell."""
+    name_list = re.search(r"\$_\.Name -in @\(([^)]*)\)", script.read_text(encoding="utf-8"))
+    if name_list is None:
+        raise AssertionError(f"forbidden name list not found: {script}")
+    return re.findall(r"'([^']+)'", name_list.group(1))
 
 
 class PackagingTests(unittest.TestCase):
+    def test_windows_package_script_forbids_auxiliary_sidecar_names(self):
+        names = windows_forbidden_names(ROOT / "nsh/desktop/scripts/validate-package-resources.ps1")
+        expected = {"aux-strokes-manifest.json", "aux-strokes-metadata.json", "wanxiang-metadata.json",
+                    "moqi-metadata.json", "NOTICE-wanxiang.txt", "NOTICE-moqi.txt", "NOTICE-auxiliary.txt"}
+        self.assertEqual(expected - set(names), set())
+
     def test_ios_preparation_removes_legacy_bundle_data_without_canonical_outputs(self):
         with tempfile.TemporaryDirectory() as temporary:
             repo = Path(temporary)
@@ -48,7 +66,7 @@ class PackagingTests(unittest.TestCase):
             self.assertIn("LingxiDictionaryStorage", products)
             self.assertNotIn("LingxiDictionaryDistribution", products)
 
-    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell unavailable; exercised by Windows CI")
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell unavailable on this runner")
     def test_windows_package_accepts_no_dictionary_and_rejects_stale_lexical_files(self):
         script = ROOT / "nsh/desktop/scripts/validate-package-resources.ps1"
         with tempfile.TemporaryDirectory() as temporary:
@@ -63,7 +81,8 @@ class PackagingTests(unittest.TestCase):
 
             result = validate()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            for name in ("base.lx", "custom.tsv", "aux-strokes-manifest.json", "manifest.json"):
+            forbidden_names = ["base.lx", "custom.tsv", *windows_forbidden_names(script)]
+            for name in forbidden_names:
                 with self.subTest(name=name):
                     path = resources / name
                     path.write_text("stale generated lexical data\n")
@@ -72,7 +91,7 @@ class PackagingTests(unittest.TestCase):
                     self.assertIn("forbidden", result.stderr.lower())
                     path.unlink()
 
-    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell unavailable; exercised by Windows CI")
+    @unittest.skipUnless(shutil.which("pwsh"), "PowerShell unavailable on this runner")
     def test_windows_staging_removes_legacy_data_without_canonical_outputs(self):
         with tempfile.TemporaryDirectory() as temporary:
             repo = Path(temporary)

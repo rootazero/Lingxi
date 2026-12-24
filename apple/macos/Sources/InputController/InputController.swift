@@ -544,29 +544,15 @@ public final class InputController: IMKInputController {
     private var lastAppliedRawComposition = ""
 
     private func auxiliaryTableLibrary() -> AuxiliaryTableLibrary {
-        AuxiliaryTableLibrary.configured(configurationDirectory: configStore.configurationDirectoryURL)
+        AuxiliaryTableLibrary.configured(directory: configStore.configurationDirectoryURL)
     }
 
     private func applyAuxiliarySettings(_ settings: AuxiliaryCodeSettings) {
         guard let bridge else { return }
         do {
-            let snapshot = try auxiliaryTableLibrary().snapshot()
-            let builtinPath = snapshot.items.first(where: { $0.id == "builtin-strokes" })?.tableURL.path
-            if settings.activeTableID == nil, let legacyPath = settings.tablePath {
-                try bridge.applyAuxiliaryRuntime(
-                    config: AuxiliaryConfig(settings: settings),
-                    tablePath: legacyPath,
-                    rule: settings.rule,
-                    builtinPath: builtinPath
-                )
-                return
-            }
-            let selectedTable = snapshot.items.first { $0.id == settings.activeTableID }
-                ?? snapshot.items.first { $0.id == snapshot.activeTableID }
             try bridge.applyAuxiliaryRuntime(
                 config: AuxiliaryConfig(settings: settings),
-                selectedTable: selectedTable,
-                builtinPath: builtinPath
+                table: try auxiliaryTableLibrary().resolve(stored: settings.storedSelection)
             )
         } catch {
             os_log(.error, log: .default, "[Config] Auxiliary runtime apply failed: %{public}@", error.localizedDescription)

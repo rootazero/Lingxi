@@ -185,7 +185,7 @@
 			};
 			name = Release;
 		};
-		A30000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A30000000000000000000009, F6C2B0000000000000000006, ); runOnlyForDeploymentPostprocessing = 0; };
+		A30000000000000000000005 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A30000000000000000000009, F6C2B0000000000000000006, D1C70000000000000000000E, ); runOnlyForDeploymentPostprocessing = 0; };
 		A30000000000000000000006 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (A3000000000000000000000F, ); runOnlyForDeploymentPostprocessing = 0; };
 		A30000000000000000000007 = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = LingxiIOSAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		A30000000000000000000008 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/LingxiIOSAppTests/SettingsTests.swift; sourceTree = SOURCE_ROOT; };
@@ -205,6 +205,10 @@
 		D1C700000000000000000002 = {isa = PBXBuildFile; fileRef = D1C700000000000000000001; };
 		D1C700000000000000000003 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSDictionaryUpdatesView.swift; sourceTree = "<group>"; };
 		D1C700000000000000000004 = {isa = PBXBuildFile; fileRef = D1C700000000000000000003; };
+		D1C70000000000000000000B = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictionaryResourceListView.swift; sourceTree = "<group>"; };
+		D1C70000000000000000000C = {isa = PBXBuildFile; fileRef = D1C70000000000000000000B; };
+		D1C70000000000000000000D = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/LingxiIOSAppTests/DictionaryPageTests.swift; sourceTree = SOURCE_ROOT; };
+		D1C70000000000000000000E = {isa = PBXBuildFile; fileRef = D1C70000000000000000000D; };
 		D1C700000000000000000005 = {isa = XCSwiftPackageProductDependency; productName = LingxiDictionaryDistribution; };
 		D1C700000000000000000006 = {isa = PBXBuildFile; productRef = D1C700000000000000000005; };
 		D1C700000000000000000007 = {isa = XCLocalSwiftPackageReference; relativePath = "../shared"; };
@@ -366,6 +370,7 @@
 				9309C570A65923A250B26F8E /* LingxiIOSBuildTests */,
 				F20000000000000000000002 /* RustFFISmokeTests.swift */,
 				A30000000000000000000008 /* SettingsTests.swift */,
+				D1C70000000000000000000D /* DictionaryPageTests.swift */,
 				F6C2B0000000000000000005,
 				B40000000000000000000020 /* KeyboardTestSupport.swift */,
 				B40000000000000000000021 /* KeyboardSessionTests.swift */,
@@ -405,6 +410,7 @@
 				A3000000000000000000000A /* SettingsModel.swift */,
 				D1C700000000000000000001 /* IOSDictionaryUpdateCoordinator.swift */,
 				D1C700000000000000000003 /* IOSDictionaryUpdatesView.swift */,
+				D1C70000000000000000000B /* DictionaryResourceListView.swift */,
 				A3000000000000000000000B /* SettingsViewController.swift */,
 				D70000000000000000000007 /* SettingsCategory.swift */,
 				D70000000000000000000009 /* SettingsCategoryViewController.swift */,
@@ -579,6 +585,7 @@
 				A3000000000000000000000C /* SettingsModel.swift in Sources */,
 				D1C700000000000000000002 /* IOSDictionaryUpdateCoordinator.swift in Sources */,
 				D1C700000000000000000004 /* IOSDictionaryUpdatesView.swift in Sources */,
+				D1C70000000000000000000C /* DictionaryResourceListView.swift in Sources */,
 				A3000000000000000000000D /* SettingsViewController.swift in Sources */,
 				D70000000000000000000008 /* SettingsCategory.swift in Sources */,
 				D7000000000000000000000A /* SettingsCategoryViewController.swift in Sources */,

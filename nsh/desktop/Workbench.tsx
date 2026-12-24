@@ -38,7 +38,7 @@ function aiSettingsDraft(preferences: AiPreferences): AiSettingsDraft {
 }
 
 import { voiceStatus } from "./voiceStatus";
-import type { DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
+import type { DictionaryResourceAction, DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
 
 function editingText(snapshot: DesktopSnapshot): string {
   const kind = snapshot.preedit.some((item) => item.kind === 2) ? 2 : 1;
@@ -318,6 +318,16 @@ export function Workbench(props: {
 
   function dictionaryCommand(action: DictionaryUpdateAction, checks?: boolean, install?: boolean) {
     controller.dictionaryUpdate(action, checks, install);
+    synchronize(false);
+  }
+
+  function dictionaryInstall(confirmedDropped: string[]) {
+    controller.dictionaryInstall(confirmedDropped);
+    synchronize(false);
+  }
+
+  function dictionaryResource(action: DictionaryResourceAction, id: string) {
+    controller.dictionaryResource(action, id);
     synchronize(false);
   }
 
@@ -610,6 +620,9 @@ export function Workbench(props: {
         dictionary={dictionaryInfo()}
         dictionaryUpdates={dictionaryUpdates()}
         onDictionaryCommand={dictionaryCommand}
+        onDictionaryInstall={dictionaryInstall}
+        onDictionaryResource={dictionaryResource}
+        onDictionaryLicense={(id) => controller.dictionaryLicense(id)}
         supplementalSources={supplementalSources()}
         dictionaryLibrary={dictionaryLibrary()}
         learning={learning()}

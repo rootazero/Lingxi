@@ -32,7 +32,7 @@ final class UtilitiesBridgeTests: XCTestCase {
         wubi.sha256 = dictionarySHA256(payload)
         release.resources.append(wubi)
         try payload.write(to: stage.appendingPathComponent(wubi.filename))
-        let candidate = try installation.prepare(stage: stage, release: release, capabilities: MacDictionaryCapabilities.supported)
+        let candidate = try installation.prepare(stage: stage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: MacDictionaryCapabilities.supported)
         try installation.finalize(candidate) { _, _ in }
         try installation.activate(candidate)
 
@@ -644,7 +644,7 @@ final class UtilitiesBridgeTests: XCTestCase {
         try bind(Data(contentsOf: lxFixture), to: &release.resources[baseIndex])
         try bind(Data("好\tps\ninvalid single-column row\n".utf8), to: &release.resources[auxIndex])
         let auxiliary = release.resources[auxIndex]
-        let manifest = AuxiliaryTableManifest(id: auxiliary.id, displayName: "Fixture", compatibility: .none,
+        let manifest = AuxiliaryTableManifest(id: auxiliary.id, displayName: "Fixture",
             wordRule: .stroke, tableSHA256: auxiliary.sha256, sourceKind: .bundled, sourceName: "Fixture",
             redistribution: .bundledAudited, licenseEvidence: "Synthetic test fixture", recordCounts: .init(usable: 1))
         var metadata = auxiliary
@@ -654,7 +654,7 @@ final class UtilitiesBridgeTests: XCTestCase {
         try bind(JSONEncoder().encode(manifest), to: &metadata)
         release.resources.append(metadata)
         release.resources[auxIndex].dependencies.append(metadata.id)
-        let installed = try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        let installed = try installation.prepare(stage: stage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: DictionaryCatalog.supportedCapabilities)
         try installation.activate(installed) // Simulate an active installation that predates receipts.
         XCTAssertThrowsError(try RustFFIBackend.backfillDictionaryReceipts(configurationDirectory: directory)) { error in
             XCTAssertTrue(error.localizedDescription.contains(auxiliary.filename), "\(error)")
@@ -829,9 +829,10 @@ final class UtilitiesBridgeTests: XCTestCase {
             release.resources.append(resource)
             try wubi.write(to: stage.appendingPathComponent(resource.filename))
         }
-        let installed = try installation.prepare(stage: stage, release: release, capabilities: MacDictionaryCapabilities.supported)
+        let installed = try installation.prepare(stage: stage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: MacDictionaryCapabilities.supported)
         if !preReceipt { try installation.finalize(installed) { _, _ in } }
         try installation.activate(installed)
+        if wubi != nil { try installation.recordWantedResourceIDs(["official-wubi86"]) }
         return installed
     }
 

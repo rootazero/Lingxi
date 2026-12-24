@@ -2,12 +2,17 @@ package dev.lingxi.android
 
 internal enum class KeyAction { Text, Backspace, Space, Confirm, Escape, Language, Layer, Picker, Shift, Voice }
 internal enum class KeyLayer { Letters, Numbers }
-internal data class Key(val label: String, val action: KeyAction = KeyAction.Text, val value: String = label, val literal: Boolean = false)
+/** The 26-key `;` position: absent, kept empty so that other keys do not move, or shown for one of its meanings. */
+internal enum class SemicolonKey { None, Reserved, Auxiliary, Pinyin }
+internal data class Key(
+    val label: String, val action: KeyAction = KeyAction.Text, val value: String = label, val literal: Boolean = false,
+    val hidden: Boolean = false, val description: String = label,
+)
 
 internal object KeyboardLayout {
     fun rows(
         chinese: Boolean, scheme: InputScheme, layer: KeyLayer, shifted: Boolean = false, locked: Boolean = false,
-        listening: Boolean = false,
+        listening: Boolean = false, semicolon: SemicolonKey = SemicolonKey.None,
     ): List<List<Key>> {
         val nineKey = chinese && scheme == InputScheme.NineKey && layer == KeyLayer.Letters
         val main = when {
@@ -20,7 +25,14 @@ internal object KeyboardLayout {
             )
             else -> listOf("qwertyuiop", "asdfghjkl", "zxcvbnm").mapIndexed { index, row ->
                 val letters = row.map { Key(if (shifted && !chinese) it.uppercase() else it.toString()) }
-                if (index == 2 && !chinese) listOf(Key(if (locked) "⇪" else if (shifted) "⬆" else "⇧", KeyAction.Shift)) + letters else letters
+                when {
+                    index == 1 && chinese && semicolon != SemicolonKey.None -> letters + Key(
+                        AUXILIARY_TRIGGER.toString(), hidden = semicolon == SemicolonKey.Reserved,
+                        description = if (semicolon == SemicolonKey.Pinyin) "分号" else "辅助码",
+                    )
+                    index == 2 && !chinese -> listOf(Key(if (locked) "⇪" else if (shifted) "⬆" else "⇧", KeyAction.Shift)) + letters
+                    else -> letters
+                }
             }
         }
         val punctuation = if (chinese && layer == KeyLayer.Letters) "，" else ","

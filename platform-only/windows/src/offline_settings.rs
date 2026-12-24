@@ -196,6 +196,7 @@ mod tests {
             emoji_search: None,
             statistics_levels: None,
             auxiliary: Vec::new(),
+            auxiliary_errors: Default::default(),
         };
         let store = ConfigStore::at(root.join("config.json"));
         fs::write(
@@ -222,5 +223,74 @@ mod tests {
         for secret in ["cloudApiKey", "TRANSPORT_SECRET", "sensitive-source-"] {
             assert!(!document.contains(secret));
         }
+    }
+
+    #[test]
+    fn an_unusable_table_is_left_out_and_the_published_one_is_revoked() {
+        let root = std::env::temp_dir().join(format!(
+            "lingxi-offline-auxiliary-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+
+        let base = root.join("base.lx");
+        let domain = root.join("domain.lx");
+        for (path, tsv) in [(&base, "你\tni\t100\n"), (&domain, "好\thao\t100\n")] {
+            engine::Dictionary::parse_tsv(tsv)
+                .unwrap()
+                .save(path, 1)
+                .unwrap();
+        }
+        let paths = ResourcePaths {
+            base,
+            domain,
+            english: OptionalResourcePath {
+                path: None,
+                error: String::new(),
+            },
+            emoji: OptionalResourcePath {
+                path: None,
+                error: String::new(),
+            },
+            emoji_search: None,
+            statistics_levels: None,
+            auxiliary: Vec::new(),
+            auxiliary_errors: Default::default(),
+        };
+        let store = ConfigStore::at(root.join("config.json"));
+        let mut config = crate::DesktopConfig::default();
+        config.auxiliary.enabled = true;
+        store.save(&config).unwrap();
+        let source = root.join("mine.tsv");
+        fs::write(&source, "你\tab\n").unwrap();
+        let mut library = DictionaryLibrary::open(&store, paths.clone()).unwrap();
+        let id = library
+            .import_auxiliary(&source, Default::default())
+            .unwrap()
+            .id;
+        library.save_auxiliary_selection(Some(&id)).unwrap();
+        let publish_latest = || {
+            let publisher = Publisher::lock(&root).unwrap();
+            reconcile(&publisher, &store, &paths).unwrap();
+            lingxi_windows_offline_settings::load(&root).unwrap()
+        };
+        assert!(publish_latest().resources.auxiliary.is_some());
+
+        fs::remove_file(library.auxiliary_path(&id).unwrap()).unwrap();
+        let snapshot = publish_latest();
+        assert_eq!(snapshot.resources.auxiliary, None);
+        assert!(snapshot.resources.base.is_some());
+        assert_eq!(snapshot.revoked_before, snapshot.generation);
     }
 }

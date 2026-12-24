@@ -24,6 +24,14 @@ FILES = (
     ("dev-notice", "license", "NOTICE-dev.txt", ()),
 )
 
+STROKE_ENTRIES = (
+    ("builtin-strokes", "auxiliary", "out/aux-strokes.tsv",
+     ("builtin-strokes-metadata", "strokes-notice", "strokes-license")),
+    ("builtin-strokes-metadata", "metadata", "out/aux-strokes-metadata.json", ("strokes-notice",)),
+    ("strokes-notice", "license", "out/NOTICE-auxiliary.txt", ()),
+    ("strokes-license", "license", "out/LICENSE-OFL-1.1.txt", ()),
+)
+
 
 def sha256(path: Path) -> str:
     digest = hashlib.sha256()
@@ -43,11 +51,42 @@ def repository_revision(repo: Path) -> str:
 
 def make_release(repo: Path, root: Path, release_id: str, base_url: str) -> dict:
     source = repo / "core" / "data"
+    entries = list(FILES)
+    for table_id in ("wanxiang", "moqi"):
+        notice_id = f"{table_id}-notice"
+        metadata_id = f"{table_id}-metadata"
+        entries.extend([
+            (table_id, "auxiliary", f"out/auxiliary/{table_id}.tsv", (metadata_id, notice_id)),
+            (metadata_id, "metadata", f"out/auxiliary/{table_id}-metadata.json", (notice_id,)),
+            (notice_id, "license", f"out/auxiliary/NOTICE-{table_id}.txt", ()),
+        ])
+    required_auxiliary = [relative_path for _, _, relative_path, _ in entries[len(FILES):]]
+    missing_auxiliary = [path for path in required_auxiliary if not (source / path).is_file()]
+    if missing_auxiliary:
+        raise FileNotFoundError(
+            f"Missing generated auxiliary resources: {', '.join(missing_auxiliary)}. "
+            "Generate them with: cd core && make auxiliary-wanxiang "
+            "WANXIANG_CSV=/path/to/aux_code.csv AUX_MODE=release"
+        )
+
+    strokes_requested = any((source / entry[2]).is_file() for entry in STROKE_ENTRIES[:2])
+    if strokes_requested:
+        missing = [entry[2] for entry in STROKE_ENTRIES if not (source / entry[2]).is_file()]
+        if missing:
+            raise FileNotFoundError(
+                f"Incomplete builtin strokes pack in core/data/out: {', '.join(missing)}. "
+                "Generate the complete pack with: cd core && make auxiliary-pack"
+            )
+        entries.extend(STROKE_ENTRIES)
+    else:
+        print("Builtin strokes artifacts are absent; continuing without them. "
+              "Generate them with: cd core && make auxiliary-pack")
+
     release = root / "releases" / release_id
     release.mkdir(parents=True)
     revision = repository_revision(repo)
     resources = []
-    for resource_id, kind, relative_path, dependencies in FILES:
+    for resource_id, kind, relative_path, dependencies in entries:
         source_file = source / relative_path
         filename = source_file.name
         path = release / filename
@@ -64,6 +103,10 @@ def make_release(repo: Path, root: Path, release_id: str, base_url: str) -> dict
         license_text = "Development-only repository release; see NOTICE-dev.txt."
         if resource_id == "levels-notice" or "levels-notice" in dependencies:
             license_text = "CEFR-J and Octanove; see NOTICE-levels-en.txt."
+        if kind in {"auxiliary", "metadata"}:
+            notice_id = next(dependency for dependency in dependencies if dependency.endswith("-notice"))
+            notice_path = next(entry[2] for entry in entries if entry[0] == notice_id)
+            license_text = f"Development-only auxiliary table; see {Path(notice_path).name}."
         resources.append({
             "id": resource_id,
             "kind": kind,
@@ -81,7 +124,7 @@ def make_release(repo: Path, root: Path, release_id: str, base_url: str) -> dict
         "release_id": release_id,
         "tool_revision": revision,
         "source_revision": revision,
-        "capabilities": {"lx": 1, "english": 1, "emoji": 1},
+        "capabilities": {"lx": 1, "english": 1, "emoji": 1, "auxiliary": 1},
         "default_resource_ids": [
             "official-base", "official-domain", "official-english", "official-emoji", "official-levels",
         ],

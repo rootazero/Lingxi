@@ -5,8 +5,10 @@ import sys
 LEGACY_NAMES = {
     "base.lx", "domain.lx", "seed.lx", "lingxi_dictionary.lx",
     "english-words.tsv", "emoji-annotations.tsv", "emoji-search.tsv", "levels-en.tsv",
-    "aux-strokes.tsv", "aux-strokes-manifest.json", "dictionary-manifest.json",
+    "aux-strokes.tsv", "aux-strokes-metadata.json", "aux-strokes-manifest.json",
+    "wanxiang.tsv", "wanxiang-metadata.json", "moqi.tsv", "moqi-metadata.json", "table.tsv", "dictionary-manifest.json",
     "NOTICE-base.txt", "NOTICE-domain.txt", "NOTICE-seed.txt", "NOTICE-emoji.txt",
+    "NOTICE-wanxiang.txt", "NOTICE-moqi.txt",
     "NOTICE-levels-en.txt", "NOTICE-auxiliary.txt", "LICENSE-OFL-1.1.txt",
     "LICENSE-esdb.txt", "LICENSE-cspell-software-terms.txt", "LICENSE-typos.txt",
 }

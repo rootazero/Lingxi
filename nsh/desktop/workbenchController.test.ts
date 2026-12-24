@@ -709,8 +709,39 @@ test("dictionary commands preserve explicit policy and stop after disposal", () 
     dictionaryUpdateCommand: (action: string, checks: boolean, install: boolean) => { commands.push(`${action}:${checks}:${install}`); return JSON.stringify({ phase: "available", policy: { automaticChecks: checks, automaticInstall: install } }); },
   }), () => () => {});
   value.dictionaryUpdate("policy", false, true);
-  value.dictionaryUpdate("install");
-  expect(commands.join(",")).toBe("policy:false:true,install:false:true");
+  value.dictionaryUpdate("rollback");
+  expect(commands.join(",")).toBe("policy:false:true,rollback:false:true");
   value.dispose(); value.dictionaryUpdate("check");
+  expect(commands.length).toBe(2);
+});
+
+test("resource commands pass release ids and reload the library once the host has loaded them", () => {
+  const host = new FakeHost();
+  const commands: string[] = [];
+  let loadedRevision = 0;
+  let reads = 0;
+  const library = host.dictionaryLibrary.bind(host);
+  const state = () => JSON.stringify({ phase: "current", activeReleaseId: "2026.12.22.3", loadedRevision, policy: { automaticChecks: true, automaticInstall: false } });
+  const value = new WorkbenchController(Object.assign(host, {
+    dictionaryLibrary: () => { reads += 1; return library(); },
+    dictionaryUpdates: state,
+    dictionaryInstall: (dropped: string[]) => { commands.push(`install:${dropped.join("+")}`); return state(); },
+    dictionaryResourceCommand: (action: string, id: string) => { commands.push(`${action}:${id}`); return state(); },
+    dictionaryLicense: (id: string) => `license of ${id}`,
+  }), () => () => {});
+  value.pollDictionaryUpdates();
+  const first = reads;
+  value.pollDictionaryUpdates();
+  expect(reads).toBe(first);
+  loadedRevision = 1;
+  value.pollDictionaryUpdates();
+  expect(reads).toBe(first + 1);
+  value.dictionaryResource("download", "moqi");
+  value.dictionaryInstall(["moqi"]);
+  expect(commands.join(",")).toBe("download:moqi,install:moqi");
+  expect(value.dictionaryLicense("moqi")).toBe("license of moqi");
+  value.dispose();
+  value.dictionaryResource("remove", "moqi");
+  value.dictionaryInstall([]);
   expect(commands.length).toBe(2);
 });

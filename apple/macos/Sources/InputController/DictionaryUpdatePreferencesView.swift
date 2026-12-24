@@ -1,5 +1,6 @@
 import AppKit
 import HostSupport
+import LingxiDictionaryDistribution
 
 /// Dictionary updates stay visible in settings without interrupting typing.
 @MainActor
@@ -12,12 +13,24 @@ final class DictionaryUpdatePreferencesView: NSStackView {
     private let ignore = NSButton(title: "忽略此版本", target: nil, action: nil)
     private let rollback = NSButton(title: "回退上一版", target: nil, action: nil)
 
-    init() {
+    private let dropped = NSTextField(wrappingLabelWithString: "")
+    private let coordinator: DictionaryUpdateCoordinator
+    private let names: ([String]) -> [String]
+    private let confirm: (_ title: String, _ help: String, _ button: String) -> Bool
+
+    init(coordinator: DictionaryUpdateCoordinator, names: @escaping ([String]) -> [String],
+         confirm: @escaping (_ title: String, _ help: String, _ button: String) -> Bool) {
+        self.coordinator = coordinator
+        self.names = names
+        self.confirm = confirm
         super.init(frame: .zero)
         orientation = .vertical
         alignment = .leading
         spacing = 8
         status.setAccessibilityIdentifier("Preferences.dictionary.update.status")
+        dropped.textColor = .systemRed
+        dropped.setAccessibilityIdentifier("Preferences.dictionary.update.dropped")
+        download.setAccessibilityIdentifier("Preferences.dictionary.update.install")
         checks.target = self
         checks.action = #selector(policyChanged)
         automatic.target = self
@@ -31,23 +44,41 @@ final class DictionaryUpdatePreferencesView: NSStackView {
         addArrangedSubview(status)
         addArrangedSubview(checks)
         addArrangedSubview(automatic)
+        addArrangedSubview(dropped)
         addArrangedSubview(NSStackView(views: [check, download, ignore, rollback]))
         NotificationCenter.default.addObserver(self, selector: #selector(refresh),
-            name: DictionaryUpdateCoordinator.changed, object: nil)
+            name: DictionaryUpdateCoordinator.changed, object: coordinator)
         refresh()
     }
     required init?(coder: NSCoder) { nil }
 
     @objc private func policyChanged() {
-        DictionaryUpdateCoordinator.shared.setAutomatic(checks: checks.state == .on, install: automatic.state == .on)
+        coordinator.setAutomatic(checks: checks.state == .on, install: automatic.state == .on)
     }
-    @objc private func checkNow() { DictionaryUpdateCoordinator.shared.check() }
-    @objc private func downloadNow() { DictionaryUpdateCoordinator.shared.install() }
-    @objc private func ignoreVersion() { DictionaryUpdateCoordinator.shared.ignoreAvailable() }
-    @objc private func rollbackVersion() { DictionaryUpdateCoordinator.shared.rollback() }
+    @objc private func checkNow() { coordinator.check() }
+    @objc private func downloadNow() {
+        let ids = droppedIDs()
+        if let text = droppedText(ids) {
+            guard confirm("更新将去掉部分词库", "\(text)正在使用的码表去掉后需要重新选择。", "继续更新") else { return }
+        }
+        // Exactly what the question listed, not what the snapshot says by now.
+        coordinator.install(dropping: Set(ids))
+    }
 
-    @objc private func refresh() {
-        let coordinator = DictionaryUpdateCoordinator.shared
+    private func droppedIDs() -> [String] {
+        guard let view = coordinator.snapshot, view.phase == .available else { return [] }
+        return view.droppedResourceIDs
+    }
+
+    private func droppedText(_ ids: [String]) -> String? {
+        ids.isEmpty ? nil : "新版本不再提供：\(names(ids).joined(separator: "、"))。"
+    }
+    @objc private func ignoreVersion() { coordinator.ignoreAvailable() }
+    @objc private func rollbackVersion() { coordinator.rollback() }
+
+    @objc func refresh() {
+        dropped.stringValue = droppedText(droppedIDs()) ?? ""
+        dropped.isHidden = dropped.stringValue.isEmpty
         let view = coordinator.snapshot
         checks.state = view?.policy.automaticChecks != false ? .on : .off
         automatic.state = view?.policy.automaticInstall == true ? .on : .off
@@ -65,11 +96,11 @@ final class DictionaryUpdatePreferencesView: NSStackView {
         case .idle: status.stringValue = "尚未初始化词库；可自动下载或导入本地词库。"
         case .checking: status.stringValue = "正在检查词库更新…"
         case .available:
-            status.stringValue = "发现词库 \(version)，\(ByteCountFormatter.string(fromByteCount: view.totalBytes, countStyle: .file))。"
+            status.stringValue = "发现词库 \(version)，\(ByteCountFormatter.string(fromByteCount: view.totalBytes, countStyle: .file))。\(view.message ?? "")"
         case .downloading:
             status.stringValue = "正在下载词库 \(version)：\(ByteCountFormatter.string(fromByteCount: view.downloadBytes, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: view.totalBytes, countStyle: .file))"
         case .readyToActivate: status.stringValue = "词库 \(version) 已就绪，完成当前输入后自动生效。"
-        case .current: status.stringValue = "当前词库：\(view.activeReleaseID ?? "尚未初始化")。"
+        case .current: status.stringValue = "当前词库：\(view.activeReleaseID ?? "尚未初始化")。\(view.message ?? "")"
         case .incompatible: status.stringValue = "新词库需要更新版本的灵犀，请先升级应用。"
         case .failed: status.stringValue = "词库更新失败，可稍后重试。\(view.message ?? "")"
         }

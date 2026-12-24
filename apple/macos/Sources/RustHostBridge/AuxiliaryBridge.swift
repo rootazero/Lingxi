@@ -1,5 +1,6 @@
 import Foundation
 import HostSupport
+import LingxiDictionaryStorage
 
 /// 辅助码 ABI 的 Swift 值类型（纯值，不含 C 符号）。
 ///
@@ -65,7 +66,7 @@ public struct AuxiliaryFlags: OptionSet, Equatable, Sendable {
     public static let active = AuxiliaryFlags(rawValue: 4)
     /// 帧里带有注释。
     public static let annotations = AuxiliaryFlags(rawValue: 8)
-    /// 空辅助段保留原始输入。
+    /// 删除最后一码后保留辅助段。
     public static let keepEmpty = AuxiliaryFlags(rawValue: 16)
 }
 
@@ -133,64 +134,6 @@ public struct AuxiliaryView: Equatable, Sendable {
             result[windowStart + UInt32(offset)] = value
         }
         return result
-    }
-}
-
-// MARK: - 运行时应用边界
-
-public extension RustHostBridge {
-    /// 应用辅助码运行时状态：先写配置，再按「选定资源」装载码表；失败时显式卸载旧表。
-    ///
-    /// Rust 的 `lx_host_load_auxiliary_table` 在解析失败时按 ABI 契约**原子保留**旧表
-    ///（供直接调用 ABI 的调用方使用），因此平台层必须自己卸载，否则设置指向缺失/损坏
-    /// 码表时运行时仍会静默沿用旧表。规则：
-    /// - 总开关与注释都关闭 ⇒ 无选定资源，卸载（`path: nil`）。
-    /// - `tablePath` 非 nil ⇒ 装载该受管表，取码规则用 `rule`。
-    /// - 否则 ⇒ 装载内置表（取码规则固定 `.stroke`）；内置表缺失视为失败并卸载。
-    /// - 装载失败 ⇒ 先卸载旧表，再原样上抛错误（L1 不受影响）。
-    func applyAuxiliaryRuntime(
-        config: AuxiliaryConfig,
-        tablePath: String?,
-        rule: AuxiliaryRule,
-        builtinPath: String?
-    ) throws {
-        _ = try setAuxiliaryConfig(config)
-        guard config.enabled || config.showAnnotations else {
-            _ = try loadAuxiliaryTable(path: nil, rule: .none)
-            return
-        }
-        let selection: (path: String, rule: AuxiliaryRule)?
-        if let tablePath {
-            selection = (tablePath, rule)
-        } else if let builtinPath {
-            selection = (builtinPath, .stroke)
-        } else {
-            selection = nil
-        }
-        guard let selection else {
-            _ = try loadAuxiliaryTable(path: nil, rule: .none)
-            throw BridgeError(status: BridgeStatus.notFound, stage: BridgeStage.config,
-                              detail: "辅助码内置表缺失")
-        }
-        do {
-            _ = try inspectAuxiliaryTable(path: selection.path, rule: selection.rule)
-            _ = try loadAuxiliaryTable(path: selection.path, rule: selection.rule)
-        } catch {
-            _ = try? loadAuxiliaryTable(path: nil, rule: .none)
-            throw error
-        }
-    }
-
-    /// 通过 catalog 项应用受管表；表的 manifest 是规则和资源身份的唯一来源。
-    func applyAuxiliaryRuntime(
-        config: AuxiliaryConfig,
-        selectedTable: AuxiliaryTableLibraryItem?,
-        builtinPath: String?
-    ) throws {
-        try applyAuxiliaryRuntime(config: config,
-                                  tablePath: selectedTable?.tableURL.path,
-                                  rule: selectedTable?.manifest.wordRule ?? .none,
-                                  builtinPath: builtinPath)
     }
 }
 

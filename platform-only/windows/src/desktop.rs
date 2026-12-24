@@ -197,13 +197,28 @@ pub fn dictionary_updater() -> Result<crate::dictionary_updates::DictionaryUpdat
 pub struct DictionaryUpdateSession {
     updater: Option<crate::dictionary_updates::DictionaryUpdater>,
     active_id: Option<String>,
+    /// The updater's optional resource revision the host was last built from.
+    revision: u64,
+    /// The (release, revision) that could not be loaded, so polling does not rebuild it.
+    failed_prepared: Option<(String, u64)>,
+    failed_active: Option<(String, u64)>,
+    /// Why updates are unavailable, or why the last reload did not happen.
     error: Option<String>,
 }
+fn is_failed(failed: &Option<(String, u64)>, release_id: &str, revision: u64) -> bool {
+    failed
+        .as_ref()
+        .is_some_and(|(id, failed_revision)| id == release_id && *failed_revision == revision)
+}
+const RELOAD_FAILED: &str = "词库重新载入失败，请在词库设置中检查已选词库，或重启输入法后重试";
 impl DictionaryUpdateSession {
     pub fn inactive() -> Self {
         Self {
             updater: None,
             active_id: None,
+            revision: 0,
+            failed_prepared: None,
+            failed_active: None,
             error: None,
         }
     }
@@ -211,16 +226,23 @@ impl DictionaryUpdateSession {
         match dictionary_updater() {
             Ok(updater) => {
                 let active_id = updater.snapshot().active_release_id;
+                let revision = updater.resources_revision();
                 Self {
                     updater: Some(updater),
                     active_id,
+                    revision,
+                    failed_prepared: None,
+                    failed_active: None,
                     error: None,
                 }
             }
             Err(error) => Self {
                 updater: None,
                 active_id: None,
-                error: Some(error),
+                revision: 0,
+                failed_prepared: None,
+                failed_active: None,
+                error: Some(crate::dictionary_updates::user_message(&error)),
             },
         }
     }
@@ -232,33 +254,88 @@ impl DictionaryUpdateSession {
             if !host.dictionary_is_idle() {
                 return Ok(());
             }
-            let pending = updater.prepared();
+            let revision = updater.resources_revision();
+            let pending = updater.prepared().filter(|release| {
+                !is_failed(
+                    &self.failed_prepared,
+                    &release.manifest.release_id,
+                    revision,
+                )
+            });
             let release = match &pending {
-                Some(release) => Some(release.clone()),
-                None => updater.active()?,
+                Some(release) => release.clone(),
+                None => {
+                    // Loading a release can hash its files, so polling compares records first.
+                    let active_id = updater.active_release_id()?;
+                    if revision == self.revision && active_id == self.active_id
+                        || active_id.is_some_and(|id| is_failed(&self.failed_active, &id, revision))
+                    {
+                        return Ok(());
+                    }
+                    let Some(release) = updater.active()? else {
+                        return Ok(());
+                    };
+                    release
+                }
             };
-            let Some(release) = release else {
-                return Ok(());
-            };
-            if self.active_id.as_ref() == Some(&release.manifest.release_id) && pending.is_none() {
-                return Ok(());
+            // Saving what the current host learned can fail for reasons unrelated to the
+            // release, so it happens before a failure is attributed to the release.
+            host.persist().map_err(|e| e.to_string())?;
+            let adopted = (|| -> Result<bool, String> {
+                let replacement = host
+                    .replacement_for_dictionary(&release)
+                    .map_err(|e| e.to_string())?;
+                if pending.is_some() && updater.activate_prepared()?.is_none() {
+                    return Ok(false);
+                }
+                host.adopt_dictionary_replacement(replacement);
+                Ok(true)
+            })();
+            let key = (release.manifest.release_id.clone(), revision);
+            match adopted {
+                Ok(true) => {
+                    // Loading the current release instead does not settle a prepared release
+                    // that failed at this revision: it stays held back and reported.
+                    let held_back = pending.is_none()
+                        && matches!(&self.failed_prepared,
+                            Some((id, failed)) if *failed == revision && *id != key.0);
+                    if !held_back {
+                        self.failed_prepared = None;
+                        self.error = None;
+                    }
+                    self.failed_active = None;
+                    self.revision = revision;
+                    self.active_id = Some(key.0);
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    if pending.is_some() {
+                        self.failed_prepared = Some(key);
+                    } else {
+                        self.failed_active = Some(key);
+                    }
+                    return Err(error);
+                }
             }
-            let replacement = host
-                .replacement_for_dictionary(&release)
-                .map_err(|e| e.to_string())?;
-            if pending.is_some() && updater.activate_prepared()?.is_none() {
-                return Ok(());
-            }
-            self.active_id = Some(release.manifest.release_id);
-            host.adopt_dictionary_replacement(replacement);
             Ok(())
         })();
         let mut snapshot = updater.snapshot();
+        let loaded_revision = self.revision;
         if let Err(error) = adoption {
-            snapshot.message = Some(error);
+            eprintln!("Dictionary reload: {error}");
+            self.error = Some(RELOAD_FAILED.to_owned());
             snapshot.phase = "failed".into();
         }
-        serde_json::to_string(&snapshot)
+        // The updater keeps its last message, which must not hide a reload that did not happen.
+        if let Some(error) = &self.error {
+            snapshot.message = Some(error.clone());
+        }
+        serde_json::to_value(&snapshot)
+            .and_then(|mut value| {
+                // Tells the page when the host has loaded a changed set of resources.
+                value["loadedRevision"] = loaded_revision.into();
+                serde_json::to_string(&value)
+            })
             .unwrap_or_else(|_| "{\"phase\":\"failed\",\"message\":\"无法读取更新状态\"}".into())
     }
     pub fn command(
@@ -269,9 +346,12 @@ impl DictionaryUpdateSession {
         install: bool,
     ) -> String {
         if let Some(updater) = &self.updater {
+            // The new action reports its own outcome, and a failed reload is tried again.
+            self.error = None;
+            self.failed_prepared = None;
+            self.failed_active = None;
             match action {
                 "check" => updater.check(true),
-                "install" => updater.install(),
                 "cancel" => updater.cancel(),
                 "rollback" => updater.rollback(),
                 "policy" => updater.set_policy(checks, install),
@@ -280,6 +360,42 @@ impl DictionaryUpdateSession {
             }
         }
         self.status(host)
+    }
+    /// `confirmed_dropped` are the resource IDs the user agreed to lose.
+    pub fn install(
+        &mut self,
+        host: &mut NativeHost,
+        confirmed_dropped: &std::collections::BTreeSet<String>,
+    ) -> String {
+        if let Some(updater) = &self.updater {
+            self.error = None;
+            self.failed_prepared = None;
+            self.failed_active = None;
+            updater.install(confirmed_dropped);
+        }
+        self.status(host)
+    }
+    /// Downloads, stops or removes one optional resource, named by its release resource ID.
+    /// Nothing here selects or enables it.
+    pub fn resource_command(&mut self, host: &mut NativeHost, action: &str, id: &str) -> String {
+        if let Some(updater) = &self.updater {
+            match action {
+                "download" => updater.download_optional(id),
+                "cancel" => updater.cancel_optional(id),
+                "remove" => updater.remove_optional(id, &host.active_auxiliary_resource_ids()),
+                _ => {}
+            }
+        }
+        self.status(host)
+    }
+    /// The license of one optional resource, or why it cannot be shown.
+    pub fn license_text(&self, id: &str) -> String {
+        match &self.updater {
+            Some(updater) => updater
+                .license_text(id)
+                .unwrap_or_else(|error| crate::dictionary_updates::user_message(&error)),
+            None => "此宿主没有词库更新服务".to_owned(),
+        }
     }
 }
 
@@ -302,6 +418,7 @@ pub fn create_host(
             emoji_search: None,
             statistics_levels: None,
             auxiliary: Vec::new(),
+            auxiliary_errors: Default::default(),
             emoji: OptionalResourcePath {
                 path: None,
                 error: "not provided by explicit host constructor".to_owned(),

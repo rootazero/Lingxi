@@ -15,7 +15,7 @@ struct DownloadedDictionaryTests {
         try FileManager.default.copyItem(at: fixture, to: stage)
         let release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
         let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
-        try installation.activate(installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities))
+        try installation.activate(installation.prepare(stage: stage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: DictionaryCatalog.supportedCapabilities))
     }
 
     @Test func hostAndKeyboardUseTheSameCompletedReleaseWithoutAnEmbeddedBundle() throws {
@@ -86,7 +86,7 @@ struct DownloadedDictionaryTests {
         levels.sha256 = SHA256.hash(data: levelsData).map { String(format: "%02x", $0) }.joined()
         try levelsData.write(to: stage.appendingPathComponent(levels.filename))
         release.resources.append(levels)
-        let installed = try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        let installed = try installation.prepare(stage: stage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: DictionaryCatalog.supportedCapabilities)
         try installation.finalize(installed) { _, _ in }
         try installation.activate(installed)
         let paths = try IOSResourcePaths.forKeyboard(sharedDirectoryURL: root)
@@ -97,7 +97,8 @@ struct DownloadedDictionaryTests {
         #expect(paths.englishPath == installed.url(for: "english")?.path)
         #expect(paths.emojiPath == installed.url(for: "emoji")?.path)
         #expect(paths.levelsPath == installed.url(for: "cefr-data")?.path)
-        #expect(paths.auxiliaryPath == installed.url(for: "builtin-strokes")?.path)
+        #expect(paths.distribution?.auxiliary.first { $0.id == "builtin-strokes" }?.url.path
+            == installed.url(for: "builtin-strokes")?.path)
     }
 
     @Test func unavailableLearningDoesNotDisableInstalledDictionaries() throws {

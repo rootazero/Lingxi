@@ -1,0 +1,17 @@
+{
+  "display_name": "墨奇辅助码",
+  "format": "lingxi-aux-tsv-v1",
+  "id": "moqi",
+  "license_evidence": "rime-wanxiang:CC-BY-4.0;moqima-tables:MIT",
+  "record_counts": {
+    "read": 1,
+    "skipped": 0,
+    "usable": 1
+  },
+  "redistribution": "bundled_audited",
+  "schema_version": 1,
+  "source_kind": "bundled",
+  "source_name": "synthetic-v3 invented moqi auxiliary test data",
+  "table_sha256": "fb7533de12d8f090e586a0beae85563ec972dfbb9c2a5074660793570c3f589f",
+  "word_rule": "first_last"
+}

@@ -197,16 +197,15 @@ class LingxiInputMethodService : InputMethodService() {
         }
         resources = next
         scheme = next.scheme
+        spelling.semicolonIsPinyin = next.scheme.semicolonIsPinyin
         retireEngine()
         frame = null
         val request = ++loadRequest
-        val dictionary = next.dictionary
-        loading = dictionary != null
-        if (dictionary == null) return
+        loading = next.dictionary != null
+        // Also without a dictionary, in loading order, so that no earlier load leaves its auxiliary reason behind.
         engineLoader.execute {
             val prepared = try {
-                val learning = if (next.learningEnabled) store.learningDirectory() else null
-                RustSession.open(dictionary, next.scheme, learning)
+                openKeyboardSession(store, next)
             } catch (_: Exception) {
                 null
             } catch (_: LinkageError) {
@@ -276,9 +275,10 @@ class LingxiInputMethodService : InputMethodService() {
                 when {
                     compose && scheme == InputScheme.NineKey && code != null && code in '1'..'9' ->
                         process(InputEvent(EventKind.Digit, code.digitToInt()))
-                    compose && code != null && code in 'a'..'z' -> process(InputEvent(EventKind.Char, code.code))
+                    compose && code != null && (code in 'a'..'z' || code == AUXILIARY_TRIGGER) ->
+                        process(InputEvent(EventKind.Char, code.code))
                     else -> {
-                        if (active) process(InputEvent(EventKind.Space))
+                        if (active) frame?.let { settleEvents(it).forEach(::process) }
                         if (frame?.active != true && activeEditor() === target) {
                             if (target.commit(key.value) && code?.isLetter() == true) shift.consume()
                         }
@@ -430,7 +430,9 @@ class LingxiInputMethodService : InputMethodService() {
         automatic = !chinese && canCompose() && layer == KeyLayer.Letters && resources?.autoCap != false &&
             activeEditor()?.sentenceBoundary() == true
         keyboard?.render(editorGeneration, frame,
-            KeyboardLayout.rows(chineseLayout, scheme, layer, shift.upper(automatic), shift.locked, voice.active),
+            KeyboardLayout.rows(chineseLayout, scheme, layer, shift.upper(automatic), shift.locked, voice.active,
+                spelling.semicolonKey(frame,
+                    resources?.let { it.auxiliaryEnabled && it.auxiliaryTableId.isNotEmpty() } == true)),
             message, messageOpensSettings = message != null && !voice.active && failure == null)
     }
 

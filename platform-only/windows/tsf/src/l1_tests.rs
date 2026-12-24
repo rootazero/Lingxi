@@ -34,7 +34,9 @@ fn offline_supplements_reach_the_same_l1_candidate_frame() {
     assert!(plain.words.iter().any(|word| word == "👌"));
     assert_eq!(plain.auxiliary_trigger, Some(b'='));
     let filtered = local.candidates_for(b"hao=a");
-    assert!(filtered.auxiliary_active);
+    let segment = filtered.segment.as_ref().unwrap();
+    assert_eq!(segment.pinyin, b"hao");
+    assert_eq!(segment.first.as_ref(), plain.words.first());
     assert_eq!(filtered.words.first().map(String::as_str), Some("好"));
     assert_eq!(filtered.annotations.first().and_then(Option::as_deref), Some("ab"));
     assert!(!filtered.words.iter().any(|word| word == "号"));

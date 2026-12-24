@@ -178,7 +178,7 @@ struct RustFFISmokeTests {
                 release.resources[i].byteLength = Int64(bytes.count)
                 release.resources[i].sha256 = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
             }
-            return try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+            return try installation.prepare(stage: stage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: DictionaryCatalog.supportedCapabilities)
         }
         let good = try prepare("2026.11.13.1", base: Data(contentsOf: dictionaryURL()))
         let bad = try prepare("2026.11.14.1", base: mismatched)
@@ -393,7 +393,7 @@ struct RustFFISmokeTests {
             try bytes.write(to: stage.appendingPathComponent(filename))
             release.resources[index] = resource
         }
-        let installed = try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        let installed = try installation.prepare(stage: stage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: DictionaryCatalog.supportedCapabilities)
         try installation.activate(installed)
         let base = try #require(installed.url(for: "official-base"))
         let broken = try #require(installed.url(for: originalDomain.id))
@@ -497,17 +497,16 @@ struct RustFFISmokeTests {
         metadata.filename = "aux-strokes-manifest.json"
         release.resources[auxiliaryIndex].dependencies.append(metadata.id)
         func auxiliaryMetadata() throws -> Data {
-            try JSONEncoder().encode(IOSAuxiliaryTableManifest(
-                schemaVersion: 1, id: "builtin-strokes", displayName: "Test Strokes", compatibility: .none,
-                format: "lingxi-aux-tsv-v1", wordRule: .stroke, sourceKind: .bundled, sourceName: "fixture",
+            try JSONEncoder().encode(AuxiliaryTableManifest(
+                id: "builtin-strokes", displayName: "Test Strokes", wordRule: .stroke,
+                tableSHA256: release.resources[auxiliaryIndex].sha256, sourceKind: .bundled, sourceName: "fixture",
                 redistribution: .bundledAudited, licenseEvidence: "test-only",
-                recordCounts: .init(read: 1, usable: 1, skipped: 0),
-                tableSHA256: release.resources[auxiliaryIndex].sha256, provenance: "test"
+                recordCounts: .init(read: 1, usable: 1, skipped: 0)
             ))
         }
         let initialMetadata = try auxiliaryMetadata()
         release.resources.append(try replace(metadata, with: initialMetadata, in: stage))
-        let installed = try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        let installed = try installation.prepare(stage: stage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: DictionaryCatalog.supportedCapabilities)
         try IOSDictionaryReleaseValidation.validate(installed)
         try installation.finalize(installed) { _, _ in }
         try installation.activate(installed)
@@ -569,11 +568,27 @@ struct RustFFISmokeTests {
         #expect(try annotation() == "ab")
         for (path, held) in hidden { try files.moveItem(at: held, to: path) }
         try engine.reloadDistribution(configuration(settings))
+        // The selected table is unchanged, so it is not loaded again and must have survived the reload.
+        #expect(try annotation() == "ab")
+        #expect(engine.auxiliaryDiagnostic == nil)
         #expect(try candidates("zun").contains("尊"))
         #expect(try candidates("zang").contains("赃"))
         let selected = try candidates("hao")
         #expect(selected.contains("Hao"))
         #expect(selected.contains("👌"))
+
+        // Every table load advances the generation, so an unchanged one must cost no more than no table.
+        func generationAdvance(_ settings: IOSConfiguration) throws -> UInt64 {
+            let start = try engine.process(.reset(nowMs: 1)).generation
+            try engine.reloadDistribution(configuration(settings))
+            return try engine.process(.reset(nowMs: 1)).generation - start
+        }
+        let withTable = try generationAdvance(settings)
+        let off = settings.withAuxiliaryCode(.init())
+        try engine.reloadDistribution(configuration(off))
+        #expect(try generationAdvance(off) == withTable)
+        try engine.reloadDistribution(configuration(settings))
+        #expect(try annotation() == "ab")
 
         let nextStage = installation.root.appendingPathComponent("staging/next")
         try files.createDirectory(at: nextStage, withIntermediateDirectories: true)
@@ -589,7 +604,7 @@ struct RustFFISmokeTests {
             default: return try replace(resource, with: Data(contentsOf: #require(installed.url(for: resource.id))), in: nextStage)
             }
         }
-        let next = try installation.prepare(stage: nextStage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        let next = try installation.prepare(stage: nextStage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: DictionaryCatalog.supportedCapabilities)
         try IOSDictionaryReleaseValidation.validate(next)
         try installation.finalize(next) { _, _ in }
         try installation.activate(next)
@@ -852,4 +867,56 @@ struct RustFFISmokeTests {
         }
     }
 }
+
+@MainActor
+struct AuxiliaryTableSelectionParseTests {
+    @Test func unparseableTableIsNeverSaved() throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = AuxiliaryTableLibrary.configured(directory: root)
+        // Import does not parse, so this also installs a table the engine cannot read.
+        func add(_ name: String, _ text: String) throws -> AuxiliaryTableReference {
+            let draft = try library.stageImport(data: Data(text.utf8), sourceName: "\(name).tsv", rule: .none)
+            return try library.commitImport(draft, stats: .init(read: 1, usable: 1)).reference
+        }
+        let good = try add("good", "星\tab\n")
+        let bad = try add("bad", "no tab, so no usable record\n")
+        var saved: [AuxiliaryTableReference] = []
+        func select(_ reference: AuxiliaryTableReference) throws {
+            try library.saveSelection(reference, inspect: {
+                _ = try RustFFIEngine.inspectAuxiliaryTable(path: $0, rule: $1)
+            }, save: { saved.append($0.reference) })
+        }
+
+        #expect(throws: AuxiliaryTableLibraryError.self) { try select(bad) }
+        #expect(saved.isEmpty)
+        try select(good)
+        #expect(saved == [good])
+    }
+}
+
 #endif
+
+@Test("Extension host configuration resolves an unmigrated table without writing")
+func auxiliaryHostConfigurationIsReadOnly() throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+    try files.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? files.removeItem(at: root) }
+    let dictionary = root.appendingPathComponent("sample.lx")
+    try Data("dictionary".utf8).write(to: dictionary)
+    let old = root.appendingPathComponent("auxiliary-tables")
+    let library = AuxiliaryTableLibrary(root: old)
+    let draft = try library.stageImport(data: Data("好\tab\n".utf8), sourceName: "mine.tsv", rule: .none)
+    let item = try library.commitImport(draft, stats: .init(read: 1, usable: 1))
+    let before = try files.subpathsOfDirectory(atPath: root.path).sorted()
+
+    let settings = IOSConfiguration().withAuxiliaryCode(.init(enabled: true, unclassifiedTableID: item.reference.id))
+    let configuration = try IOSRustHostConfiguration(
+        resources: IOSResourcePaths(dictionaryPath: dictionary.path, sharedDirectoryURL: root),
+        configuration: settings)
+
+    #expect(configuration.auxiliaryTable?.item?.reference == item.reference)
+    #expect(try files.subpathsOfDirectory(atPath: root.path).sorted() == before)
+}

@@ -81,7 +81,7 @@ struct DictionaryInstallationTests {
         try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: source.appendingPathComponent("release"), to: stage)
         let release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
-        let installed = try DictionaryInstallation(root: root).prepare(stage: stage, release: release, capabilities: DictionaryUpdateService.capabilities)
+        let installed = try DictionaryInstallation(root: root).prepare(stage: stage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: DictionaryUpdateService.capabilities)
         #expect(installed.url(kind: "emoji_search")?.deletingLastPathComponent() == installed.url(kind: "english")?.deletingLastPathComponent())
         #expect(installed.url(kind: "levels")?.deletingLastPathComponent() == installed.url(kind: "english")?.deletingLastPathComponent())
     }
@@ -107,7 +107,7 @@ struct DictionaryInstallationTests {
         try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
         try Data("broken".utf8).write(to: stage.appendingPathComponent("emoji-annotations.tsv"))
-        #expect(throws: (any Error).self) { try installation.prepare(stage: stage, release: manifest(), capabilities: capabilities) }
+        #expect(throws: (any Error).self) { try installation.prepare(stage: stage, release: manifest(), resourceIDs: Set(manifest().resources.map(\.id)), capabilities: capabilities) }
         #expect(try installation.active() == nil)
         #expect(FileManager.default.fileExists(atPath: stage.path))
     }
@@ -121,24 +121,32 @@ struct DictionaryInstallationTests {
         try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
         var release = try manifest()
         release.resources[0].license = String(repeating: "x", count: 256 * 1024)
-        #expect(throws: (any Error).self) { try installation.prepare(stage: stage, release: release, capabilities: capabilities) }
+        #expect(throws: (any Error).self) { try installation.prepare(stage: stage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: capabilities) }
         #expect(FileManager.default.fileExists(atPath: stage.appendingPathComponent("base.lx").path))
         #expect(try installation.active() == nil)
     }
 
-    @Test func retryDoesNotReuseCorruptedCompletedRelease() throws {
+    @Test func retryReplacesACorruptedCompletedReleaseOnlyWithAVerifiedCopy() throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let installation = DictionaryInstallation(root: root)
         try FileManager.default.createDirectory(at: root.appendingPathComponent("staging"), withIntermediateDirectories: true)
         let firstStage = root.appendingPathComponent("staging/first")
         try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: firstStage)
-        let installed = try installation.prepare(stage: firstStage, release: manifest(), capabilities: capabilities)
+        let installed = try installation.prepare(stage: firstStage, release: manifest(), resourceIDs: Set(manifest().resources.map(\.id)), capabilities: capabilities)
         let base = try #require(installed.url(kind: "base"))
-        try Data(repeating: 0, count: Data(contentsOf: base).count).write(to: base)
+        let original = try Data(contentsOf: base)
+        let damaged = Data(repeating: 0, count: original.count)
+        try damaged.write(to: base)
         let retry = root.appendingPathComponent("staging/retry")
         try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: retry)
-        #expect(throws: (any Error).self) { try installation.prepare(stage: retry, release: manifest(), capabilities: capabilities) }
+        try damaged.write(to: retry.appendingPathComponent(base.lastPathComponent))
+        #expect(throws: (any Error).self) { try installation.prepare(stage: retry, release: manifest(), resourceIDs: Set(manifest().resources.map(\.id)), capabilities: capabilities) }
+        #expect(try Data(contentsOf: base) == damaged)
+
+        try original.write(to: retry.appendingPathComponent(base.lastPathComponent))
+        _ = try installation.prepare(stage: retry, release: manifest(), resourceIDs: Set(manifest().resources.map(\.id)), capabilities: capabilities)
+        #expect(try Data(contentsOf: base) == original)
         #expect(try installation.active() == nil)
     }
 
@@ -149,7 +157,7 @@ struct DictionaryInstallationTests {
         try FileManager.default.createDirectory(at: root.appendingPathComponent("staging"), withIntermediateDirectories: true)
         let firstStage = root.appendingPathComponent("staging/first")
         try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: firstStage)
-        let first = try installation.prepare(stage: firstStage, release: manifest(), capabilities: capabilities)
+        let first = try installation.prepare(stage: firstStage, release: manifest(), resourceIDs: Set(manifest().resources.map(\.id)), capabilities: capabilities)
         try installation.activate(first)
         #expect(try installation.active()?.release.releaseID == "2026.11.13.1")
         #expect(try installation.active()?.url(for: "official-base")?.lastPathComponent == "base.lx")
@@ -163,7 +171,7 @@ struct DictionaryInstallationTests {
         try Data("incomplete".utf8).write(to: interrupted.appendingPathComponent("base.lx"))
         #expect(try installation.active()?.release.releaseID == first.release.releaseID)
         try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: secondStage)
-        let second = try installation.prepare(stage: secondStage, release: secondRelease, capabilities: capabilities)
+        let second = try installation.prepare(stage: secondStage, release: secondRelease, resourceIDs: Set(secondRelease.resources.map(\.id)), capabilities: capabilities)
         try installation.activate(second)
         #expect(try installation.previous()?.release.releaseID == "2026.11.13.1")
         try installation.rollback(validateResource: { _, _, _ in }) { _ in }
@@ -174,7 +182,7 @@ struct DictionaryInstallationTests {
         secondRelease.resources[0].license = "changed immutable metadata"
         let thirdStage = root.appendingPathComponent("staging/third")
         try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: thirdStage)
-        #expect(throws: (any Error).self) { try installation.prepare(stage: thirdStage, release: secondRelease, capabilities: capabilities) }
+        #expect(throws: (any Error).self) { try installation.prepare(stage: thirdStage, release: secondRelease, resourceIDs: Set(secondRelease.resources.map(\.id)), capabilities: capabilities) }
     }
 
     @Test func entireConfigurationDirectoryCanMoveWithoutOriginalPathsOrNetwork() throws {
@@ -187,7 +195,7 @@ struct DictionaryInstallationTests {
         try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
         let installation = DictionaryInstallation(root: resources)
-        try installation.activate(installation.prepare(stage: stage, release: manifest(), capabilities: capabilities))
+        try installation.activate(installation.prepare(stage: stage, release: manifest(), resourceIDs: Set(manifest().resources.map(\.id)), capabilities: capabilities))
         let destination = moved.appendingPathComponent("Lingxi")
         try FileManager.default.copyItem(at: original, to: destination)
         try FileManager.default.removeItem(at: original)
@@ -221,7 +229,7 @@ struct DictionaryInstallationTests {
         try FileManager.default.removeItem(at: base)
         try FileManager.default.createSymbolicLink(at: base, withDestinationURL: external)
         #expect(throws: (any Error).self) {
-            try DictionaryInstallation(root: root).prepare(stage: stage, release: manifest(), capabilities: capabilities)
+            try DictionaryInstallation(root: root).prepare(stage: stage, release: manifest(), resourceIDs: Set(manifest().resources.map(\.id)), capabilities: capabilities)
         }
     }
     @Test func mixedLegacyMigrationReportsBadOptionalAndContinues() throws {
@@ -257,7 +265,7 @@ struct DictionaryInstallationTests {
         try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
         let installation = DictionaryInstallation(root: root)
         let expectedRelease = try manifest()
-        let installed = try installation.prepare(stage: stage, release: expectedRelease, capabilities: capabilities)
+        let installed = try installation.prepare(stage: stage, release: expectedRelease, resourceIDs: Set(expectedRelease.resources.map(\.id)), capabilities: capabilities)
         try installation.finalize(installed) { _, _ in }
         try installation.activate(installed)
         let receipt = try #require(try installation.receipts()["official-base"])
@@ -281,7 +289,7 @@ struct DictionaryInstallationTests {
             let stage = root.appendingPathComponent("staging/\(id)"); try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
             var release = try manifest(); release.releaseID = id
             for i in release.resources.indices { release.resources[i].version = id }
-            return try installation.prepare(stage: stage, release: release, capabilities: capabilities)
+            return try installation.prepare(stage: stage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: capabilities)
         }
         let a = try prepare("2026.11.13.1"); try installation.finalize(a) { _, _ in }; try installation.activate(a)
         let aReceipt = try #require(try installation.receipts(forReleaseID: a.release.releaseID)["official-base"])
@@ -485,7 +493,7 @@ struct DictionaryInstallationTests {
             resource.byteLength = Int64(lx.count)
             release.resources[index] = resource
         }
-        let installed = try installation.prepare(stage: stage, release: release, capabilities: capabilities)
+        let installed = try installation.prepare(stage: stage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: capabilities)
         try installation.activate(installed)
         func checkSelection(versioned: Bool) throws {
             let selected = try #require(try installation.hostResources())
@@ -558,7 +566,7 @@ struct DictionaryInstallationTests {
             release.defaultResourceIDs.append(sidecar.id)
             release.capabilities[capability] = 1
         }
-        let official = try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        let official = try installation.prepare(stage: stage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: DictionaryCatalog.supportedCapabilities)
         try installation.finalize(official) { _, _ in }
         try installation.activate(official)
         func paths(_ resources: DictionaryHostResources) -> [URL] {
@@ -691,7 +699,7 @@ struct DictionaryInstallationTests {
         let stage = root.appendingPathComponent("staging/official")
         try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
-        try installation.activate(installation.prepare(stage: stage, release: try manifest(), capabilities: capabilities))
+        try installation.activate(installation.prepare(stage: stage, release: try manifest(), resourceIDs: Set(manifest().resources.map(\.id)), capabilities: capabilities))
     }
 }
 

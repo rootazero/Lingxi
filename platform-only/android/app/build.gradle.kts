@@ -87,6 +87,8 @@ android.sourceSets.named("main") { assets.srcDir(bundleDir.get().asFile.parentFi
 tasks.named("preBuild") { dependsOn(bundleNsh) }
 
 val repository = rootProject.layout.projectDirectory.dir("../..")
+// Device tests read the cross-platform resource-scope cases.
+android.sourceSets.named("androidTest") { assets.srcDir(repository.dir("distribution/fixtures").asFile) }
 val rustOutput = layout.buildDirectory.dir("rust")
 val jniOutput = layout.buildDirectory.dir("generated/jni")
 val nativeSource = layout.projectDirectory.file("src/main/cpp/lingxi_jni.c")

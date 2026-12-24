@@ -21,9 +21,27 @@ use std::sync::{Arc, Mutex, MutexGuard};
 static REAL_ENGINE: Mutex<()> = Mutex::new(());
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
+/// Each root can hold two copies of the real dictionary, so it must not outlive its test.
+struct TempRoot(PathBuf);
+
+impl std::ops::Deref for TempRoot {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 struct Fixture {
+    // Declared before `root`: the host must release its files before they are deleted.
     host: WindowsHost,
-    root: PathBuf,
+    root: TempRoot,
     _guard: MutexGuard<'static, ()>,
 }
 
@@ -36,12 +54,12 @@ impl Fixture {
         let guard = REAL_ENGINE
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let root = std::env::temp_dir().join(format!(
+        let root = TempRoot(std::env::temp_dir().join(format!(
             "lingxi-owned-output-{}-{}",
             std::process::id(),
             NEXT_DIR.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&root).unwrap();
+        )));
+        fs::create_dir_all(&*root).unwrap();
         let resources = ResourcePaths::resolve_development(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
         )
@@ -65,12 +83,12 @@ impl Fixture {
         let guard = REAL_ENGINE
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let root = std::env::temp_dir().join(format!(
+        let root = TempRoot(std::env::temp_dir().join(format!(
             "lingxi-owned-output-{}-{}",
             std::process::id(),
             NEXT_DIR.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&root).unwrap();
+        )));
+        fs::create_dir_all(&*root).unwrap();
         fs::write(root.join("config.json"), content).unwrap();
         let resources = ResourcePaths::resolve_development(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),

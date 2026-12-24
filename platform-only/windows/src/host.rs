@@ -8,12 +8,12 @@ use crate::ai::{
 use crate::config::{ConfigError, ConfigStore};
 use crate::dictionary_library::{
     DictionaryCatalog, DictionaryEntry, DictionaryLibrary, DictionaryLibraryError,
-    DictionaryLibrarySnapshot, DictionaryRole,
+    DictionaryLibrarySnapshot, DictionaryRole, AUXILIARY_REIMPORT_WAITS,
 };
 use crate::ffi_host::{FfiHost, HostEvent, DELETE_INPUT_KIND, KEY_INPUT_KIND};
 use crate::input::{InputMode, InputPhase, InputState, PunctuationState, WindowInput};
 use crate::output::{OutputDocument, OutputProof};
-use crate::resources::ResourcePaths;
+use crate::resources::{ResourcePaths, AUXILIARY_DAMAGED};
 use crate::offline_settings::OfflinePublication;
 use crate::types::{
     DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot,
@@ -150,6 +150,8 @@ pub struct WindowsHost {
     partial_output_trusted: bool,
     partial_expression_admitted: bool,
     selection_navigated: bool,
+    /// The engine rejected the selected auxiliary table that the library accepted.
+    auxiliary_load_failed: bool,
     error: Option<String>,
     error_status: &'static str,
     input_mode: InputMode,
@@ -158,11 +160,22 @@ pub struct WindowsHost {
     last_candidate_repeat: Option<String>,
 }
 
-fn load_selected_auxiliary(engine: &mut FfiHost, library: &DictionaryLibrary) -> Result<Option<DesktopSnapshot>, String> {
-    library.selected_auxiliary_path()
-        .map_err(|error| error.to_string())?
-        .map(|path| engine.load_auxiliary(Some(&path), library.selected_auxiliary_rule()))
-        .transpose()
+/// Loads the selected table. A table that cannot be used leaves the engine without one; the
+/// flag reports a table that passed the library checks and that the engine then rejected.
+fn load_selected_auxiliary(
+    engine: &mut FfiHost,
+    library: &DictionaryLibrary,
+) -> (Option<DesktopSnapshot>, bool) {
+    let Ok(Some(path)) = library.selected_auxiliary_path() else {
+        return (None, false);
+    };
+    match engine.load_auxiliary(Some(&path), library.selected_auxiliary_rule()) {
+        Ok(snapshot) => (Some(snapshot), false),
+        Err(error) => {
+            eprintln!("Auxiliary table disabled: {error}");
+            (None, true)
+        }
+    }
 }
 
 fn history_time() -> Result<u64, String> {
@@ -236,6 +249,7 @@ impl WindowsHost {
         self.active_extension_ids = std::mem::take(&mut replacement.active_extension_ids);
         self.sources = replacement.sources.clone();
         self.frame = replacement.frame.clone();
+        self.auxiliary_load_failed = replacement.auxiliary_load_failed;
         if recovering_resource_error {
             self.library_write_disabled = replacement.library_write_disabled;
             self.library_save_pending = replacement.library_save_pending;
@@ -257,7 +271,7 @@ impl WindowsHost {
         config.emoji_candidates_enabled = sources.emoji.enabled;
         let learning_enabled = config.workbench_learning_enabled();
         let opened_library = DictionaryLibrary::open(&paths.config, paths.resources.clone());
-        let (library, catalog, active_base_id, active_extension_ids, mut startup_error) =
+        let (library, catalog, active_base_id, active_extension_ids, startup_error) =
             match opened_library {
                 Ok(library) => {
                     let state = library.snapshot();
@@ -297,12 +311,13 @@ impl WindowsHost {
             };
         let mut opened =
             FfiHost::create_with_catalog(&config, &paths.resources, &paths.learning_dir, &catalog);
+        let mut auxiliary_load_failed = false;
         if let (Ok((engine, frame)), Some(library)) = (&mut opened, &library) {
-            match load_selected_auxiliary(engine, library) {
-                Ok(Some(updated)) => *frame = updated,
-                Ok(None) => {}
-                Err(error) => { startup_error.get_or_insert(error); }
+            let (updated, failed) = load_selected_auxiliary(engine, library);
+            if let Some(updated) = updated {
+                *frame = updated;
             }
+            auxiliary_load_failed = failed;
         }
         let (ai_preferences, ai_error) = store_ai_preferences(&paths.config);
         let library_startup_error = startup_error;
@@ -358,6 +373,7 @@ impl WindowsHost {
                     partial_output_trusted: true,
                     partial_expression_admitted: true,
                     selection_navigated: false,
+                    auxiliary_load_failed,
                     error: startup_error,
                     error_status: startup_error_status,
                     input_mode: InputMode::Chinese,
@@ -408,6 +424,7 @@ impl WindowsHost {
                 partial_output_trusted: true,
                 partial_expression_admitted: true,
                 selection_navigated: false,
+                auxiliary_load_failed: false,
                 error: startup_error.clone().or(Some(error.message)),
                 error_status: if ai_error.is_some() {
                     startup_error_status
@@ -497,6 +514,7 @@ impl WindowsHost {
             partial_output_trusted: true,
             partial_expression_admitted: true,
             selection_navigated: false,
+            auxiliary_load_failed: false,
             error,
             error_status,
             input_mode: InputMode::Chinese,
@@ -665,6 +683,13 @@ impl WindowsHost {
                     }
                 }
                 if input.meta || (input.ctrl && !input.alt_gr) || (input.alt && !input.alt_gr) {
+                    self.snapshot()
+                } else if self.input_mode == InputMode::Chinese
+                    && matches!(input.decoded_text.as_bytes(), [byte] if self.accepts_composition_punctuation(*byte))
+                {
+                    // Before paging: the trigger may be a paging key.
+                    self.process_decoded_text(&input.decoded_text, input.shift)
+                } else if !input.alt_gr && self.ignores_without_match(&input.decoded_text) {
                     self.snapshot()
                 } else if self.input_mode == InputMode::Chinese
                     && !input.alt_gr
@@ -965,11 +990,21 @@ impl WindowsHost {
                 }
             }
         }
-        if self.input_mode == InputMode::Chinese && !input.shift && !input.alt_gr {
+        if self.input_mode == InputMode::Chinese && !input.alt_gr {
             if let [byte] = input.decoded_text.as_bytes() {
                 if self.accepts_composition_punctuation(*byte) {
                     return self.process_event(HostEvent::Char(*byte));
                 }
+            }
+        }
+        if self.ignores_without_match(&input.decoded_text) {
+            return self.snapshot();
+        }
+        let pages_candidates = !self.frame.candidates.is_empty()
+            && self.config.paging_keys.punctuation_delta(&input.logical_key).is_some();
+        if let (Some(character), false) = (input.decoded_text.chars().next(), pages_candidates) {
+            if !self.leave_auxiliary_segment(character) {
+                return self.current_snapshot();
             }
         }
         let event = match input.logical_key.as_str() {
@@ -1046,15 +1081,41 @@ impl WindowsHost {
             && self.engine.as_ref().is_some_and(|engine| engine.accepts_input_key(byte))
     }
 
+    /// An auxiliary segment that matches nothing takes selection and paging keys without acting on
+    /// them.
+    fn ignores_without_match(&self, text: &str) -> bool {
+        self.frame.auxiliary_active
+            && self.frame.candidates.is_empty()
+            && (matches!(text.as_bytes(), [b' ' | b'0'..=b'9'])
+                || self.config.paging_keys.punctuation_delta(text).is_some())
+    }
+
+    /// A character the auxiliary segment does not take leaves it first, keeping the pinyin, and is
+    /// then handled once as if there had been no segment. Returns false when the engine failed.
+    fn leave_auxiliary_segment(&mut self, character: char) -> bool {
+        if !self.frame.auxiliary_active
+            || character.is_ascii_lowercase()
+            || character.is_ascii_digit()
+            || character == ' '
+            || character.is_control()
+        {
+            return true;
+        }
+        self.process_event(HostEvent::Escape).status != "engineError"
+    }
+
     fn process_decoded_text(&mut self, text: &str, temporary_shift: bool) -> DesktopSnapshot {
         for character in text.chars() {
-            if self.input_mode == InputMode::Chinese && !temporary_shift && character.is_ascii()
+            if self.input_mode == InputMode::Chinese && character.is_ascii()
                 && self.accepts_composition_punctuation(character as u8)
             {
                 if self.process_event(HostEvent::Char(character as u8)).status == "engineError" {
                     return self.current_snapshot();
                 }
                 continue;
+            }
+            if !self.leave_auxiliary_segment(character) {
+                return self.current_snapshot();
             }
             #[cfg(windows)]
             if self.input_mode == InputMode::Chinese && !temporary_shift && self.calculator_accepts(character) {
@@ -2607,19 +2668,63 @@ impl WindowsHost {
                 Some("dictionary state is write-protected".to_owned()),
             );
         }
+        let composing = !self.frame.raw_input.is_empty();
+        let engine_has_table = self.frame.auxiliary_available;
+        // Whether the engine may be missing the selected table that this import could restore.
+        let mut selected_unloaded = false;
         let entry = self.dictionary_library.as_mut()
             .ok_or_else(|| "dictionary library is unavailable".to_owned())
             .and_then(|library| {
                 let imported = if role == DictionaryRole::Auxiliary {
-                    library.import_auxiliary(source, options)
+                    selected_unloaded =
+                        !engine_has_table || library.selected_auxiliary_path().is_err();
+                    // Repairing the selected table switches the engine's table, which has to
+                    // wait for the composition to end, like any other switch.
+                    library.import_auxiliary_keeping(source, options, composing)
                 } else {
                     library.import_dictionary(role, source)
                 };
                 imported.map_err(|error| error.to_string())
             });
         match entry {
-            Ok(entry) => self.dictionary_result(Some(entry), true, true, false, None),
+            Ok(entry) => {
+                let selected = self
+                    .dictionary_library
+                    .as_ref()
+                    .and_then(DictionaryLibrary::selected_auxiliary_id);
+                if selected_unloaded && selected == Some(entry.id.as_str()) {
+                    if composing {
+                        return self.dictionary_result(
+                            None,
+                            false,
+                            false,
+                            false,
+                            Some(AUXILIARY_REIMPORT_WAITS.to_owned()),
+                        );
+                    }
+                    self.load_reimported_auxiliary();
+                }
+                self.dictionary_result(Some(entry), true, true, false, None)
+            }
             Err(error) => self.dictionary_result(None, false, false, false, Some(error)),
+        }
+    }
+
+    /// Puts the selected table, just imported again, into the engine.
+    fn load_reimported_auxiliary(&mut self) {
+        let (Some(engine), Some(library)) =
+            (self.engine.as_mut(), self.dictionary_library.as_ref())
+        else {
+            return;
+        };
+        let (frame, failed) = load_selected_auxiliary(engine, library);
+        if let Some(frame) = frame {
+            self.frame = frame;
+        }
+        self.auxiliary_load_failed = failed;
+        self.invalidate_ai_input_context();
+        if self.offline_publication.is_some() {
+            self.refresh_offline_publication();
         }
     }
 
@@ -2638,6 +2743,7 @@ impl WindowsHost {
             return Err("请结束当前输入组合后再切换辅助词库".to_owned());
         }
         let library = self.dictionary_library.as_mut().ok_or("词库管理不可用")?;
+        let had_selection = library.selected_auxiliary_id().is_some();
         let old_path = library.selected_auxiliary_path().ok().flatten();
         let old_rule = library.selected_auxiliary_rule();
         let path = id.map(|id| library.auxiliary_path(id)).transpose().map_err(|e| e.to_string())?;
@@ -2645,16 +2751,35 @@ impl WindowsHost {
         let engine = self.engine.as_mut().expect("checked live engine");
         let frame = engine.load_auxiliary(path.as_deref(), rule)?;
         if let Err(error) = library.save_auxiliary_selection(id) {
-            self.frame = engine.load_auxiliary(old_path.as_deref(), old_rule)
-                .or_else(|_| engine.load_auxiliary(None, 0))?;
+            let restored = engine.load_auxiliary(old_path.as_deref(), old_rule);
+            self.auxiliary_load_failed = had_selection && (old_path.is_none() || restored.is_err());
+            self.frame = restored.or_else(|_| engine.load_auxiliary(None, 0))?;
             return Err(format!("未保存辅助词库：{error}"));
         }
         self.frame = frame;
+        self.auxiliary_load_failed = false;
         self.invalidate_ai_input_context();
         if self.offline_publication.is_some() {
             self.refresh_offline_publication();
         }
         Ok(())
+    }
+
+    /// Whether the selected table takes part in input, as codes or as annotations.
+    fn auxiliary_in_use(&self) -> bool {
+        self.config.auxiliary.enabled || self.config.auxiliary.show_annotations
+    }
+
+    /// Official resource ids of the tables in use, which must not be removed.
+    pub fn active_auxiliary_resource_ids(&self) -> std::collections::BTreeSet<String> {
+        self.dictionary_library
+            .as_ref()
+            .filter(|_| self.auxiliary_in_use())
+            .and_then(DictionaryLibrary::selected_auxiliary_id)
+            .and_then(|id| id.strip_prefix("released-auxiliary-"))
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
     }
 
     pub fn remove_auxiliary_dictionary(&mut self, id: &str) -> DictionaryOperationResult {
@@ -2664,6 +2789,11 @@ impl WindowsHost {
             }
             let library = self.dictionary_library.as_ref().ok_or("词库管理不可用")?;
             if library.selected_auxiliary_id() == Some(id) {
+                if self.auxiliary_in_use() {
+                    return Err(
+                        "此码表正在使用，请先切换到其他码表，或停用辅助码和辅助码注释".to_owned(),
+                    );
+                }
                 self.change_auxiliary_selection(None)?;
             }
             self.dictionary_library.as_mut().expect("checked library")
@@ -2832,10 +2962,12 @@ impl WindowsHost {
                 effective_base_id: self.active_base_id.clone(),
                 enabled_extension_ids: self.active_extension_ids.clone(),
                 effective_auxiliary_id: None,
+                selected_auxiliary_id: None,
                 pending_desired_base_id: None,
                 pending_enabled_extension_ids: Vec::new(),
                 pending_message: None,
                 library_error: Some("dictionary library is unavailable".to_owned()),
+                auxiliary_error: None,
             });
         snapshot.effective_base_id = self.active_base_id.clone();
         snapshot.enabled_extension_ids = self.active_extension_ids.clone();
@@ -2851,6 +2983,10 @@ impl WindowsHost {
         }
         if self.pending_adoption_failed && !self.sources.pending_message.is_empty() {
             snapshot.pending_message = Some(self.sources.pending_message.clone());
+        }
+        if self.auxiliary_load_failed && snapshot.auxiliary_error.is_none() {
+            snapshot.effective_auxiliary_id = None;
+            snapshot.auxiliary_error = Some(AUXILIARY_DAMAGED.to_owned());
         }
         snapshot
     }
@@ -2974,10 +3110,13 @@ impl WindowsHost {
             FfiHost::create_with_catalog(&next, &paths.resources, &paths.learning_dir, catalog)
                 .map_err(|error| error.message)?;
         replacement.set_learning_write_disabled(true);
+        let mut auxiliary_load_failed = false;
         if let Some(library) = &self.dictionary_library {
-            if let Some(updated) = load_selected_auxiliary(&mut replacement, library)? {
+            let (updated, failed) = load_selected_auxiliary(&mut replacement, library);
+            if let Some(updated) = updated {
                 frame = updated;
             }
+            auxiliary_load_failed = failed;
         }
         let enabled = self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled;
         replacement.configure_l2(self.ai_config_revision, enabled, &self.ai_preferences)?;
@@ -2989,6 +3128,7 @@ impl WindowsHost {
         drop(old);
         frame.commit = self.frame.commit.clone();
         self.frame = frame;
+        self.auxiliary_load_failed = auxiliary_load_failed;
         self.active_base_id = base_id.to_owned();
         self.active_extension_ids = extensions.to_vec();
         self.engine_epoch = next_epoch;
@@ -3187,10 +3327,13 @@ impl WindowsHost {
             FfiHost::create_with_catalog(next, &paths.resources, &paths.learning_dir, catalog)
                 .map_err(|error| error.message)?;
         replacement.set_learning_write_disabled(true);
+        let mut auxiliary_load_failed = false;
         if let Some(library) = &self.dictionary_library {
-            if let Some(updated) = load_selected_auxiliary(&mut replacement, library)? {
+            let (updated, failed) = load_selected_auxiliary(&mut replacement, library);
+            if let Some(updated) = updated {
                 frame = updated;
             }
+            auxiliary_load_failed = failed;
         }
         let enabled = self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled;
         replacement.configure_l2(self.ai_config_revision, enabled, &self.ai_preferences)?;
@@ -3204,6 +3347,7 @@ impl WindowsHost {
         drop(old);
         frame.commit = self.frame.commit.clone();
         self.frame = frame;
+        self.auxiliary_load_failed = auxiliary_load_failed;
         self.selection_navigated = false;
         self.sources = sources;
         self.active_base_id = base_id.to_owned();
@@ -4393,6 +4537,7 @@ mod windows_voice_tests {
                     emoji_search: None,
                     statistics_levels: None,
                     auxiliary: Vec::new(),
+                    auxiliary_errors: Default::default(),
                     emoji: OptionalResourcePath {
                         path: None,
                         error: String::new(),

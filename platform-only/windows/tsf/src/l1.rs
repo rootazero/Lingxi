@@ -3,13 +3,23 @@ use lingxi_windows_offline_settings::{InputScheme, OfflineOptions};
 
 pub(crate) struct LocalPinyin(Engine);
 
+/// What an open auxiliary segment returns to when it is left.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Segment {
+    pub pinyin: Vec<u8>,
+    /// The first candidate for the pinyin without the segment's filter.
+    pub first: Option<String>,
+}
+
 #[derive(Default)]
 pub(crate) struct CandidateState {
+    /// The keys the engine kept: a repeated trigger or an overlong code is dropped.
+    pub raw: Vec<u8>,
     pub words: Vec<String>,
     pub annotations: Vec<Option<String>>,
     pub pinyin: String,
     pub auxiliary_trigger: Option<u8>,
-    pub auxiliary_active: bool,
+    pub segment: Option<Segment>,
     pub accepts_semicolon: bool,
 }
 
@@ -75,7 +85,8 @@ impl LocalPinyin {
             frame = self.0.handle(KeyEvent::Char(key));
         }
         let auxiliary = self.0.auxiliary_snapshot();
-        let covered_len = self.0.keys().len();
+        let pinyin = self.0.keys().to_vec();
+        let covered_len = pinyin.len();
         let words: Vec<_> = frame
             .candidates
             .iter()
@@ -86,7 +97,16 @@ impl LocalPinyin {
             .iter()
             .map(|word| self.0.auxiliary_annotation(word))
             .collect();
-        let state = CandidateState {
+        let kept = if auxiliary.active {
+            let mut kept = pinyin.clone();
+            kept.push(auxiliary.trigger);
+            kept.extend_from_slice(auxiliary.code.as_bytes());
+            kept
+        } else {
+            raw.to_vec()
+        };
+        let mut state = CandidateState {
+            raw: kept,
             words,
             annotations,
             pinyin: self.0.display_pinyin(),
@@ -94,9 +114,18 @@ impl LocalPinyin {
                 && auxiliary.available
                 && self.0.can_accept_input_key(auxiliary.trigger))
             .then_some(auxiliary.trigger),
-            auxiliary_active: auxiliary.active,
+            segment: None,
             accepts_semicolon: self.0.can_accept_input_key(b';'),
         };
+        if auxiliary.active {
+            let plain = self.0.handle(KeyEvent::Escape);
+            let first = plain
+                .candidates
+                .iter()
+                .find(|item| usize::from(item.key_span) == covered_len)
+                .map(|item| self.0.resolve(&item.text).to_owned());
+            state.segment = Some(Segment { pinyin, first });
+        }
         self.0.reset();
         state
     }

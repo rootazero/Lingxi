@@ -1,6 +1,7 @@
 import Dispatch
 import Foundation
 import HostSupport
+import LingxiDictionaryStorage
 
 /// Rust 侧 promoted L2 视图（`lx_host_promoted_l2` 的 Swift 投影）。
 ///
@@ -401,6 +402,8 @@ public final class RustHostBridge {
 
     private let queue: DispatchQueue
     private let backend: HostBackend
+    /// 本宿主经 ``applyAuxiliaryRuntime(config:table:)`` 装载的内容；只在宿主队列上读写。
+    private var auxiliaryLoad = AuxiliaryLoadedTable.unknown
 
     /// 用于识别「当前线程已在宿主队列上」，避免重入 `queue.sync` 死锁。
     private static let queueMarker = DispatchSpecificKey<UInt8>()
@@ -534,7 +537,11 @@ public final class RustHostBridge {
 
     /// 重新加载基础词库与扩展词库；只替换 Rust 后端句柄，不重启输入法进程。
     public func reloadDictionaries(_ config: HostConfig) throws -> FrameSnapshot {
-        try performOnQueue { try backend.reloadDictionaries(config) }
+        try performOnQueue {
+            // 热替换可能换掉句柄，新句柄没有码表。
+            auxiliaryLoad = .unknown
+            return try backend.reloadDictionaries(config)
+        }
     }
 
     /// 运行时调优能力（settings UI Task 7）：透传后端探测结果。
@@ -670,7 +677,55 @@ public final class RustHostBridge {
 
     /// 装载 / 卸载辅助码表。
     public func loadAuxiliaryTable(path: String?, rule: AuxiliaryRule) throws -> AuxiliaryImportStats {
-        try performOnQueue { try backend.loadAuxiliaryTable(path: path, rule: rule) }
+        try performOnQueue {
+            auxiliaryLoad = .unknown
+            return try backend.loadAuxiliaryTable(path: path, rule: rule)
+        }
+    }
+
+    /// 应用辅助码运行时状态：先写配置，再装载选定的码表。规则：
+    /// - 总开关与注释都关闭 ⇒ 卸载，且不解析码表（`table` 不求值）。
+    /// - 已装载同一张表 ⇒ 不调用装载 ABI，组合、候选与 generation 不变。
+    /// - 任何一步失败 ⇒ 先卸载旧表，再上抛原因（L1 不受影响，不换用别的表）。
+    ///
+    /// Rust 的 `lx_host_load_auxiliary_table` 在解析失败时按 ABI 契约**原子保留**旧表
+    ///（供直接调用 ABI 的调用方使用），因此平台层必须自己卸载。
+    ///
+    /// 比较、装载或卸载与记录在同一次队列操作内完成，``reloadDictionaries(_:)`` 插不进来。
+    public func applyAuxiliaryRuntime(
+        config: AuxiliaryConfig,
+        table: @autoclosure () throws -> AuxiliaryTableResolution
+    ) throws {
+        // 解析码表要读文件并计算摘要，放在进入宿主队列之前。
+        var resolution: Result<AuxiliaryTableResolution, any Error>?
+        if config.enabled || config.showAnnotations { resolution = Result { try table() } }
+        try performOnQueue {
+            do {
+                _ = try backend.setAuxiliaryConfig(config)
+                switch try resolution?.get() {
+                case nil:
+                    try unloadAuxiliaryRuntime()
+                case let .unavailable(_, reason):
+                    throw AuxiliaryTableLibraryError.unavailable(reason)
+                case let .available(item):
+                    guard auxiliaryLoad != .table(item) else { return }
+                    _ = try loadAuxiliaryTable(path: item.tableURL.path, rule: item.manifest.wordRule)
+                    auxiliaryLoad = .table(item)
+                }
+            } catch {
+                try? unloadAuxiliaryRuntime()
+                throw error
+            }
+        }
+    }
+
+    /// 卸载本宿主的码表；已经卸载时不调用 ABI。
+    func unloadAuxiliaryRuntime() throws {
+        try performOnQueue {
+            guard auxiliaryLoad != .nothing else { return }
+            _ = try loadAuxiliaryTable(path: nil, rule: .none)
+            auxiliaryLoad = .nothing
+        }
     }
 
     /// 预览辅助码表（无副作用）。

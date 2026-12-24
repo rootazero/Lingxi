@@ -67,6 +67,9 @@ func withDictionaryDistribution<Result>(
     }
     let receipts = resources.receipts.map(receipt)
     var sidecarResources = [(resources.english, UInt32(2)), (resources.emoji, UInt32(3))]
+    sidecarResources.append(contentsOf: resources.undownloadedExtensions.map {
+        ($0, UInt32(LX_HOST_SIDECAR_EXCLUDED_OFFICIAL_EXTENSION))
+    })
     if includeWubi86 && resources.supportsVersionedABI {
         sidecarResources.append((resources.wubi86, UInt32(LX_RESOURCE_KIND_WUBI86)))
         sidecarResources.append(contentsOf: excludedOfficialExtensions.map {

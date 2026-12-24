@@ -50,7 +50,7 @@ struct Wubi86ReleaseTests {
         let firstStage = staging.appendingPathComponent("first")
         try FileManager.default.copyItem(at: fixtureRelease, to: firstStage)
         try tableFixture.write(to: firstStage.appendingPathComponent(wubi.filename))
-        let first = try installation.prepare(stage: firstStage, release: wubiRelease, capabilities: capabilities)
+        let first = try installation.prepare(stage: firstStage, release: wubiRelease, resourceIDs: Set(wubiRelease.resources.map(\.id)), capabilities: capabilities)
         try installation.finalize(first) { _, _ in }
         try installation.activate(first)
 
@@ -71,7 +71,7 @@ struct Wubi86ReleaseTests {
 
         let nextStage = staging.appendingPathComponent("next")
         try FileManager.default.copyItem(at: fixtureRelease, to: nextStage)
-        let next = try installation.prepare(stage: nextStage, release: legacy, capabilities: legacyCapabilities)
+        let next = try installation.prepare(stage: nextStage, release: legacy, resourceIDs: Set(legacy.resources.map(\.id)), capabilities: legacyCapabilities)
         try installation.finalize(next) { _, _ in }
         try installation.activate(next)
         let legacyResources = try installation.hostResources(capabilities: capabilities)
@@ -105,7 +105,7 @@ struct Wubi86ReleaseTests {
         try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
         let firstStage = staging.appendingPathComponent("first")
         try FileManager.default.copyItem(at: fixtureRelease, to: firstStage)
-        let first = try installation.prepare(stage: firstStage, release: legacy, capabilities: legacyCapabilities)
+        let first = try installation.prepare(stage: firstStage, release: legacy, resourceIDs: Set(legacy.resources.map(\.id)), capabilities: legacyCapabilities)
         try installation.finalize(first) { _, _ in }
         try installation.activate(first)
 
@@ -125,9 +125,9 @@ struct Wubi86ReleaseTests {
         try FileManager.default.copyItem(at: fixtureRelease, to: nextStage)
         try malformedTable.write(to: nextStage.appendingPathComponent(wubi.filename))
         #expect(throws: (any Error).self) {
-            try installation.prepare(stage: nextStage, release: next, capabilities: legacyCapabilities)
+            try installation.prepare(stage: nextStage, release: next, resourceIDs: Set(next.resources.map(\.id)), capabilities: legacyCapabilities)
         }
-        let candidate = try installation.prepare(stage: nextStage, release: next, capabilities: capabilities)
+        let candidate = try installation.prepare(stage: nextStage, release: next, resourceIDs: Set(next.resources.map(\.id)), capabilities: capabilities)
         #expect(throws: (any Error).self) {
             try installation.finalize(candidate) { _, resource in
                 if resource.kind == "wubi86" { throw DictionaryDistributionError.invalid("Invalid native table") }

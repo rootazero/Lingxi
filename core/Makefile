@@ -500,5 +500,19 @@ AUX_SOURCES ?= data/sources/auxiliary
 auxiliary-pack:
 	$(PYTHON3) tools/auxiliary/package_strokes.py --sources "$(AUX_SOURCES)" --output "$(OUT)"
 
+# Auxiliary code tables are generated from the pinned rime-wanxiang source table.
+# release mode emits only the cleared schemes; local mode emits every scheme for
+# the user's own machine and is never published.
+WANXIANG_CSV ?= data/sources/auxiliary/aux_code.csv
+AUX_MODE ?= release
+ifeq ($(AUX_MODE),local)
+AUX_WANXIANG_OUT := $(OUT)/auxiliary-local
+else
+AUX_WANXIANG_OUT := $(OUT)/auxiliary
+endif
+.PHONY: auxiliary-wanxiang
+auxiliary-wanxiang:
+	$(PYTHON3) tools/auxiliary/build_wanxiang.py --source "$(WANXIANG_CSV)" --output "$(AUX_WANXIANG_OUT)" --mode "$(AUX_MODE)"
+
 clean-data:
 	rm -rf $(CORPUS) $(GEN) $(OUT)

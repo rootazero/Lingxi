@@ -1,0 +1,17 @@
+{
+  "display_name": "万象辅助码",
+  "format": "lingxi-aux-tsv-v1",
+  "id": "wanxiang",
+  "license_evidence": "rime-wanxiang:CC-BY-4.0",
+  "record_counts": {
+    "read": 1,
+    "skipped": 0,
+    "usable": 1
+  },
+  "redistribution": "bundled_audited",
+  "schema_version": 1,
+  "source_kind": "bundled",
+  "source_name": "synthetic-v3 invented wanxiang auxiliary test data",
+  "table_sha256": "843b57d03942740f086c6115d1a6e76d8395e6eb61c73bf580d61192ac7cc03a",
+  "word_rule": "first_last"
+}

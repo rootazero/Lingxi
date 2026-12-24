@@ -2,15 +2,18 @@ package dev.lingxi.android
 
 import android.app.Activity
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Log
 import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
 import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.FrameLayout
 import android.widget.TextView
+import android.widget.Toast
 import com.longbridge.nsh.NshHostReply
 import com.longbridge.nsh.NshView
 import java.util.concurrent.Executors
@@ -19,6 +22,9 @@ class SettingsActivity : Activity() {
     private var settingsView: NshView? = null
     private val store by lazy { LingxiResources.store(filesDir) }
     private val dictionaries by lazy { DictionaryInstall(store) }
+    private val resourcesChanged: () -> Unit = {
+        runOnUiThread { if (!isDestroyed) settingsView?.send("resourcesChanged", null) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -83,12 +89,23 @@ class SettingsActivity : Activity() {
         view.handle("settings") { _, reply -> resourceTask(reply) { settings(store.read()) } }
         view.handle("applySettings") { payload, reply ->
             resourceTask(reply) {
-                val patch = payload as? Map<*, *> ?: error("设置参数无效")
+                val patch = payload as? Map<*, *> ?: throw ResourceException("设置参数无效")
                 val scheme = patch["scheme"]?.let { id ->
-                    InputScheme.entries.firstOrNull { it.name == id } ?: error("输入方案无效")
+                    InputScheme.entries.firstOrNull { it.name == id } ?: throw ResourceException("输入方案无效")
                 }
-                val learning = patch["learning"]?.let { it as? Boolean ?: error("学习设置无效") }
-                settings(store.update(scheme, learning))
+                val learning = patch["learning"]?.let { it as? Boolean ?: throw ResourceException("学习设置无效") }
+                val auxiliary = patch["auxiliaryEnabled"]?.let {
+                    it as? Boolean ?: throw ResourceException("辅助码设置无效")
+                }
+                val table = patch["auxiliaryTable"]?.let { id ->
+                    (id as? String)?.let(::auxiliaryTableId)?.takeIf { it.isNotEmpty() }
+                        ?: throw ResourceException("所选辅助码表无效")
+                }
+                // The keyboard's last complaint is about the old choice; it reports again when it reloads.
+                if (auxiliary != null || table != null) store.auxiliaryProblem = null
+                val saved = store.update(scheme, learning, auxiliaryEnabled = auxiliary, auxiliaryTableId = table)
+                resourceJobs.forgetFailedRemovals()
+                settings(saved)
             }
         }
         view.handle("dictionaryStatus") { _, reply -> resourceTask(reply, ::dictionaryStatus) }
@@ -101,23 +118,87 @@ class SettingsActivity : Activity() {
                     startActivityForResult(picker, IMPORT_DICTIONARY)
                     reply.resolve(null)
                 } else reply.reject("本地词库导入仅支持调试构建")
-                "download" -> resourceTask(reply) {
-                    check(BuildConfig.DICTIONARY_CHANNEL.isNotEmpty()) { "尚未配置 HTTPS 词库通道" }
-                    dictionaries.installFromChannel(BuildConfig.DICTIONARY_CHANNEL)
-                    dictionaryStatus()
+                "download" -> if (BuildConfig.DICTIONARY_CHANNEL.isNotEmpty()) {
+                    resourceJobs.installBase(channelInstall())
+                    reply.resolve(null)
+                } else reply.reject("尚未配置 HTTPS 词库通道")
+                "confirm" -> {
+                    resourceJobs.confirmRemovals(channelInstall())
+                    reply.resolve(null)
+                }
+                "cancel" -> {
+                    resourceJobs.dismiss(BASE_JOB)
+                    reply.resolve(null)
                 }
                 else -> reply.reject("词库操作无效")
             }
         }
+        view.handle("resources") { _, reply -> resourceTask(reply, ::resources) }
+        view.handle("resourceCommand") { payload, reply ->
+            val command = payload as? Map<*, *>
+            val id = command?.get("id") as? String
+            val store = store
+            val installer = dictionaries
+            when {
+                id == null -> reply.reject("操作无效")
+                command["action"] == "remove" -> {
+                    resourceJobs.remove(id, store::read, installer::removeOptional)
+                    reply.resolve(null)
+                }
+                command["action"] == "download" -> {
+                    resourceJobs.submit(id, JobKind.Download) {
+                        if (store.read().auxiliaryTableId == id) store.auxiliaryProblem = null
+                        installer.downloadOptional(id)
+                    }
+                    reply.resolve(null)
+                }
+                else -> reply.reject("操作无效")
+            }
+        }
+        view.handle("resourceNotice") { payload, reply ->
+            resourceTask(reply) {
+                dictionaries.tableNotice(payload as? String ?: throw ResourceException("操作无效"))
+            }
+        }
+        resourceJobs.addListener(resourcesChanged)
         view.loadAssetBundle("nsh")
+        downloadFirstDictionary()
     }
+
+    /** Opening the page without a base dictionary fetches one, unless the network is metered. */
+    private fun downloadFirstDictionary() {
+        val install = channelInstall()
+        val installer = dictionaries
+        resourceWorker.execute {
+            runCatching {
+                // Damaged records wait for the user, even when the dictionary file is gone as well.
+                resourceJobs.autoInstallBase(BuildConfig.DICTIONARY_CHANNEL.isNotEmpty(),
+                    hasDictionary() || installer.releaseRecordsDamaged(), meteredNetwork(), install)
+            }.onFailure { Log.w(TAG, "Cannot start the first dictionary download", it) }
+        }
+    }
+
+    /** Captures the installer only: the job may outlive this page. */
+    private fun channelInstall(): (Set<String>) -> Unit {
+        val installer = dictionaries
+        return { confirmed -> installer.installFromChannel(BuildConfig.DICTIONARY_CHANNEL, confirmed) }
+    }
+
+    private fun hasDictionary() = store.read().dictionary?.file?.isFile == true
+
+    /** Also true without a network. */
+    private fun meteredNetwork() = getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered
 
     private fun resourceTask(reply: NshHostReply, action: () -> Any) {
         resourceWorker.execute {
             val result = runCatching(action)
             runOnUiThread {
-                if (isDestroyed) reply.reject("设置页面已关闭")
-                else result.fold(reply::resolve) { reply.reject(it.message ?: "操作失败") }
+                // The page that asked is gone; there is nobody to answer.
+                if (isDestroyed) return@runOnUiThread
+                result.fold(reply::resolve) {
+                    if (it !is ResourceException) Log.w(TAG, "Settings request failed", it)
+                    reply.reject((it as? ResourceException)?.message ?: "操作失败，请稍后重试")
+                }
             }
         }
     }
@@ -128,11 +209,47 @@ class SettingsActivity : Activity() {
         "schemes" to InputScheme.entries.map { mapOf("id" to it.name, "label" to it.label) },
     )
 
-    private fun dictionaryStatus(): Map<String, Any?> = mapOf(
-        "version" to store.read().dictionary?.takeIf { it.file.isFile }?.version,
-        "canImport" to BuildConfig.DEBUG,
-        "canDownload" to BuildConfig.DICTIONARY_CHANNEL.isNotEmpty(),
-    )
+    private fun dictionaryStatus(): Map<String, Any?> {
+        val job = resourceJobs.state(BASE_JOB)
+        val canDownload = BuildConfig.DICTIONARY_CHANNEL.isNotEmpty()
+        val damaged = dictionaries.releaseRecordsDamaged()
+        return mapOf(
+            "version" to store.read().dictionary?.takeIf { it.file.isFile }?.version,
+            "canImport" to BuildConfig.DEBUG,
+            "canDownload" to canDownload,
+            "phase" to when (job) {
+                is JobState.Waiting -> "waiting"
+                is JobState.Running -> "running"
+                is JobState.Failed -> "failed"
+                is JobState.Confirm -> "confirm"
+                null -> "idle"
+            },
+            "error" to ((job as? JobState.Failed)?.reason
+                ?: damagedRecordsMessage(canDownload, BuildConfig.DEBUG).takeIf { job == null && damaged }),
+            "dropped" to (job as? JobState.Confirm)?.dropped?.map { it.name }.orEmpty(),
+            "hint" to "当前网络按流量计费或未连接，未自动下载基础词库。"
+                .takeIf { job == null && canDownload && !damaged && !hasDictionary() && meteredNetwork() },
+        )
+    }
+
+    private fun resources(): Map<String, Any?> {
+        val settings = store.read()
+        val optional = dictionaries.optionalResources()
+        val rows = resourceRows(optional, settings, resourceJobs::state).map { row ->
+            mapOf(
+                "id" to row.id, "table" to row.table, "name" to row.name, "source" to row.source,
+                "recordCount" to row.recordCount, "size" to row.size, "status" to row.status,
+                "reason" to row.reason, "selected" to row.selected, "selectable" to row.selectable,
+                "action" to row.action?.name,
+            )
+        }
+        return mapOf(
+            "auxiliaryEnabled" to settings.auxiliaryEnabled,
+            "notice" to auxiliaryNotice(optional, settings, store.auxiliaryProblem),
+            "tables" to rows.filter { it["table"] == true },
+            "extensions" to rows.filter { it["table"] == false },
+        )
+    }
 
     @Deprecated("Android framework activity result callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -140,16 +257,20 @@ class SettingsActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != IMPORT_DICTIONARY || resultCode != RESULT_OK || !BuildConfig.DEBUG) return
         val uri = data?.data ?: return
-        settingsView?.send("dictionaryImportStarted", null)
-        resourceWorker.execute {
-            val result = runCatching {
-                val input = contentResolver.openInputStream(uri) ?: error("无法读取词库文件")
-                input.use { dictionaries.install(it) }
-            }
-            runOnUiThread {
-                settingsView?.send("dictionaryImportFinished", result.exceptionOrNull()?.message)
-            }
-        }
+        val installer = dictionaries
+        val resolver = applicationContext.contentResolver
+        resourceJobs.importBase({ resolver.openInputStream(uri) }) { installer.install(it) }
+            ?.let { refusal -> Toast.makeText(this, refusal, Toast.LENGTH_LONG).show() }
+    }
+
+    /**
+     * Android 8 gives the view no way to take the back key by itself, so it is handed over here; newer
+     * versions never get this far when the page wants the press.
+     */
+    @Deprecated("Android framework back callback")
+    override fun onBackPressed() {
+        @Suppress("DEPRECATION")
+        if (settingsView?.handleBack() != true) super.onBackPressed()
     }
 
     override fun onResume() {
@@ -158,6 +279,7 @@ class SettingsActivity : Activity() {
     }
 
     override fun onDestroy() {
+        resourceJobs.removeListener(resourcesChanged)
         settingsView?.destroy()
         settingsView = null
         super.onDestroy()
@@ -165,6 +287,13 @@ class SettingsActivity : Activity() {
 
     companion object {
         private const val IMPORT_DICTIONARY = 1
+        private const val TAG = "SettingsActivity"
+
+        /** Reads and saves settings; never waits for an installation. */
         private val resourceWorker = Executors.newSingleThreadExecutor()
+
+        private val resourceJobs = ResourceJobs(Executors.newSingleThreadExecutor()) {
+            Log.w(TAG, "Resource job failed", it)
+        }
     }
 }

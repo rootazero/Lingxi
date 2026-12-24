@@ -16,7 +16,10 @@ public final class DictionaryUpdateCoordinator {
     private var checking = false
     private var service: DictionaryUpdateService?
     private var timer: Timer?
-    private var polling = false
+    private(set) var polling = false
+    /// Runs between reading the service state and acting on it, where a download can still start.
+    /// Only tests replace it.
+    var willChangeState: () async -> Void = {}
     private var rollbackRequested = false
     private var adoptionPending = false
 
@@ -31,7 +34,7 @@ public final class DictionaryUpdateCoordinator {
                 root: configurationDirectory.appendingPathComponent("dict"), channelURL: channelURL,
                 capabilities: MacDictionaryCapabilities.supported, jitter: Double.random(in: 0...7200), validateResource: validateResource, validate: validate)
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = DictionaryUserMessage.text(for: error)
             notify()
             return
         }
@@ -52,14 +55,38 @@ public final class DictionaryUpdateCoordinator {
         }
     }
 
-    public func install() {
+    public func install(dropping confirmed: Set<String>) {
         guard let service else { return }
         errorMessage = nil
         Task {
-            async let installing: Void = service.installAvailable()
+            async let installing: Void = service.installAvailable(dropping: confirmed)
             await refresh()
             await installing
             await poll()
+        }
+    }
+
+    public func downloadOptional(_ id: String) {
+        guard let service else { return }
+        errorMessage = nil
+        Task {
+            async let downloading = service.downloadOptional(id)
+            await refresh()
+            if await downloading {
+                do { try activated() }
+                catch { errorMessage = DictionaryUserMessage.text(for: error) }
+            }
+            await poll()
+        }
+    }
+
+    public func removeOptional(_ id: String, activeIDs: Set<String>) {
+        guard let service else { return }
+        errorMessage = nil
+        Task {
+            do { if try await service.removeOptional(id, activeIDs: activeIDs) { try activated() } }
+            catch { errorMessage = DictionaryUserMessage.text(for: error) }
+            await refresh()
         }
     }
 
@@ -70,7 +97,7 @@ public final class DictionaryUpdateCoordinator {
             policy.automaticChecks = checks
             policy.automaticInstall = install
             do { try await service.setPolicy(policy) }
-            catch { errorMessage = error.localizedDescription }
+            catch { errorMessage = DictionaryUserMessage.text(for: error) }
             await refresh()
         }
     }
@@ -81,7 +108,7 @@ public final class DictionaryUpdateCoordinator {
             var policy = await service.snapshot().policy
             policy.ignoredReleaseID = await service.snapshot().availableReleaseID
             do { try await service.setPolicy(policy) }
-            catch { errorMessage = error.localizedDescription }
+            catch { errorMessage = DictionaryUserMessage.text(for: error) }
             await refresh()
         }
     }
@@ -91,7 +118,7 @@ public final class DictionaryUpdateCoordinator {
         Task { await poll() }
     }
 
-    private func poll() async {
+    func poll() async {
         guard let service, !polling else { return }
         polling = true
         defer { polling = false }
@@ -101,15 +128,26 @@ public final class DictionaryUpdateCoordinator {
                     try didActivate()
                     adoptionPending = false
                 }
-                if rollbackRequested {
-                    rollbackRequested = false
-                    try await service.rollback()
-                    try activated()
-                } else if await service.snapshot().phase == .readyToActivate {
-                    try await service.activatePrepared()
-                    try activated()
+                let state = await service.snapshot()
+                // The service refuses both during an optional download, so they wait for it.
+                if !state.optionalResources.contains(where: { $0.phase == .downloading }) {
+                    await willChangeState()
+                    if rollbackRequested {
+                        rollbackRequested = false
+                        do { try await service.rollback() }
+                        catch let refusal as DictionaryOptionalDownloadInProgress {
+                            rollbackRequested = true
+                            throw refusal
+                        }
+                        try activated()
+                    } else if state.phase == .readyToActivate {
+                        try await service.activatePrepared()
+                        try activated()
+                    }
                 }
-            } catch { errorMessage = error.localizedDescription }
+            } catch is DictionaryOptionalDownloadInProgress {
+                // A download started after the snapshot and nothing changed; a later poll acts again.
+            } catch { errorMessage = DictionaryUserMessage.text(for: error) }
         }
         await refresh()
         // The actor enforces due times, user policy and persisted retry delays.

@@ -1,5 +1,6 @@
-// Reads the flat JSON objects `lingxi-voice` prints, one per line, and writes its commands.
-// The protocol never nests, so a full JSON library would only add a dependency.
+// Reads the flat JSON objects `lingxi-voice` prints, one per line, and writes its commands
+// (`parse`), and reads auxiliary table manifests, which nest one object (`parseDocument`).
+// Both are small enough that a full JSON library would only add a dependency.
 #pragma once
 
 #include <cstdint>
@@ -188,6 +189,167 @@ inline std::optional<Object> parse(std::string_view s) {
         return std::nullopt;
     }
     return object;
+}
+
+// A member of a parsed document. Nested objects and arrays keep their JSON spelling.
+struct Value {
+    enum class Kind { String, Scalar, Nested };
+    Kind kind = Kind::Scalar;
+    std::string text;
+};
+using Document = std::map<std::string, Value, std::less<>>;
+
+namespace detail {
+
+// Bounds the recursion of `value`; a manifest nests two levels.
+inline constexpr int MaxDepth = 8;
+
+inline bool number(std::string_view s) {
+    size_t i = 0;
+    const auto digits = [&] {
+        const size_t start = i;
+        while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
+            ++i;
+        }
+        return i - start;
+    };
+    const auto take = [&](char a, char b) {
+        const bool found = i < s.size() && (s[i] == a || s[i] == b);
+        i += found;
+        return found;
+    };
+    take('-', '-');
+    const size_t whole = i;
+    const size_t length = digits();
+    if (length == 0 || (length > 1 && s[whole] == '0')) {
+        return false;
+    }
+    if (take('.', '.') && digits() == 0) {
+        return false;
+    }
+    if (take('e', 'E')) {
+        take('+', '-');
+        if (digits() == 0) {
+            return false;
+        }
+    }
+    return i == s.size();
+}
+
+// Reads the value starting at `i`, checking everything inside a nested one.
+inline std::optional<Value> value(std::string_view s, size_t &i, int depth) {
+    if (i >= s.size()) {
+        return std::nullopt;
+    }
+    if (s[i] == '"') {
+        auto text = string(s, i);
+        if (!text) {
+            return std::nullopt;
+        }
+        return Value{Value::Kind::String, std::move(*text)};
+    }
+    const size_t start = i;
+    if (s[i] != '{' && s[i] != '[') {
+        while (i < s.size() && scalarChar(s[i])) {
+            ++i;
+        }
+        const auto text = s.substr(start, i - start);
+        if (text != "true" && text != "false" && text != "null" && !number(text)) {
+            return std::nullopt;
+        }
+        return Value{Value::Kind::Scalar, std::string(text)};
+    }
+    if (depth >= MaxDepth) {
+        return std::nullopt;
+    }
+    const char close = s[i++] == '{' ? '}' : ']';
+    const auto nested = [&] {
+        return Value{Value::Kind::Nested, std::string(s.substr(start, i - start))};
+    };
+    skipSpace(s, i);
+    if (i < s.size() && s[i] == close) {
+        ++i;
+        return nested();
+    }
+    for (;;) {
+        skipSpace(s, i);
+        if (close == '}') {
+            if (i >= s.size() || s[i] != '"' || !string(s, i)) {
+                return std::nullopt;
+            }
+            skipSpace(s, i);
+            if (i >= s.size() || s[i++] != ':') {
+                return std::nullopt;
+            }
+            skipSpace(s, i);
+        }
+        if (!value(s, i, depth + 1)) {
+            return std::nullopt;
+        }
+        skipSpace(s, i);
+        if (i >= s.size()) {
+            return std::nullopt;
+        }
+        if (s[i] == close) {
+            ++i;
+            return nested();
+        }
+        if (s[i++] != ',') {
+            return std::nullopt;
+        }
+    }
+}
+
+} // namespace detail
+
+// Parses one object whose members may nest, up to a fixed depth; `null` members are absent.
+inline std::optional<Document> parseDocument(std::string_view s) {
+    size_t i = 0;
+    detail::skipSpace(s, i);
+    if (i >= s.size() || s[i++] != '{') {
+        return std::nullopt;
+    }
+    Document document;
+    detail::skipSpace(s, i);
+    if (i < s.size() && s[i] == '}') {
+        ++i;
+    } else {
+        for (;;) {
+            detail::skipSpace(s, i);
+            if (i >= s.size() || s[i] != '"') {
+                return std::nullopt;
+            }
+            auto key = detail::string(s, i);
+            detail::skipSpace(s, i);
+            if (!key || i >= s.size() || s[i++] != ':') {
+                return std::nullopt;
+            }
+            detail::skipSpace(s, i);
+            auto member = detail::value(s, i, 1);
+            if (!member) {
+                return std::nullopt;
+            }
+            if (member->kind != Value::Kind::Scalar || member->text != "null") {
+                document[*key] = std::move(*member);
+            }
+            detail::skipSpace(s, i);
+            if (i >= s.size()) {
+                return std::nullopt;
+            }
+            if (s[i] == '}') {
+                ++i;
+                break;
+            }
+            if (s[i++] != ',') {
+                return std::nullopt;
+            }
+        }
+    }
+    detail::skipSpace(s, i);
+    if (i != s.size()) {
+        return std::nullopt;
+    }
+    return document;
 }
 
 inline std::string quote(std::string_view text) {

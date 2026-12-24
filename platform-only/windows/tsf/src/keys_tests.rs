@@ -87,7 +87,7 @@ pub(crate) fn candidate_draft() -> Draft {
             .to_vec(),
         annotations: Vec::new(),
         auxiliary_trigger: None,
-        auxiliary_active: false,
+        segment: None,
         accepts_semicolon: false,
         page_size: 5,
         pinyin: String::new(),
@@ -265,4 +265,135 @@ fn no_layout_disables_geometry_input_but_keeps_safe_confirmation_and_cancel() {
     assert_eq!(plan(Key::Space), Some(Action::Select(2)));
     assert_eq!(plan(Key::Enter), Some(Action::Finish("ni".into())));
     assert_eq!(plan(Key::Escape), Some(Action::Finish(String::new())));
+}
+
+/// 好 is the first candidate and only 号 has a code starting with `c`.
+fn segment_engine(options: &OfflineOptions) -> LocalPinyin {
+    let mut local =
+        LocalPinyin::new(Base::from_tsv("好\thao\t100\n号\thao\t90\n").unwrap());
+    local.load_auxiliary(
+        engine::AuxiliaryIndex::parse("好\tab\n号\tcd\n", engine::AuxiliaryWordRule::None).unwrap(),
+    );
+    local.configure(options);
+    local
+}
+
+fn segment_options() -> OfflineOptions {
+    let mut options = OfflineOptions::default();
+    options.auxiliary.enabled = true;
+    options.auxiliary.trigger = ';';
+    options.auxiliary.keep_empty = true;
+    options
+}
+
+fn drafted(keys: &str, local: &mut LocalPinyin, options: &OfflineOptions) -> Draft {
+    let mut current = None;
+    for key in keys.bytes() {
+        let Some(Action::Update(draft)) =
+            plan_with_options(current.as_ref(), Key::Letter(key), local, options)
+        else {
+            panic!("{keys}: {} gave no draft", char::from(key))
+        };
+        current = Some(draft);
+    }
+    current.unwrap()
+}
+
+#[test]
+fn enter_and_escape_inside_a_segment_keep_only_the_pinyin() {
+    let options = segment_options();
+    let mut local = segment_engine(&options);
+    let plain = drafted("hao", &mut local, &options);
+    for keys in ["hao;", "hao;c", "hao;z"] {
+        let draft = drafted(keys, &mut local, &options);
+        assert!(draft.segment.is_some(), "{keys}");
+        assert_eq!(
+            plan_with_options(Some(&draft), Key::Enter, &mut local, &options),
+            Some(Action::Finish("hao".into())),
+            "{keys}"
+        );
+        assert_eq!(
+            plan_with_options(Some(&draft), Key::Escape, &mut local, &options),
+            Some(Action::Update(plain.clone())),
+            "{keys}"
+        );
+    }
+}
+
+#[test]
+fn space_and_digits_without_a_match_are_consumed_and_change_nothing() {
+    let options = segment_options();
+    let mut local = segment_engine(&options);
+    let draft = drafted("hao;z", &mut local, &options);
+    assert!(draft.candidates.is_empty(), "{:?}", draft.candidates);
+    for key in [Key::Space, Key::Number(1), Key::PageForward, Key::Next] {
+        assert_eq!(
+            plan_with_options(Some(&draft), key, &mut local, &options),
+            Some(Action::Update(draft.clone())),
+            "{key:?}"
+        );
+        // Waiting for a candidate window that is not there would pass the key to the application.
+        assert!(!key.needs_anchor(Some(&draft)), "{key:?}");
+    }
+}
+
+#[test]
+fn an_apostrophe_leaves_the_segment_and_continues_the_pinyin() {
+    let options = segment_options();
+    let mut local = segment_engine(&options);
+    let expected = drafted("hao'", &mut local, &options);
+    for keys in ["hao;", "hao;c", "hao;z"] {
+        let draft = drafted(keys, &mut local, &options);
+        assert_eq!(
+            plan_with_options(Some(&draft), Key::Letter(b'\''), &mut local, &options),
+            Some(Action::Update(expected.clone())),
+            "{keys}"
+        );
+    }
+}
+
+#[test]
+fn a_repeated_trigger_is_not_kept_in_the_typed_text() {
+    let options = segment_options();
+    let mut local = segment_engine(&options);
+    for (typed, kept) in [("hao;;", "hao;"), ("hao;c;", "hao;c")] {
+        assert_eq!(
+            drafted(typed, &mut local, &options),
+            drafted(kept, &mut local, &options),
+            "{typed}"
+        );
+    }
+}
+
+#[test]
+fn removing_the_last_code_letter_follows_the_keep_empty_setting() {
+    for (keep_empty, raw) in [(true, "hao;"), (false, "hao")] {
+        let mut options = segment_options();
+        options.auxiliary.keep_empty = keep_empty;
+        let mut local = segment_engine(&options);
+        let draft = drafted("hao;c", &mut local, &options);
+        let Some(Action::Update(draft)) =
+            plan_with_options(Some(&draft), Key::Backspace, &mut local, &options)
+        else {
+            panic!("no draft")
+        };
+        assert_eq!(draft.raw, raw.as_bytes());
+        assert_eq!(draft.segment.is_some(), keep_empty);
+    }
+}
+
+#[test]
+fn punctuation_inside_a_segment_commits_the_unfiltered_first_word() {
+    let options = segment_options();
+    let mut local = segment_engine(&options);
+    let plain = drafted("hao", &mut local, &options);
+    assert_eq!(plain.before_punctuation(1), (&b"hao"[..], Some("号")));
+    for keys in ["hao;", "hao;c", "hao;z"] {
+        let draft = drafted(keys, &mut local, &options);
+        assert_eq!(
+            draft.before_punctuation(0),
+            (&b"hao"[..], Some("好")),
+            "{keys}"
+        );
+    }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import LingxiDictionaryStorage
 import Testing
 @testable import LingxiIOSShared
 
@@ -14,17 +15,26 @@ struct IOSAuxiliaryTests {
         let decoded = try JSONDecoder().decode(IOSConfiguration.self, from: JSONSerialization.data(withJSONObject: legacy))
         #expect(decoded.auxiliaryCode == config.auxiliaryCode)
         let changed = config.withAuxiliaryCode(.init(enabled: true, trigger: "/", showAnnotations: true,
-            keepEmpty: false, customFileName: "catalog:imported-none-abcdef12", activeTableID: "imported-none-abcdef12", wordRule: .firstLast))
+            keepEmpty: false, customFileName: "catalog:imported-none-abcdef12",
+            selectedTable: .init(origin: .imported, id: "imported-none-abcdef12"), wordRule: .firstLast))
         #expect(try JSONDecoder().decode(IOSConfiguration.self, from: JSONEncoder().encode(changed)) == changed)
     }
 
-    @Test func managedTableSelectionCannotEscapeItsSharedDirectory() {
+    @Test func managedTableSelectionCannotEscapeItsSharedDirectory() throws {
         let root = URL(fileURLWithPath: "/tmp/auxiliary-owner")
-        #expect(IOSAuxiliarySettings(customFileName: "../outside.tsv").tableURL(bundle: .main, sharedDirectory: root) == nil)
-        #expect(IOSAuxiliarySettings(customFileName: "/outside.tsv").tableURL(bundle: .main, sharedDirectory: root) == nil)
-        #expect(IOSAuxiliarySettings(customFileName: "owned.tsv").tableURL(bundle: .main, sharedDirectory: root)?.path == "/tmp/auxiliary-owner/auxiliary/owned.tsv")
-        #expect(IOSAuxiliarySettings(customFileName: "catalog:imported-none-abcdef12").tableURL(bundle: .main, sharedDirectory: root)?.path == "/tmp/auxiliary-owner/auxiliary-tables/tables/imported-none-abcdef12/table.tsv")
-        #expect(IOSAuxiliarySettings(customFileName: "catalog:../outside").tableURL(bundle: .main, sharedDirectory: root) == nil)
+        func stored(_ name: String) -> AuxiliaryStoredSelection {
+            IOSAuxiliarySettings(customFileName: name).storedSelection(sharedDirectory: root)
+        }
+        #expect(stored("../outside.tsv") == .invalidLegacyFile("../outside.tsv"))
+        #expect(stored("/outside.tsv") == .invalidLegacyFile("/outside.tsv"))
+        #expect(stored("..") == .invalidLegacyFile(".."))
+        #expect(stored("owned.tsv") == .legacyFile(root.appendingPathComponent("auxiliary", isDirectory: true)
+            .appendingPathComponent("owned.tsv"), .none))
+        #expect(stored("catalog:imported-none-abcdef12")
+            == .reference(.init(origin: .imported, id: "imported-none-abcdef12")))
+        let library = AuxiliaryTableLibrary.configured(directory: root, access: .readOnly)
+        #expect(try library.resolve(stored: stored("catalog:../outside")).item == nil)
+        #expect(try library.resolve(stored: stored("../outside.tsv")).item == nil)
         #expect(IOSAuxiliarySettings(trigger: "aa").triggerByte == nil)
         #expect(IOSAuxiliarySettings(trigger: "a").triggerByte == nil)
         #expect(IOSAuxiliarySettings(trigger: "'").triggerByte == nil)

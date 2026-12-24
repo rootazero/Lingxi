@@ -1,6 +1,11 @@
 import Foundation
 import LingxiDictionaryStorage
 
+public struct DictionaryOptionalResourceState: Equatable, Sendable, Identifiable {
+    public enum Phase: Equatable, Sendable { case notDownloaded, queued, downloading, installed, failed(String) }
+    public let id: String, kind: String, byteLength: Int64, phase: Phase
+}
+
 public struct DictionaryUpdateSnapshot: Sendable {
     public enum Phase: String, Sendable { case idle, checking, available, downloading, readyToActivate, current, incompatible, failed }
     public var phase: Phase = .idle
@@ -13,6 +18,15 @@ public struct DictionaryUpdateSnapshot: Sendable {
     public var lastHTTPStatus: Int?
     public var completedChecks = 0
     public var policy = DictionaryUpdatePolicy()
+    /// Every optional resource of the installed release, in manifest order.
+    public var optionalResources: [DictionaryOptionalResourceState] = []
+    /// Wanted resources of the installed release that the offered release no longer publishes.
+    public var droppedResourceIDs: [String] = []
+}
+
+/// State changes are refused while an optional dictionary downloads; a host can try again afterwards.
+public struct DictionaryOptionalDownloadInProgress: LocalizedError {
+    public var errorDescription: String? { "An optional dictionary is downloading; try again when it finishes" }
 }
 
 /// Network and large-file validation stay off the input path. Hosts explicitly
@@ -25,11 +39,8 @@ public actor DictionaryUpdateService {
         var lastModified: String?
         var catalog: Data?
     }
-    private struct HTTPFailure: Error {
-        let code: Int
-        let retryAfter: TimeInterval?
-    }
     private enum InstallIntent { case firstInstall, automaticUpdate, userRequested }
+    private enum Operation: Equatable { case check, install, downloadOptional(String) }
     private let installation: DictionaryInstallation
     private let channelURL: URL?
     private let supported: [String: Int]
@@ -48,7 +59,11 @@ public actor DictionaryUpdateService {
         repairStage = nil
         prepared = nil
     }
-    private var operation: Task<Void, Never>?
+    private var operation: (kind: Operation, task: Task<Bool, Never>)?
+    private var optionalFailures: [String: String] = [:]
+    /// Callers waiting for the running operation, so a test can prove that two calls overlap.
+    package var waitingCallers: Int { waiting.count }
+    private var waiting: [Operation] = []
 
     public init(root: URL, channelURL: URL?, capabilities: [String: Int] = DictionaryUpdateService.capabilities,
                 session: URLSession? = nil, jitter: TimeInterval = 0,
@@ -69,34 +84,93 @@ public actor DictionaryUpdateService {
             ? try JSONDecoder().decode(Persistent.self, from: Data(contentsOf: file)) : Persistent()
         view.policy = persistent.policy
         view.activeReleaseID = try installation.activeReleaseID()
+        view.optionalResources = Self.optionalStates(installation, failures: [:])
     }
 
-    public func snapshot() -> DictionaryUpdateSnapshot { view }
+    /// Memory only: hosts poll this, so it never reads or hashes dictionary files.
+    public func snapshot() -> DictionaryUpdateSnapshot {
+        var value = view
+        value.optionalResources = value.optionalResources.map { item in
+            let download = Operation.downloadOptional(item.id)
+            let phase: DictionaryOptionalResourceState.Phase
+            if operation?.kind == download { phase = .downloading }
+            else if waiting.contains(download) { phase = .queued }
+            else { return item }
+            return .init(id: item.id, kind: item.kind, byteLength: item.byteLength, phase: phase)
+        }
+        return value
+    }
 
     public func check(manual: Bool = false) async {
-        if let operation { await operation.value; return }
         guard persistent.policy.shouldCheck(at: Date(), manual: manual) else { return }
-        let task = Task { await performCheck() }
-        operation = task
-        await task.value
-        operation = nil
+        await serialized(.check)
     }
 
-    public func installAvailable() async {
-        if let operation { await operation.value; return }
-        let task = Task { await performInstall(intent: .userRequested) }
-        operation = task
-        await task.value
-        operation = nil
+    /// `confirmed` are the dropped resources the user was shown. Design 6.3: nothing else may be dropped,
+    /// even if this call waits or the list grew while the question was open.
+    public func installAvailable(dropping confirmed: Set<String>) async {
+        await serialized(.install, listedDrops: confirmed)
+    }
+
+    /// Adds one optional resource to the installed release. An update check is not needed first, and a
+    /// failure is reported on that resource only. True when this call changed what is installed.
+    @discardableResult
+    public func downloadOptional(_ id: String) async -> Bool {
+        await serialized(.downloadOptional(id))
+    }
+
+    /// `activeIDs` are the resources in use; they and their dependencies stay. True when something was removed.
+    @discardableResult
+    public func removeOptional(_ id: String, activeIDs: Set<String>) throws -> Bool {
+        try refuseDuringOptionalDownload()
+        guard let active = try installation.active(), active.release.optionalResources.contains(where: { $0.id == id }) else {
+            throw DictionaryServiceError.notOptional(id)
+        }
+        guard !active.release.closure(of: activeIDs).contains(id) else {
+            throw DictionaryServiceError.inUse(id)
+        }
+        let wanted = try installation.wantedResourceIDs()
+        let remaining = wanted.subtracting([id])
+        func unused(in release: DictionaryRelease) -> Set<String> {
+            release.closure(of: [id]).subtracting(release.expectedResourceIDs(wanted: remaining))
+        }
+        let removable = unused(in: active.release)
+        let changed = wanted.contains(id) || active.release.resources.contains {
+            removable.contains($0.id) && FileManager.default.fileExists(atPath: active.url(resource: $0).path)
+        }
+        optionalFailures[id] = nil
+        defer { resourcesChanged() }
+        guard changed else { return false }
+        try installation.removeOptionalResource(id)
+        if var (candidate, intent) = prepared {
+            let dropped = unused(in: candidate.release)
+            candidate.expect(Set(candidate.expectedResources.map(\.id)).subtracting(dropped))
+            prepared = (candidate, intent)
+            // The removal is done; a copy that cannot be deleted is reported, not rolled back.
+            do { try installation.removeUnused(dropped, from: candidate) }
+            catch { view.message = describe(error) }
+        }
+        return true
     }
 
     public func activatePrepared() throws {
+        try refuseDuringOptionalDownload()
         guard let (candidate, intent) = prepared else { throw DictionaryDistributionError.invalid("No preflighted dictionary release") }
         if let data = persistent.catalog {
             let catalog = try JSONDecoder().decode(DictionaryCatalog.self, from: data)
             guard !catalog.withdrawnReleaseIDs.contains(candidate.release.releaseID) else {
-                throw DictionaryDistributionError.invalid("Dictionary release was withdrawn")
+                throw DictionaryServiceError.withdrawn
             }
+        }
+        let wanted = wantedIDs()
+        guard candidate.release.expectedResourceIDs(wanted: wanted.ids)
+            .isSubset(of: Set(candidate.expectedResources.map(\.id))) else {
+            let error = DictionaryServiceError.preparedOutdated
+            discardPrepared()
+            view.phase = .available
+            view.message = describe(error)
+            resourcesChanged()
+            throw error
         }
         do {
             try finalize(candidate, intent: intent)
@@ -108,20 +182,25 @@ public actor DictionaryUpdateService {
         discardPrepared()
         view.activeReleaseID = candidate.release.releaseID
         view.phase = .current
-        view.message = nil
+        view.message = wanted.problem.map(describe)
+        optionalFailures = [:]
+        resourcesChanged()
     }
 
     public func rollback() throws {
+        try refuseDuringOptionalDownload()
         let target = try installation.rollback(capabilities: supported, validateResource: validateResource, validateRelease: validate)
         discardPrepared()
         available = nil
         view.activeReleaseID = target.release.releaseID
         view.availableReleaseID = nil
         view.phase = .current
+        optionalFailures = [:]
+        resourcesChanged()
     }
 
     public func setPolicy(_ policy: DictionaryUpdatePolicy) throws {
-        if !policy.automaticInstall && persistent.policy.automaticInstall && view.phase == .downloading { operation?.cancel() }
+        if !policy.automaticInstall && persistent.policy.automaticInstall && view.phase == .downloading { operation?.task.cancel() }
         persistent.policy = policy
         view.policy = policy
         if view.phase == .available, !view.activeWithdrawn,
@@ -129,18 +208,214 @@ public actor DictionaryUpdateService {
             available = nil
             view.availableReleaseID = nil
             view.phase = .current
+            resourcesChanged()
         }
         try save()
     }
 
-    public func cancel() { operation?.cancel() }
+    public func cancel() { operation?.task.cancel() }
+
+    /// One operation at a time. A call of the same kind shares the running one; any other call waits for it.
+    @discardableResult
+    private func serialized(_ kind: Operation, listedDrops: Set<String> = []) async -> Bool {
+        while let running = operation {
+            waiting.append(kind)
+            _ = await running.task.value
+            if let index = waiting.firstIndex(of: kind) { waiting.remove(at: index) }
+            if operation?.task == running.task { operation = nil }
+            if running.kind == kind { return false }
+        }
+        let task = Task { await perform(kind, listedDrops: listedDrops) }
+        operation = (kind, task)
+        let changed = await task.value
+        if operation?.task == task { operation = nil }
+        return changed
+    }
+
+    private func perform(_ kind: Operation, listedDrops: Set<String>) async -> Bool {
+        switch kind {
+        case .check: await performCheck()
+        case .install: await installListed(listedDrops)
+        case .downloadOptional(let id): return await performOptionalDownload(id)
+        }
+        return true
+    }
+
+    /// Hosts list the names next to it.
+    private static let moreDropped = "这次更新会去掉的词库有变化，请核对后再次安装。"
+
+    /// A user's install, unless what it would drop has grown since they asked for it.
+    private func installListed(_ listed: Set<String>) async {
+        guard listed.isSuperset(of: droppedIDs()) else {
+            discardPrepared()
+            view.phase = .available
+            view.message = Self.moreDropped
+            resourcesChanged()
+            return
+        }
+        await performInstall(intent: .userRequested)
+    }
+
+    private func refuseDuringOptionalDownload() throws {
+        if case .downloadOptional = operation?.kind {
+            throw DictionaryOptionalDownloadInProgress()
+        }
+    }
+
+    /// The wanted list, or what the installed release holds when there is no list. A list this version
+    /// cannot read also carries what is installed, and says why.
+    private func wantedIDs() -> (ids: Set<String>, problem: (any Error)?) {
+        func installed() -> Set<String> {
+            (try? installation.active()).map(installation.installedOptionalResourceIDs(in:)) ?? []
+        }
+        do { return (try installation.recordedWantedResourceIDs() ?? installed(), nil) }
+        catch { return (installed(), error) }
+    }
+
+    private func droppedIDs() -> [String] {
+        guard let available, let active = try? installation.active() else { return [] }
+        let offered = Set(available.resources.map(\.id))
+        let installed = Set(active.release.resources.map(\.id))
+        return wantedIDs().ids.intersection(installed).subtracting(offered).sorted()
+    }
+
+    private func bytesToDownload(_ release: DictionaryRelease) -> Int64 {
+        installation.resourcesToDownload(for: release, ids: release.expectedResourceIDs(wanted: wantedIDs().ids))
+            .reduce(0) { $0 + $1.byteLength }
+    }
+
+    /// Rebuilds what the snapshot takes from disk, after the wanted list or a release changed.
+    private func resourcesChanged() {
+        view.optionalResources = Self.optionalStates(installation, failures: optionalFailures)
+        view.droppedResourceIDs = droppedIDs()
+        if view.phase == .available, let available { view.totalBytes = bytesToDownload(available) }
+    }
+
+    private static func optionalStates(_ installation: DictionaryInstallation,
+                                       failures: [String: String]) -> [DictionaryOptionalResourceState] {
+        guard let active = try? installation.active() else { return [] }
+        return installation.optionalResourceConditions(in: active).map { item in
+            let phase: DictionaryOptionalResourceState.Phase
+            if let failure = failures[item.resource.id] { phase = .failed(failure) }
+            else {
+                switch item.condition {
+                case .notDownloaded: phase = .notDownloaded
+                case .installed: phase = .installed
+                case .damaged: phase = .failed(DictionaryUserMessage.damaged)
+                }
+            }
+            return .init(id: item.resource.id, kind: item.resource.kind, byteLength: item.byteLength, phase: phase)
+        }
+    }
+
+    private func performOptionalDownload(_ id: String) async -> Bool {
+        optionalFailures[id] = nil
+        let stage = installation.root.appendingPathComponent("staging/\(UUID().uuidString)")
+        defer {
+            try? FileManager.default.removeItem(at: stage)
+            resourcesChanged()
+        }
+        do {
+            guard let active = try installation.active() else {
+                throw DictionaryServiceError.notInstalled
+            }
+            let release = active.release
+            guard release.optionalResources.contains(where: { $0.id == id }) else {
+                throw DictionaryServiceError.notOptional(id)
+            }
+            // Throws before any request when this version cannot read the list.
+            let recorded = try installation.recordedWantedResourceIDs()
+            let wanted = try installation.wantedResourceIDs()
+            let closure = release.closure(of: [id])
+            if wanted.contains(id), installation.isComplete(active, expecting: closure) {
+                if recorded?.contains(id) == true { return false }
+                // Without a usable list, installed files count as wanted only until something is recorded.
+                try installation.recordWantedResourceIDs([id])
+            } else {
+                guard installation.resourcesToDownload(for: release, ids: release.requiredResourceIDs).isEmpty else {
+                    throw DictionaryServiceError.requiredFileDamaged
+                }
+                // Another damaged table must not block this one; it keeps its own state.
+                let intact = wanted.subtracting([id]).filter {
+                    installation.isComplete(active, expecting: release.closure(of: [$0]).subtracting(release.requiredResourceIDs))
+                }
+                try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+                for resource in installation.resourcesToDownload(for: release, ids: closure) {
+                    try await fetch(resource, into: stage, automatic: false)
+                }
+                try Task.checkCancellation()
+                let candidate = try installation.prepare(stage: stage, release: release,
+                    resourceIDs: release.expectedResourceIDs(wanted: intact.union([id])), capabilities: supported)
+                try finalize(candidate, intent: .userRequested)
+                // Files, then receipts, then the list.
+                try installation.recordWantedResourceIDs([id])
+            }
+        } catch {
+            if !Task.isCancelled {
+                if view.optionalResources.contains(where: { $0.id == id }) { optionalFailures[id] = describe(error) }
+                else { view.message = describe(error) }
+            }
+            return false
+        }
+        await extendPrepared(with: id)
+        return true
+    }
+
+    /// A prepared update must also hold what was downloaded after it was prepared.
+    private func extendPrepared(with id: String) async {
+        guard var (candidate, intent) = prepared else { return }
+        let release = candidate.release
+        // Whoever asked for this update never saw the new table listed as dropped.
+        let dropsDownload = !release.resources.contains { $0.id == id }
+        if dropsDownload || (intent == .automaticUpdate && !droppedIDs().isEmpty) {
+            discardPrepared()
+            view.phase = .available
+            if dropsDownload { view.message = Self.moreDropped }
+            return
+        }
+        let stage = installation.root.appendingPathComponent("staging/\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: stage) }
+        do {
+            if release.releaseID == (try installation.activeReleaseID()) {
+                // A prepared repair shares the installed files, which now include the download.
+                candidate.expect(Set(candidate.expectedResources.map(\.id)).union(release.closure(of: [id])))
+                prepared = (candidate, intent)
+                return
+            }
+            let ids = release.expectedResourceIDs(wanted: wantedIDs().ids)
+            try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+            for resource in installation.resourcesToDownload(for: release, ids: ids) {
+                try await fetch(resource, into: stage, automatic: false)
+            }
+            let updated = try installation.prepare(stage: stage, release: release, resourceIDs: ids, capabilities: supported)
+            try finalize(updated, intent: intent)
+            prepared = (updated, intent)
+        } catch {
+            discardPrepared()
+            view.phase = .available
+            view.message = describe(error)
+        }
+    }
+
+    private func fetch(_ resource: DictionaryResource, into stage: URL, automatic: Bool) async throws {
+        try Task.checkCancellation()
+        var request = URLRequest(url: resource.url)
+        request.allowsConstrainedNetworkAccess = !automatic
+        request.allowsExpensiveNetworkAccess = !automatic
+        let (temporary, response) = try await session.download(for: request)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        try requireSuccess(requireHTTP(response))
+        try Task.checkCancellation()
+        try FileManager.default.moveItem(at: temporary, to: stage.appendingPathComponent(resource.filename))
+    }
 
     private func performCheck() async {
+        defer { resourcesChanged() }
         view.phase = .checking
         view.message = nil
         persistent.policy.lastAttempt = Date()
         do {
-            guard let channelURL else { throw DictionaryDistributionError.invalid("Dictionary channel is not configured") }
+            guard let channelURL else { throw DictionaryServiceError.notConfigured }
             try DictionaryRelease.validateURL(channelURL)
             var request = URLRequest(url: channelURL)
             request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -158,13 +433,16 @@ public actor DictionaryUpdateService {
                 try requireSuccess(http)
                 data = body
             }
-            let catalog = try JSONDecoder().decode(DictionaryCatalog.self, from: data)
-            let entry = try catalog.compatibleRelease(capabilities: supported)
+            let (catalog, entry) = try readResponse {
+                let catalog = try JSONDecoder().decode(DictionaryCatalog.self, from: data)
+                return (catalog, try catalog.compatibleRelease(capabilities: supported))
+            }
             let activeID = try installation.activeReleaseID()
             view.activeWithdrawn = activeID.map { catalog.withdrawnReleaseIDs.contains($0) } ?? false
             view.activeReleaseID = activeID
             // Withdrawal takes precedence over ignored-version and current-version UI.
-            view.message = view.activeWithdrawn ? "Installed dictionary release was withdrawn; roll back or install a replacement" : nil
+            view.message = view.activeWithdrawn ? "已安装的词库版本已被撤回，请回退或安装其他版本。"
+                : wantedIDs().problem.map(describe)
             discardPrepared()
             available = nil
             view.availableReleaseID = nil
@@ -172,31 +450,35 @@ public actor DictionaryUpdateService {
                 var needsDownload = true
                 if entry.releaseID == activeID {
                     guard let installed = try? installation.active(), installed.release.releaseID == entry.releaseID else {
-                        throw DictionaryDistributionError.invalid("Cannot load the installed dictionary manifest; roll back or install a replacement")
+                        throw DictionaryServiceError.installedUnreadable
                     }
                     try installed.release.validate(capabilities: supported)
-                    needsDownload = !installation.isComplete(installed)
+                    needsDownload = !installation.isComplete(installed,
+                        expecting: installed.release.expectedResourceIDs(wanted: wantedIDs().ids))
                 }
                 if needsDownload {
                     let (manifestBytes, manifestResponse) = try await session.data(from: entry.manifestURL)
                     try requireSuccess(requireHTTP(manifestResponse))
-                    guard dictionarySHA256(manifestBytes) == entry.manifestSHA256 else { throw DictionaryDistributionError.invalid("Dictionary manifest mismatch") }
-                    let release = try DictionaryRelease.decodeManifest(manifestBytes)
-                    try release.validate(capabilities: supported)
-                    guard release.releaseID == entry.releaseID, release.capabilities == entry.capabilities else {
-                        throw DictionaryDistributionError.invalid("Dictionary manifest identity mismatch")
+                    let release = try readResponse {
+                        guard dictionarySHA256(manifestBytes) == entry.manifestSHA256 else { throw DictionaryDistributionError.invalid("Dictionary manifest mismatch") }
+                        let release = try DictionaryRelease.decodeManifest(manifestBytes)
+                        try release.validate(capabilities: supported)
+                        guard release.releaseID == entry.releaseID, release.capabilities == entry.capabilities else {
+                            throw DictionaryDistributionError.invalid("Dictionary manifest identity mismatch")
+                        }
+                        return release
                     }
                     let blocked = try installation.blockedReleaseIDs()
                     if entry.releaseID == activeID || persistent.policy.shouldOffer(release.releaseID, withdrawn: false, blocked: blocked) {
                         available = release
                         view.availableReleaseID = release.releaseID
-                        view.totalBytes = release.resources.reduce(0) { $0 + $1.byteLength }
+                        view.totalBytes = bytesToDownload(release)
                         view.phase = .available
                     } else { view.phase = .current }
                 } else { view.phase = .current }
             } else {
                 view.phase = .incompatible
-                view.message = "No compatible dictionary release is available; check for an App update"
+                view.message = "没有适用于当前 App 的词库版本，请先更新 App。"
             }
             persistent.catalog = data
             persistent.etag = http.value(forHTTPHeaderField: "ETag") ?? persistent.etag
@@ -205,12 +487,14 @@ public actor DictionaryUpdateService {
             view.policy = persistent.policy
             view.completedChecks += 1
             try save()
-            if available != nil && (activeID == nil || persistent.policy.automaticInstall) {
+            view.droppedResourceIDs = droppedIDs()
+            // Losing a wanted table needs the user's confirmation.
+            if available != nil && (activeID == nil || (persistent.policy.automaticInstall && view.droppedResourceIDs.isEmpty)) {
                 await performInstall(intent: activeID == nil ? .firstInstall : .automaticUpdate)
             }
         } catch is CancellationError {
             view.phase = .idle
-            view.message = "Dictionary check cancelled"
+            view.message = "已取消检查。"
         } catch {
             failed(error)
         }
@@ -219,7 +503,7 @@ public actor DictionaryUpdateService {
     private func offerReinstall(_ error: DictionaryReceiptRepairRequired) {
         discardPrepared()
         view.phase = .available
-        view.message = error.localizedDescription
+        view.message = describe(error)
     }
 
     private func finalize(_ candidate: InstalledDictionaryRelease, intent: InstallIntent) throws {
@@ -233,22 +517,22 @@ public actor DictionaryUpdateService {
         view.phase = .downloading
         view.downloadBytes = 0
         discardPrepared()
-        defer { if repairStage != stage { try? FileManager.default.removeItem(at: stage) } }
+        defer {
+            if repairStage != stage { try? FileManager.default.removeItem(at: stage) }
+            resourcesChanged()
+        }
         do {
             try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
-            for resource in available.resources {
-                try Task.checkCancellation()
-                var request = URLRequest(url: resource.url)
-                request.allowsConstrainedNetworkAccess = intent != .automaticUpdate
-                request.allowsExpensiveNetworkAccess = intent != .automaticUpdate
-                let (temporary, response) = try await session.download(for: request)
-                defer { try? FileManager.default.removeItem(at: temporary) }
-                try requireSuccess(requireHTTP(response))
-                try Task.checkCancellation()
-                try FileManager.default.moveItem(at: temporary, to: stage.appendingPathComponent(resource.filename))
+            let missing = installation.resourcesToDownload(for: available,
+                ids: available.expectedResourceIDs(wanted: wantedIDs().ids))
+            view.totalBytes = missing.reduce(0) { $0 + $1.byteLength }
+            for resource in missing {
+                try await fetch(resource, into: stage, automatic: intent == .automaticUpdate)
                 view.downloadBytes += resource.byteLength
             }
-            let candidate = try installation.prepare(stage: stage, release: available, capabilities: supported)
+            // Read again: a table removed during the download is no longer expected.
+            let candidate = try installation.prepare(stage: stage, release: available,
+                resourceIDs: available.expectedResourceIDs(wanted: wantedIDs().ids), capabilities: supported)
             if candidate.release.releaseID == (try installation.activeReleaseID()) {
                 try installation.preflight(candidate, validateRelease: validate)
             } else {
@@ -262,7 +546,7 @@ public actor DictionaryUpdateService {
             offerReinstall(error)
         } catch is CancellationError {
             view.phase = .available
-            view.message = "Dictionary download cancelled"
+            view.message = "已取消下载。"
         } catch { failed(error) }
     }
 
@@ -280,16 +564,29 @@ public actor DictionaryUpdateService {
             formatter.timeZone = TimeZone(secondsFromGMT: 0)
             formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
             let retry = value.flatMap { Double($0) ?? formatter.date(from: $0)?.timeIntervalSinceNow }
-            throw HTTPFailure(code: response.statusCode, retryAfter: retry)
+            throw DictionaryServiceError.http(response.statusCode, retryAfter: retry)
         }
     }
 
     private func failed(_ error: any Error) {
         view.phase = .failed
-        view.message = (error as? HTTPFailure).map { "Dictionary server returned HTTP \($0.code)" } ?? error.localizedDescription
-        persistent.policy.failed(at: Date(), retryAfter: (error as? HTTPFailure)?.retryAfter)
+        view.message = describe(error)
+        var retryAfter: TimeInterval?
+        if case .http(_, let delay) = error as? DictionaryServiceError { retryAfter = delay }
+        persistent.policy.failed(at: Date(), retryAfter: retryAfter)
         view.policy = persistent.policy
-        do { try save() } catch { view.message = error.localizedDescription }
+        do { try save() } catch { view.message = describe(error) }
+    }
+
+    private func describe(_ error: any Error) -> String { DictionaryUserMessage.text(for: error) }
+
+    /// What the server sent is unusable, whichever check rejects it; the log keeps the exact reason.
+    private func readResponse<T>(_ read: () throws -> T) throws -> T {
+        do { return try read() }
+        catch {
+            NSLog("Unusable dictionary server response: %@", error.localizedDescription)
+            throw DictionaryServiceError.unreadableResponse
+        }
     }
 
     private func save() throws {

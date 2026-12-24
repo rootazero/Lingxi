@@ -99,7 +99,7 @@ final class StatisticsPageViewTests: XCTestCase {
         release.defaultResourceIDs.append(resource.id)
         release.capabilities["lexical_tables"] = 1
         let installation = DictionaryInstallation(root: dict)
-        let installed = try installation.prepare(stage: stage, release: release, capabilities: DictionaryCatalog.supportedCapabilities)
+        let installed = try installation.prepare(stage: stage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: DictionaryCatalog.supportedCapabilities)
         try installation.finalize(installed) { _, _ in }
         try installation.activate(installed)
 

@@ -18,6 +18,8 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
     public private(set) var learningAvailable: Bool
     public private(set) var learningDiagnostic: String?
     public private(set) var auxiliaryDiagnostic: String?
+    /// Survives a same-handle dictionary reload, which keeps the native table.
+    private var loadedAuxiliaryTable = AuxiliaryLoadedTable.unknown
 
     public init(configuration: IOSRustHostConfiguration,
                 statisticsDayProvider: (@MainActor () -> UInt32)? = nil) throws(IOSHostError) {
@@ -340,14 +342,14 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         return lx_host_can_accept_input_key(handle, key, &accepted) == Ok.rawValue && accepted != 0
     }
 
-    public static func inspectAuxiliaryTable(path: String, rule: IOSAuxiliaryWordRule) throws(IOSHostError) -> IOSAuxiliaryImportCounts {
+    public static func inspectAuxiliaryTable(path: String, rule: AuxiliaryRule) throws(IOSHostError) -> AuxiliaryTableImportStats {
         let path = Array(path.utf8)
         var counts = LxAuxiliaryImportStats()
         let status = path.withUnsafeBufferPointer { buffer in
             lx_auxiliary_inspect_table(Self.bytes(buffer), rule.rawValue, &counts)
         }
         try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_DICT))
-        return IOSAuxiliaryImportCounts(read: counts.read, usable: counts.usable, skipped: counts.skipped)
+        return AuxiliaryTableImportStats(read: counts.read, usable: counts.usable, skipped: counts.skipped)
     }
 
     private func refreshAuxiliaryConfiguration(_ configuration: IOSRustHostConfiguration) throws(IOSHostError) {
@@ -356,7 +358,7 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
             auxiliaryDiagnostic = nil
         } catch {
             // The loader retains the old table on parse failure; it no longer belongs to this selection.
-            try loadAuxiliaryTable(nil, rule: configuration.auxiliary.effectiveWordRule)
+            try unloadAuxiliaryTable()
             auxiliaryDiagnostic = "辅助码未载入：\(error.localizedDescription)"
         }
     }
@@ -373,15 +375,32 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         raw.show_annotations = settings.showAnnotations ? 1 : 0
         raw.keep_empty = settings.keepEmpty ? 1 : 0
         try FFIStatus.requireSuccess(lx_host_set_auxiliary_config(handle, &raw), stage: UInt32(LX_STAGE_CONFIG))
-        guard settings.enabled || settings.showAnnotations else {
-            try loadAuxiliaryTable(nil, rule: settings.effectiveWordRule)
+        guard settings.usesTable else {
+            try unloadAuxiliaryTable()
             return
         }
-        guard let path = configuration.auxiliaryTablePath else { throw .invalidConfiguration("auxiliary table unavailable") }
-        try loadAuxiliaryTable(path, rule: settings.effectiveWordRule)
+        switch configuration.auxiliaryTable {
+        case nil:
+            throw .invalidConfiguration("辅助码表不可用。")
+        case let .unavailable(_, reason):
+            throw .invalidConfiguration(reason)
+        case let .available(item):
+            // Reloading would clear the auxiliary segment of a composition for no change.
+            guard loadedAuxiliaryTable != .table(item) else { return }
+            loadedAuxiliaryTable = .unknown
+            try loadAuxiliaryTable(item.tableURL.path, rule: item.manifest.wordRule)
+            loadedAuxiliaryTable = .table(item)
+        }
     }
 
-    private func loadAuxiliaryTable(_ path: String?, rule: IOSAuxiliaryWordRule) throws(IOSHostError) {
+    private func unloadAuxiliaryTable() throws(IOSHostError) {
+        guard loadedAuxiliaryTable != .nothing else { return }
+        loadedAuxiliaryTable = .unknown
+        try loadAuxiliaryTable(nil, rule: .none)
+        loadedAuxiliaryTable = .nothing
+    }
+
+    private func loadAuxiliaryTable(_ path: String?, rule: AuxiliaryRule) throws(IOSHostError) {
         let handle = try liveHandle()
         let bytes = Array((path ?? "").utf8)
         var counts = LxAuxiliaryImportStats()

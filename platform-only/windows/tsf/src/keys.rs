@@ -1,5 +1,5 @@
 use crate::candidate_view::{CandidateView, Selection};
-use crate::l1::LocalPinyin;
+use crate::l1::{LocalPinyin, Segment};
 use lingxi_windows_offline_settings::{OfflineOptions, PagingKeys};
 
 pub(crate) const MAX_RAW: usize = 48;
@@ -29,7 +29,7 @@ pub(crate) struct Draft {
     pub candidates: Vec<String>,
     pub annotations: Vec<Option<String>>,
     pub auxiliary_trigger: Option<u8>,
-    pub auxiliary_active: bool,
+    pub segment: Option<Segment>,
     pub accepts_semicolon: bool,
     pub page_size: usize,
     pub pinyin: String,
@@ -45,7 +45,53 @@ pub(crate) enum Action {
     Finish(String),
 }
 
+impl Draft {
+    /// The typed keys and the word that punctuation commits. Punctuation leaves an auxiliary
+    /// segment first, so inside one the word is the first unfiltered candidate.
+    pub fn before_punctuation(&self, highlighted: usize) -> (&[u8], Option<&str>) {
+        match &self.segment {
+            Some(segment) => (&segment.pinyin, segment.first.as_deref()),
+            None => (
+                &self.raw,
+                self.candidates.get(highlighted).map(String::as_str),
+            ),
+        }
+    }
+
+    /// A segment that matches nothing takes selection and paging keys without acting on them.
+    pub fn ignores(&self, key: Key) -> bool {
+        self.segment.is_some()
+            && self.candidates.is_empty()
+            && matches!(
+                key,
+                Key::Space
+                    | Key::Number(_)
+                    | Key::Next
+                    | Key::Previous
+                    | Key::Expand
+                    | Key::Collapse
+                    | Key::PageForward
+                    | Key::PageBackward
+            )
+    }
+}
+
 impl Key {
+    /// Whether acting on this key depends on where the candidates are shown.
+    pub fn needs_anchor(self, current: Option<&Draft>) -> bool {
+        !current.is_some_and(|draft| draft.ignores(self))
+            && matches!(
+                self,
+                Self::Number(_)
+                    | Self::Expand
+                    | Self::Collapse
+                    | Self::PageForward
+                    | Self::PageBackward
+                    | Self::Next
+                    | Self::Previous
+            )
+    }
+
     pub fn with_options(self, current: Option<&Draft>, options: &OfflineOptions) -> Option<Self> {
         match self {
             Self::Punctuation(value)
@@ -111,6 +157,9 @@ impl Key {
         view: Option<&CandidateView>,
         fallback: Selection,
     ) -> bool {
+        if current.is_some_and(|draft| draft.ignores(self)) {
+            return true;
+        }
         match self {
             Self::Letter(letter) => {
                 (letter.is_ascii_lowercase()
@@ -118,8 +167,7 @@ impl Key {
                     || current.is_some_and(|draft| {
                         draft.raw.len() < MAX_RAW
                             && ((letter == b'\''
-                                && !draft.auxiliary_active
-                                && draft.raw.last() != Some(&letter))
+                                && (draft.segment.is_some() || draft.raw.last() != Some(&letter)))
                                 || (letter == b';' && draft.accepts_semicolon)
                                 || draft.auxiliary_trigger == Some(letter))
                     })
@@ -154,24 +202,44 @@ pub(crate) fn plan(
     if !key.accepts(current, view, fallback) {
         return None;
     }
+    if let Some(draft) = current.filter(|draft| draft.ignores(key)) {
+        return Some(Action::Update(draft.clone()));
+    }
+    let segment = current.and_then(|draft| draft.segment.as_ref());
     match key {
-        Key::Letter(_) | Key::Backspace => {
+        Key::Escape if segment.is_none() => Some(Action::Finish(String::new())),
+        Key::Letter(_) | Key::Backspace | Key::Escape => {
             let mut raw = current.map_or_else(Vec::new, |draft| draft.raw.clone());
-            if let Key::Letter(letter) = key {
-                raw.push(letter);
-            } else {
-                raw.pop();
+            match (key, segment) {
+                (Key::Escape, Some(segment)) => raw.clone_from(&segment.pinyin),
+                // An apostrophe is not a code letter: leave the segment, then separate syllables.
+                (Key::Letter(b'\''), Some(segment)) => {
+                    raw.clone_from(&segment.pinyin);
+                    if raw.last() != Some(&b'\'') {
+                        raw.push(b'\'');
+                    }
+                }
+                (Key::Letter(letter), _) => raw.push(letter),
+                _ => {
+                    raw.pop();
+                }
+            }
+            if let (Key::Backspace, Some(segment)) = (key, segment) {
+                // Only the trigger is left.
+                if !options.auxiliary.keep_empty && raw.len() == segment.pinyin.len() + 1 {
+                    raw.pop();
+                }
             }
             if raw.is_empty() {
                 return Some(Action::Finish(String::new()));
             }
             let state = engine.candidates_for(&raw);
             Some(Action::Update(Draft {
-                raw,
+                raw: state.raw,
                 candidates: state.words,
                 annotations: state.annotations,
                 auxiliary_trigger: state.auxiliary_trigger,
-                auxiliary_active: state.auxiliary_active,
+                segment: state.segment,
                 accepts_semicolon: state.accepts_semicolon,
                 page_size: usize::from(options.page_size),
                 pinyin: if options.show_pinyin {
@@ -188,9 +256,13 @@ pub(crate) fn plan(
         }
         Key::Space | Key::Number(_) => Some(Action::Select(key.candidate_target(view, fallback)?)),
         Key::Enter => Some(Action::Finish(
-            String::from_utf8(current?.raw.clone()).ok()?,
+            String::from_utf8(
+                segment
+                    .map_or(&current?.raw, |segment| &segment.pinyin)
+                    .clone(),
+            )
+            .ok()?,
         )),
-        Key::Escape => Some(Action::Finish(String::new())),
         Key::Next
         | Key::Previous
         | Key::Expand

@@ -77,11 +77,16 @@ class AuxiliaryManifestVerificationTests(unittest.TestCase):
             ("id", "contains_underscore"),
             ("format", "rime-yaml"),
             ("word_rule", "unknown"),
-            ("compatibility", "natural-code-official"),
         ]:
             with self.subTest(field=field, value=value):
                 result = self.run_validator(self.manifest(**{field: value}))
                 self.assertNotEqual(result.returncode, 0)
+
+    def test_ignores_legacy_compatibility_field(self):
+        for value in ["none", "ziranma", "xiaohe", "natural-code-official", "", "任意历史取值"]:
+            with self.subTest(value=value):
+                result = self.run_validator(self.manifest(compatibility=value))
+                self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_rejects_bundled_resource_without_license_evidence(self):
         result = self.run_validator(self.manifest(

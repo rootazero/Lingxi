@@ -199,8 +199,54 @@ final class WubiReleaseIntegrationTests: XCTestCase {
         XCTAssertFalse(exact.candidates.contains { $0.text == text }, "The sensitive selection never moves onto the first page")
     }
 
+    func testUndownloadedOptionalResourcesAreNotTreatedAsBroken() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
+        try install(in: installation, releaseID: "2026.11.25.1", includeWubi: false)
+        func config() -> HostConfig {
+            HostConfig.installedBundle(configurationDirectory: root, scheme: HostConfig.schemeXiaohe)
+        }
+        let backend = try RustFFIBackend(config: config())
+
+        try install(in: installation, releaseID: "2026.11.25.2", includeWubi: true, downloadWubi: false,
+            publishUndownloadedExtension: true)
+        XCTAssertNil(config().distribution?.wubi86)
+        // The native core rejects an exclusion whose path differs from its own, so creation below proves both agree.
+        XCTAssertEqual(config().distribution?.undownloadedExtensions.map(\.id), ["official-extra"])
+        XCTAssertNoThrow(try backend.reloadDictionaries(config()))
+        XCTAssertFalse(try backend.isWubi86Ready())
+        XCTAssertFalse(try RustFFIBackend(config: config()).isWubi86Ready())
+    }
+
+    func testRollbackToNeverDownloadedWubiReloadsButDeletedDownloadStillThrows() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let installation = DictionaryInstallation(root: root.appendingPathComponent("dict"))
+        try install(in: installation, releaseID: "2026.11.25.1", includeWubi: true, downloadWubi: false)
+        try install(in: installation, releaseID: "2026.11.25.2", includeWubi: true)
+        func config() -> HostConfig {
+            HostConfig.installedBundle(configurationDirectory: root, scheme: HostConfig.schemeXiaohe)
+        }
+        let backend = try RustFFIBackend(config: config())
+
+        try installation.rollback(capabilities: MacDictionaryCapabilities.supported,
+            validateResource: RustFFIBackend.validateDictionaryResource,
+            validateRelease: RustFFIBackend.validateDictionaryRelease)
+        XCTAssertEqual(try installation.wantedResourceIDs(), ["official-wubi86"])
+        XCTAssertNoThrow(try backend.reloadDictionaries(config()))
+        XCTAssertFalse(try backend.isWubi86Ready())
+
+        try install(in: installation, releaseID: "2026.11.25.3", includeWubi: true)
+        try files.removeItem(at: try XCTUnwrap(installation.active()?.url(for: "official-wubi86")))
+        XCTAssertThrowsError(try backend.reloadDictionaries(config()))
+    }
+
     private func install(in installation: DictionaryInstallation, releaseID: String, includeWubi: Bool,
-                         wubiPayload: Data? = nil) throws {
+                         wubiPayload: Data? = nil, downloadWubi: Bool = true,
+                         publishUndownloadedExtension: Bool = false) throws {
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         let fixture = source.appendingPathComponent("../../../../distribution/fixtures/synthetic-v1/release").standardizedFileURL
         let stage = installation.root.appendingPathComponent("staging").appendingPathComponent(releaseID)
@@ -229,10 +275,21 @@ final class WubiReleaseIntegrationTests: XCTestCase {
             try bind(wubiPayload ?? wubiFixture(), to: &wubi, in: stage)
             release.resources.append(wubi)
         }
-        let candidate = try installation.prepare(stage: stage, release: release, capabilities: MacDictionaryCapabilities.supported)
+        if publishUndownloadedExtension {
+            var extra = release.resources[base]
+            extra.id = "official-extra"
+            extra.kind = "extension"
+            extra.filename = "extra.lx"
+            try bind(dictionary, to: &extra, in: stage)
+            release.resources.append(extra)
+        }
+        var resourceIDs = Set(release.resources.map(\.id)).subtracting(["official-extra"])
+        if !downloadWubi { resourceIDs.remove("official-wubi86") }
+        let candidate = try installation.prepare(stage: stage, release: release, resourceIDs: resourceIDs, capabilities: MacDictionaryCapabilities.supported)
         try installation.finalize(candidate, validateResource: RustFFIBackend.validateDictionaryResource,
             validateRelease: RustFFIBackend.validateDictionaryRelease)
         try installation.activate(candidate)
+        if includeWubi && downloadWubi { try installation.recordWantedResourceIDs(["official-wubi86"]) }
     }
 
     private func bind(_ payload: Data, to resource: inout DictionaryResource, in stage: URL) throws {

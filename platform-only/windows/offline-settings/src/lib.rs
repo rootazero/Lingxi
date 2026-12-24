@@ -13,6 +13,9 @@ use std::{
 };
 
 pub const VERSION: u32 = 1;
+/// The largest dictionary the desktop and TSF hosts accept. It has to cover every
+/// `size_limit` in `core/dictionaries.toml`.
+pub const MAX_DICTIONARY_FILE_BYTES: u64 = 136_314_880;
 const FILE_NAME: &str = "offline-settings-v1.json";
 const MAX_BYTES: u64 = 96 * 1024;
 const MAX_EXTENSIONS: usize = 256;

@@ -6,11 +6,13 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.Rect
+import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.widget.PopupMenu
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -42,12 +44,31 @@ internal class KeyboardView(
 
     init {
         orientation = VERTICAL
-        setPadding(dp(3), dp(2), dp(3), dp(4))
+        pad(0, 0, 0)
         setBackgroundColor(if (dark) 0xff292d36.toInt() else 0xffe3e9f4.toInt())
         addView(composing, LayoutParams(LayoutParams.MATCH_PARENT, dp(if (compact) 20 else 24)))
         addView(scroller(choices))
         addView(scroller(candidates))
         addView(keys, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+    }
+
+    private fun pad(left: Int, right: Int, bottom: Int) =
+        setPadding(dp(3) + left, dp(2), dp(3) + right, dp(4) + bottom)
+
+    /**
+     * From Android 15 the keyboard window reaches under the system bars, whose own hide and switch buttons
+     * would cover the bottom row and take its taps. Older versions already keep the window clear of them.
+     */
+    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val bottom = paddingBottom
+            pad(bars.left, bars.right, bars.bottom)
+            // Insets may arrive while the window is being laid out, which drops the layout request made by the
+            // padding: the window would keep its old height and push the bottom row off the screen.
+            if (paddingBottom != bottom) post(::requestLayout)
+        }
+        return super.onApplyWindowInsets(insets)
     }
 
     fun render(
@@ -57,7 +78,7 @@ internal class KeyboardView(
         message: String?,
         messageOpensSettings: Boolean = message != null,
     ) {
-        val echo = frame?.displayPinyin?.ifEmpty { frame.preedit }.orEmpty()
+        val echo = frame?.composingEcho().orEmpty()
         composing.text = message ?: echo
         composing.visibility = if (composing.text.isEmpty()) GONE else VISIBLE
         composing.setOnClickListener(if (messageOpensSettings) OnClickListener { onOpenSettings() } else null)
@@ -92,7 +113,8 @@ internal class KeyboardView(
                 entry.setValue(key)
                 entry.key.apply {
                     text = key.label
-                    contentDescription = key.label
+                    contentDescription = key.description
+                    visibility = if (key.hidden) INVISIBLE else VISIBLE
                     setOnClickListener { onKey(key, android.os.SystemClock.uptimeMillis()) }
                 }
             }
@@ -104,7 +126,8 @@ internal class KeyboardView(
         rows.forEach { row ->
             val container = horizontal()
             row.forEach { key ->
-                val view = button(key.label, key.label, key.action != KeyAction.Text) { onKey(key, android.os.SystemClock.uptimeMillis()) }
+                val view = button(key.label, key.description, key.action != KeyAction.Text) { onKey(key, android.os.SystemClock.uptimeMillis()) }
+                if (key.hidden) view.visibility = INVISIBLE
                 buttons[view] = key
                 container.addView(view,
                     LayoutParams(0, LayoutParams.MATCH_PARENT, if (key.action == KeyAction.Space) 1.5f else 1f).apply {
@@ -126,7 +149,7 @@ internal class KeyboardView(
         val result = buttons.entries.firstOrNull { (view, _) ->
             view.getDrawingRect(bounds)
             offsetDescendantRectToMyCoords(view, bounds)
-            bounds.contains(event.x.toInt(), event.y.toInt())
+            view.visibility == VISIBLE && bounds.contains(event.x.toInt(), event.y.toInt())
         }?.value
         if (remember) originBounds.set(bounds)
         return result
@@ -243,7 +266,9 @@ internal class KeyboardView(
 
     private fun renderCandidates(editor: Long, frame: InputFrame?) {
         val resetScroll = renderedEditor != editor || renderedFrame?.windowStart != frame?.windowStart ||
-            renderedFrame?.rawInput != frame?.rawInput
+            renderedFrame?.rawInput != frame?.rawInput ||
+            renderedFrame?.auxiliaryActive != frame?.auxiliaryActive ||
+            renderedFrame?.auxiliaryCode != frame?.auxiliaryCode
         renderedEditor = editor
         renderedFrame = frame
         candidates.removeAllViews()

@@ -10,13 +10,12 @@ from pathlib import Path
 
 ID = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
-COMPATIBILITIES = {"none", "ziranma", "xiaohe"}
 FORMATS = {"lingxi-aux-tsv-v1"}
 WORD_RULES = {"none", "first_last", "stroke"}
 SOURCE_KINDS = {"bundled", "user_import"}
 REDISTRIBUTION = {"bundled_audited", "user_supplied", "blocked"}
 REQUIRED_FIELDS = {
-    "schema_version", "id", "display_name", "compatibility", "format", "word_rule",
+    "schema_version", "id", "display_name", "format", "word_rule",
     "table_sha256", "source_kind", "source_name", "redistribution", "license_evidence",
     "record_counts",
 }
@@ -47,7 +46,6 @@ def validate(manifest_path: Path, table_path: Path):
     require(manifest["schema_version"] == 1, "unsupported manifest schema version")
     require(isinstance(manifest["id"], str) and ID.fullmatch(manifest["id"]), "manifest ID is unsafe")
     require(isinstance(manifest["display_name"], str) and manifest["display_name"], "display name is missing")
-    require(manifest["compatibility"] in COMPATIBILITIES, "unsupported auxiliary compatibility")
     require(manifest["format"] in FORMATS, "unsupported auxiliary table format")
     require(manifest["word_rule"] in WORD_RULES, "unsupported auxiliary word rule")
     require(manifest["source_kind"] in SOURCE_KINDS, "unsupported auxiliary source kind")

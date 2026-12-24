@@ -153,6 +153,9 @@ pub struct DictionaryLibrarySnapshotObject {
     pub effective_base_id: String,
     pub enabled_extension_ids: Vec<String>,
     pub effective_auxiliary_id: Option<String>,
+    pub selected_auxiliary_id: Option<String>,
+    /// Why the selected auxiliary table is off; the dictionaries themselves are unaffected.
+    pub auxiliary_error: Option<String>,
     pub pending_desired_base_id: Option<String>,
     pub pending_enabled_extension_ids: Vec<String>,
     pub pending_message: Option<String>,
@@ -170,6 +173,8 @@ impl From<DictionaryLibrarySnapshot> for DictionaryLibrarySnapshotObject {
             pending_enabled_extension_ids: snapshot.pending_enabled_extension_ids,
             pending_message: snapshot.pending_message,
             library_error: snapshot.library_error,
+            selected_auxiliary_id: snapshot.selected_auxiliary_id,
+            auxiliary_error: snapshot.auxiliary_error,
         }
     }
 }
@@ -363,32 +368,19 @@ pub enum AuxiliaryRuleObject {
     Stroke,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
-pub enum AuxiliaryCompatibilityObject {
-    None,
-    Ziranma,
-    Xiaohe,
-}
-
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct AuxiliaryImportOptionsObject {
     pub rule: AuxiliaryRuleObject,
-    pub compatibility: AuxiliaryCompatibilityObject,
 }
 
 impl From<lingxi_windows::AuxiliaryImportOptions> for AuxiliaryImportOptionsObject {
     fn from(options: lingxi_windows::AuxiliaryImportOptions) -> Self {
-        use lingxi_windows::{AuxiliaryCompatibility, AuxiliaryRule};
+        use lingxi_windows::AuxiliaryRule;
         Self {
             rule: match options.rule {
                 AuxiliaryRule::None => AuxiliaryRuleObject::None,
                 AuxiliaryRule::FirstLast => AuxiliaryRuleObject::FirstLast,
                 AuxiliaryRule::Stroke => AuxiliaryRuleObject::Stroke,
-            },
-            compatibility: match options.compatibility {
-                AuxiliaryCompatibility::None => AuxiliaryCompatibilityObject::None,
-                AuxiliaryCompatibility::Ziranma => AuxiliaryCompatibilityObject::Ziranma,
-                AuxiliaryCompatibility::Xiaohe => AuxiliaryCompatibilityObject::Xiaohe,
             },
         }
     }
@@ -844,6 +836,22 @@ impl DesktopHost {
         self.updates.command(&mut self.host, &action, checks, install)
     }
 
+    /// Installs the offered update, dropping only the resources the user confirmed.
+    pub fn dictionary_install(&mut self, confirmed_dropped: Vec<String>) -> String {
+        self.updates
+            .install(&mut self.host, &confirmed_dropped.into_iter().collect())
+    }
+
+    /// Downloads, stops or removes one optional resource by its release resource ID.
+    pub fn dictionary_resource_command(&mut self, action: String, id: String) -> String {
+        self.updates.resource_command(&mut self.host, &action, &id)
+    }
+
+    /// The license text of one optional resource, or why it cannot be shown.
+    pub fn dictionary_license(&mut self, id: String) -> String {
+        self.updates.license_text(&id)
+    }
+
     /// Processes one normalized desktop key.
     pub fn process_key(&mut self, key: DesktopKeyObject) -> DesktopSnapshotObject {
         self.host.process_key(key.into()).into()
@@ -1167,23 +1175,17 @@ impl DesktopHost {
             .into()
     }
 
-    /// Imports one auxiliary table using the selected parser rule and compatibility metadata.
+    /// Imports one auxiliary table using the selected parser rule.
     pub fn import_auxiliary_dictionary(&mut self, source: String, options: AuxiliaryImportOptionsObject) -> DictionaryOperationResultObject {
-        use lingxi_windows::{AuxiliaryCompatibility, AuxiliaryImportOptions, AuxiliaryRule};
+        use lingxi_windows::{AuxiliaryImportOptions, AuxiliaryRule};
         let rule = match options.rule {
             AuxiliaryRuleObject::None => AuxiliaryRule::None,
             AuxiliaryRuleObject::FirstLast => AuxiliaryRule::FirstLast,
             AuxiliaryRuleObject::Stroke => AuxiliaryRule::Stroke,
         };
-        let compatibility = match options.compatibility {
-            AuxiliaryCompatibilityObject::None => AuxiliaryCompatibility::None,
-            AuxiliaryCompatibilityObject::Ziranma => AuxiliaryCompatibility::Ziranma,
-            AuxiliaryCompatibilityObject::Xiaohe => AuxiliaryCompatibility::Xiaohe,
-        };
-        self.host.import_auxiliary_dictionary(
-            Path::new(&source),
-            AuxiliaryImportOptions { rule, compatibility },
-        ).into()
+        self.host
+            .import_auxiliary_dictionary(Path::new(&source), AuxiliaryImportOptions { rule })
+            .into()
     }
 
     /// Selects one verified auxiliary table, or clears the selection when the id is empty.

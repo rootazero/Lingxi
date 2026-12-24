@@ -9,7 +9,24 @@ public struct InstalledDictionaryRelease: Sendable {
     public let release: DictionaryRelease
     let manifestBytes: Data
     fileprivate var stagedResources: [String: URL] = [:]
+    /// Set while preparing or rolling back; otherwise derived from the wanted list on demand.
+    fileprivate var expectedIDs: Set<String>?
+    private var root: URL { directory.deletingLastPathComponent().deletingLastPathComponent() }
+    /// Required resources plus wanted ones. An unreadable wanted list leaves only the required set.
+    public var expectedResources: [DictionaryResource] {
+        var ids = expectedIDs
+        if ids == nil {
+            let wanted = try? DictionaryInstallation(root: root).wantedResourceIDs()
+            ids = release.expectedResourceIDs(wanted: wanted ?? [])
+        }
+        return release.resources.filter { ids?.contains($0.id) == true }
+    }
     public var hasStagedRepairs: Bool { !stagedResources.isEmpty }
+    /// A prepared candidate follows the wanted list when it changes after preparation.
+    package mutating func expect(_ ids: Set<String>) {
+        expectedIDs = ids
+        stagedResources = stagedResources.filter { ids.contains($0.key) }
+    }
     public func url(for id: String) -> URL? {
         release.resources.first(where: { $0.id == id }).map { url(resource: $0) }
     }
@@ -19,7 +36,6 @@ public struct InstalledDictionaryRelease: Sendable {
 
     public func url(resource: DictionaryResource) -> URL {
         if let staged = stagedResources[resource.id] { return staged }
-        let root = directory.deletingLastPathComponent().deletingLastPathComponent()
         return root.appendingPathComponent(resource.installedPath(releaseID: release.releaseID))
     }
 }
@@ -182,7 +198,7 @@ public struct DictionaryInstallation: Sendable {
             try release.validateLexiconCount(selectedExtensions: value.enabledExtensionIDs.count)
         } else if value.enabledExtensionIDs.count >= DictionaryRelease.maxLexicons {
             // An import-only host still needs one base.
-            throw DictionaryDistributionError.invalid("Dictionary selection exceeds the 256 lexicon limit")
+            throw DictionaryDistributionError.tooManyLexicons
         }
         try saveJSON(value, at: root.appendingPathComponent("selection.json"))
     }
@@ -191,14 +207,14 @@ public struct DictionaryInstallation: Sendable {
     public func finalize(_ installation: InstalledDictionaryRelease,
                          validate: @Sendable (URL, DictionaryResource) throws -> Void) throws {
         try finalize(installation, validateResource: { file, resource, _ in try validate(file, resource) }) { installed in
-            for resource in installed.release.resources { try validate(installed.url(resource: resource), resource) }
+            for resource in installed.expectedResources { try validate(installed.url(resource: resource), resource) }
         }
     }
 
     public func preflight(_ installation: InstalledDictionaryRelease,
                           validateRelease: @Sendable (InstalledDictionaryRelease) throws -> Void) throws {
         try installation.release.validateLexiconCount(selectedExtensions: selection().enabledExtensionIDs.count)
-        try verify(installation.release) { installation.url(resource: $0) }
+        for resource in installation.expectedResources { try verify(resource, at: installation.url(resource: resource)) }
         try validateRelease(installation)
     }
 
@@ -209,9 +225,11 @@ public struct DictionaryInstallation: Sendable {
                          validateRelease: @Sendable (InstalledDictionaryRelease) throws -> Void) throws {
         try preflight(installation, validateRelease: validateRelease)
         if installation.hasStagedRepairs {
-            guard let current = try active(), current.release == installation.release else {
+            guard var current = try active(), current.release == installation.release else {
                 throw DictionaryDistributionError.invalid("Active dictionary changed during repair")
             }
+            // Added resources are not in the wanted list yet, but need receipts now.
+            current.expectedIDs = installation.expectedIDs
             try replaceResources(in: current, staged: installation.stagedResources) {
                 try publishReceipts(current, repairMalformedReceipts: repairMalformedReceipts, validateResource: validateResource)
             }
@@ -234,6 +252,8 @@ public struct DictionaryInstallation: Sendable {
                 let destination = current.url(resource: resource)
                 _ = try dictionaryRelativePath(root: root, file: destination)
                 let directory = destination.deletingLastPathComponent()
+                // Checked before creating: a linked parent would receive the new directories.
+                try validateImportDirectory(directory)
                 try files.createDirectory(at: directory, withIntermediateDirectories: true)
                 let replacement = directory.appendingPathComponent(".repair-\(UUID().uuidString)")
                 defer { try? files.removeItem(at: replacement) }
@@ -291,7 +311,7 @@ public struct DictionaryInstallation: Sendable {
 
     public func needsReceiptBackfill(_ installed: InstalledDictionaryRelease) throws -> Bool {
         let receipts = try receipts(forReleaseID: installed.release.releaseID)
-        return installed.release.resources.contains { resource in
+        return bindableResources(in: installed).contains { resource in
             receipts[resource.id].map { !receiptMatches($0, resource: resource, installed: installed) } ?? true
         }
     }
@@ -316,7 +336,7 @@ public struct DictionaryInstallation: Sendable {
         let releaseID = installed.release.releaseID
         let receipts = index?.receipts(forReleaseID: releaseID) ?? [:]
         var diagnostics: [String] = []
-        let resources = installed.release.resources
+        let resources = bindableResources(in: installed)
         for resource in resources.filter({ $0.kind == "base" }) + resources.filter({ $0.kind != "base" }) {
             do {
                 let file = installed.url(resource: resource)
@@ -359,9 +379,17 @@ public struct DictionaryInstallation: Sendable {
         return diagnostics
     }
 
+    /// An absent optional resource is not downloaded; there is nothing to bind.
+    private func bindableResources(in installed: InstalledDictionaryRelease) -> [DictionaryResource] {
+        let required = installed.release.requiredResourceIDs
+        return installed.expectedResources.filter {
+            required.contains($0.id) || dictionaryItemExists(installed.url(resource: $0))
+        }
+    }
+
     /// A link at the dictionary root resolves away, so every child path would validate inside the
     /// link target. Missing roots are created later and have no link to follow yet.
-    private func requireTrustedRoot() throws {
+    func requireTrustedRoot() throws {
         guard root.standardizedFileURL.lastPathComponent == root.lastPathComponent else {
             throw DictionaryDistributionError.invalid("Invalid dictionary root: \(root.path)")
         }
@@ -554,8 +582,36 @@ public struct DictionaryInstallation: Sendable {
 
     public func blockedReleaseIDs() throws -> Set<String> { try state().blocked }
 
-    public func prepare(stage: URL, release: DictionaryRelease, capabilities: [String: Int]) throws -> InstalledDictionaryRelease {
+    /// The resources in `ids` that an install of `release` still has to fetch: all of them until the
+    /// release is published, then only missing or damaged files.
+    package func resourcesToDownload(for release: DictionaryRelease, ids: Set<String>) -> [DictionaryResource] {
+        let selected = release.resources.filter { ids.contains($0.id) }
+        guard let published = try? load(release.releaseID), published.release == release else { return selected }
+        return selected.filter { resource in
+            let file = published.url(resource: resource)
+            return (try? dictionaryRelativePath(root: root, file: file)) == nil || (try? verify(resource, at: file)) == nil
+        }
+    }
+
+    /// Drops what an unactivated release holds of resources that are no longer wanted. The active
+    /// release and the rollback target keep everything.
+    package func removeUnused(_ ids: Set<String>, from installed: InstalledDictionaryRelease) throws {
+        let value = try state()
+        let releaseID = installed.release.releaseID
+        guard releaseID != value.active, releaseID != value.previous else { return }
+        try removeResources(ids, of: installed)
+    }
+
+    /// `resourceIDs` is the whole set this installation should hold. When the release is already
+    /// published, `stage` only needs the files that are missing or damaged.
+    public func prepare(stage: URL, release: DictionaryRelease, resourceIDs: Set<String>,
+                        capabilities: [String: Int]) throws -> InstalledDictionaryRelease {
         try release.validate(capabilities: capabilities)
+        guard resourceIDs.isSuperset(of: release.requiredResourceIDs),
+              release.closure(of: resourceIDs) == resourceIDs else {
+            throw DictionaryDistributionError.invalid("Incomplete dictionary resource selection")
+        }
+        let selected = release.resources.filter { resourceIDs.contains($0.id) }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         let manifestBytes = try encoder.encode(release)
@@ -565,27 +621,56 @@ public struct DictionaryInstallation: Sendable {
               stage.resolvingSymlinksInPath() == stage.standardizedFileURL else {
             throw DictionaryDistributionError.invalid("Invalid dictionary staging directory")
         }
-        try verify(release) { stage.appendingPathComponent($0.filename) }
         let destination = root.appendingPathComponent("releases/\(release.releaseID)")
-        if FileManager.default.fileExists(atPath: destination.path) {
+        let published = FileManager.default.fileExists(atPath: destination.path)
+        for resource in selected {
+            let file = stage.appendingPathComponent(resource.filename)
+            if !published || dictionaryItemExists(file) { try verify(resource, at: file) }
+        }
+        if published {
             guard let existing = try load(release.releaseID), existing.release == release else {
                 throw DictionaryDistributionError.invalid("Published dictionary release changed: \(release.releaseID)")
             }
             var candidate = existing
-            for resource in release.resources {
-                do { try verify(resource, at: existing.url(resource: resource)) }
+            candidate.expectedIDs = resourceIDs
+            for resource in selected {
+                let installed = existing.url(resource: resource)
+                do { try verify(resource, at: installed) }
                 catch {
-                    guard try activeReleaseID() == release.releaseID else { throw error }
-                    candidate.stagedResources[resource.id] = stage.appendingPathComponent(resource.filename)
+                    let staged = stage.appendingPathComponent(resource.filename)
+                    if try activeReleaseID() == release.releaseID {
+                        try verify(resource, at: staged)
+                        candidate.stagedResources[resource.id] = staged
+                    } else {
+                        // No host reads an inactive release, so a verified copy goes straight in.
+                        guard dictionaryItemExists(staged) else { throw error }
+                        // Checked first: a linked parent would receive the file or new directories.
+                        try validateImportDirectory(installed.deletingLastPathComponent())
+                        try FileManager.default.createDirectory(at: installed.deletingLastPathComponent(),
+                                                                withIntermediateDirectories: true)
+                        // Replaces a damaged file or a link itself, never what a link points to.
+                        guard rename(staged.path, installed.path) == 0 else {
+                            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                        }
+                    }
                 }
             }
             if !candidate.hasStagedRepairs { try FileManager.default.removeItem(at: stage) }
+            // Left by an earlier preparation. A failure keeps the file, which nothing reads.
+            let unselected = Set(release.optionalResources.map(\.id)).subtracting(resourceIDs)
+            do { try removeUnused(unselected, from: candidate) }
+            catch { NSLog("Could not remove unused dictionary files of %@: %@", release.releaseID, error.localizedDescription) }
             return candidate
+        }
+        // A resource removed while it was downloading is not published with the release.
+        for resource in release.resources where !resourceIDs.contains(resource.id) {
+            let file = stage.appendingPathComponent(resource.filename)
+            if dictionaryItemExists(file) { try FileManager.default.removeItem(at: file) }
         }
         // Category directories may be left by an interrupted prepare, but are never
         // active until the completed manifest and single active record are committed.
         for category in ["base", "extensions", "auxiliary", "wubi86"] {
-            let files = release.resources.filter { $0.installedPath(releaseID: release.releaseID).hasPrefix(category + "/") }
+            let files = selected.filter { $0.installedPath(releaseID: release.releaseID).hasPrefix(category + "/") }
             guard !files.isEmpty else { continue }
             let grouped = stage.appendingPathComponent(category)
             try FileManager.default.createDirectory(at: grouped, withIntermediateDirectories: true)
@@ -600,7 +685,8 @@ public struct DictionaryInstallation: Sendable {
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         try manifestBytes.write(to: stage.appendingPathComponent("manifest.json"), options: .atomic)
         try FileManager.default.moveItem(at: stage, to: destination)
-        let installed = InstalledDictionaryRelease(directory: destination, release: release, manifestBytes: manifestBytes)
+        var installed = InstalledDictionaryRelease(directory: destination, release: release, manifestBytes: manifestBytes)
+        installed.expectedIDs = resourceIDs
         // Receipt issuance is deferred until finalize(_:validate:) after native validation.
         return installed
     }
@@ -615,6 +701,7 @@ public struct DictionaryInstallation: Sendable {
         try installation.release.validateLexiconCount(selectedExtensions: selection().enabledExtensionIDs.count)
         var value = try state()
         guard value.active != installation.release.releaseID else { return }
+        try adoptInstalledResources(of: value.active)
         value.previous = value.active
         value.active = installation.release.releaseID
         try save(value)
@@ -625,16 +712,29 @@ public struct DictionaryInstallation: Sendable {
                          validateResource: DictionaryResourceValidator,
                          validateRelease: @Sendable (InstalledDictionaryRelease) throws -> Void) throws -> InstalledDictionaryRelease {
         var value = try state()
-        guard let previous = value.previous, let target = try load(previous) else {
-            throw DictionaryDistributionError.invalid("No previous dictionary installation")
+        guard let previous = value.previous, var target = try load(previous) else {
+            throw DictionaryDistributionError.noPreviousRelease
         }
         try target.release.validate(capabilities: capabilities)
+        // A wanted resource the older release never downloaded does not block going back.
+        let required = target.release.requiredResourceIDs
+        var expected = required
+        for id in (try? wantedResourceIDs()) ?? [] {
+            let closure = target.release.closure(of: [id])
+            if target.release.resources.allSatisfy({
+                !closure.contains($0.id) || required.contains($0.id) || dictionaryItemExists(target.url(resource: $0))
+            }) { expected.formUnion(closure) }
+        }
+        target.expectedIDs = expected
         try preflight(target, validateRelease: validateRelease)
         let replacedMalformedIndex = try publishReceipts(target, repairMalformedReceipts: true, validateResource: validateResource)
         if let active = value.active { value.blocked.insert(active) }
         value.previous = nil
         value.active = previous
-        do { try save(value) }
+        do {
+            try adoptInstalledResources(of: try state().active)
+            try save(value)
+        }
         catch {
             if let replacedMalformedIndex {
                 try replacedMalformedIndex.write(to: root.appendingPathComponent("receipts.json"), options: .atomic)
@@ -713,15 +813,15 @@ public struct DictionaryInstallation: Sendable {
         return Int64(size)
     }
 
-    private func saveJSON<T: Encodable>(_ value: T, at file: URL) throws {
+    func saveJSON<T: Encodable>(_ value: T, at file: URL) throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try JSONEncoder().encode(value).write(to: file, options: .atomic)
     }
-    /// Update checks verify the whole manifest, even resources a working keyboard can skip.
-    package func isComplete(_ installed: InstalledDictionaryRelease) -> Bool {
+    /// Update checks verify every expected resource, even ones a working keyboard can skip.
+    package func isComplete(_ installed: InstalledDictionaryRelease, expecting ids: Set<String>) -> Bool {
         do {
             let receipts = try receiptIndex()?.receipts(forReleaseID: installed.release.releaseID)
-            for resource in installed.release.resources {
+            for resource in installed.release.resources where ids.contains(resource.id) {
                 let file = installed.url(resource: resource)
                 _ = try dictionaryRelativePath(root: root, file: file)
                 if let receipts {
@@ -734,21 +834,17 @@ public struct DictionaryInstallation: Sendable {
         } catch { return false }
     }
 
-    private func verify(_ release: DictionaryRelease, url: (DictionaryResource) -> URL) throws {
-        for resource in release.resources { try verify(resource, at: url(resource)) }
-    }
-
-    private func verify(_ resource: DictionaryResource, at file: URL) throws {
+    func verify(_ resource: DictionaryResource, at file: URL) throws {
         let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true,
               Int64(values.fileSize ?? -1) == resource.byteLength,
               try dictionarySHA256(file: file) == resource.sha256 else {
-            throw DictionaryDistributionError.invalid("Dictionary resource mismatch: \(resource.filename)")
+            throw DictionaryDistributionError.resourceMismatch(resource.filename)
         }
     }
 
 
-    private func load(_ id: String?) throws -> InstalledDictionaryRelease? {
+    func load(_ id: String?) throws -> InstalledDictionaryRelease? {
         guard let id else { return nil }
         guard DictionaryRelease.validReleaseID(id) else { throw DictionaryDistributionError.invalid("Invalid installed dictionary ID") }
         let directory = root.appendingPathComponent("releases/\(id)")

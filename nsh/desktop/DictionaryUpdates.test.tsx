@@ -1,10 +1,10 @@
 import { expect, open, test } from "nsh/test";
 
 test("dictionary updates show versions and submit download with current policy", async () => {
-  const app = await open("./DictionaryUpdates.fixture.tsx", { platform: "windows", width: 1000, height: 900, host: { handlers: { dictionaryUpdateCommand: null } } });
+  const app = await open("./DictionaryUpdates.fixture.tsx", { platform: "windows", width: 1000, height: 900, host: { handlers: { dictionaryUpdateCommand: null, dictionaryInstall: null } } });
   expect(app.texts().join("\n")).toContain("2026.11.13.1");
   await app.press("下载更新");
-  expect(app.host.posts().filter((post) => post.name === "dictionaryUpdateCommand")[0].data).toMatchObject({ action: "install", checks: true, install: false });
+  expect(app.host.posts().filter((post) => post.name === "dictionaryInstall")[0].data).toEqual({ confirmedDropped: [] });
   expect(app.texts()).toContain("正在下载词库");
   expect(app.texts()).toContain("0.5 / 1.0 MB");
 });

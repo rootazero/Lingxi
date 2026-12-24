@@ -14,8 +14,10 @@ final class IOSDictionaryUpdateCoordinator {
     private let service: DictionaryUpdateService?
     private var timer: Timer?
     private var refreshing = false
+    private var rollbackRequested = false
 
-    init(configurationDirectory: URL?, channelURL: URL? = nil, appBundle: Bundle = .main) {
+    init(configurationDirectory: URL?, channelURL: URL? = nil, appBundle: Bundle = .main,
+         service provided: DictionaryUpdateService? = nil) {
         guard let configurationDirectory else {
             service = nil
             errorMessage = "共享配置目录不可用，暂时无法初始化词库。"
@@ -27,13 +29,13 @@ final class IOSDictionaryUpdateCoordinator {
         try? IOSDictionaryReleaseValidation.backfillReceipts(in: root)
         Self.migrateLegacyDictionaries(in: root, appBundle: appBundle)
         do {
-            service = try DictionaryUpdateService(root: root,
+            service = try provided ?? DictionaryUpdateService(root: root,
                 channelURL: channelURL ?? (Bundle.main.object(forInfoDictionaryKey: "LingxiDictionaryChannelURL") as? String).flatMap(URL.init(string:)),
                 validateResource: IOSDictionaryReleaseValidation.validate,
                 validate: IOSDictionaryReleaseValidation.validate)
         } catch {
             service = nil
-            errorMessage = error.localizedDescription
+            errorMessage = DictionaryUserMessage.text(for: error)
         }
     }
 
@@ -90,11 +92,21 @@ final class IOSDictionaryUpdateCoordinator {
 
     func background() { timer?.invalidate(); timer = nil }
     func check(manual: Bool = true) { perform { await $0.check(manual: manual) } }
-    func install() { perform { await $0.installAvailable() } }
+    func install(dropping confirmed: Set<String>) { perform { await $0.installAvailable(dropping: confirmed) } }
     func rollback() {
+        guard service != nil else { return }
+        errorMessage = nil
+        rollbackRequested = true
+        Task { await refresh() }
+    }
+    func downloadOptional(_ id: String) {
         perform { [weak self] service in
-            try await service.rollback()
-            self?.didActivate()
+            if await service.downloadOptional(id) { self?.didActivate() }
+        }
+    }
+    func removeOptional(_ id: String, activeIDs: Set<String>) {
+        perform { [weak self] service in
+            if try await service.removeOptional(id, activeIDs: activeIDs) { self?.didActivate() }
         }
     }
     func setAutomatic(checks: Bool, install: Bool) {
@@ -118,8 +130,18 @@ final class IOSDictionaryUpdateCoordinator {
         guard let service else { return }
         errorMessage = nil
         Task {
+            // Shows the queued state and the progress while the action runs.
+            var running = true
+            let progress = Task {
+                while running {
+                    await refresh()
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+            }
             do { try await action(service) }
-            catch { errorMessage = error.localizedDescription }
+            catch { errorMessage = DictionaryUserMessage.text(for: error) }
+            running = false
+            await progress.value
             await refresh()
         }
     }
@@ -128,11 +150,25 @@ final class IOSDictionaryUpdateCoordinator {
         guard let service, !refreshing else { return }
         refreshing = true
         defer { refreshing = false }
-        if await service.snapshot().phase == .readyToActivate {
+        let state = await service.snapshot()
+        // The service refuses both during an optional download, so they wait for it.
+        if !state.optionalResources.contains(where: { $0.phase == .downloading }) {
             do {
-                try await service.activatePrepared()
-                didActivate()
-            } catch { errorMessage = error.localizedDescription }
+                if rollbackRequested {
+                    rollbackRequested = false
+                    do { try await service.rollback() }
+                    catch let refusal as DictionaryOptionalDownloadInProgress {
+                        rollbackRequested = true
+                        throw refusal
+                    }
+                    didActivate()
+                } else if state.phase == .readyToActivate {
+                    try await service.activatePrepared()
+                    didActivate()
+                }
+            } catch is DictionaryOptionalDownloadInProgress {
+                // A download started after the snapshot and nothing changed; a later refresh acts again.
+            } catch { errorMessage = DictionaryUserMessage.text(for: error) }
         }
         snapshot = await service.snapshot()
         NotificationCenter.default.post(name: Self.changed, object: self)

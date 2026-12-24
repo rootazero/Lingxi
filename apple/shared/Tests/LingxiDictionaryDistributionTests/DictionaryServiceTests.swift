@@ -3,13 +3,14 @@ import Testing
 @testable import LingxiDictionaryDistribution
 import LingxiDictionaryStorage
 
-private final class HTTPFixture {
+final class HTTPFixture {
     let process: Process
     let channel: URL
-    init(mode: String = "normal", root: URL = fixture) throws {
+    init(mode: String = "normal", root: URL = fixture, control: URL? = nil) throws {
         process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         process.arguments = ["python3", URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("http_fixture.py").path, root.path, mode]
+            + (control.map { [$0.path] } ?? [])
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -183,6 +184,8 @@ struct DictionaryServiceTests {
             extra.filename = "domain-\(i).lx"
             try files.linkItem(at: releaseDirectory.appendingPathComponent(template.filename), to: releaseDirectory.appendingPathComponent(extra.filename))
             release.resources.append(extra)
+            // Required, so all of them are installed and count against the budget.
+            release.defaultResourceIDs.append(extra.id)
         }
         try JSONEncoder().encode(release).write(to: manifest)
         let server = try HTTPFixture(root: source)
@@ -191,7 +194,7 @@ struct DictionaryServiceTests {
         await service.check(manual: true)
         if officialCount == 257 {
             #expect(await service.snapshot().phase == .failed)
-            #expect(await service.snapshot().message?.contains("256 lexicon") == true)
+            #expect(await service.snapshot().message == "词库服务器返回的数据无法识别。")
             #expect(try installation.activeReleaseID() == nil)
             return
         }
@@ -211,7 +214,10 @@ struct DictionaryServiceTests {
             #expect(try installation.hostResources()?.extensions.count == 255)
             return
         }
-        await #expect(throws: (any Error).self) { try await service.activatePrepared() }
+        do {
+            try await service.activatePrepared()
+            Issue.record("more than 256 dictionaries were activated")
+        } catch { #expect(DictionaryUserMessage.text(for: error) == "启用的词库超过 256 个，请先停用一部分。") }
         #expect(try installation.activeReleaseID() == nil)
         try installation.setSelection(DictionarySelectionState())
         try await service.activatePrepared()
@@ -231,7 +237,7 @@ struct DictionaryServiceTests {
         let server = try HTTPFixture(mode: "oversize-manifest", root: fixture.deletingLastPathComponent().appendingPathComponent("synthetic-v2"))
         let update = try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { _ in })
         await update.check(manual: true)
-        #expect(await update.snapshot().message?.contains("manifest too large") == true)
+        #expect(await update.snapshot().message == "词库服务器返回的数据无法识别。")
         #expect(try Data(contentsOf: active) == pointer)
     }
 
@@ -310,7 +316,7 @@ struct DictionaryServiceTests {
         var release = try JSONDecoder().decode(DictionaryRelease.self, from: Data(contentsOf: stage.appendingPathComponent("manifest.json")))
         release.releaseID = id
         release.resources = release.resources.map { var item = $0; item.version = id; return item }
-        return try installation.prepare(stage: stage, release: release, capabilities: DictionaryUpdateService.capabilities)
+        return try installation.prepare(stage: stage, release: release, resourceIDs: Set(release.resources.map(\.id)), capabilities: DictionaryUpdateService.capabilities)
     }
 
     @Test(arguments: ["missing-file", "malformed-receipt", "native-rejected"])
@@ -631,7 +637,7 @@ struct DictionaryServiceTests {
         await service.check(manual: true)
         let snapshot = await service.snapshot()
         #expect(snapshot.phase == .failed)
-        #expect(snapshot.message?.contains("manifest") == true)
+        #expect(snapshot.message == "已安装的词库信息无法读取，请回退或重新安装。")
         #expect(snapshot.activeReleaseID == current.release.releaseID)
     }
 
@@ -712,7 +718,7 @@ struct DictionaryServiceTests {
         old.releaseID = "2026.11.12.1"
         old.resources = old.resources.map { var resource = $0; resource.version = old.releaseID; return resource }
         let installation = DictionaryInstallation(root: root)
-        try installation.activate(installation.prepare(stage: stage, release: old, capabilities: DictionaryUpdateService.capabilities))
+        try installation.activate(installation.prepare(stage: stage, release: old, resourceIDs: Set(old.resources.map(\.id)), capabilities: DictionaryUpdateService.capabilities))
         let service = try DictionaryUpdateService(root: root, channelURL: server.channel, validateResource: { _, _, _ in }, validate: { _ in })
         await service.check(manual: true)
         #expect(await service.snapshot().phase == .available)
@@ -721,6 +727,100 @@ struct DictionaryServiceTests {
         try await service.setPolicy(policy)
         #expect(await service.snapshot().phase == .current)
         #expect(await service.snapshot().availableReleaseID == nil)
+    }
+
+    /// Installs only the required set of the `synthetic-v3` release the HTTP fixture publishes, either under
+    /// that release ID or under an older one so the published release is an update.
+    func installRequiredScopedRelease(root: URL, channel: URL, underPublishedID: Bool) throws
+        -> (publishedID: String, installed: InstalledDictionaryRelease) {
+        let scoped = fixture.deletingLastPathComponent().appendingPathComponent("synthetic-v3")
+        let stage = root.appendingPathComponent("staging/old")
+        try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: scoped.appendingPathComponent("release"), to: stage)
+        var old = try DictionaryRelease.decodeManifest(Data(contentsOf: stage.appendingPathComponent("manifest.json")))
+        let publishedID = old.releaseID
+        // The HTTP fixture publishes the manifest with its own URLs; a repair needs the identical release.
+        old.resources = old.resources.map {
+            var resource = $0
+            resource.url = channel.deletingLastPathComponent().appendingPathComponent(resource.filename)
+            return resource
+        }
+        if !underPublishedID {
+            old.releaseID = "2026.11.12.1"
+            old.resources = old.resources.map { var resource = $0; resource.version = old.releaseID; return resource }
+        }
+        let installation = DictionaryInstallation(root: root)
+        let installed = try installation.prepare(stage: stage, release: old, resourceIDs: old.requiredResourceIDs,
+                                                 capabilities: DictionaryUpdateService.capabilities)
+        try installation.finalize(installed) { _, _ in }
+        try installation.activate(installed)
+        return (publishedID, installed)
+    }
+
+    @Test(arguments: [false, true])
+    func activationDownloadsAndRecordsNoOptionalResource(sameReleaseRepair: Bool) async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        let installed = try install(harness, underPublishedID: sameReleaseRepair)
+        // A damaged required file is what makes the service download the published release again.
+        if sameReleaseRepair { try FileManager.default.removeItem(at: try #require(installed.url(kind: "emoji"))) }
+
+        let service = try harness.service()
+        await service.check(manual: true)
+        await service.installAvailable()
+        try await service.activatePrepared()
+
+        #expect(try harness.installation.activeReleaseID() == harness.publishedID)
+        #expect(try harness.installation.wantedResourceIDs().isEmpty)
+        #expect(!harness.requests().contains { OptionalHarness.tableFiles.contains($0) })
+        if sameReleaseRepair {
+            #expect(harness.requests() == ["channel.json", "manifest.json", "emoji-annotations.tsv"])
+        }
+    }
+
+    @Test func activationAdoptsInstalledOptionalsWhenTheWantedListIsMissing() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness, underPublishedID: false)
+        let service = try harness.service()
+        #expect(await service.downloadOptional("moqi"))
+        try FileManager.default.removeItem(at: harness.wantedFile)
+
+        try await update(service)
+
+        #expect(try harness.installation.activeReleaseID() == harness.publishedID)
+        #expect(try harness.installation.wantedResourceIDs() == ["moqi"])
+        #expect(try harness.servedTables() == ["moqi"])
+    }
+    @Test func unknownWantedSchemaSurvivesUpdateAndRollback() async throws {
+        let server = try HTTPFixture(root: fixture.deletingLastPathComponent().appendingPathComponent("synthetic-v3"))
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (publishedID, installed) = try installRequiredScopedRelease(root: root, channel: server.channel,
+                                                                        underPublishedID: false)
+        let wantedFile = root.appendingPathComponent("optional-resources.json")
+        let future = Data(#"{"schema_version":2,"tables":{"moqi":true}}"#.utf8)
+        try future.write(to: wantedFile)
+        let installation = DictionaryInstallation(root: root)
+        func expectUsableBase(_ releaseID: String) throws {
+            #expect(try installation.activeReleaseID() == releaseID)
+            let host = try #require(try installation.hostResources())
+            #expect(host.base.id == "official-base")
+            #expect(FileManager.default.isReadableFile(atPath: host.base.url.path))
+            #expect(host.auxiliary.isEmpty)
+            #expect(!host.diagnostics.isEmpty)
+            #expect(try Data(contentsOf: wantedFile) == future)
+        }
+
+        let service = try DictionaryUpdateService(root: root, channelURL: server.channel, validateResource: { _, _, _ in }, validate: { _ in })
+        await service.check(manual: true)
+        if await service.snapshot().phase == .available { await service.installAvailable() }
+        #expect(await service.snapshot().phase == .readyToActivate)
+        try await service.activatePrepared()
+        try expectUsableBase(publishedID)
+
+        try await service.rollback()
+        try expectUsableBase(installed.release.releaseID)
     }
 
     @Test(arguments: ["bad-manifest", "bad-file"])
@@ -746,7 +846,7 @@ struct DictionaryServiceTests {
         let missing = try DictionaryUpdateService(root: root.appendingPathComponent("missing"), channelURL: nil, validateResource: { _, _, _ in }, validate: { _ in })
         await missing.check(manual: true)
         #expect(await missing.snapshot().phase == .failed)
-        #expect(await missing.snapshot().message?.contains("channel") == true)
+        #expect(await missing.snapshot().message == "没有配置词库下载地址。")
     }
 
     @Test func concurrentChecksCoalesceAndCancellationLeavesNoActiveVersion() async throws {
@@ -776,4 +876,1065 @@ struct DictionaryServiceTests {
         #expect(await service.snapshot().phase == .failed)
         #expect(try DictionaryInstallation(root: root).active() == nil)
     }
+}
+
+/// A private copy of synthetic-v3 behind the HTTP fixture, so a test can hold, break or
+/// republish what the server returns, plus an empty dictionary root.
+struct OptionalHarness {
+    static let tableFiles = ["aux-strokes.tsv", "wanxiang.tsv", "moqi.tsv"]
+    let publishedID = "2026.12.22.3"
+    let directory: URL
+    let root: URL
+    let served: URL
+    let control: URL
+    let server: HTTPFixture
+    var installation: DictionaryInstallation { DictionaryInstallation(root: root) }
+    var wantedFile: URL { root.appendingPathComponent("optional-resources.json") }
+
+    init() throws {
+        directory = try temporaryRoot()
+        root = directory.appendingPathComponent("dict")
+        served = directory.appendingPathComponent("served")
+        control = directory.appendingPathComponent("control")
+        for folder in [root, served, control.appendingPathComponent("hold"), control.appendingPathComponent("fail")] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        try FileManager.default.copyItem(at: fixture.deletingLastPathComponent().appendingPathComponent("synthetic-v3/release"),
+                                         to: served.appendingPathComponent("release"))
+        server = try HTTPFixture(root: served, control: control)
+    }
+
+    func remove() {
+        try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: wantedFile.path)
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    func service() throws -> DictionaryUpdateService {
+        try DictionaryUpdateService(root: root, channelURL: server.channel,
+                                    validateResource: { _, _, _ in }, validate: { _ in })
+    }
+
+    func requests() -> [String] {
+        let log = (try? String(contentsOf: control.appendingPathComponent("requests.log"), encoding: .utf8)) ?? ""
+        return log.split(separator: "\n").map(String.init)
+    }
+
+    func requests(after count: Int) -> [String] { Array(requests().dropFirst(count)) }
+
+    func hold(_ name: String) throws { try Data().write(to: control.appendingPathComponent("hold/\(name)")) }
+    func unhold(_ name: String) { try? FileManager.default.removeItem(at: control.appendingPathComponent("hold/\(name)")) }
+    func fail(_ name: String, _ rule: String) throws {
+        try Data(rule.utf8).write(to: control.appendingPathComponent("fail/\(name)"))
+    }
+    func heal(_ name: String) { try? FileManager.default.removeItem(at: control.appendingPathComponent("fail/\(name)")) }
+
+    /// Waits for the server to receive the request; a condition, not a timing assumption.
+    func waitForRequest(_ name: String, times: Int = 1) async throws {
+        for _ in 0..<2_000 {
+            if requests().filter({ $0 == name }).count >= times { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw DictionaryDistributionError.invalid("No request for \(name)")
+    }
+
+    /// Waits until `count` callers are queued behind the running operation, so the calls overlap.
+    func waitForWaiting(_ count: Int, _ service: DictionaryUpdateService) async throws {
+        for _ in 0..<2_000 {
+            if await service.waitingCallers == count { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw DictionaryDistributionError.invalid("Never \(count) waiting callers")
+    }
+
+    /// A file of a release installed in one of the category folders.
+    func installedFile(_ category: String, _ releaseID: String, _ filename: String) -> URL {
+        root.appendingPathComponent("\(category)/official/\(releaseID)/\(filename)")
+    }
+
+    /// Publishes the served files as another release, optionally without some resources.
+    func publish(_ releaseID: String, removing: Set<String> = [], dependencies: [String: [String]] = [:]) throws {
+        let file = served.appendingPathComponent("release/manifest.json")
+        var release = try DictionaryRelease.decodeManifest(Data(contentsOf: file))
+        release.releaseID = releaseID
+        release.resources = release.resources.filter { !removing.contains($0.id) }.map {
+            var resource = $0
+            resource.version = releaseID
+            resource.dependencies += dependencies[resource.id] ?? []
+            return resource
+        }
+        try JSONEncoder().encode(release).write(to: file)
+    }
+
+    func stagingEntries() -> [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("staging").path)) ?? []
+    }
+
+    func servedTables() throws -> Set<String> {
+        Set(try #require(try installation.hostResources()).auxiliary.map(\.id))
+    }
+}
+
+func phase(_ id: String, _ service: DictionaryUpdateService) async -> DictionaryOptionalResourceState.Phase? {
+    await service.snapshot().optionalResources.first { $0.id == id }?.phase
+}
+
+private func isFailed(_ phase: DictionaryOptionalResourceState.Phase?) -> Bool {
+    if case .failed(let message) = phase { return !message.isEmpty }
+    return false
+}
+
+private func update(_ service: DictionaryUpdateService) async throws {
+    await service.check(manual: true)
+    await service.installAvailable()
+    try await service.activatePrepared()
+}
+
+private let allMoqi: Set<String> = ["moqi", "moqi-metadata", "moqi-notice"]
+
+extension DictionaryServiceTests {
+    /// Installs the required set only, from the served files.
+    @discardableResult
+    private func install(_ harness: OptionalHarness, underPublishedID: Bool = true) throws -> InstalledDictionaryRelease {
+        try installRequiredScopedRelease(root: harness.root, channel: harness.server.channel,
+                                         underPublishedID: underPublishedID).installed
+    }
+
+    @Test func firstRunRequestsOnlyRequiredResources() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        let service = try harness.service()
+
+        await service.check(manual: true)
+        let prepared = await service.snapshot()
+        try await service.activatePrepared()
+
+        let release = try #require(try harness.installation.active()).release
+        let required = release.resources.filter { release.requiredResourceIDs.contains($0.id) }
+        #expect(Set(harness.requests()) == Set(required.map(\.filename) + ["channel.json", "manifest.json"]))
+        #expect(harness.requests().count == required.count + 2)
+        #expect(prepared.totalBytes == required.reduce(0) { $0 + $1.byteLength })
+        #expect(prepared.downloadBytes == prepared.totalBytes)
+        let optional = await service.snapshot().optionalResources
+        #expect(optional.map(\.id) == ["builtin-strokes", "wanxiang", "moqi"])
+        #expect(optional.map(\.kind) == ["auxiliary", "auxiliary", "auxiliary"])
+        #expect(optional.map(\.byteLength) == [10, 7, 7])
+        #expect(optional.allSatisfy { $0.phase == .notDownloaded })
+    }
+
+    @Test func downloadingMoqiRequestsOnlyItsTable() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness)
+        let service = try harness.service()
+
+        #expect(await service.downloadOptional("moqi"))
+
+        #expect(harness.requests() == ["moqi.tsv"])
+        #expect(await phase("moqi", service) == .installed)
+        #expect(await phase("wanxiang", service) == .notDownloaded)
+        #expect(try harness.installation.wantedResourceIDs() == ["moqi"])
+        #expect(try harness.servedTables() == ["moqi"])
+        #expect(harness.stagingEntries().isEmpty)
+        #expect(await service.snapshot().phase == .idle)
+        #expect(try harness.installation.activeReleaseID() == harness.publishedID)
+
+        #expect(await service.downloadOptional("moqi") == false)
+        #expect(harness.requests() == ["moqi.tsv"])
+    }
+
+    @Test(arguments: ["interrupt", "corrupt", "write", "linked-parent"])
+    func failedOptionalDownloadKeepsReleaseUsableAndRetries(mode: String) async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness)
+        let service = try harness.service()
+        await service.check(manual: true)
+        let before = await service.snapshot()
+        let blocker = harness.root.appendingPathComponent("auxiliary")
+        let outside = harness.directory.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        if mode == "write" { try Data().write(to: blocker) }
+        else if mode == "linked-parent" { try FileManager.default.createSymbolicLink(at: blocker, withDestinationURL: outside) }
+        else { try harness.fail("moqi.tsv", mode) }
+
+        #expect(await service.downloadOptional("moqi") == false)
+
+        let after = await service.snapshot()
+        #expect(isFailed(await phase("moqi", service)))
+        #expect(await phase("wanxiang", service) == .notDownloaded)
+        #expect(after.phase == before.phase)
+        #expect(after.message == before.message)
+        #expect(after.policy.lastAttempt == before.policy.lastAttempt)
+        #expect(after.policy.lastSuccess == before.policy.lastSuccess)
+        #expect(after.policy.nextCheck == before.policy.nextCheck)
+        #expect(after.policy.failureCount == 0)
+        #expect(harness.stagingEntries().isEmpty)
+        #expect(try harness.installation.wantedResourceIDs().isEmpty)
+        let host = try #require(try harness.installation.hostResources())
+        #expect(host.base.id == "official-base")
+        #expect(host.auxiliary.isEmpty)
+        #expect(host.diagnostics.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
+
+        if mode == "write" || mode == "linked-parent" { try FileManager.default.removeItem(at: blocker) }
+        else { harness.heal("moqi.tsv") }
+        #expect(await service.downloadOptional("moqi"))
+        #expect(await phase("moqi", service) == .installed)
+        #expect(try harness.servedTables() == ["moqi"])
+    }
+
+    /// A second caller that did not share the running download would request the broken table again.
+    @Test(arguments: [false, true])
+    func concurrentOptionalDownloadsRunOnce(broken: Bool) async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness)
+        let service = try harness.service()
+        if broken { try harness.fail("moqi.tsv", "corrupt") }
+        try harness.hold("moqi.tsv")
+
+        let first = Task { await service.downloadOptional("moqi") }
+        try await harness.waitForRequest("moqi.tsv")
+        let second = Task { await service.downloadOptional("moqi") }
+        try await harness.waitForWaiting(1, service)
+        #expect(await phase("moqi", service) == .downloading)
+        harness.unhold("moqi.tsv")
+
+        #expect(await first.value == !broken)
+        #expect(await second.value == false)
+        #expect(harness.requests() == ["moqi.tsv"])
+        if broken { #expect(isFailed(await phase("moqi", service))) }
+        else { #expect(await phase("moqi", service) == .installed) }
+    }
+
+    @Test func differentOptionalDownloadsAndAManualCheckAllRun() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness)
+        let service = try harness.service()
+        try harness.hold("moqi.tsv")
+        let moqi = Task { await service.downloadOptional("moqi") }
+        try await harness.waitForRequest("moqi.tsv")
+
+        let wanxiang = Task { await service.downloadOptional("wanxiang") }
+        let check = Task { await service.check(manual: true) }
+        try await harness.waitForWaiting(2, service)
+        #expect(harness.requests() == ["moqi.tsv"])
+        harness.unhold("moqi.tsv")
+
+        #expect(await moqi.value)
+        #expect(await wanxiang.value)
+        await check.value
+        #expect(await service.snapshot().completedChecks == 1)
+        #expect(try harness.installation.wantedResourceIDs() == ["moqi", "wanxiang"])
+        #expect(try harness.servedTables() == ["moqi", "wanxiang"])
+    }
+
+    @Test(arguments: [false, true])
+    func optionalDownloadAndAutomaticUpdateAreSerialized(updateFirst: Bool) async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness, underPublishedID: false)
+        let service = try harness.service()
+        var policy = DictionaryUpdatePolicy()
+        policy.automaticInstall = true
+        try await service.setPolicy(policy)
+        let held = updateFirst ? "manifest.json" : "moqi.tsv"
+        try harness.hold(held)
+        let first = Task {
+            if updateFirst { await service.check(manual: true) }
+            else { _ = await service.downloadOptional("moqi") }
+        }
+        try await harness.waitForRequest(held)
+
+        let second = Task {
+            if updateFirst { _ = await service.downloadOptional("moqi") }
+            else { await service.check(manual: true) }
+        }
+        try await harness.waitForWaiting(1, service)
+        harness.unhold(held)
+        await first.value
+        await second.value
+
+        #expect(harness.stagingEntries().isEmpty)
+        #expect(try harness.installation.wantedResourceIDs() == ["moqi"])
+        #expect(await service.snapshot().phase == .readyToActivate)
+        try await service.activatePrepared()
+        #expect(try harness.installation.activeReleaseID() == harness.publishedID)
+        #expect(try harness.servedTables() == ["moqi"])
+    }
+
+    @Test(arguments: [false, true])
+    func preparedUpdateKeepsATableDownloadedAfterwards(extraFetchFails: Bool) async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness, underPublishedID: false)
+        let service = try harness.service()
+        await service.check(manual: true)
+        await service.installAvailable()
+        #expect(await service.snapshot().phase == .readyToActivate)
+        if extraFetchFails { try harness.fail("moqi.tsv", "corrupt 1") }
+
+        #expect(await service.downloadOptional("moqi"))
+
+        #expect(await phase("moqi", service) == .installed)
+        #expect(try harness.installation.wantedResourceIDs() == ["moqi"])
+        #expect(harness.requests().filter { $0 == "moqi.tsv" }.count == 2)
+        #expect(harness.stagingEntries().isEmpty)
+        if extraFetchFails {
+            #expect(await service.snapshot().phase == .available)
+            #expect(await service.snapshot().message != nil)
+            await #expect(throws: (any Error).self) { try await service.activatePrepared() }
+            harness.heal("moqi.tsv")
+            let count = harness.requests().count
+            await service.installAvailable()
+            #expect(harness.requests(after: count) == ["moqi.tsv"])
+        }
+        #expect(await service.snapshot().phase == .readyToActivate)
+        try await service.activatePrepared()
+        #expect(try harness.installation.activeReleaseID() == harness.publishedID)
+        #expect(try harness.servedTables() == ["moqi"])
+    }
+
+    @Test func activationRefusesACandidateLackingAWantedTable() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        let old = try install(harness, underPublishedID: false)
+        let service = try harness.service()
+        await service.check(manual: true)
+        await service.installAvailable()
+        try harness.installation.recordWantedResourceIDs(["moqi"])
+
+        await #expect(throws: (any Error).self) { try await service.activatePrepared() }
+
+        #expect(try harness.installation.activeReleaseID() == old.release.releaseID)
+        #expect(await service.snapshot().phase == .available)
+        await service.installAvailable()
+        try await service.activatePrepared()
+        #expect(try harness.servedTables() == ["moqi"])
+    }
+
+    @Test func stateChangesAreRefusedDuringAnOptionalDownload() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        let old = try install(harness, underPublishedID: false)
+        let service = try harness.service()
+        try await update(service)
+        try harness.publish("2026.12.22.4")
+        await service.check(manual: true)
+        await service.installAvailable()
+        #expect(await service.snapshot().phase == .readyToActivate)
+        try harness.hold("moqi.tsv")
+        let download = Task { await service.downloadOptional("moqi") }
+        try await harness.waitForRequest("moqi.tsv")
+
+        await #expect(throws: DictionaryOptionalDownloadInProgress.self) { try await service.activatePrepared() }
+        await #expect(throws: DictionaryOptionalDownloadInProgress.self) { try await service.rollback() }
+        await #expect(throws: DictionaryOptionalDownloadInProgress.self) {
+            try await service.removeOptional("moqi", activeIDs: [])
+        }
+        #expect(try harness.installation.activeReleaseID() == harness.publishedID)
+        #expect(try harness.installation.previous()?.release.releaseID == old.release.releaseID)
+        #expect(await service.snapshot().phase == .readyToActivate)
+
+        harness.unhold("moqi.tsv")
+        #expect(await download.value)
+        try await service.activatePrepared()
+        #expect(try harness.installation.activeReleaseID() == "2026.12.22.4")
+        #expect(try harness.servedTables() == ["moqi"])
+    }
+
+    @Test func turningOffAutomaticInstallKeepsTheOptionalDownload() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness)
+        let service = try harness.service()
+        var policy = DictionaryUpdatePolicy()
+        policy.automaticInstall = true
+        try await service.setPolicy(policy)
+        try harness.hold("moqi.tsv")
+        let download = Task { await service.downloadOptional("moqi") }
+        try await harness.waitForRequest("moqi.tsv")
+
+        policy.automaticInstall = false
+        try await service.setPolicy(policy)
+        harness.unhold("moqi.tsv")
+
+        #expect(await download.value)
+        #expect(await phase("moqi", service) == .installed)
+    }
+
+    /// Starts a check that the server holds, so what follows has to wait for it.
+    private func heldCheck(_ harness: OptionalHarness, _ service: DictionaryUpdateService) async throws -> Task<Void, Never> {
+        try harness.hold("channel.json")
+        let check = Task { await service.check(manual: true) }
+        try await harness.waitForRequest("channel.json")
+        return check
+    }
+
+    @Test func waitingDownloadIsQueuedAndRepeatedCallsDownloadOnce() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness)
+        let service = try harness.service()
+        let check = try await heldCheck(harness, service)
+        try harness.hold("moqi.tsv")
+
+        let first = Task { await service.downloadOptional("moqi") }
+        try await harness.waitForWaiting(1, service)
+        #expect(await phase("moqi", service) == .queued)
+        #expect(await phase("wanxiang", service) == .notDownloaded)
+        let second = Task { await service.downloadOptional("moqi") }
+        try await harness.waitForWaiting(2, service)
+
+        harness.unhold("channel.json")
+        await check.value
+        try await harness.waitForRequest("moqi.tsv")
+        #expect(await phase("moqi", service) == .downloading)
+        harness.unhold("moqi.tsv")
+
+        let changes = [await first.value, await second.value]
+        #expect(changes.filter { $0 }.count == 1)
+        #expect(harness.requests().filter { $0 == "moqi.tsv" }.count == 1)
+        #expect(await phase("moqi", service) == .installed)
+    }
+
+    @Test(arguments: [false, true])
+    func queuedStateEndsWhenTheDownloadFailsOrTheCheckIsCancelled(cancelled: Bool) async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness)
+        let service = try harness.service()
+        if !cancelled { try harness.fail("moqi.tsv", "interrupt") }
+        let check = try await heldCheck(harness, service)
+        let download = Task { await service.downloadOptional("moqi") }
+        try await harness.waitForWaiting(1, service)
+        #expect(await phase("moqi", service) == .queued)
+
+        if cancelled { await service.cancel() }
+        harness.unhold("channel.json")
+        await check.value
+
+        #expect(await download.value == cancelled)
+        if cancelled { #expect(await phase("moqi", service) == .installed) }
+        else { #expect(isFailed(await phase("moqi", service))) }
+    }
+
+    @Test func cancelledOptionalDownloadReturnsToNotDownloaded() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness)
+        let service = try harness.service()
+        try harness.hold("moqi.tsv")
+        let download = Task { await service.downloadOptional("moqi") }
+        try await harness.waitForRequest("moqi.tsv")
+
+        await service.cancel()
+
+        #expect(await download.value == false)
+        harness.unhold("moqi.tsv")
+        #expect(await phase("moqi", service) == .notDownloaded)
+        #expect(harness.stagingEntries().isEmpty)
+        #expect(try harness.installation.wantedResourceIDs().isEmpty)
+    }
+
+    @Test func wantedListWriteFailureRetriesWithoutAnotherRequest() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness)
+        try Data(#"{"schema_version":1,"resource_ids":[]}"#.utf8).write(to: harness.wantedFile)
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: harness.wantedFile.path)
+        let service = try harness.service()
+
+        #expect(await service.downloadOptional("moqi") == false)
+        #expect(isFailed(await phase("moqi", service)))
+        #expect(harness.requests() == ["moqi.tsv"])
+        #expect(harness.stagingEntries().isEmpty)
+
+        try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: harness.wantedFile.path)
+        #expect(await service.downloadOptional("moqi"))
+        #expect(harness.requests() == ["moqi.tsv"])
+        #expect(await phase("moqi", service) == .installed)
+        #expect(try harness.installation.wantedResourceIDs() == ["moqi"])
+    }
+
+    @Test func unusableOptionalRequestsFailWithoutAnyRequest() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        let empty = try harness.service()
+        #expect(await empty.downloadOptional("moqi") == false)
+        #expect(await empty.snapshot().message != nil)
+        #expect(await empty.snapshot().phase == .idle)
+
+        try install(harness)
+        let service = try harness.service()
+        for id in ["no-such-table", "official-domain", "moqi-metadata"] {
+            #expect(await service.downloadOptional(id) == false)
+            #expect(await service.snapshot().message != nil)
+            #expect(await service.snapshot().phase == .idle)
+        }
+        #expect(harness.requests().isEmpty)
+    }
+
+    @Test func unknownWantedSchemaCarriesInstalledOptionalsIntoTheUpdate() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness, underPublishedID: false)
+        let service = try harness.service()
+        #expect(await service.downloadOptional("moqi"))
+        let future = Data(#"{"schema_version":2,"tables":{"moqi":true}}"#.utf8)
+        try future.write(to: harness.wantedFile)
+
+        try await update(service)
+
+        #expect(try harness.installation.activeReleaseID() == harness.publishedID)
+        let active = try #require(try harness.installation.active())
+        #expect(FileManager.default.fileExists(atPath: try #require(active.url(for: "moqi")).path))
+        #expect(await service.snapshot().message == "词库下载列表由更新版本的 App 写入，请先更新 App。")
+        #expect(try Data(contentsOf: harness.wantedFile) == future)
+        let count = harness.requests().count
+        #expect(await service.downloadOptional("wanxiang") == false)
+        #expect(isFailed(await phase("wanxiang", service)))
+        await #expect(throws: (any Error).self) { try await service.removeOptional("moqi", activeIDs: []) }
+        #expect(harness.requests().count == count)
+        #expect(FileManager.default.fileExists(atPath: try #require(active.url(for: "moqi")).path))
+        #expect(try Data(contentsOf: harness.wantedFile) == future)
+    }
+
+    @Test func unknownWantedSchemaIsReportedByACheckWithNothingToUpdate() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness)
+        let future = Data(#"{"schema_version":2}"#.utf8)
+        try future.write(to: harness.wantedFile)
+        let service = try harness.service()
+
+        await service.check(manual: true)
+
+        #expect(await service.snapshot().phase == .current)
+        #expect(await service.snapshot().message == "词库下载列表由更新版本的 App 写入，请先更新 App。")
+        #expect(try Data(contentsOf: harness.wantedFile) == future)
+    }
+
+    @Test func automaticUpdatePausesWhenWantedTableIsDropped() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness)
+        let service = try harness.service()
+        #expect(await service.downloadOptional("moqi"))
+        var policy = DictionaryUpdatePolicy()
+        policy.automaticInstall = true
+        try await service.setPolicy(policy)
+        try harness.publish("2026.12.22.4", removing: allMoqi)
+        let count = harness.requests().count
+
+        await service.check(manual: true)
+
+        #expect(await service.snapshot().phase == .available)
+        #expect(await service.snapshot().droppedResourceIDs == ["moqi"])
+        #expect(harness.requests(after: count) == ["channel.json", "manifest.json"])
+        await service.installAvailable()
+        #expect(await service.snapshot().phase == .readyToActivate)
+        try await service.activatePrepared()
+        #expect(try harness.installation.activeReleaseID() == "2026.12.22.4")
+        #expect(try harness.installation.wantedResourceIDs() == ["moqi"])
+        #expect(await service.snapshot().droppedResourceIDs.isEmpty)
+
+        // The ID is already gone from the active release, so it does not pause again.
+        try harness.publish("2026.12.22.5")
+        await service.check(manual: true)
+        #expect(await service.snapshot().droppedResourceIDs.isEmpty)
+        #expect(await service.snapshot().phase == .readyToActivate)
+    }
+
+    @Test func downloadingADroppedTableReturnsAnAutomaticUpdateToAvailable() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness)
+        let service = try harness.service()
+        var policy = DictionaryUpdatePolicy()
+        policy.automaticInstall = true
+        try await service.setPolicy(policy)
+        let manifest = harness.served.appendingPathComponent("release/manifest.json")
+        let original = try Data(contentsOf: manifest)
+        try harness.publish("2026.12.22.4", removing: allMoqi)
+        await service.check(manual: true)
+        #expect(await service.snapshot().phase == .readyToActivate)
+        #expect(await service.snapshot().droppedResourceIDs.isEmpty)
+        try original.write(to: manifest)
+
+        #expect(await service.downloadOptional("moqi"))
+
+        #expect(await service.snapshot().droppedResourceIDs == ["moqi"])
+        #expect(await service.snapshot().phase == .available)
+        await #expect(throws: (any Error).self) { try await service.activatePrepared() }
+        #expect(try await service.removeOptional("moqi", activeIDs: []))
+        #expect(await service.snapshot().droppedResourceIDs.isEmpty)
+    }
+
+    @Test func removingActiveTableIsRejected() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        // wanxiang depends on moqi here, so an active wanxiang keeps moqi as well.
+        try harness.publish(harness.publishedID, dependencies: ["wanxiang": ["moqi"]])
+        let stage = harness.root.appendingPathComponent("staging/seed")
+        try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: harness.served.appendingPathComponent("release"), to: stage)
+        var release = try DictionaryRelease.decodeManifest(Data(contentsOf: stage.appendingPathComponent("manifest.json")))
+        release.resources = release.resources.map {
+            var resource = $0
+            resource.url = harness.server.channel.deletingLastPathComponent().appendingPathComponent(resource.filename)
+            return resource
+        }
+        let seeded = try harness.installation.prepare(stage: stage, release: release, resourceIDs: release.requiredResourceIDs,
+                                                      capabilities: DictionaryUpdateService.capabilities)
+        try harness.installation.finalize(seeded) { _, _ in }
+        try harness.installation.activate(seeded)
+        let service = try harness.service()
+        #expect(await service.downloadOptional("moqi"))
+        let file = try #require(try harness.installation.active()?.url(for: "moqi"))
+
+        for active: Set<String> in [["moqi"], ["wanxiang"]] {
+            await #expect(throws: (any Error).self) { try await service.removeOptional("moqi", activeIDs: active) }
+        }
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        #expect(try harness.installation.wantedResourceIDs() == ["moqi"])
+
+        #expect(try await service.removeOptional("moqi", activeIDs: []))
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(try harness.installation.wantedResourceIDs().isEmpty)
+        #expect(await phase("moqi", service) == .notDownloaded)
+        #expect(try await service.removeOptional("moqi", activeIDs: []) == false)
+        await #expect(throws: (any Error).self) { try await service.removeOptional("official-domain", activeIDs: []) }
+    }
+
+    @Test(arguments: [false, true])
+    func removalLeavesAPreparedUpdateUsable(sameReleaseRepair: Bool) async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        let installed = try install(harness, underPublishedID: sameReleaseRepair)
+        let service = try harness.service()
+        #expect(await service.downloadOptional("moqi"))
+        if sameReleaseRepair { try FileManager.default.removeItem(at: try #require(installed.url(kind: "emoji"))) }
+        await service.check(manual: true)
+        await service.installAvailable()
+        #expect(await service.snapshot().phase == .readyToActivate)
+
+        #expect(try await service.removeOptional("moqi", activeIDs: []))
+        try await service.activatePrepared()
+
+        #expect(try harness.installation.activeReleaseID() == harness.publishedID)
+        #expect(try harness.installation.wantedResourceIDs().isEmpty)
+        #expect(try harness.servedTables().isEmpty)
+        #expect(await phase("moqi", service) == .notDownloaded)
+        let active = try #require(try harness.installation.active())
+        #expect(FileManager.default.fileExists(atPath: try #require(active.url(kind: "emoji")).path))
+    }
+
+    @Test func updateSizeCountsExpectedResourcesOnly() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness, underPublishedID: false)
+        let service = try harness.service()
+        await service.check(manual: true)
+        let release = try #require(try harness.installation.active()).release
+        let required = release.resources.filter { release.requiredResourceIDs.contains($0.id) }
+            .reduce(0) { $0 + $1.byteLength }
+        #expect(await service.snapshot().totalBytes == required)
+
+        #expect(await service.downloadOptional("moqi"))
+        #expect(await service.snapshot().totalBytes == required + 7)
+        await service.installAvailable()
+        #expect(await service.snapshot().totalBytes == required + 7)
+        #expect(await service.snapshot().downloadBytes == required + 7)
+    }
+
+    @Test func damagedTableIsReportedLikeTheHostAndDownloadRepairsIt() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness)
+        let service = try harness.service()
+        #expect(await service.downloadOptional("moqi"))
+        let file = try #require(try harness.installation.active()?.url(for: "moqi"))
+        try Data("damaged".utf8.reversed()).write(to: file)
+
+        await service.check(manual: true)
+
+        #expect(isFailed(await phase("moqi", service)))
+        #expect(try harness.servedTables().isEmpty)
+        #expect(await service.downloadOptional("moqi"))
+        #expect(await phase("moqi", service) == .installed)
+        #expect(try harness.servedTables() == ["moqi"])
+    }
+
+    @Test func downloadKeepsOtherTablesOfAnInstallWithoutReceipts() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness)
+        let service = try harness.service()
+        #expect(await service.downloadOptional("moqi"))
+        // An older install: neither a wanted list nor receipts.
+        try FileManager.default.removeItem(at: harness.wantedFile)
+        try FileManager.default.removeItem(at: harness.root.appendingPathComponent("receipts.json"))
+
+        #expect(await service.downloadOptional("wanxiang"))
+
+        #expect(try harness.servedTables() == ["moqi", "wanxiang"])
+    }
+
+    enum DamagedList: CaseIterable { case missing, unreadable }
+
+    /// Files and receipts are committed but the list is not.
+    @Test(arguments: DamagedList.allCases)
+    func retryRecordsAnInstalledTableMissingFromTheList(list: DamagedList) async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness)
+        let service = try harness.service()
+        #expect(await service.downloadOptional("moqi"))
+        switch list {
+        case .missing: try FileManager.default.removeItem(at: harness.wantedFile)
+        case .unreadable: try Data("not a list".utf8).write(to: harness.wantedFile)
+        }
+
+        #expect(await service.downloadOptional("moqi"))
+
+        #expect(harness.requests() == ["moqi.tsv"])
+        #expect(try harness.installation.recordedWantedResourceIDs() == ["moqi"])
+        #expect(await phase("moqi", service) == .installed)
+        #expect(await service.downloadOptional("moqi") == false)
+    }
+
+    @Test func retryThatStillCannotRecordReportsFailureAndThenExtendsThePreparedUpdate() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness, underPublishedID: false)
+        try Data("not a list".utf8).write(to: harness.wantedFile)
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: harness.wantedFile.path)
+        let service = try harness.service()
+        await service.check(manual: true)
+        await service.installAvailable()
+        #expect(await service.snapshot().phase == .readyToActivate)
+        #expect(await service.downloadOptional("moqi") == false)
+
+        #expect(await service.downloadOptional("moqi") == false)
+        #expect(isFailed(await phase("moqi", service)))
+        #expect(harness.requests().filter { $0 == "moqi.tsv" }.count == 1)
+
+        try FileManager.default.setAttributes([.immutable: false], ofItemAtPath: harness.wantedFile.path)
+        #expect(await service.downloadOptional("moqi"))
+        #expect(try harness.installation.recordedWantedResourceIDs() == ["moqi"])
+        // The second request is the prepared release's own copy.
+        #expect(harness.requests().filter { $0 == "moqi.tsv" }.count == 2)
+        try await service.activatePrepared()
+        #expect(try harness.installation.activeReleaseID() == harness.publishedID)
+        #expect(try harness.servedTables() == ["moqi"])
+    }
+
+    /// Design 6.3: a queued install must not drop a table the user never saw listed.
+    @Test func installQueuedBehindADownloadDoesNotDropTheUnlistedTable() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        let old = try install(harness, underPublishedID: false)
+        let service = try harness.service()
+        let manifest = harness.served.appendingPathComponent("release/manifest.json")
+        try harness.publish("2026.12.22.4", removing: allMoqi)
+        await service.check(manual: true)
+        #expect(await service.snapshot().phase == .available)
+        #expect(await service.snapshot().droppedResourceIDs.isEmpty)
+        try harness.hold("moqi.tsv")
+        let download = Task { await service.downloadOptional("moqi") }
+        try await harness.waitForRequest("moqi.tsv")
+        let install = Task { await service.installAvailable() }
+        try await harness.waitForWaiting(1, service)
+        let count = harness.requests().count
+
+        harness.unhold("moqi.tsv")
+        #expect(await download.value)
+        await install.value
+
+        #expect(await service.snapshot().phase == .available)
+        #expect(await service.snapshot().droppedResourceIDs == ["moqi"])
+        #expect(await service.snapshot().message == "这次更新会去掉的词库有变化，请核对后再次安装。")
+        #expect(harness.requests(after: count).isEmpty)
+        #expect(harness.stagingEntries().isEmpty)
+        #expect(try harness.installation.activeReleaseID() == old.release.releaseID)
+        #expect(FileManager.default.fileExists(atPath: manifest.path))
+
+        await service.installAvailable()
+        #expect(await service.snapshot().phase == .readyToActivate)
+        try await service.activatePrepared()
+        #expect(try harness.installation.activeReleaseID() == "2026.12.22.4")
+        #expect(try harness.installation.wantedResourceIDs() == ["moqi"])
+    }
+
+    /// The other order: the table arrives after the update that lacks it was confirmed.
+    @Test func tableDownloadedDuringAnInstallIsNotDroppedUnlisted() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        let old = try install(harness, underPublishedID: false)
+        let service = try harness.service()
+        try harness.publish("2026.12.22.4", removing: allMoqi)
+        await service.check(manual: true)
+        #expect(await service.snapshot().droppedResourceIDs.isEmpty)
+        try harness.hold("base.lx")
+        let install = Task { await service.installAvailable() }
+        try await harness.waitForRequest("base.lx")
+        let download = Task { await service.downloadOptional("moqi") }
+        try await harness.waitForWaiting(1, service)
+
+        harness.unhold("base.lx")
+        await install.value
+        #expect(await download.value)
+
+        #expect(await service.snapshot().phase == .available)
+        #expect(await service.snapshot().droppedResourceIDs == ["moqi"])
+        #expect(await service.snapshot().message == "这次更新会去掉的词库有变化，请核对后再次安装。")
+        await #expect(throws: (any Error).self) { try await service.activatePrepared() }
+        #expect(try harness.installation.activeReleaseID() == old.release.releaseID)
+        #expect(try harness.servedTables() == ["moqi"])
+    }
+
+    /// The question was opened before the table arrived, so it did not list it.
+    @Test func installDropsOnlyWhatTheUserConfirmed() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        let old = try install(harness, underPublishedID: false)
+        let service = try harness.service()
+        try harness.publish("2026.12.22.4", removing: allMoqi)
+        await service.check(manual: true)
+        #expect(await service.downloadOptional("moqi"))
+        #expect(await service.snapshot().droppedResourceIDs == ["moqi"])
+
+        await service.installAvailable(dropping: [])
+        #expect(await service.snapshot().phase == .available)
+        #expect(try harness.installation.activeReleaseID() == old.release.releaseID)
+
+        await service.installAvailable(dropping: ["moqi"])
+        #expect(await service.snapshot().phase == .readyToActivate)
+    }
+
+    @Test(arguments: [false, true])
+    func installQueuedBehindACheckStopsOnlyForANewDrop(drops: Bool) async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        let old = try install(harness, underPublishedID: false)
+        let service = try harness.service()
+        #expect(await service.downloadOptional("moqi"))
+        try harness.publish("2026.12.22.4")
+        await service.check(manual: true)
+        #expect(await service.snapshot().droppedResourceIDs.isEmpty)
+        try harness.publish("2026.12.22.5", removing: drops ? allMoqi : [])
+        try harness.hold("manifest.json")
+        let check = Task { await service.check(manual: true) }
+        try await harness.waitForRequest("manifest.json", times: 2)
+        let install = Task { await service.installAvailable() }
+        try await harness.waitForWaiting(1, service)
+
+        harness.unhold("manifest.json")
+        await check.value
+        await install.value
+
+        #expect(await service.snapshot().phase == (drops ? .available : .readyToActivate))
+        #expect(await service.snapshot().droppedResourceIDs == (drops ? ["moqi"] : []))
+        #expect(try harness.installation.activeReleaseID() == old.release.releaseID)
+    }
+
+    @Test func removalAlsoClearsAPreparedReleaseThatIsNeitherActiveNorPrevious() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        let old = try install(harness, underPublishedID: false)
+        let service = try harness.service()
+        #expect(await service.downloadOptional("moqi"))
+        await service.check(manual: true)
+        await service.installAvailable()
+        let copy = harness.installedFile("auxiliary", harness.publishedID, "moqi.tsv")
+        #expect(FileManager.default.fileExists(atPath: copy.path))
+        #expect(try harness.installation.receipts(forReleaseID: harness.publishedID)["moqi"] != nil)
+
+        #expect(try await service.removeOptional("moqi", activeIDs: []))
+
+        #expect(!FileManager.default.fileExists(atPath: copy.path))
+        #expect(!FileManager.default.fileExists(atPath: harness.installedFile("auxiliary", old.release.releaseID, "moqi.tsv").path))
+        #expect(try harness.installation.receipts(forReleaseID: harness.publishedID)["moqi"] == nil)
+        #expect(try harness.installation.receipts(forReleaseID: harness.publishedID)["official-base"] != nil)
+        try await service.activatePrepared()
+        #expect(try harness.installation.activeReleaseID() == harness.publishedID)
+        #expect(try harness.servedTables().isEmpty)
+        #expect(await phase("moqi", service) == .notDownloaded)
+    }
+
+    @Test func removalLeavesThePreparedRollbackTargetAlone() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness)
+        let service = try harness.service()
+        #expect(await service.downloadOptional("moqi"))
+        let manifest = harness.served.appendingPathComponent("release/manifest.json")
+        let original = try Data(contentsOf: manifest)
+        try harness.publish("2026.12.22.4")
+        try await update(service)
+        // The channel offers the previous release again, so the prepared update is the rollback target.
+        try original.write(to: manifest)
+        await service.check(manual: true)
+        await service.installAvailable()
+        #expect(await service.snapshot().phase == .readyToActivate)
+        #expect(try harness.installation.previous()?.release.releaseID == harness.publishedID)
+
+        #expect(try await service.removeOptional("moqi", activeIDs: []))
+
+        let kept = harness.installedFile("auxiliary", harness.publishedID, "moqi.tsv")
+        #expect(FileManager.default.fileExists(atPath: kept.path))
+        #expect(try harness.installation.receipts(forReleaseID: harness.publishedID)["moqi"] != nil)
+        #expect(!FileManager.default.fileExists(atPath: harness.installedFile("auxiliary", "2026.12.22.4", "moqi.tsv").path))
+        try await service.activatePrepared()
+        #expect(try harness.installation.activeReleaseID() == harness.publishedID)
+    }
+
+    @Test func tableRemovedDuringAnInstallIsNotPublished() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness, underPublishedID: false)
+        let service = try harness.service()
+        #expect(await service.downloadOptional("moqi"))
+        await service.check(manual: true)
+        try harness.hold("moqi.tsv")
+        let install = Task { await service.installAvailable() }
+        try await harness.waitForRequest("moqi.tsv", times: 2)
+
+        #expect(try await service.removeOptional("moqi", activeIDs: []))
+        harness.unhold("moqi.tsv")
+        await install.value
+
+        #expect(await service.snapshot().phase == .readyToActivate)
+        let published = harness.root.appendingPathComponent("releases/\(harness.publishedID)")
+        #expect(FileManager.default.fileExists(atPath: published.appendingPathComponent("manifest.json").path))
+        #expect(!FileManager.default.fileExists(atPath: published.appendingPathComponent("moqi.tsv").path))
+        #expect(!FileManager.default.fileExists(atPath: harness.installedFile("auxiliary", harness.publishedID, "moqi.tsv").path))
+        try await service.activatePrepared()
+        #expect(try harness.installation.activeReleaseID() == harness.publishedID)
+    }
+
+    /// A check forgets the prepared update, so a removal made then is applied when it is prepared again.
+    @Test func preparingAPublishedReleaseAgainDropsARemovedTable() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try install(harness, underPublishedID: false)
+        let service = try harness.service()
+        #expect(await service.downloadOptional("moqi"))
+        await service.check(manual: true)
+        await service.installAvailable()
+        await service.check(manual: true)
+        let copy = harness.installedFile("auxiliary", harness.publishedID, "moqi.tsv")
+
+        #expect(try await service.removeOptional("moqi", activeIDs: []))
+        await service.installAvailable()
+
+        #expect(await service.snapshot().phase == .readyToActivate)
+        #expect(!FileManager.default.fileExists(atPath: copy.path))
+        #expect(try harness.installation.receipts(forReleaseID: harness.publishedID)["moqi"] == nil)
+        try await service.activatePrepared()
+        #expect(try harness.installation.activeReleaseID() == harness.publishedID)
+    }
+
+    @Test(arguments: [false, true])
+    func optionalDownloadNeedsAnIntactRequiredSet(missing: Bool) async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        let installed = try install(harness)
+        let required = try #require(installed.url(kind: "emoji"))
+        if missing { try FileManager.default.removeItem(at: required) }
+        else { try Data("damaged".utf8).write(to: required) }
+        let service = try harness.service()
+
+        #expect(await service.downloadOptional("moqi") == false)
+
+        #expect(harness.requests().isEmpty)
+        guard case .failed(let message) = await phase("moqi", service) else {
+            Issue.record("moqi did not fail")
+            return
+        }
+        #expect(message == "基础词库文件缺失或损坏，请先检查更新以修复。")
+        try await update(service)
+        #expect(await service.downloadOptional("moqi"))
+    }
+
+    enum InactiveDamage: CaseIterable { case corrupt, linkedFile, linkedParent }
+
+    /// Prepares the published release without activating it, then damages its base file.
+    private func damagePreparedBase(_ damage: InactiveDamage, _ harness: OptionalHarness,
+                                    _ service: DictionaryUpdateService) async throws
+        -> (base: URL, original: Data, outside: URL) {
+        try install(harness, underPublishedID: false)
+        await service.check(manual: true)
+        await service.installAvailable()
+        #expect(await service.snapshot().phase == .readyToActivate)
+        let files = FileManager.default
+        let base = harness.installedFile("base", harness.publishedID, "base.lx")
+        let original = try Data(contentsOf: base)
+        var outside = harness.directory.appendingPathComponent("outside")
+        switch damage {
+        case .corrupt:
+            try Data("corrupt".utf8).write(to: base)
+        case .linkedFile:
+            try Data("outside".utf8).write(to: outside)
+            try files.removeItem(at: base)
+            try files.createSymbolicLink(at: base, withDestinationURL: outside)
+        case .linkedParent:
+            try files.moveItem(at: base.deletingLastPathComponent(), to: outside)
+            try files.createSymbolicLink(at: base.deletingLastPathComponent(), withDestinationURL: outside)
+            outside.appendPathComponent("base.lx")
+            try Data("outside".utf8).write(to: outside)
+        }
+        return (base, original, outside)
+    }
+
+    @Test(arguments: InactiveDamage.allCases)
+    func installRetryRepairsAnUnactivatedRelease(damage: InactiveDamage) async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        let service = try harness.service()
+        let (base, original, outside) = try await damagePreparedBase(damage, harness, service)
+
+        await service.check(manual: true)
+        await service.installAvailable()
+
+        if damage != .corrupt { #expect(try Data(contentsOf: outside) == Data("outside".utf8)) }
+        if damage == .linkedParent {
+            #expect(await service.snapshot().phase == .failed)
+            return
+        }
+        #expect(await service.snapshot().phase == .readyToActivate)
+        #expect(try base.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true)
+        #expect(try Data(contentsOf: base) == original)
+        try await service.activatePrepared()
+        #expect(try harness.installation.activeReleaseID() == harness.publishedID)
+    }
+
+    @Test(arguments: InactiveDamage.allCases)
+    func downloadRepairsAnUnactivatedPreparedRelease(damage: InactiveDamage) async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        let service = try harness.service()
+        let (base, original, outside) = try await damagePreparedBase(damage, harness, service)
+
+        #expect(await service.downloadOptional("moqi"))
+
+        if damage != .corrupt { #expect(try Data(contentsOf: outside) == Data("outside".utf8)) }
+        if damage == .linkedParent {
+            #expect(await service.snapshot().phase == .available)
+            return
+        }
+        #expect(await service.snapshot().phase == .readyToActivate)
+        #expect(try base.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true)
+        #expect(try Data(contentsOf: base) == original)
+        try await service.activatePrepared()
+        #expect(try harness.installation.activeReleaseID() == harness.publishedID)
+        #expect(try harness.servedTables() == ["moqi"])
+    }
+}
+
+private extension DictionaryUpdateService {
+    /// A user who confirms everything listed at the time of the call.
+    func installAvailable() async { await installAvailable(dropping: Set(snapshot().droppedResourceIDs)) }
 }

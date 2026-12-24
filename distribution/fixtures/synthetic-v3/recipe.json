@@ -1,0 +1,185 @@
+{
+  "capabilities": {
+    "auxiliary": 1,
+    "emoji": 1,
+    "english": 1,
+    "lexical_tables": 1,
+    "lx": 1
+  },
+  "default_resource_ids": [
+    "official-base",
+    "official-domain"
+  ],
+  "resources": [
+    {
+      "dependencies": [
+        "english",
+        "emoji",
+        "emoji-search",
+        "levels",
+        "base-notice"
+      ],
+      "filename": "base.lx",
+      "format_version": 1,
+      "id": "official-base",
+      "kind": "base",
+      "license": "synthetic-v3-test-only"
+    },
+    {
+      "dependencies": [
+        "base-notice"
+      ],
+      "filename": "domain.lx",
+      "format_version": 1,
+      "id": "official-domain",
+      "kind": "extension",
+      "license": "synthetic-v3-test-only"
+    },
+    {
+      "dependencies": [
+        "base-notice"
+      ],
+      "filename": "english-words.tsv",
+      "format_version": 1,
+      "id": "english",
+      "kind": "english",
+      "license": "synthetic-v3-test-only"
+    },
+    {
+      "dependencies": [
+        "base-notice"
+      ],
+      "filename": "emoji-annotations.tsv",
+      "format_version": 1,
+      "id": "emoji",
+      "kind": "emoji",
+      "license": "synthetic-v3-test-only"
+    },
+    {
+      "dependencies": [
+        "base-notice"
+      ],
+      "filename": "emoji-search.tsv",
+      "format_version": 1,
+      "id": "emoji-search",
+      "kind": "emoji_search",
+      "license": "synthetic-v3-test-only"
+    },
+    {
+      "dependencies": [
+        "base-notice"
+      ],
+      "filename": "levels-en.tsv",
+      "format_version": 1,
+      "id": "levels",
+      "kind": "levels",
+      "license": "synthetic-v3-test-only"
+    },
+    {
+      "dependencies": [],
+      "filename": "NOTICE-base.txt",
+      "format_version": 1,
+      "id": "base-notice",
+      "kind": "license",
+      "license": "synthetic-v3-test-only"
+    },
+    {
+      "dependencies": [
+        "builtin-strokes-metadata",
+        "strokes-notice",
+        "strokes-license"
+      ],
+      "filename": "aux-strokes.tsv",
+      "format_version": 1,
+      "id": "builtin-strokes",
+      "kind": "auxiliary",
+      "license": "synthetic-v3-test-only"
+    },
+    {
+      "dependencies": [
+        "strokes-notice"
+      ],
+      "filename": "aux-strokes-metadata.json",
+      "format_version": 1,
+      "id": "builtin-strokes-metadata",
+      "kind": "metadata",
+      "license": "synthetic-v3-test-only"
+    },
+    {
+      "dependencies": [],
+      "filename": "NOTICE-auxiliary.txt",
+      "format_version": 1,
+      "id": "strokes-notice",
+      "kind": "license",
+      "license": "synthetic-v3-test-only"
+    },
+    {
+      "dependencies": [],
+      "filename": "LICENSE-OFL-1.1.txt",
+      "format_version": 1,
+      "id": "strokes-license",
+      "kind": "license",
+      "license": "synthetic-v3-test-only"
+    },
+    {
+      "dependencies": [
+        "wanxiang-metadata",
+        "wanxiang-notice"
+      ],
+      "filename": "wanxiang.tsv",
+      "format_version": 1,
+      "id": "wanxiang",
+      "kind": "auxiliary",
+      "license": "synthetic-v3-test-only"
+    },
+    {
+      "dependencies": [
+        "wanxiang-notice"
+      ],
+      "filename": "wanxiang-metadata.json",
+      "format_version": 1,
+      "id": "wanxiang-metadata",
+      "kind": "metadata",
+      "license": "synthetic-v3-test-only"
+    },
+    {
+      "dependencies": [],
+      "filename": "NOTICE-wanxiang.txt",
+      "format_version": 1,
+      "id": "wanxiang-notice",
+      "kind": "license",
+      "license": "synthetic-v3-test-only"
+    },
+    {
+      "dependencies": [
+        "moqi-metadata",
+        "moqi-notice"
+      ],
+      "filename": "moqi.tsv",
+      "format_version": 1,
+      "id": "moqi",
+      "kind": "auxiliary",
+      "license": "synthetic-v3-test-only"
+    },
+    {
+      "dependencies": [
+        "moqi-notice"
+      ],
+      "filename": "moqi-metadata.json",
+      "format_version": 1,
+      "id": "moqi-metadata",
+      "kind": "metadata",
+      "license": "synthetic-v3-test-only"
+    },
+    {
+      "dependencies": [],
+      "filename": "NOTICE-moqi.txt",
+      "format_version": 1,
+      "id": "moqi-notice",
+      "kind": "license",
+      "license": "synthetic-v3-test-only"
+    }
+  ],
+  "source_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "tool_revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}

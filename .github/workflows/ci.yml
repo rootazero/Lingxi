@@ -11,6 +11,9 @@ jobs:
       - name: Verify dictionary release contract
         working-directory: distribution
         run: python3 -m unittest -v
+      - name: Verify auxiliary table tooling
+        working-directory: core/tools/auxiliary
+        run: python3 -m unittest -v
   windows-dictionaries:
     runs-on: windows-latest
     defaults:

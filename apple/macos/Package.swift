@@ -223,6 +223,7 @@ let package = Package(
                 "AIProvider",
                 "LocalContextModel",
                 .product(name: "LingxiDictionaryStorage", package: "shared"),
+                .product(name: "LingxiDictionaryDistribution", package: "shared"),
                 "LingxiVoiceHost",
                 "LingxiVoiceIMK",
                 "RustVoiceBridgeFFI"
@@ -249,7 +250,7 @@ let package = Package(
             path: "Tools/VoiceEval"
         ),
 
-        .target(name: "LearningTestSupport", path: "Tests/LearningTestSupport"),
+        .target(name: "LearningTestSupport", dependencies: ["HostSupport", .product(name: "LingxiDictionaryStorage", package: "shared")], path: "Tests/LearningTestSupport"),
         .testTarget(name: "CloudAITests", dependencies: ["TranslationContracts", "CloudAI", "HostSupport"]),
 
         // Track B/C（Task 5 一次性注册；后四个 target 在 Task 5 只含 bootstrap smoke）。
@@ -269,6 +270,7 @@ let package = Package(
             name: "TrackBTests",
             dependencies: ["LearningTestSupport", "InputController", "AIHostBridge", "AIProvider", "RustHostBridge", "RustHostBridgeFFI",
                            "CandidatePanelController", "HostSupport", "CloudAI",
+                           .product(name: "LingxiDictionaryStorage", package: "shared"),
                            .product(name: "LingxiAIShared", package: "shared")]
         ),
         .testTarget(
@@ -288,11 +290,11 @@ let package = Package(
         // 纯 Swift 测试：归一化全矩阵、生命周期决策、安全输入与执行上下文。
         .testTarget(name: "KeyEventNormalizerTests", dependencies: ["KeyEventNormalizer", "HostSupport"]),
         .testTarget(name: "ClientSessionTests", dependencies: ["ClientSession"]),
-        .testTarget(name: "HostSupportTests", dependencies: ["HostSupport"]),
+        .testTarget(name: "HostSupportTests", dependencies: ["LearningTestSupport", "HostSupport", .product(name: "LingxiDictionaryStorage", package: "shared")]),
 
         // Task 4：桥接解码/深拷贝/错误/时序（注入 fake backend，不需要 C 符号）。
         .testTarget(name: "BridgeTests", dependencies: ["RustHostBridge", "HostSupport", .product(name: "LingxiDictionaryStorage", package: "shared")]),
-        .testTarget(name: "FFIBridgeTests", dependencies: ["LearningTestSupport", "RustHostBridgeFFI", "RustHostBridge", "CLingxiTrackA", "HostSupport"]),
+        .testTarget(name: "FFIBridgeTests", dependencies: ["LearningTestSupport", "RustHostBridgeFFI", "RustHostBridge", "CLingxiTrackA", "HostSupport", .product(name: "LingxiDictionaryStorage", package: "shared")]),
 
         // Task 4：候选面板纯值几何、主题与点击→选择映射（Reduce Motion / 浅深色）。
         .testTarget(name: "PanelGeometryTests", dependencies: ["CandidatePanelController", "AIHostBridge", "HostSupport"]),

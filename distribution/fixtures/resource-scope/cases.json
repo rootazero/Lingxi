@@ -1,0 +1,124 @@
+[
+  {
+    "name": "no-wanted",
+    "manifest": {
+      "default_resource_ids": ["official-base", "official-domain"],
+      "resources": [
+        {"id": "official-base", "kind": "base", "dependencies": ["base-license"]},
+        {"id": "official-domain", "kind": "extension", "dependencies": ["base-license"]},
+        {"id": "base-license", "kind": "license", "dependencies": []},
+        {"id": "wanxiang", "kind": "auxiliary", "dependencies": ["wanxiang-metadata", "wanxiang-license"]},
+        {"id": "wanxiang-metadata", "kind": "metadata", "dependencies": ["wanxiang-license"]},
+        {"id": "wanxiang-license", "kind": "license", "dependencies": []}
+      ]
+    },
+    "wanted": [],
+    "required": ["base-license", "official-base", "official-domain", "wanxiang-license", "wanxiang-metadata"],
+    "optional": ["wanxiang"],
+    "expected": ["base-license", "official-base", "official-domain", "wanxiang-license", "wanxiang-metadata"]
+  },
+  {
+    "name": "one-table",
+    "manifest": {
+      "default_resource_ids": ["official-base", "official-domain"],
+      "resources": [
+        {"id": "official-base", "kind": "base", "dependencies": ["base-license"]},
+        {"id": "official-domain", "kind": "extension", "dependencies": ["base-license"]},
+        {"id": "base-license", "kind": "license", "dependencies": []},
+        {"id": "wanxiang", "kind": "auxiliary", "dependencies": ["wanxiang-metadata", "wanxiang-license"]},
+        {"id": "wanxiang-metadata", "kind": "metadata", "dependencies": ["wanxiang-license"]},
+        {"id": "wanxiang-license", "kind": "license", "dependencies": []}
+      ]
+    },
+    "wanted": ["wanxiang"],
+    "required": ["base-license", "official-base", "official-domain", "wanxiang-license", "wanxiang-metadata"],
+    "optional": ["wanxiang"],
+    "expected": ["base-license", "official-base", "official-domain", "wanxiang", "wanxiang-license", "wanxiang-metadata"]
+  },
+  {
+    "name": "optional-dependency",
+    "manifest": {
+      "default_resource_ids": ["official-base", "official-domain"],
+      "resources": [
+        {"id": "official-base", "kind": "base", "dependencies": ["base-license"]},
+        {"id": "official-domain", "kind": "extension", "dependencies": ["base-license"]},
+        {"id": "base-license", "kind": "license", "dependencies": []},
+        {"id": "extra-domain", "kind": "extension", "dependencies": ["base-license"]},
+        {"id": "wanxiang", "kind": "auxiliary", "dependencies": ["wanxiang-metadata", "wanxiang-license", "extra-domain"]},
+        {"id": "wanxiang-metadata", "kind": "metadata", "dependencies": ["wanxiang-license"]},
+        {"id": "wanxiang-license", "kind": "license", "dependencies": []}
+      ]
+    },
+    "wanted": ["wanxiang"],
+    "required": ["base-license", "official-base", "official-domain", "wanxiang-license", "wanxiang-metadata"],
+    "optional": ["extra-domain", "wanxiang"],
+    "expected": ["base-license", "extra-domain", "official-base", "official-domain", "wanxiang", "wanxiang-license", "wanxiang-metadata"]
+  },
+  {
+    "name": "unknown-wanted",
+    "manifest": {
+      "default_resource_ids": ["official-base", "official-domain"],
+      "resources": [
+        {"id": "official-base", "kind": "base", "dependencies": ["base-license"]},
+        {"id": "official-domain", "kind": "extension", "dependencies": ["base-license"]},
+        {"id": "base-license", "kind": "license", "dependencies": []},
+        {"id": "wanxiang", "kind": "auxiliary", "dependencies": ["wanxiang-metadata", "wanxiang-license"]},
+        {"id": "wanxiang-metadata", "kind": "metadata", "dependencies": ["wanxiang-license"]},
+        {"id": "wanxiang-license", "kind": "license", "dependencies": []}
+      ]
+    },
+    "wanted": ["not-in-manifest"],
+    "required": ["base-license", "official-base", "official-domain", "wanxiang-license", "wanxiang-metadata"],
+    "optional": ["wanxiang"],
+    "expected": ["base-license", "official-base", "official-domain", "wanxiang-license", "wanxiang-metadata"]
+  },
+  {
+    "name": "legacy-default-auxiliary",
+    "manifest": {
+      "default_resource_ids": ["official-base", "builtin-strokes"],
+      "resources": [
+        {"id": "official-base", "kind": "base", "dependencies": ["base-license"]},
+        {"id": "base-license", "kind": "license", "dependencies": []},
+        {"id": "builtin-strokes", "kind": "auxiliary", "dependencies": ["builtin-strokes-metadata", "builtin-strokes-license"]},
+        {"id": "builtin-strokes-metadata", "kind": "metadata", "dependencies": ["builtin-strokes-license"]},
+        {"id": "builtin-strokes-license", "kind": "license", "dependencies": []}
+      ]
+    },
+    "wanted": [],
+    "required": ["base-license", "builtin-strokes", "builtin-strokes-license", "builtin-strokes-metadata", "official-base"],
+    "optional": [],
+    "expected": ["base-license", "builtin-strokes", "builtin-strokes-license", "builtin-strokes-metadata", "official-base"]
+  },
+  {
+    "name": "optional-wubi",
+    "manifest": {
+      "default_resource_ids": ["official-base"],
+      "resources": [
+        {"id": "official-base", "kind": "base", "dependencies": ["base-license"]},
+        {"id": "base-license", "kind": "license", "dependencies": []},
+        {"id": "official-wubi86", "kind": "wubi86", "dependencies": ["base-license"]}
+      ]
+    },
+    "wanted": [],
+    "required": ["base-license", "official-base"],
+    "optional": ["official-wubi86"],
+    "expected": ["base-license", "official-base"]
+  },
+  {
+    "name": "undownloaded-sidecars",
+    "manifest": {
+      "default_resource_ids": ["official-base"],
+      "resources": [
+        {"id": "official-base", "kind": "base", "dependencies": ["base-license"]},
+        {"id": "base-license", "kind": "license", "dependencies": []},
+        {"id": "moqi", "kind": "auxiliary", "dependencies": ["moqi-metadata", "moqi-license"]},
+        {"id": "moqi-metadata", "kind": "metadata", "dependencies": ["moqi-license"]},
+        {"id": "moqi-license", "kind": "license", "dependencies": []}
+      ]
+    },
+    "wanted": [],
+    "required": ["base-license", "moqi-license", "moqi-metadata", "official-base"],
+    "optional": ["moqi"],
+    "expected": ["base-license", "moqi-license", "moqi-metadata", "official-base"]
+  }
+]

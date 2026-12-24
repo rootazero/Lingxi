@@ -12,6 +12,7 @@ mod output;
 pub mod offline_settings;
 #[cfg(windows)]
 pub mod provider;
+mod resource_scope;
 pub mod resources;
 #[cfg(windows)]
 pub mod rewrite;
@@ -25,7 +26,7 @@ mod workbench_history;
 pub use workbench_history::{WorkbenchHistorySettings, WorkbenchHistoryStatus};
 pub use config::{ConfigError, ConfigStore};
 pub use dictionary_library::{
-    AuxiliaryCompatibility, AuxiliaryImportOptions, AuxiliaryRule,
+    AuxiliaryImportOptions, AuxiliaryRule,
     DictionaryCatalog, DictionaryEntry, DictionaryLibrary, DictionaryLibraryError,
     DictionaryLibrarySnapshot, DictionaryRole,
 };

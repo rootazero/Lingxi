@@ -1,4 +1,5 @@
 import Foundation
+import LingxiDictionaryStorage
 import TranslationContracts
 import os
 
@@ -618,20 +619,18 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
         return try JSONDecoder().decode(LingxiConfiguration.self, from: Data(contentsOf: fileURL))
     }
 
-    /// 读取旧版 `auxiliary.tablePath`，迁移到 catalog 并只保存 `activeTableID`。
-    /// 迁移失败时保留旧设置，供 UI 通过诊断属性提示用户；不会让 L1 或配置读取失败。
+    /// 把旧版码表选择迁移为带来源的引用。迁移失败时保留旧字段，供 UI 通过诊断属性提示用户；
+    /// 不会让 L1 或配置读取失败。
     public func load(migratingAuxiliaryTablesWith library: AuxiliaryTableLibrary) throws -> LingxiConfiguration {
-        var config = try load()
-        guard config.auxiliary.activeTableID == nil, let path = config.auxiliary.tablePath else {
-            auxiliaryMigrationDiagnostic = nil
-            return config
-        }
+        let config = try load()
+        auxiliaryMigrationDiagnostic = nil
+        guard config.auxiliary.selectedTable == nil else { return config }
         do {
-            let snapshot = try library.migrateLegacyTable(at: URL(fileURLWithPath: path), rule: config.auxiliary.rule)
-            config.auxiliary.activeTableID = snapshot.items.first(where: { !$0.isBundled && $0.manifest.sourceName == URL(fileURLWithPath: path).lastPathComponent })?.id
-            config.auxiliary.tablePath = nil
-            try save(config)
-            auxiliaryMigrationDiagnostic = nil
+            guard let reference = try library.migrate(config.auxiliary.storedSelection) else { return config }
+            var migrated = config
+            migrated.auxiliary.select(reference)
+            try save(migrated)
+            return migrated
         } catch {
             auxiliaryMigrationDiagnostic = "旧辅助码表迁移失败：\(error.localizedDescription)"
         }
@@ -656,6 +655,8 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
         let data = try JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys])
         try beforeWrite?(config)
         try writePrivately(data)
+        // 已经有明确的选择后，旧表迁移失败的提示就过期了。
+        if config.auxiliary.selectedTable != nil { auxiliaryMigrationDiagnostic = nil }
     }
 
     private func writePrivately(_ data: Data) throws {

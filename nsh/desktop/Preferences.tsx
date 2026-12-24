@@ -31,7 +31,8 @@ import type {
   OfflinePublicationStatus,
 } from "./native";
 import { DictionaryUpdatesView } from "./DictionaryUpdatesView";
-import type { DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
+import { AuxiliaryDictionariesView, OptionalExtensionsView, StrokeDownloadPrompt } from "./OptionalDictionariesView";
+import type { DictionaryResourceAction, DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
 
 const schemes = [
   { code: "quanpin", label: "全拼" },
@@ -118,6 +119,9 @@ export function Preferences(props: {
   onClearPersonalExpressions: () => void;
   dictionaryUpdates?: DictionaryUpdateState | null;
   onDictionaryCommand?: (action: DictionaryUpdateAction, checks?: boolean, install?: boolean) => void;
+  onDictionaryInstall?: (confirmedDropped: string[]) => void;
+  onDictionaryResource?: (action: DictionaryResourceAction, id: string) => void;
+  onDictionaryLicense?: (id: string) => string;
   onApply: (settings: DesktopSettings) => SettingsResult;
   offlinePublication?: OfflinePublicationStatus;
   onRetryOfflinePublication?: () => void;
@@ -142,8 +146,6 @@ export function Preferences(props: {
   const confirmStatistics = signal<ConfirmationRequest | null>(null);
   const confirmExpressions = signal<ConfirmationRequest | null>(null);
   const confirmHistory = signal<ConfirmationRequest | null>(null);
-  const confirmAuxiliary = signal<string | null>(null);
-  const auxiliaryImport = signal<AuxiliaryImportOptions>({ rule: "none", compatibility: "none" });
   const textStyle = () => ({ fontSize: 13, color: theme().settingsText });
   const secondaryStyle = () => ({ fontSize: 13, color: theme().settingsSecondaryText });
 
@@ -188,7 +190,6 @@ export function Preferences(props: {
     confirmStatistics.set(null);
     confirmExpressions.set(null);
     confirmHistory.set(null);
-    confirmAuxiliary.set(null);
   }
 
   // A returned host state change expires the intent, even without navigation.
@@ -880,8 +881,8 @@ export function Preferences(props: {
         onChange={({ checked }) => apply({ enabled: checked })}><Text style={textStyle()}>启用辅助码</Text></SettingsSwitch>
       <SettingsSwitch checked={auxiliary.showAnnotations} accessibilityLabel="显示辅助码注释"
         onChange={({ checked }) => apply({ showAnnotations: checked })}><Text style={textStyle()}>显示辅助码注释</Text></SettingsSwitch>
-      <SettingsSwitch checked={auxiliary.keepEmpty} accessibilityLabel="无匹配时保留候选"
-        onChange={({ checked }) => apply({ keepEmpty: checked })}><Text style={textStyle()}>无匹配时保留候选</Text></SettingsSwitch>
+      <SettingsSwitch checked={auxiliary.keepEmpty} accessibilityLabel="删除最后一码后保留辅助段"
+        onChange={({ checked }) => apply({ keepEmpty: checked })}><Text style={textStyle()}>删除最后一码后保留辅助段</Text></SettingsSwitch>
       <PreferenceFormRow label="触发键">
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
           {[";", ",", "/", ":", "?", "\\", "-", "="].map(trigger =>
@@ -890,67 +891,11 @@ export function Preferences(props: {
       </PreferenceFormRow>
       <Button onPress={() => selectCategory("dictionary")}><Text style={textStyle()}>管理辅助词库…</Text></Button>
       <Text style={secondaryStyle()}>{props.dictionaryLibrary.effectiveAuxiliaryId
-        ? "已选择辅助词库。" : "没有可用的已选辅助词库。"}</Text>
-    </PreferenceSection>;
-  }
-
-  function auxiliaryDictionarySection() {
-    const activeId = props.dictionaryLibrary.effectiveAuxiliaryId;
-    const options = auxiliaryImport();
-    const entries = props.dictionaryLibrary.entries.filter(entry => entry.role === "auxiliary");
-    const rules = [["none", "无"], ["firstLast", "首尾码"], ["stroke", "笔画"]] as const;
-    const compatibilities = [["none", "通用"], ["ziranma", "自然码"], ["xiaohe", "小鹤"]] as const;
-    return <PreferenceSection title="辅助词库">
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-        {choiceButton("不使用", "不使用辅助词库", !activeId, () => {
-          invalidateConfirmations();
-          props.onSelectAuxiliary?.("");
-        })}
-        {entries.filter(entry => entry.available).map(entry =>
-          choiceButton(entry.displayName, `选择辅助词库 ${entry.displayName}`, activeId === entry.id, () => {
-            invalidateConfirmations();
-            props.onSelectAuxiliary?.(entry.id);
-          }))}
-      </View>
-      <PreferenceFormRow label="组词规则">
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {rules.map(([rule, label]) => choiceButton(label, `辅助码组词规则：${label}`, options.rule === rule,
-            () => { invalidateConfirmations(); auxiliaryImport.set({ ...options, rule }); }))}
-        </View>
-      </PreferenceFormRow>
-      <PreferenceFormRow label="导入兼容性">
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          {compatibilities.map(([compatibility, label]) => choiceButton(label, `辅助词库兼容性：${label}`,
-            options.compatibility === compatibility,
-            () => { invalidateConfirmations(); auxiliaryImport.set({ ...options, compatibility }); }))}
-        </View>
-      </PreferenceFormRow>
-      <Button onPress={() => {
-        invalidateConfirmations();
-        props.onImportAuxiliary?.(options);
-      }}><Text style={textStyle()}>导入辅助词库</Text></Button>
-      <Each of={entries} key={entry => entry.id}>{(entry) => <View style={{ flexDirection: "column", gap: 4 }}>
-        <Text style={secondaryStyle()}>{entry().displayName} · {entry().available
-          ? (entry().id === activeId ? "已生效" : "未启用") : "不可用"}</Text>
-        <If when={Boolean(entry().error)}><Text style={secondaryStyle()}>{entry().error ?? ""}</Text></If>
-        <If when={!entry().bundled && Boolean(props.onRemoveAuxiliary)}>
-          <Button accessibilityLabel={`移除辅助词库 ${entry().displayName}`} onPress={() => {
-            invalidateConfirmations();
-            confirmAuxiliary.set(entry().id);
-          }}><Text style={textStyle()}>移除</Text></Button>
-          <If when={confirmAuxiliary() === entry().id}>
-            <View style={{ flexDirection: "row", gap: 6 }}>
-              <Button onPress={() => {
-                if (confirmAuxiliary() !== entry().id) return;
-                invalidateConfirmations();
-                props.onRemoveAuxiliary?.(entry().id);
-              }}><Text style={textStyle()}>确认移除辅助词库</Text></Button>
-              <Button onPress={() => confirmAuxiliary.set(null)}><Text style={textStyle()}>取消</Text></Button>
-            </View>
-          </If>
-        </If>
-      </View>}</Each>
-      <Text style={secondaryStyle()}>辅助词库只允许一个生效。没有明确再分发授权的自然码、小鹤等数据，请自行导入。</Text>
+        ? "已选择辅助词库。" : props.dictionaryLibrary.auxiliaryError ?? "没有可用的已选辅助词库。"}</Text>
+      <If when={auxiliary.enabled && !props.dictionaryLibrary.effectiveAuxiliaryId && Boolean(props.onDictionaryResource)}>
+        <StrokeDownloadPrompt updates={props.dictionaryUpdates ?? null}
+          onResource={(action, id) => props.onDictionaryResource?.(action, id)} />
+      </If>
     </PreferenceSection>;
   }
 
@@ -1005,7 +950,8 @@ export function Preferences(props: {
     }
     return (
       <View style={{ flexDirection: "column", gap: 6 }}>
-        <DictionaryUpdatesView state={props.dictionaryUpdates ?? null} onCommand={props.onDictionaryCommand ?? (() => {})} />
+        <DictionaryUpdatesView state={props.dictionaryUpdates ?? null} onCommand={props.onDictionaryCommand ?? (() => {})}
+          onInstall={(confirmedDropped) => props.onDictionaryInstall?.(confirmedDropped)} />
         <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().settingsText }}>词库与方案</Text>
         <If when={props.dictionary !== null}>
           <Text style={secondaryStyle()}>词库路径：{props.dictionary?.dictionaryPath ?? ""}</Text>
@@ -1033,7 +979,18 @@ export function Preferences(props: {
         <Each of={props.dictionaryLibrary.entries.filter(entry => entry.role !== "auxiliary")} key={(entry) => entry.id}>
           {(entry) => entryLine(entry())}
         </Each>
-        <If when={Boolean(props.onImportAuxiliary && props.onSelectAuxiliary)}>{auxiliaryDictionarySection()}</If>
+        <OptionalExtensionsView updates={props.dictionaryUpdates ?? null}
+          onResource={(action, id) => props.onDictionaryResource?.(action, id)}
+          onLicense={(id) => props.onDictionaryLicense?.(id) ?? ""} />
+        <If when={Boolean(props.onImportAuxiliary && props.onSelectAuxiliary)}>
+          <AuxiliaryDictionariesView library={props.dictionaryLibrary} updates={props.dictionaryUpdates ?? null}
+            onSelect={(id) => props.onSelectAuxiliary?.(id)}
+            onRemoveImported={(id) => props.onRemoveAuxiliary?.(id)}
+            onImport={(options) => props.onImportAuxiliary?.(options)}
+            onResource={(action, id) => props.onDictionaryResource?.(action, id)}
+            onLicense={(id) => props.onDictionaryLicense?.(id) ?? ""}
+            onBeforeAction={invalidateConfirmations} />
+        </If>
         <If when={props.dictionary === null}>
           <Text style={secondaryStyle()}>词库信息不可用</Text>
         </If>

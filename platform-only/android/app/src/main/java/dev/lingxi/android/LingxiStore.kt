@@ -1,6 +1,5 @@
 package dev.lingxi.android
 
-import android.system.Os
 import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
@@ -13,12 +12,27 @@ internal data class SettingsSnapshot(
     val dictionary: InstalledDictionary?,
     val doubleSpace: Boolean = true,
     val autoCap: Boolean = true,
+    /** Counts optional resource changes in this process so that the keyboard reloads; never saved. */
+    val resourceRevision: Int = 0,
+    val auxiliaryEnabled: Boolean = false,
+    /** Resource ID of the chosen official table; empty when none is chosen. */
+    val auxiliaryTableId: String = "",
 )
 
 internal class LingxiStore(private val root: File) {
     private val config = File(root, "config.json")
     private val listeners = CopyOnWriteArraySet<() -> Unit>()
     @Volatile private var cached: SettingsSnapshot? = null
+    private var resourceRevision = 0
+
+    /** Why the keyboard last loaded without the auxiliary table it should use, for the settings page. */
+    @Volatile var auxiliaryProblem: String? = null
+
+    /**
+     * Held while installed dictionaries change; separate from this object so that reads stay free. Whoever
+     * needs both takes this lock first and this object second.
+     */
+    val installLock = Any()
 
     fun addListener(listener: () -> Unit) { listeners.add(listener) }
     fun removeListener(listener: () -> Unit) { listeners.remove(listener) }
@@ -28,7 +42,10 @@ internal class LingxiStore(private val root: File) {
     }
 
     @Synchronized
-    fun update(scheme: InputScheme?, learning: Boolean?, doubleSpace: Boolean? = null, autoCap: Boolean? = null): SettingsSnapshot = change { json ->
+    fun update(
+        scheme: InputScheme?, learning: Boolean?, doubleSpace: Boolean? = null, autoCap: Boolean? = null,
+        auxiliaryEnabled: Boolean? = null, auxiliaryTableId: String? = null,
+    ): SettingsSnapshot = change { json ->
         if (scheme != null) {
             json.put("inputMethod", if (scheme.abiValue in 1..7) "shuangpin" else "quanpin")
             json.put("keyboardLayout", if (scheme == InputScheme.NineKey) "nineKey" else "qwerty26")
@@ -37,10 +54,15 @@ internal class LingxiStore(private val root: File) {
         if (doubleSpace != null) json.put("androidDoubleSpace", doubleSpace)
         if (autoCap != null) json.put("androidAutoCap", autoCap)
         if (learning != null) json.put("androidLearningEnabled", learning)
+        if (auxiliaryEnabled != null) json.put("androidAuxiliaryEnabled", auxiliaryEnabled)
+        if (auxiliaryTableId != null) json.put("androidAuxiliaryTable", auxiliaryTableId)
     }
 
     @Synchronized
-    fun activate(dictionary: InstalledDictionary): SettingsSnapshot = change { json ->
+    fun activate(dictionary: InstalledDictionary): SettingsSnapshot = change(
+        // The keyboard's last complaint is about the old dictionary; it reports again when it reloads.
+        saved = { auxiliaryProblem = null },
+    ) { json ->
         json.put("androidBaseDictionary", JSONObject()
             .put("file", dictionary.distributionRoot?.let { dictionary.file.relativeTo(it).invariantSeparatorsPath }
                 ?: dictionary.file.name)
@@ -48,6 +70,14 @@ internal class LingxiStore(private val root: File) {
             .put("version", dictionary.version))
     }
 
+    @Synchronized
+    fun resourcesChanged() {
+        resourceRevision += 1
+        cached = cached?.copy(resourceRevision = resourceRevision)
+        listeners.forEach { it() }
+    }
+
+    internal fun wantedFile(): File = File(root, "dict/optional-resources.json")
     internal fun baseDirectory(): File = File(root, "dict/base")
     internal fun releaseDirectory(): File = File(root, "dict/releases")
     internal fun learningDirectory(): File = File(root, "learning")
@@ -59,21 +89,14 @@ internal class LingxiStore(private val root: File) {
         JSONObject()
     }
 
-    private fun change(transform: (JSONObject) -> Unit): SettingsSnapshot {
+    /** [saved] runs after the write and before the listeners hear of it. */
+    private fun change(saved: () -> Unit = {}, transform: (JSONObject) -> Unit): SettingsSnapshot {
         val json = readConfig()
         transform(json)
         val result = snapshot(json)
-        val staged = File.createTempFile("config-", ".tmp", root)
-        try {
-            staged.outputStream().use { output ->
-                output.write(json.toString(2).toByteArray(Charsets.UTF_8))
-                output.fd.sync()
-            }
-            Os.rename(staged.absolutePath, config.absolutePath)
-        } finally {
-            staged.delete()
-        }
+        atomicWrite(config, json.toString(2).toByteArray(Charsets.UTF_8))
         cached = result
+        saved()
         listeners.forEach { it() }
         return result
     }
@@ -101,7 +124,9 @@ internal class LingxiStore(private val root: File) {
             else -> null
         }
         return SettingsSnapshot(scheme, json.optBoolean("androidLearningEnabled", false), dictionary,
-            json.optBoolean("androidDoubleSpace", true), json.optBoolean("androidAutoCap", true))
+            json.optBoolean("androidDoubleSpace", true), json.optBoolean("androidAutoCap", true), resourceRevision,
+            json.optBoolean("androidAuxiliaryEnabled", false),
+            auxiliaryTableId(json.optString("androidAuxiliaryTable")))
     }
 }
 

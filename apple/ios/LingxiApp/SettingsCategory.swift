@@ -169,7 +169,7 @@ enum SettingsItemDispositionRegistry {
         "dictionaryCurrentPath": equivalent("IOSResourcePaths.forSettingsApp"),
         "dictionarySourceStatus": equivalent("IOSResourceDiagnostics / IOSRustStatisticsHost.dictionaryInfo"),
         "auxiliaryDictionary": runtime("SettingsModel auxiliary table catalog / App Group"),
-        "dictionaryManagementUnavailable": unavailable("基础与扩展词库使用官方独立更新；辅助码词库支持用户导入。"),
+        "dictionaryManagementUnavailable": unavailable("基础与扩展词库只能随官方版本更新；辅助码表可在上方下载或导入。"),
         "StatisticsPage": runtime("IOSRustStatisticsHost.statistics / learningStatistics"),
         "StatisticsPage.scrollView": equivalent("UIKit 动态尺寸滚动容器"),
         "StatisticsPage.usageTable": equivalent("IOSStatisticsSnapshot.usage"),

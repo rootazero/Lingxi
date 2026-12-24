@@ -35,11 +35,13 @@ fn task2_library_conversion_preserves_pending_state_and_errors() {
         entries: Vec::new(),
         effective_base_id: "bundled:base".into(),
         enabled_extension_ids: vec!["bundled:domain".into()],
-        effective_auxiliary_id: None,
+        effective_auxiliary_id: Some("private:effective-table".into()),
+        selected_auxiliary_id: Some("private:selected-table".into()),
         pending_desired_base_id: Some("private:base".into()),
         pending_enabled_extension_ids: vec!["private:domain".into()],
         pending_message: Some("restart required".into()),
         library_error: Some("one entry unavailable".into()),
+        auxiliary_error: Some("table unavailable".into()),
     };
 
     let object: crate::DictionaryLibrarySnapshotObject = snapshot.into();
@@ -55,6 +57,15 @@ fn task2_library_conversion_preserves_pending_state_and_errors() {
         object.library_error.as_deref(),
         Some("one entry unavailable")
     );
+    assert_eq!(
+        object.selected_auxiliary_id.as_deref(),
+        Some("private:selected-table")
+    );
+    assert_eq!(
+        object.effective_auxiliary_id.as_deref(),
+        Some("private:effective-table")
+    );
+    assert_eq!(object.auxiliary_error.as_deref(), Some("table unavailable"));
 }
 
 #[test]

@@ -4,6 +4,7 @@ use engine::{
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -47,9 +48,19 @@ pub struct ResourceManifest {
     pub emoji: Option<ResourceFileManifest>,
 }
 
+/// Row counts recorded by the generator for an audited auxiliary table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct AuxiliaryRecordCounts {
+    pub read: u64,
+    pub usable: u64,
+    pub skipped: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleasedAuxiliary {
-    pub(crate) id: String,
+    pub id: String,
+    pub display_name: String,
+    pub record_counts: AuxiliaryRecordCounts,
     pub(crate) path: PathBuf,
     pub(crate) byte_length: u64,
     pub(crate) sha256: String,
@@ -65,6 +76,9 @@ pub struct ResourcePaths {
     pub emoji_search: Option<PathBuf>,
     pub statistics_levels: Option<PathBuf>,
     pub auxiliary: Vec<ReleasedAuxiliary>,
+    /// Why each table the release offers but cannot load, whether not downloaded or damaged,
+    /// is unavailable, by `ReleasedAuxiliary` ID.
+    pub auxiliary_errors: BTreeMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -145,6 +159,9 @@ impl std::error::Error for ResourceError {
     }
 }
 
+pub(crate) const AUXILIARY_NOT_DOWNLOADED: &str = "辅助码表尚未下载";
+pub(crate) const AUXILIARY_DAMAGED: &str = "辅助码表已损坏，请重新下载";
+
 impl ResourcePaths {
     pub fn from_installed(release: &crate::distribution::InstalledRelease) -> Result<Self, String> {
         release.verify()?;
@@ -152,20 +169,70 @@ impl ResourcePaths {
             Some(path) => resolve_optional_file(&path, max, validate),
             None => OptionalResourcePath::unavailable(format!("Installed release has no {kind} resource")),
         };
+        let manifest = &release.manifest;
+        let required = manifest.required_ids();
         let mut auxiliary = Vec::new();
-        for resource in release.manifest.resources.iter().filter(|resource| resource.kind == "auxiliary") {
-            auxiliary.push(ReleasedAuxiliary {
-                id: format!("released-auxiliary-{}", resource.id),
-                path: release.path(resource),
-                byte_length: resource.byte_length,
-                sha256: resource.sha256.clone(),
-                rule: crate::ffi_host::audited_auxiliary_rule(release, resource)?,
-            });
+        let mut auxiliary_errors = BTreeMap::new();
+        for resource in manifest.resources.iter().filter(|r| r.kind == "auxiliary") {
+            let id = format!("released-auxiliary-{}", resource.id);
+            // The same split the update service shows: nothing on disk, or bad files.
+            let own = manifest.closure([&resource.id]);
+            let parts: Vec<_> = manifest
+                .resources
+                .iter()
+                .filter(|part| own.contains(&part.id) && !required.contains(&part.id))
+                .collect();
+            let present = || {
+                parts
+                    .iter()
+                    .any(|part| release.path(part).symlink_metadata().is_ok())
+            };
+            if !release.expected.contains(&resource.id) {
+                // Without a usable wanted list, damaged files are not expected either.
+                let damaged = present() && parts.iter().any(|part| release.intact(part).is_err());
+                let reason = if damaged {
+                    AUXILIARY_DAMAGED
+                } else {
+                    AUXILIARY_NOT_DOWNLOADED
+                };
+                auxiliary_errors.insert(id, reason.to_owned());
+                continue;
+            }
+            match release
+                .intact(resource)
+                .and_then(|()| crate::ffi_host::audited_auxiliary(release, resource))
+            {
+                Ok(audited) => auxiliary.push(ReleasedAuxiliary {
+                    id,
+                    display_name: audited.display_name,
+                    record_counts: audited.record_counts,
+                    path: release.path(resource),
+                    byte_length: resource.byte_length,
+                    sha256: resource.sha256.clone(),
+                    rule: audited.rule,
+                }),
+                Err(error) if required.contains(&resource.id) => return Err(error),
+                Err(error) => {
+                    let reason = if present() {
+                        eprintln!("Auxiliary table {} disabled: {error}", resource.id);
+                        AUXILIARY_DAMAGED
+                    } else {
+                        AUXILIARY_NOT_DOWNLOADED
+                    };
+                    auxiliary_errors.insert(id, reason.to_owned());
+                }
+            }
         }
+        let domain = manifest
+            .resources
+            .iter()
+            .find(|r| r.kind == "extension" && manifest.default_resource_ids.contains(&r.id))
+            .ok_or("Missing extension dictionary")?;
         Ok(Self {
             auxiliary,
+            auxiliary_errors,
             base: release.kind("base").ok_or("Missing base dictionary")?,
-            domain: release.kind("extension").ok_or("Missing extension dictionary")?,
+            domain: release.path(domain),
             english: optional("english", MAX_ENGLISH_FILE_BYTES, validate_english_resource),
             emoji: optional("emoji", MAX_EMOJI_FILE_BYTES, validate_emoji_resource),
             emoji_search: release.kind("emoji_search"),
@@ -288,6 +355,7 @@ impl ResourcePaths {
             emoji_search: None,
             statistics_levels: None,
             auxiliary: Vec::new(),
+            auxiliary_errors: Default::default(),
             emoji: resolve_optional_file(
                 &dictionary_root.join("emoji-annotations.tsv"),
                 MAX_EMOJI_FILE_BYTES,

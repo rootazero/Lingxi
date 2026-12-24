@@ -214,6 +214,55 @@ final class InputControllerApplySettingsTests: XCTestCase {
         }
     }
 
+    /// Turning auxiliary codes off needs no table, so an unreadable table folder is not worth reporting.
+    func testTurningAuxiliaryCodesOffIgnoresAnUnreadableTableFolder() throws {
+        let previousActive = InputController.active
+        defer { InputController.active = previousActive }
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-auxiliary-off")
+        let tables = directory.appendingPathComponent("dict/auxiliary/imported/tables")
+        try FileManager.default.createDirectory(at: tables, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tables.path)
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        var initial = try store.load()
+        initial.auxiliary = AuxiliaryCodeSettings(selectedTable: .init(origin: .imported, id: "imported-mine"))
+        initial.auxiliary.enabled = true
+        initial.auxiliary.showAnnotations = false
+        try store.save(initial)
+        let backend = ApplySettingsBackend()
+        let (controller, _) = makeController(store: store, backend: backend)
+        InputController.active = controller
+        let preferences = PreferencesWindowController(
+            configStore: store, presentation: .headless,
+            voiceSettingsStore: .init(fileURL: directory.appendingPathComponent("voice.json")))
+        defer { preferences.close() }
+        preferences.select(category: .chineseInput)
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let views = descendants(try XCTUnwrap(preferences.window?.contentView))
+        let enabled = try XCTUnwrap(views.compactMap { $0 as? NSButton }.first { $0.title == "启用辅助码" })
+        XCTAssertEqual(enabled.state, .on)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: tables.path)
+        backend.auxiliaryConfigs = []
+
+        enabled.performClick(nil)
+
+        XCTAssertFalse(try store.load().auxiliary.enabled)
+        XCTAssertEqual(backend.auxiliaryConfigs.last?.enabled, false)
+        let texts = views.compactMap { ($0 as? NSTextField)?.stringValue }
+        XCTAssertTrue(texts.contains("辅助码设置已应用。"), "\(texts.filter { $0.contains("辅助码") })")
+
+        // An engine that refuses the change is still reported.
+        enabled.performClick(nil)
+        backend.failOnAuxiliary = true
+        enabled.performClick(nil)
+        XCTAssertFalse(try store.load().auxiliary.enabled)
+        let refused = views.compactMap { ($0 as? NSTextField)?.stringValue }
+        XCTAssertTrue(refused.contains { $0.contains("setAuxiliaryConfig failed") },
+                      "\(refused.filter { $0.contains("辅助码") })")
+    }
+
     // MARK: - Failure gates
 
     func testBridgeSetterFailureKeepsGateClosedAndDoesNotPublishRuntimeMirror() throws {
@@ -363,8 +412,10 @@ private final class ApplySettingsBackend: HostBackend {
     }
 
     var calls: [Call] = []
+    var auxiliaryConfigs: [AuxiliaryConfig] = []
     var failOnScheme = false
     var failOnJianpin = false
+    var failOnAuxiliary = false
     /// 第一个 setter 被调用时读取的配置快照；用于证明「先落盘、后下发」。
     var store: LingxiConfigurationStore?
     private(set) var observedAtFirstSetter: LingxiConfiguration?
@@ -398,6 +449,15 @@ private final class ApplySettingsBackend: HostBackend {
         FrameSnapshot(generation: 1, sessionId: 1, preedit: [], candidates: [],
                       windowStart: 0, highlight: 0, commit: nil, hasMore: false,
                       truncated: false, persistHint: 0, error: nil)
+    }
+
+    func setAuxiliaryConfig(_ config: AuxiliaryConfig) throws -> FrameSnapshot? {
+        if failOnAuxiliary {
+            throw BridgeError(status: BridgeStatus.internalError, stage: BridgeStage.abi,
+                              detail: "setAuxiliaryConfig failed")
+        }
+        auxiliaryConfigs.append(config)
+        return nil
     }
 
     func process(_ event: SemanticEvent) throws -> FrameSnapshot { frame() }

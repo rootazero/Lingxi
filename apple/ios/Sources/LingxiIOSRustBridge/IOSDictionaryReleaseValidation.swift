@@ -60,7 +60,7 @@ public enum IOSDictionaryReleaseValidation {
 
     /// Runs before publishing the shared active record, never from keyboard events.
     public static func validate(_ installed: InstalledDictionaryRelease) throws {
-        for resource in installed.release.resources {
+        for resource in installed.expectedResources {
             try validate(installed.url(resource: resource), resource: resource, installed: installed)
         }
     }
@@ -99,10 +99,10 @@ public enum IOSDictionaryReleaseValidation {
         #endif
     }
 
-    private static func auxiliaryManifest(_ resource: DictionaryResource, installed: InstalledDictionaryRelease) throws -> IOSAuxiliaryTableManifest {
+    private static func auxiliaryManifest(_ resource: DictionaryResource, installed: InstalledDictionaryRelease) throws -> AuxiliaryTableManifest {
         for dependency in resource.dependencies {
             guard let metadata = installed.release.resources.first(where: { $0.id == dependency && $0.kind == "metadata" }),
-                  let manifest = try? JSONDecoder().decode(IOSAuxiliaryTableManifest.self, from: Data(contentsOf: installed.url(resource: metadata))),
+                  let manifest = try? JSONDecoder().decode(AuxiliaryTableManifest.self, from: Data(contentsOf: installed.url(resource: metadata))),
                   manifest.id == resource.id, manifest.tableSHA256 == resource.sha256,
                   manifest.sourceKind == .bundled, manifest.redistribution == .bundledAudited,
                   !manifest.licenseEvidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }

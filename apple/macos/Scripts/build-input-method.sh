@@ -362,6 +362,13 @@ printf 'APPL????' > "${APP_DIR}/Contents/PkgInfo"
 if find "${APP_DIR}/Contents/Resources" -type f \( -name "*.lx" -o -name "*.tsv" \) | grep -q .; then
   fail "词库不得编译打包进 App；请使用独立分发渠道"
 fi
+# 只查 Resources 顶层：LocalContextModel/manifest.json 是合法文件。
+for forbidden in "dictionary-manifest.json" "manifest.json" \
+  "aux-strokes-manifest.json" "aux-strokes-metadata.json" \
+  "wanxiang-metadata.json" "moqi-metadata.json" \
+  "NOTICE-base.txt" "NOTICE-wanxiang.txt" "NOTICE-moqi.txt" "NOTICE-auxiliary.txt"; do
+  [[ ! -e "${APP_DIR}/Contents/Resources/${forbidden}" ]] || fail "词库不得编译打包进 App；请使用独立分发渠道"
+done
 # 图标：拷进 bundle 后立即用系统工具反解，验证的是产物而不是源文件。
 [[ -f "${APP_DIR}/Contents/Resources/${APP_ICON_NAME}" ]] || fail "bundle 缺少 Resources/${APP_ICON_NAME}"
 [[ -f "${APP_DIR}/Contents/Resources/${MENUBAR_ICON_NAME}" ]] || fail "bundle 缺少 Resources/${MENUBAR_ICON_NAME}"

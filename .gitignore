@@ -19,6 +19,7 @@
 
 # 本地 git worktree，不进仓库
 .worktrees/
+platform-only/windows/target/
 # .superpowers/brainstorm/ 持有会话 token/port（0600 权限），需忽略；
 # .superpowers/sdd/ 由自身 .gitignore (内容为 *) 管理，仅经 `git add -f` 显式纳入。
 .superpowers/brainstorm/
@@ -42,8 +43,15 @@
 /apple/ios/LingxiKeyboard/Dictionaries/LICENSE-cspell-software-terms.txt
 /apple/ios/LingxiKeyboard/Dictionaries/LICENSE-typos.txt
 /apple/ios/LingxiKeyboard/Dictionaries/aux-strokes.tsv
+/apple/ios/LingxiKeyboard/Dictionaries/aux-strokes-metadata.json
 /apple/ios/LingxiKeyboard/Dictionaries/aux-strokes-manifest.json
+/apple/ios/LingxiKeyboard/Dictionaries/wanxiang.tsv
+/apple/ios/LingxiKeyboard/Dictionaries/wanxiang-metadata.json
+/apple/ios/LingxiKeyboard/Dictionaries/moqi.tsv
+/apple/ios/LingxiKeyboard/Dictionaries/moqi-metadata.json
 /apple/ios/LingxiKeyboard/Dictionaries/NOTICE-auxiliary.txt
+/apple/ios/LingxiKeyboard/Dictionaries/NOTICE-wanxiang.txt
+/apple/ios/LingxiKeyboard/Dictionaries/NOTICE-moqi.txt
 /apple/ios/LingxiKeyboard/Dictionaries/LICENSE-OFL-1.1.txt
 
 # Shared Apple SwiftPM outputs

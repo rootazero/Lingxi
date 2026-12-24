@@ -268,6 +268,41 @@ function fixtureVoiceState() {
   if (fixtureVoice.session && voiceRevision !== outputRevision && fixtureVoice.stage !== "confirmed") cancelFixtureVoice();
   return { ...fixtureVoice };
 }
+// The optional-table bindings exist only for the tests that ask for them.
+let strokesDownloaded = false;
+let loadedRevision = 0;
+const strokesUpdates = () => JSON.stringify({
+  phase: "current", activeReleaseId: "2026.12.22.3", loadedRevision, policy: { automaticChecks: true, automaticInstall: false },
+  optionalResources: [{
+    id: "builtin-strokes", kind: "auxiliary", byteLength: 2048, phase: strokesDownloaded ? "installed" : "notDownloaded", removable: strokesDownloaded,
+    message: null, name: "笔画", recordCount: 3, source: "fixture", downloadedBytes: 0, unavailableReason: null,
+  }],
+});
+function auxiliaryResult(): DictionaryOperationResult {
+  return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: null, applied: true, saved: true, cancelled: false, error: null };
+}
+const auxiliaryBindings: Partial<WorkbenchHost> = {
+  dictionaryUpdates: strokesUpdates,
+  dictionaryLicense: (id: string) => `${id} 许可证全文`,
+  dictionaryResourceCommand: (action: string, id: string) => {
+    host.post("dictionaryResourceCommand", { action, id });
+    strokesDownloaded = action === "download";
+    loadedRevision += 1;
+    const others = dictionaryLibraryState.entries.filter((entry) => entry.id !== `released-auxiliary-${id}`);
+    dictionaryLibraryState = { ...dictionaryLibraryState, entries: !strokesDownloaded ? others : [...others, {
+      id: `released-auxiliary-${id}`, role: "auxiliary", displayName: "笔画", path: "aux-strokes.tsv", byteLength: 2048,
+      sha256: "sha", entryCount: 3, keyCount: 1, auxiliaryOptions: { rule: "stroke" }, bundled: true, available: true, error: null,
+    }] };
+    return strokesUpdates();
+  },
+  importAuxiliaryDictionary: () => auxiliaryResult(),
+  selectAuxiliaryDictionary: (id: string) => {
+    dictionaryLibraryState = { ...dictionaryLibraryState, selectedAuxiliaryId: id || null, effectiveAuxiliaryId: id || null };
+    return auxiliaryResult();
+  },
+  removeAuxiliaryDictionary: () => auxiliaryResult(),
+};
+
 const fakeHost: WorkbenchHost = {
   openMicrophoneSettings: () => ({
     opened: false,
@@ -569,6 +604,8 @@ let actualSettings: DesktopSettings = {
 };
 
 const ready = signal(false);
+if (host.params.auxiliaryTables === true) Object.assign(fakeHost, auxiliaryBindings);
+
 mount(() => (
   <View>
     <CandidateTextMeasurement />

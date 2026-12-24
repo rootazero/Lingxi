@@ -83,8 +83,15 @@ impl AuxiliaryIndex {
         if let Some(codes) = self.explicit_codes(text) {
             return codes.iter().any(|code| code.as_bytes().starts_with(prefix));
         }
-        self.derive_code(text)
-            .is_some_and(|(code, len)| code[..len].starts_with(prefix))
+        match self.rule {
+            AuxiliaryWordRule::FirstLast => self
+                .first_last_match(text, prefix)
+                .is_some_and(|code| code[..].starts_with(prefix)),
+            AuxiliaryWordRule::Stroke => self
+                .derive_code(text)
+                .is_some_and(|(code, len)| code[..len].starts_with(prefix)),
+            AuxiliaryWordRule::None => false,
+        }
     }
 
     /// 匹配 `prefix` 的第一个码（注释展示）；显式多码按规范序取首个匹配。
@@ -95,12 +102,23 @@ impl AuxiliaryIndex {
                 .find(|code| code.as_bytes().starts_with(prefix))
                 .map(|code| code.to_string());
         }
-        let (code, len) = self.derive_code(text)?;
-        let code = &code[..len];
-        if !code.starts_with(prefix) {
-            return None;
+        match self.rule {
+            AuxiliaryWordRule::FirstLast => self.first_last_match(text, prefix).and_then(|code| {
+                std::str::from_utf8(&code[..])
+                    .ok()
+                    .filter(|code| code.as_bytes().starts_with(prefix))
+                    .map(str::to_owned)
+            }),
+            AuxiliaryWordRule::Stroke => {
+                let (code, len) = self.derive_code(text)?;
+                let code = &code[..len];
+                if !code.starts_with(prefix) {
+                    return None;
+                }
+                std::str::from_utf8(code).ok().map(str::to_owned)
+            }
+            AuxiliaryWordRule::None => None,
         }
-        std::str::from_utf8(code).ok().map(str::to_owned)
     }
 
     /// 首个规范码（非辅助态注释用）。
@@ -108,11 +126,8 @@ impl AuxiliaryIndex {
         self.matching_code(text, b"")
     }
 
-    /// 按规则派生单码；任一字缺码或非汉字 → 整体不派生。
+    /// 按笔画规则派生单码（首三字 + 末字的首笔）；任一字缺码或非汉字 → 整体不派生。
     fn derive_code(&self, text: &str) -> Option<([u8; 4], usize)> {
-        if self.rule == AuxiliaryWordRule::None {
-            return None;
-        }
         // Keep the first three heads and the last one. Still validate every
         // scalar, including the ones not sampled by the rule.
         let mut code = [0; 4];
@@ -124,26 +139,57 @@ impl AuxiliaryIndex {
         if len < 2 {
             return None;
         }
-        match self.rule {
-            AuxiliaryWordRule::None => None,
-            AuxiliaryWordRule::FirstLast => {
-                code[1] = code[len - 1];
-                Some((code, 2))
-            }
-            AuxiliaryWordRule::Stroke => Some((code, len)),
-        }
+        Some((code, len))
     }
 
-    /// 单字的「首码 / 首笔」= 其显式首个码的首字母；非汉字或缺码返回 `None`。
-    fn first_code_byte(&self, c: char) -> Option<u8> {
+    /// 首末规则取码：首字与末字各取一个首位字母，中间字只校验有码。
+    ///
+    /// `prefix` 超过两位即不匹配。首字取首位字母等于 `prefix[0]` 的最小码（空前缀取最小码），
+    /// 末字同理取首位字母等于 `prefix[1]` 的最小码（`prefix` 只有一位时取最小码）。
+    /// 码已排序，顺序查找即可；不分配内存、不生成组合。
+    fn first_last_match(&self, text: &str, prefix: &[u8]) -> Option<[u8; 2]> {
+        if prefix.len() > 2 {
+            return None;
+        }
+        let mut chars = text.chars();
+        let first = chars.next()?;
+        let last = chars.next_back()?;
+        let first_codes = self.char_codes(first)?;
+        let last_codes = self.char_codes(last)?;
+        for middle in chars {
+            self.char_codes(middle)?;
+        }
+        Some([
+            pick_initial(first_codes, prefix.first().copied())?,
+            pick_initial(last_codes, prefix.get(1).copied())?,
+        ])
+    }
+
+    /// 单字的全部显式码（去重排序）；非汉字或缺码返回 `None`。
+    fn char_codes(&self, c: char) -> Option<&[Box<str>]> {
         if !is_hanzi(c) {
             return None;
         }
         let mut buf = [0u8; 4];
         let text = c.encode_utf8(&mut buf);
-        // parse_record only admits lowercase ASCII codes.
-        self.explicit_codes(text)?.first()?.bytes().next()
+        self.explicit_codes(text)
     }
+
+    /// 单字的「首码 / 首笔」= 其显式首个码的首字母；非汉字或缺码返回 `None`。
+    fn first_code_byte(&self, c: char) -> Option<u8> {
+        self.char_codes(c)?.first()?.as_bytes().first().copied()
+    }
+}
+
+/// 取满足前缀的首位字母：指定字母时取首位字母相同的最小码，否则取最小码的首位字母。
+fn pick_initial(codes: &[Box<str>], wanted: Option<u8>) -> Option<u8> {
+    let picked = match wanted {
+        Some(wanted) => codes
+            .iter()
+            .find(|code| code.as_bytes().first() == Some(&wanted)),
+        None => codes.first(),
+    };
+    picked.and_then(|code| code.as_bytes().first().copied())
 }
 
 /// 解析一条记录：`文本<TAB>码` 或 `单字=码`；格式错误返回 `Ok(None)`，越限返回 `Err(())`。

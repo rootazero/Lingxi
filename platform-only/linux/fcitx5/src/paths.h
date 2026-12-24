@@ -13,6 +13,7 @@ struct Paths {
     std::string base;   // dict/base/base.lx
     std::string domain; // dict/extensions/domain.lx, used when present
     std::string learning;
+    std::string auxiliaryTables; // dict/auxiliary/imported/tables
 };
 
 using Env = std::function<std::optional<std::string>(const char *)>;
@@ -36,7 +37,7 @@ inline std::optional<Paths> resolvePaths(const Env &env) {
         return std::nullopt;
     }
     Paths paths{root, root + "/dict/base/base.lx", root + "/dict/extensions/domain.lx",
-                root + "/learning"};
+                root + "/learning", root + "/dict/auxiliary/imported/tables"};
     if (auto dict = absolute("LINGXI_DICT")) {
         paths.base = *dict;
     }

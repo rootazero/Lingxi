@@ -101,7 +101,7 @@ public final class RustFFIBackend: HostBackend {
               resources.activeReleaseID != nil,
               let release = try? DictionaryRelease.decodeManifest(resources.manifest),
               release.resources.contains(where: { $0.kind == "wubi86" }) else { return false }
-        guard let table = resources.wubi86 else { return true }
+        guard let table = resources.wubi86 else { return !resources.wubi86NotDownloaded }
         return Array(table.url.path.utf8).withUnsafeBufferPointer {
             lx_resource_validate_file(6, LxBytes(ptr: $0.baseAddress, len: UInt32($0.count), _pad: 0)) != 0
         }

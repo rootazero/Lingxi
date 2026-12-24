@@ -160,6 +160,11 @@ final class RustHostBridgeTests: XCTestCase {
         XCTAssertNil(bridge.process(.enter(nowMs: 1)))
     }
 
+    func testBridgeErrorShowsItsOwnDescription() {
+        let error: any Error = BridgeError.from(status: BridgeStatus.invalidUtf8, stage: BridgeStage.config)
+        XCTAssertEqual(error.localizedDescription, "非 UTF-8 编码")
+    }
+
     func testPersistPropagatesBridgeError() {
         let backend = FakeBackend()
         backend.persistError = BridgeError(status: BridgeStatus.internalError, stage: BridgeStage.persist, detail: "落盘失败")

@@ -212,7 +212,6 @@ export type InfoResult = {
 export type DictionaryRole = "base" | "extension" | "auxiliary";
 export type AuxiliaryImportOptions = {
   rule: "none" | "firstLast" | "stroke";
-  compatibility: "none" | "ziranma" | "xiaohe";
 };
 export type AuxiliarySettings = {
   enabled: boolean;
@@ -239,6 +238,9 @@ export type DictionaryLibrarySnapshot = {
   effectiveBaseId: string;
   enabledExtensionIds: string[];
   effectiveAuxiliaryId?: string | null;
+  /** The chosen table, also while it cannot be used. */
+  selectedAuxiliaryId?: string | null;
+  auxiliaryError?: string | null;
   pendingDesiredBaseId?: string | null;
   pendingEnabledExtensionIds: string[];
   pendingMessage?: string | null;

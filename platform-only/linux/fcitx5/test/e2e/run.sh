@@ -69,7 +69,8 @@ for _ in $(seq 50); do xdpyinfo >/dev/null 2>&1 && break; sleep 0.1; done
 
 log=$work/fcitx5.log
 fcitx5 --verbose='default=5' >"$log" 2>&1 &
-pids+=($!)
+fcitx_pid=$!
+pids+=("$fcitx_pid")
 # Poll with NameHasOwner: calling fcitx5 itself before it owns its name would make D-Bus
 # activate a second fcitx5 (without this environment) that steals the name.
 fcitx_ready() {
@@ -190,6 +191,211 @@ else
     # Release and press again at once: events of the abandoned session must not end the new one.
     talk rapid-repress keyup v keydown v
 fi
+
+# Auxiliary codes. The tables are written here with made-up codes; no published table is used.
+read_preedit() {
+    kill -HUP "$APP_PID"
+    local line
+    IFS= read -r -t 5 line <&"${APP[0]}"
+    python3 -c 'import json,sys; print(json.loads(sys.argv[1])["preedit"])' "$line"
+}
+check_preedit() { sleep 0.3; check "$1" "$2" "$(read_preedit)"; } # name expected
+check_entry() { sleep 0.3; check "$1" "$2" "$(read_entry)"; }    # name expected
+check_contains() { # name needle file_or_text
+    if grep -qF -- "$2" <<<"$3"; then
+        printf 'PASS %-22s %s\n' "$1" "$2"
+    else
+        printf 'FAIL %-22s missing [%s]\n' "$1" "$2"
+        failures=$((failures + 1))
+    fi
+}
+top() { keys "$1"; press space; read_entry; } # what Space commits for this pinyin now
+cancel() { press Escape; press Escape; }
+panel() { xdotool search --onlyvisible --name 'Fcitx5 Input Window' 2>/dev/null | head -1 || true; }
+click_panel() { # clicks the middle of the candidate window
+    local id WINDOW X Y WIDTH HEIGHT SCREEN
+    id=$(panel)
+    [[ -n "$id" ]] || return 0
+    eval "$(xdotool getwindowgeometry --shell "$id")"
+    xdotool mousemove $((X + WIDTH / 2)) $((Y + HEIGHT / 2)) click 1
+    sleep 0.3
+}
+# Switching to Lingxi must leave the reason on screen. fcitx5 shows the input method name at the
+# same moment and hides a panel holding nothing else after one second.
+check_notice() { # name
+    fcitx5-remote -s keyboard-us
+    sleep 0.3
+    fcitx5-remote -s lingxi
+    sleep 1.6
+    if [[ -n "${LINGXI_E2E_SHOTS:-}" ]]; then import -window root "$LINGXI_E2E_SHOTS/$1.png" || true; fi
+    check "$1" shown "$([[ -n "$(panel)" ]] && echo shown || echo hidden)"
+}
+
+tables=$XDG_CONFIG_HOME/lingxi/dict/auxiliary/imported/tables
+write_table() { # id display_name declared_usable records
+    mkdir -p "$tables/$1"
+    printf '{"schema_version":1,"id":"%s","display_name":"%s","format":"lingxi-aux-tsv-v1","word_rule":"none","table_sha256":"unchecked","source_kind":"user_import","source_name":"e2e","redistribution":"user_supplied","license_evidence":"written for this test","record_counts":{"read":%s,"usable":%s,"skipped":0}}' \
+        "$1" "$2" "$3" "$3" >"$tables/$1/manifest.json"
+    printf '%b' "$4" >"$tables/$1/table.tsv"
+}
+write_table e2e-own 'E2E 自测表' 2 '号\tqx\n浩\tzz\n'
+write_table e2e-miscount 'E2E 记录数不符' 5 '号\tqx\n'
+write_table e2e-swapped 'E2E 对调表' 2 '号\tzz\n浩\tqx\n'
+write_table e2e-unreadable 'E2E 不可读' 2 '号\tqx\n浩\tzz\n'
+chmod 000 "$tables/e2e-unreadable/table.tsv"
+
+conf=$XDG_CONFIG_HOME/fcitx5/conf/lingxi.conf
+controller() { # method args...
+    dbus-send --session --print-reply --dest=org.fcitx.Fcitx5 /controller \
+        "org.fcitx.Fcitx.Controller1.$1" "${@:2}"
+}
+write_conf() { # enabled trigger table
+    mkdir -p "$(dirname "$conf")"
+    printf 'AuxiliaryEnabled=%s\nAuxiliaryTrigger=%s\nAuxiliaryTable=%s\n' "$@" >"$conf"
+}
+reload_conf() { write_conf "$@"; controller ReloadAddonConfig string:lingxi >/dev/null; sleep 0.3; }
+set_config() { # key value ...; the call the configuration tool makes
+    python3 -I - "$@" <<'PY'
+import sys
+
+from gi.repository import Gio, GLib
+
+values = {k: GLib.Variant("s", v) for k, v in zip(sys.argv[1::2], sys.argv[2::2])}
+Gio.bus_get_sync(Gio.BusType.SESSION, None).call_sync(
+    "org.fcitx.Fcitx5", "/controller", "org.fcitx.Fcitx.Controller1", "SetConfig",
+    GLib.Variant("(sv)", ("fcitx://config/addon/lingxi", GLib.Variant("a{sv}", values))),
+    None, Gio.DBusCallFlags.NONE, 5000, None)
+PY
+    sleep 0.3
+}
+
+plain=$(top hao)
+[[ "$plain" != 号 && "$plain" != 浩 && -n "$plain" ]] ||
+    { echo "FAIL aux-precondition       hao already commits [$plain]"; failures=$((failures + 1)); }
+keys 'hao;';                                check_entry aux-off-punct "$plain;"
+
+set_config AuxiliaryEnabled True AuxiliaryTable e2e-own
+keys 'hao;qx';                              check_preedit aux-preedit "hao;qx"
+press space;                                check_entry aux-selects "号"
+keys 'hao;zz'; press 1;                     check_entry aux-digit-selects "浩"
+keys 'hao;q'; press Return;                 check_entry aux-enter-raw "hao"
+keys 'hao;;';                               check_preedit aux-repeat-trigger "hao;"
+check_entry aux-repeat-no-commit ""
+cancel
+
+keys 'hao;q'; press Escape;                 check_preedit aux-escape "hao"
+press Escape;                               check_preedit aux-escape-twice ""
+check_entry aux-escape-no-commit ""
+
+keys 'hao;q'; press BackSpace;              check_preedit aux-backspace-code "hao;"
+press BackSpace;                            check_preedit aux-backspace-exit "hao"
+keys ';';                                   check_preedit aux-reenter "hao;"
+cancel
+
+keys 'hao;w'; press space;                  check_entry aux-empty-space ""
+check_preedit aux-empty-kept "hao;w"
+keys '1';                                   check_entry aux-empty-swallows ""
+check_preedit aux-empty-still "hao;w"
+cancel
+
+keys 'hao;qx'; click_panel;                 check_entry aux-click-selects "号"
+check_preedit aux-click-done ""
+cancel
+
+# Any other key leaves the segment first and then acts as it does on plain pinyin.
+plain=$(top hao)
+keys 'hao;qx,';                             check_entry aux-punct-leaves "$plain,"
+plain=$(top hao)
+keys 'hao;w,';                              check_entry aux-empty-punct "$plain,"
+for suffix in A "'"; do
+    keys "hao$suffix"; sleep 0.3; without=$(read_preedit); cancel; read_entry >/dev/null
+    keys "hao;q$suffix";                    check_preedit "aux-leaves-on-$suffix" "$without"
+    cancel;                                 check_entry "aux-no-commit-on-$suffix" ""
+done
+
+incomplete=$(top nih)
+keys 'nih;';                                check_entry aux-incomplete "$incomplete;"
+
+set_config AuxiliaryTrigger -
+keys 'hao-zz'; press space;                 check_entry aux-dash-trigger "浩"
+plain=$(top hao)
+keys 'hao;';                                check_entry aux-dash-semicolon "$plain;"
+for trigger in '=' ':' '?'; do
+    set_config AuxiliaryTrigger "$trigger"
+    keys "hao${trigger}zz"; press space;    check_entry "aux-trigger-$trigger" "浩"
+done
+set_config AuxiliaryTrigger ';'
+
+# Changing the settings in the middle of a composition keeps the pinyin and commits nothing.
+keys 'hao;q'
+set_config AuxiliaryTable e2e-swapped
+check_preedit aux-live-swap "hao"
+check_entry aux-live-swap-no-commit ""
+keys ';zz'; press space;                    check_entry aux-live-swap-applies "号"
+set_config AuxiliaryTable e2e-own
+plain=$(top hao)
+keys 'hao;q'
+set_config AuxiliaryEnabled False
+check_preedit aux-live-off "hao"
+check_entry aux-live-no-commit ""
+press space;                                check_entry aux-live-then-space "$plain"
+keys 'hao;';                                check_entry aux-disabled-punct "$plain;"
+
+set_config AuxiliaryEnabled True AuxiliaryTrigger a
+plain=$(top hao)
+keys 'hao;';                                check_entry aux-bad-trigger "$plain;"
+check_contains aux-bad-trigger-why '触发键须是' "$(cat "$log")"
+check_contains aux-bad-trigger-kept 'AuxiliaryTrigger=a' "$(cat "$conf")"
+
+# From here on every unusable table follows a loaded one, which must not stay in effect.
+reload_conf True ';' e2e-own
+keys 'hao;zz'; press space;                 check_entry aux-before-missing "浩"
+reload_conf True ';' e2e-missing
+plain=$(top hao)
+keys 'hao;';                                check_entry aux-missing-punct "$plain;"
+keys nihao; press space;                    check_entry aux-missing-pinyin "你好"
+check_contains aux-missing-why '码表“e2e-missing”缺失或已损坏' "$(cat "$log")"
+check_notice aux-missing-notice
+described=$(controller GetConfig string:fcitx://config/addon/lingxi)
+check_contains aux-choice-listed 'E2E 自测表' "$described"
+check_contains aux-choice-missing 'e2e-missing（缺失）' "$described"
+set_config AuxiliaryTrigger ';'
+check_contains aux-missing-kept 'AuxiliaryTable=e2e-missing' "$(cat "$conf")"
+
+reload_conf True ';' e2e-own
+keys 'hao;zz'; press space;                 check_entry aux-reload-applies "浩"
+reload_conf True ';' e2e-miscount
+plain=$(top hao)
+keys 'hao;';                                check_entry aux-miscount-punct "$plain;"
+check_contains aux-miscount-why '记录数与元数据不符' "$(cat "$log")"
+
+reload_conf True ';' e2e-own
+keys 'hao;zz'; press space;                 check_entry aux-before-unreadable "浩"
+reload_conf True ';' e2e-unreadable
+plain=$(top hao)
+keys 'hao;';                                check_entry aux-unreadable-punct "$plain;"
+check_contains aux-unreadable-why '码表“e2e-unreadable”无法载入' "$(cat "$log")"
+# Restoring the permission changes neither the size nor the modification time.
+chmod 644 "$tables/e2e-unreadable/table.tsv"
+set_config AuxiliaryTrigger ';'
+keys 'hao;zz'; press space;                 check_entry aux-retry-loads "浩"
+
+# Startup: a fresh fcitx5 applies the saved settings without any configuration call.
+write_conf True ';' e2e-own
+kill "$fcitx_pid"
+wait "$fcitx_pid" 2>/dev/null || true
+for _ in $(seq 100); do fcitx_ready || break; sleep 0.1; done
+fcitx5 --verbose='default=5' >>"$log" 2>&1 &
+fcitx_pid=$!
+pids+=("$fcitx_pid")
+for _ in $(seq 100); do fcitx_ready && break; sleep 0.1; done
+for _ in $(seq 50); do
+    sleep 0.2
+    fcitx5-remote -s lingxi 2>/dev/null || true
+    [[ "$(fcitx5-remote -n 2>/dev/null)" == lingxi ]] && break
+done
+sleep 0.5
+keys 'hao;zz'; press space;                 check_entry aux-startup-applies "浩"
 
 # Key-path timing of the host (core call + UI update), from the debug log.
 percentiles() { # label; reads one integer per line

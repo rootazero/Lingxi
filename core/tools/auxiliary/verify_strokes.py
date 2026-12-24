@@ -6,10 +6,13 @@ import json
 import re
 from pathlib import Path
 
+from verify_manifest import REQUIRED_FIELDS
 from verify_manifest import validate as validate_manifest
 
 
-FILES = ("aux-strokes.tsv", "aux-strokes-manifest.json", "NOTICE-auxiliary.txt", "LICENSE-OFL-1.1.txt")
+FILES = ("aux-strokes.tsv", "aux-strokes-manifest.json", "aux-strokes-metadata.json",
+         "NOTICE-auxiliary.txt", "LICENSE-OFL-1.1.txt")
+METADATA = "aux-strokes-metadata.json"
 SOURCE_URLS = {
     "https://data.gov.tw/dataset/5961",
     "https://www.moe.gov.cn/jyb_xwfb/moe_2082/siju/yywzxxgls/ztzl_yywzgfbz/202103/W020210318300204215237.pdf",
@@ -62,6 +65,22 @@ def validate_provenance(manifest):
         raise ValueError("auxiliary GF extraction method is missing")
 
 
+def validate_metadata(directory, manifest):
+    """Validate the published slim metadata against the table and the audit manifest."""
+    path = directory / METADATA
+    if not path.is_file():
+        raise ValueError(f"missing {METADATA}; run make auxiliary-pack from core/")
+    metadata = validate_manifest(path, directory / FILES[0])
+    allowed = set(REQUIRED_FIELDS) | {"source_urls"}
+    unexpected = sorted(set(metadata) - allowed)
+    if unexpected:
+        raise ValueError(f"auxiliary metadata carries unexpected fields: {', '.join(unexpected)}")
+    for field in sorted(set(metadata) & set(manifest)):
+        if metadata[field] != manifest[field]:
+            raise ValueError(f"auxiliary metadata disagrees with the audit manifest on {field}")
+    return metadata
+
+
 def validate(directory):
     for name in FILES:
         if not (directory / name).is_file():
@@ -73,6 +92,7 @@ def validate(directory):
     if manifest.get("word_rule") != "stroke":
         raise ValueError("unsupported auxiliary manifest word rule")
     validate_provenance(manifest)
+    validate_metadata(directory, manifest)
     codes = {}
     for number, line in enumerate(table.decode("utf-8").splitlines(), 1):
         if line.startswith("#"):
@@ -105,8 +125,8 @@ def validate(directory):
             raise ValueError("auxiliary regional code difference audit is inconsistent")
     if counts.get("regional_code_differences") != sum(row["code_differs"] for row in differences.values()):
         raise ValueError("auxiliary regional code difference count is inconsistent")
-    notice = (directory / FILES[2]).read_text(encoding="utf-8")
-    license_text = (directory / FILES[3]).read_text(encoding="utf-8")
+    notice = (directory / FILES[3]).read_text(encoding="utf-8")
+    license_text = (directory / FILES[4]).read_text(encoding="utf-8")
     if GF_PDF_SHA256 not in notice:
         raise ValueError("auxiliary GF PDF digest identity is missing from attribution")
     if "OFL-1.1" not in notice or "data.gov.tw/dataset/5961" not in notice or "GF 0023-2020" not in notice:

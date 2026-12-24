@@ -1,0 +1,3 @@
+# Tiny synthetic publication fixture, never shipping dictionaries.
+!release/base.lx
+!release/domain.lx

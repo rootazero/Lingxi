@@ -1,9 +1,10 @@
-# 可重复构建笔画辅助码资源
+# 可重复构建辅助码资源
 
-辅助码属于共享 Rust 引擎的数据资源，与拼音词库独立构建。码表缺失、损坏或未启用时，L1 拼音输入继续工作。正式 macOS/iOS 完整资源包必须带齐下列四个文件并通过同一个发布校验器：
+辅助码属于共享 Rust 引擎的数据资源，与拼音词库独立构建。码表缺失、损坏或未启用时，L1 拼音输入继续工作。App 安装包不含任何码表；笔画、万象、墨奇作为可选资源随词库版本发布，由用户按需下载。笔画表的构建产物必须带齐下列五个文件并通过同一个校验器，其中审计清单只留档，不作为发布资源：
 
 - `aux-strokes.tsv`：单字笔画码，运行时使用 `stroke` 词码派生规则。
 - `aux-strokes-manifest.json`：来源、SHA-256、覆盖统计和逐字来源。
+- `aux-strokes-metadata.json`：发布用精简元数据，发布校验器按它校验表摘要，并与审计清单逐字段比对。
 - `NOTICE-auxiliary.txt`：CNS 授权选择及大陆标准来源说明。
 - `LICENSE-OFL-1.1.txt`：CNS 数据所选授权的完整文本。
 
@@ -45,3 +46,55 @@ python3 tools/auxiliary/verify_strokes.py --directory data/out
 从本目录运行 `python3 -m unittest discover -v`，测试使用独立原创小夹具，覆盖大陆优先、缺字/冲突拒绝、非 BMP、CNS 歧义、PDF 两栏与重排文字层、分离计数标签、印刷笔画数不符。
 
 Rust 辅助码测试覆盖独立输入段、候选索引与分页、双拼分号优先、原始编码上屏、部分选择、空辅助段、删除/退出、无匹配和配置幂等。FFI 的正式资源测试以 `好 → zphzh` 检查从资源装载到过滤及选词上屏的完整链路。设置 `LINGXI_REQUIRE_REAL_RESOURCES=1` 时，缺少正式资源会失败而非跳过；运行 Cargo 仍须遵循项目的内存门禁与构建锁规则。
+
+# 从万象源表生成辅助码表
+
+辅助码表由脚本从固定版本的万象源表生成，产物在 `core/data/out/auxiliary/`（被 Git 忽略，不提交）。
+
+## 输入
+
+唯一输入是万象仓库固定提交的 `custom/aux_code.csv`：
+
+- 上游：<https://github.com/amzxyz/rime-wanxiang>
+- 钉死提交：`fd18632ccd29d2356731aa7070169f08666f1c20`
+- 文件 SHA-256：`7c53eb354fc1fc4fb7a7b87a9aea0c6204346234ed70bb36375957f80c8c7131`
+
+摘要不符时构建直接失败，不产出任何文件。
+
+## 拆段规则
+
+单元格可含多个码，分隔符为 `,`、全角 `｜` 或 `|`。每段去空白后必须**整体**匹配 `[^a-z]*[a-z]{2}`，否则整段计入无效段报告；有效段取末尾两个小写字母为码。同一单元格的多个码各占一行。结果按（文字，码）码点排序，每行 `文字<TAB>码`，UTF-8，无表头，相同输入必得相同字节。
+
+## 授权登记
+
+生成器内置九套方案的登记信息（记录数、无效段数、表 SHA-256、授权状态）。记录数、无效段数或表摘要任一与登记不符即构建失败，防止上游静默变化。实际无效段数与登记不符同样失败。
+
+| id | 记录数 | 无效段 | 状态 |
+| --- | ---: | ---: | --- |
+| `wanxiang` | 46206 | 0 | 可发布 |
+| `moqi` | 46102 | 0 | 可发布 |
+| `yehe` | 46554 | 4 | 待授权 |
+| `ziranma` | 55965 | 1 | 待授权 |
+| `tiger` | 43158 | 13 | 待授权 |
+| `wubi-prefix2` | 40815 | 0 | 待授权 |
+| `hanxin` | 8329 | 0 | 待授权 |
+| `shouyou` | 20888 | 2 | 待授权 |
+| `shouyou-plus` | 8070 | 0 | 待授权 |
+
+只有 `wanxiang` 与 `moqi` 取得授权，可进入官方发布。其余七套只能本机生成：`source_kind=user_import`，ID 加 `local-` 前缀（如 `local-ziranma`），不随官方版本分发。墨奇码制的 MIT 原文与来源说明见 `core/assets/licenses/moqi/`。
+
+## 两种输出
+
+```sh
+make auxiliary-wanxiang WANXIANG_CSV=/path/to/aux_code.csv AUX_MODE=release
+make auxiliary-wanxiang WANXIANG_CSV=/path/to/aux_code.csv AUX_MODE=local
+```
+
+- `release`：只输出已授权方案，每个方案产出 `<id>.tsv`、`<id>-metadata.json`、`NOTICE-<id>.txt`。
+- `local`：输出全部九套方案，每个方案产出 `local-<id>/table.tsv` 与 `local-<id>/manifest.json`。
+
+两种模式都先写临时目录，逐表用 `verify_manifest.validate` 校验通过后才改名到目标目录；校验失败不留半套产物。目标目录会被整个替换；如果顶层有本模式产物以外的名称，脚本拒绝执行，原文件不动。检查只看顶层名称，不要把自己的文件放进 `local-<id>/`，重新生成时会被删除。元数据字段与 `verify_manifest.REQUIRED_FIELDS` 一致但不含 `compatibility`，`word_rule` 为 `first_last`。
+
+## 笔画元数据瘦身
+
+`aux-strokes-manifest.json` 是审计用完整清单，保留逐字来源与区域差异；打包时另外输出 `aux-strokes-metadata.json`，只含展示和校验字段加 `source_urls`，不含 `characters` 与 `regional_differences`，发布使用后者。

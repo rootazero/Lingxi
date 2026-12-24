@@ -1,5 +1,5 @@
 use crate::config::{replace_file, ConfigStore};
-use crate::resources::ResourcePaths;
+use crate::resources::{ResourcePaths, AUXILIARY_DAMAGED, AUXILIARY_NOT_DOWNLOADED};
 use engine::{Base, Dictionary};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Covers the bundled comprehensive base.lx (uncapped since 2026-12-16, about 95.7 MiB)
 /// with headroom; it is a runaway guard, not a tier marker.
-pub const MAX_DICTIONARY_FILE_BYTES: u64 = 128 * 1024 * 1024;
+pub use lingxi_windows_offline_settings::MAX_DICTIONARY_FILE_BYTES;
 pub const MAX_STATE_BYTES: usize = 1024 * 1024;
 pub const MAX_STATE_ENTRIES: usize = 1024;
 
@@ -43,6 +43,13 @@ impl DictionaryRole {
         }
     }
 
+    fn max_bytes(self) -> u64 {
+        match self {
+            Self::Base | Self::Extension => MAX_DICTIONARY_FILE_BYTES,
+            Self::Auxiliary => engine::constants::AUX_TABLE_MAX_BYTES as u64,
+        }
+    }
+
     fn accepts_extension(self, extension: &str) -> bool {
         extension.eq_ignore_ascii_case(self.owned_extension())
             || (self == Self::Auxiliary && extension.eq_ignore_ascii_case("txt"))
@@ -69,18 +76,8 @@ impl AuxiliaryRule {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AuxiliaryCompatibility {
-    #[default]
-    None,
-    Ziranma,
-    Xiaohe,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AuxiliaryImportOptions {
     pub rule: AuxiliaryRule,
-    pub compatibility: AuxiliaryCompatibility,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -111,10 +108,14 @@ pub struct DictionaryLibrarySnapshot {
     pub effective_base_id: String,
     pub enabled_extension_ids: Vec<String>,
     pub effective_auxiliary_id: Option<String>,
+    /// The chosen table, also while it cannot be used.
+    pub selected_auxiliary_id: Option<String>,
     pub pending_desired_base_id: Option<String>,
     pub pending_enabled_extension_ids: Vec<String>,
     pub pending_message: Option<String>,
     pub library_error: Option<String>,
+    /// Why the selected auxiliary table is off. The selection itself is kept.
+    pub auxiliary_error: Option<String>,
 }
 
 #[derive(Debug)]
@@ -266,25 +267,38 @@ impl DictionaryLibrary {
             .map(|entry| identity(&entry.id, &entry.sha256))
             .map_err(|error| error.to_string());
         let supplemental_id = |id: &str, source: &crate::resources::OptionalResourcePath| {
-            source.path.as_ref().map(|path| {
-                bounded_hash(path).map(|(_, hash)| identity(id, &hash)).map_err(|error| error.to_string())
-            }).transpose()
+            source
+                .path
+                .as_ref()
+                .map(|path| {
+                    bounded_hash(path, engine::constants::AUX_TABLE_MAX_BYTES as u64)
+                        .map(|(_, hash)| identity(id, &hash))
+                        .map_err(|error| error.to_string())
+                })
+                .transpose()
         };
         Ok(OfflineResources {
             base: Some(entry_id(&state.base, DictionaryRole::Base)?),
             extensions: state.extensions.iter()
                 .map(|id| entry_id(id, DictionaryRole::Extension))
                 .collect::<Result<_, _>>()?,
-            auxiliary: state.auxiliary.as_ref().map(|id| {
-                self.available_entry(id, DictionaryRole::Auxiliary).map(|entry| AuxiliaryResource {
+            // An unusable table is left out, which revokes the one published before.
+            auxiliary: state
+                .auxiliary
+                .as_ref()
+                .and_then(|id| self.available_entry(id, DictionaryRole::Auxiliary).ok())
+                .map(|entry| AuxiliaryResource {
                     identity: identity(&entry.id, &entry.sha256),
                     rule: match entry.auxiliary_options.unwrap_or_default().rule {
                         AuxiliaryRule::None => lingxi_windows_offline_settings::AuxiliaryRule::None,
-                        AuxiliaryRule::FirstLast => lingxi_windows_offline_settings::AuxiliaryRule::FirstLast,
-                        AuxiliaryRule::Stroke => lingxi_windows_offline_settings::AuxiliaryRule::Stroke,
+                        AuxiliaryRule::FirstLast => {
+                            lingxi_windows_offline_settings::AuxiliaryRule::FirstLast
+                        }
+                        AuxiliaryRule::Stroke => {
+                            lingxi_windows_offline_settings::AuxiliaryRule::Stroke
+                        }
                     },
-                }).map_err(|error| error.to_string())
-            }).transpose()?,
+                }),
             english: supplemental_id("supplemental-english", &self.bundled.english)?,
             emoji: supplemental_id("supplemental-emoji", &self.bundled.emoji)?,
         })
@@ -299,7 +313,7 @@ impl DictionaryLibrary {
         let (effective_auxiliary_id, auxiliary_error) = match self.selected_auxiliary_id() {
             Some(id) => match self.available_entry(id, DictionaryRole::Auxiliary) {
                 Ok(_) => (Some(id.to_owned()), None),
-                Err(error) => (None, Some(error.to_string())),
+                Err(_) => (None, Some(self.auxiliary_unavailable_reason(id))),
             },
             None => (None, None),
         };
@@ -308,11 +322,29 @@ impl DictionaryLibrary {
             effective_base_id: base,
             enabled_extension_ids: extensions,
             effective_auxiliary_id,
+            selected_auxiliary_id: self.selected_auxiliary_id().map(str::to_owned),
             pending_desired_base_id: None,
             pending_enabled_extension_ids: Vec::new(),
             pending_message: None,
-            library_error: self.state_error.clone().or(selection_error).or(auxiliary_error),
+            library_error: self.state_error.clone().or(selection_error),
+            auxiliary_error,
         }
+    }
+
+    /// Why the selected table `id` cannot be used, without its id or any local path.
+    fn auxiliary_unavailable_reason(&self, id: &str) -> String {
+        if let Some(reason) = self.bundled.auxiliary_errors.get(id) {
+            return reason.clone();
+        }
+        let official = id.starts_with("released-auxiliary-");
+        match self.entries.iter().find(|entry| entry.id == id) {
+            Some(entry) if entry.path.exists() && official => AUXILIARY_DAMAGED,
+            Some(entry) if entry.path.exists() => "辅助码表已损坏，请重新导入",
+            Some(_) if official => AUXILIARY_NOT_DOWNLOADED,
+            None if official => "当前词库版本不提供所选辅助码表",
+            _ => "辅助码表文件缺失，请重新导入",
+        }
+        .to_owned()
     }
 
     pub fn import_dictionary(
@@ -320,7 +352,7 @@ impl DictionaryLibrary {
         role: DictionaryRole,
         source: &Path,
     ) -> Result<DictionaryEntry, DictionaryLibraryError> {
-        self.import_with_options(role, source, AuxiliaryImportOptions::default())
+        self.import_with_options(role, source, AuxiliaryImportOptions::default(), false)
     }
 
     pub fn import_auxiliary(
@@ -328,7 +360,18 @@ impl DictionaryLibrary {
         source: &Path,
         options: AuxiliaryImportOptions,
     ) -> Result<DictionaryEntry, DictionaryLibraryError> {
-        self.import_with_options(DictionaryRole::Auxiliary, source, options)
+        self.import_auxiliary_keeping(source, options, false)
+    }
+
+    /// Like `import_auxiliary`, but with `keep_selected` it refuses to repair the selected
+    /// table, for callers that cannot switch the engine's table right now.
+    pub(crate) fn import_auxiliary_keeping(
+        &mut self,
+        source: &Path,
+        options: AuxiliaryImportOptions,
+        keep_selected: bool,
+    ) -> Result<DictionaryEntry, DictionaryLibraryError> {
+        self.import_with_options(DictionaryRole::Auxiliary, source, options, keep_selected)
     }
 
     fn import_with_options(
@@ -336,17 +379,25 @@ impl DictionaryLibrary {
         role: DictionaryRole,
         source: &Path,
         options: AuxiliaryImportOptions,
+        keep_selected: bool,
     ) -> Result<DictionaryEntry, DictionaryLibraryError> {
         self.ensure_writable_state()?;
         validate_source_path(source, role)?;
+        // A full disk or an unwritable folder is told to the user like any other failed save.
+        let not_saved = |error: DictionaryLibraryError| match error {
+            DictionaryLibraryError::Io(_) if role == DictionaryRole::Auxiliary => {
+                auxiliary_not_saved()
+            }
+            error => error,
+        };
         let files_dir = self.root.join("files");
-        fs::create_dir_all(&files_dir)?;
+        fs::create_dir_all(&files_dir).map_err(|error| not_saved(error.into()))?;
         let temp = unique_temp_path(&files_dir, "import");
-        let (length, sha256) = match copy_bounded(source, &temp) {
+        let (length, sha256) = match copy_bounded(source, &temp, role.max_bytes()) {
             Ok(value) => value,
             Err(error) => {
                 let _ = fs::remove_file(&temp);
-                return Err(error);
+                return Err(not_saved(error));
             }
         };
         let parsed = match validate_dictionary_with_rule(&temp, role, options.rule) {
@@ -373,24 +424,62 @@ impl DictionaryLibrary {
                             "此辅助词库已使用其他导入选项；请先移除，再重新导入。".to_owned(),
                         ));
                     }
-                    let existing = existing.clone();
+                    let mut existing = existing.clone();
                     let _ = fs::remove_file(&temp);
+                    // The copy may have come back since the entries were last read.
+                    if role == DictionaryRole::Auxiliary && !existing.available {
+                        // Reading it back would report a table in effect that the caller
+                        // cannot load yet.
+                        if keep_selected && self.selected_auxiliary_id() == Some(&id) {
+                            return Err(DictionaryLibraryError::InvalidInput(
+                                AUXILIARY_REIMPORT_WAITS.to_owned(),
+                            ));
+                        }
+                        self.entries = self.build_entries();
+                        existing = self
+                            .entries
+                            .iter()
+                            .find(|entry| entry.id == id)
+                            .cloned()
+                            .expect("listed entry");
+                    }
                     return Ok(existing);
                 }
             }
         }
         let filename = format!("{id}.{}", role.owned_extension());
         let destination = files_dir.join(&filename);
-        if destination.exists() {
+        if role != DictionaryRole::Auxiliary && destination.exists() {
             let _ = fs::remove_file(&temp);
             return Err(DictionaryLibraryError::InvalidInput(format!(
                 "owned dictionary path already exists but is not a valid matching copy: {}",
                 destination.display()
             )));
         }
+        if role == DictionaryRole::Auxiliary {
+            // No usable copy exists, so the verified one takes its place.
+            let refused = if keep_selected && self.selected_auxiliary_id() == Some(&id) {
+                Some(AUXILIARY_REIMPORT_WAITS)
+            } else if !is_absent_or_plain_file(&destination) {
+                Some("无法替换辅助词库文件：原位置不是普通文件")
+            } else {
+                None
+            };
+            if let Some(message) = refused {
+                let _ = fs::remove_file(&temp);
+                return Err(DictionaryLibraryError::InvalidInput(message.to_owned()));
+            }
+        }
+        if role == DictionaryRole::Auxiliary && existing_state.is_some() {
+            return self.replace_auxiliary_copy(&temp, &destination, &id, options, parsed);
+        }
         if let Err(error) = replace_file(&temp, &destination) {
             let _ = fs::remove_file(&temp);
-            return Err(error.into());
+            return Err(if role == DictionaryRole::Auxiliary {
+                auxiliary_not_saved()
+            } else {
+                error.into()
+            });
         }
         if existing_state.is_some() {
             self.entries = self.build_entries();
@@ -429,7 +518,11 @@ impl DictionaryLibrary {
         }
         if let Err(error) = self.write_state(&state) {
             let _ = fs::remove_file(&destination);
-            return Err(error);
+            return Err(if role == DictionaryRole::Auxiliary {
+                auxiliary_not_saved()
+            } else {
+                error
+            });
         }
         self.state = Some(state);
         self.entries = self.build_entries();
@@ -439,6 +532,50 @@ impl DictionaryLibrary {
             .find(|entry| entry.id == id)
             .cloned()
             .unwrap())
+    }
+
+    /// Replaces the unusable copy of an imported table the state already lists. The record is
+    /// saved first, so that a failed save leaves the old file in place.
+    fn replace_auxiliary_copy(
+        &mut self,
+        temp: &Path,
+        destination: &Path,
+        id: &str,
+        options: AuxiliaryImportOptions,
+        (entry_count, key_count): (usize, usize),
+    ) -> Result<DictionaryEntry, DictionaryLibraryError> {
+        let previous = self.state.clone().expect("state checked above");
+        let mut state = previous.clone();
+        let record = state
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == id)
+            .expect("listed entry");
+        let changed = record.auxiliary_options.unwrap_or_default() != options
+            || (record.entry_count, record.key_count) != (entry_count, key_count);
+        record.auxiliary_options = Some(options);
+        record.entry_count = entry_count;
+        record.key_count = key_count;
+        if changed && self.write_state(&state).is_err() {
+            let _ = fs::remove_file(temp);
+            return Err(auxiliary_not_saved());
+        }
+        if replace_file(temp, destination).is_err() {
+            let _ = fs::remove_file(temp);
+            if changed {
+                // Best effort: the old record describes the file that is still there.
+                let _ = self.write_state(&previous);
+            }
+            return Err(auxiliary_not_saved());
+        }
+        self.state = Some(state);
+        self.entries = self.build_entries();
+        Ok(self
+            .entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .cloned()
+            .expect("listed entry"))
     }
 
     pub fn prepare_selection(
@@ -580,7 +717,7 @@ impl DictionaryLibrary {
             .unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(parent)?;
         let temp = unique_temp_path(parent, "export");
-        if let Err(error) = copy_bounded(&source.path, &temp) {
+        if let Err(error) = copy_bounded(&source.path, &temp, source.role.max_bytes()) {
             let _ = fs::remove_file(&temp);
             return Err(error);
         }
@@ -687,7 +824,7 @@ impl DictionaryLibrary {
             &self.bundled.domain,
         ));
         for released in &self.bundled.auxiliary {
-            let options = AuxiliaryImportOptions { rule: released.rule, ..Default::default() };
+            let options = AuxiliaryImportOptions { rule: released.rule };
             let result = metadata_for_file_with_rule(&released.path, DictionaryRole::Auxiliary, released.rule);
             let (entry_count, key_count, error) = match result {
                 Ok((length, sha256, entries, keys)) if length == released.byte_length
@@ -698,7 +835,7 @@ impl DictionaryLibrary {
             entries.push(DictionaryEntry {
                 id: released.id.clone(),
                 role: DictionaryRole::Auxiliary,
-                display_name: released.id.trim_start_matches("released-auxiliary-").to_owned(),
+                display_name: released.display_name.clone(),
                 path: released.path.clone(),
                 byte_length: released.byte_length,
                 sha256: released.sha256.clone(),
@@ -1044,6 +1181,30 @@ fn validate_private_path(root: &Path, relative: &str) -> Result<(), DictionaryLi
     Ok(())
 }
 
+pub(crate) const AUXILIARY_REIMPORT_WAITS: &str = "请结束当前输入组合后再重新导入辅助词库";
+
+fn auxiliary_not_saved() -> DictionaryLibraryError {
+    DictionaryLibraryError::InvalidInput("未能保存辅助词库，原有词库保持不变".to_owned())
+}
+
+/// Whether a file can be written at `path` without following or replacing anything special.
+fn is_absent_or_plain_file(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return false;
+                }
+            }
+            metadata.file_type().is_file()
+        }
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
+}
+
 fn validate_source_path(path: &Path, role: DictionaryRole) -> Result<(), DictionaryLibraryError> {
     validate_framed_path(path)?;
     if path
@@ -1100,6 +1261,7 @@ fn validate_framed_path(path: &Path) -> Result<(), DictionaryLibraryError> {
 fn copy_bounded(
     source: &Path,
     destination: &Path,
+    limit: u64,
 ) -> Result<(u64, String), DictionaryLibraryError> {
     let mut input = File::open(source)?;
     let mut output = OpenOptions::new()
@@ -1115,9 +1277,9 @@ fn copy_bounded(
             break;
         }
         total = total.saturating_add(read as u64);
-        if total > MAX_DICTIONARY_FILE_BYTES {
+        if total > limit {
             return Err(DictionaryLibraryError::InvalidInput(format!(
-                "dictionary exceeds {MAX_DICTIONARY_FILE_BYTES} bytes"
+                "dictionary exceeds {limit} bytes"
             )));
         }
         output.write_all(&buffer[..read])?;
@@ -1186,12 +1348,12 @@ fn metadata_for_file_with_rule(
     rule: AuxiliaryRule,
 ) -> Result<(u64, String, usize, usize), DictionaryLibraryError> {
     validate_source_path(path, role)?;
-    let (length, sha256) = bounded_hash(path)?;
+    let (length, sha256) = bounded_hash(path, role.max_bytes())?;
     let (entry_count, key_count) = validate_dictionary_with_rule(path, role, rule)?;
     Ok((length, sha256, entry_count, key_count))
 }
 
-fn bounded_hash(path: &Path) -> Result<(u64, String), DictionaryLibraryError> {
+fn bounded_hash(path: &Path, limit: u64) -> Result<(u64, String), DictionaryLibraryError> {
     let mut input = File::open(path)?;
     let mut hash = Sha256::new();
     let mut total = 0u64;
@@ -1202,9 +1364,9 @@ fn bounded_hash(path: &Path) -> Result<(u64, String), DictionaryLibraryError> {
             break;
         }
         total = total.saturating_add(read as u64);
-        if total > MAX_DICTIONARY_FILE_BYTES {
+        if total > limit {
             return Err(DictionaryLibraryError::InvalidInput(format!(
-                "dictionary exceeds {MAX_DICTIONARY_FILE_BYTES} bytes"
+                "dictionary exceeds {limit} bytes"
             )));
         }
         hash.update(&buffer[..read]);

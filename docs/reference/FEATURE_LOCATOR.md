@@ -11,6 +11,24 @@
 | `.lx` 读取、基础与扩展组合 | [词典 crate](../../core/crates/dict/src/lib.rs)、[引擎 `Base`](../../core/crates/engine/src/base.rs)、[CLI 资源校验](../../core/crates/cli/src/commands/base.rs) |
 | 独立下载、宿主选择与加载规则 | [平台边界](../architecture/platform-boundary.md#资源契约)、[独立分发设计](../superpowers/specs/2026-11-13-dictionary-distribution-design.md)、[Apple 宿主资源解析](../../apple/shared/Sources/LingxiDictionaryStorage/DictionaryHostResources.swift) |
 
+## 辅助码
+
+| 要定位的行为 | 入口 |
+| --- | --- |
+| 万象、墨奇码表生成与本机专用的待授权方案 | [`build_wanxiang.py`](../../core/tools/auxiliary/build_wanxiang.py)、[资源工具说明](../../core/tools/auxiliary/README.md) |
+| 笔画码表生成与打包 | [`build_strokes.py`](../../core/tools/auxiliary/build_strokes.py)、[`package_strokes.py`](../../core/tools/auxiliary/package_strokes.py) |
+| 发布门禁、首次下载范围与本地渠道 | [`release.py` 的 `validate_publication`](../../distribution/release.py)、[各平台共用的范围样例](../../distribution/fixtures/resource-scope/cases.json)、[`dev_local_channel.py`](../../distribution/dev_local_channel.py) |
+| 码表解析、多码词语匹配 | [`AuxiliaryIndex`](../../core/crates/engine/src/auxiliary/index.rs) |
+| 辅助段按键、候选筛选与退出 | [引擎接入](../../core/crates/engine/src/engine/auxiliary.rs)、[筛选](../../core/crates/engine/src/auxiliary/filter.rs)、[C 接口](../../core/crates/ffi/src/host/auxiliary.rs) |
+| Apple 按需下载、删除与更新 | [`DictionaryUpdateService`](../../apple/shared/Sources/LingxiDictionaryDistribution/DictionaryUpdateService.swift)、[应安装范围](../../apple/shared/Sources/LingxiDictionaryStorage/DictionaryResourceScope.swift) |
+| Apple 码表选择、导入与旧设置迁移 | [`AuxiliaryTableLibrary`](../../apple/shared/Sources/LingxiDictionaryStorage/AuxiliaryTableLibrary.swift)、[macOS 切换](../../apple/macos/Sources/RustHostBridge/AuxiliaryTableSwitch.swift) |
+| macOS 与 iOS 码表列表 | [共用行模型](../../apple/shared/Sources/LingxiDictionaryDistribution/AuxiliaryTableRow.swift)、[macOS 列表](../../apple/macos/Sources/InputController/AuxiliaryTableListView.swift)、[iOS 列表](../../apple/ios/LingxiApp/DictionaryResourceListView.swift) |
+| Windows 下载、码表库与设置页 | [`dictionary_updates.rs`](../../platform-only/windows/src/dictionary_updates.rs)、[`dictionary_library.rs`](../../platform-only/windows/src/dictionary_library.rs)、[`OptionalDictionariesView`](../../nsh/desktop/OptionalDictionariesView.tsx) |
+| Windows 辅助段按键 | [Workbench 宿主](../../platform-only/windows/src/host.rs)、[TSF 按键](../../platform-only/windows/tsf/src/keys.rs)、[TSF 运行时](../../platform-only/windows/tsf/src/runtime.rs) |
+| Android 下载、设置页与键盘 | [`DictionaryInstall`](../../platform-only/android/app/src/main/java/dev/lingxi/android/DictionaryInstall.kt)、[`ResourceSettings`](../../platform-only/android/app/src/main/java/dev/lingxi/android/ResourceSettings.kt)、[`AuxiliaryCode`](../../platform-only/android/app/src/main/java/dev/lingxi/android/AuxiliaryCode.kt)、[设置界面](../../nsh/mobile/App.tsx) |
+| Linux 码表读取、配置与按键 | [`auxiliary.h`](../../platform-only/linux/fcitx5/src/auxiliary.h)、[`engine.cpp`](../../platform-only/linux/fcitx5/src/engine.cpp)、[`keymap.h`](../../platform-only/linux/fcitx5/src/keymap.h)、[使用说明](../../platform-only/linux/fcitx5/README.md#辅助码) |
+| 使用方法与性能记录 | [辅助码使用指南](../guides/2026-11-13-auxiliary-code.md)、[性能记录](../reviews/2026-12-22-auxiliary-performance.md) |
+
 ## 按键、候选与验证
 
 | 要定位的行为 | 入口 |

@@ -105,6 +105,41 @@ final class DictionaryLibraryTests: XCTestCase {
         XCTAssertEqual(records.map(\.path), ["extensions/imported/import-legacy.lx"])
     }
 
+    /// synthetic-v3 with one more extension that is not a default resource.
+    func testDownloadedOptionalExtensionWaitsForTheUserToEnableIt() throws {
+        let files = FileManager.default
+        let sandbox = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: sandbox) }
+        let root = sandbox.appendingPathComponent("dict")
+        let stage = root.appendingPathComponent("staging/seed")
+        try files.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try files.copyItem(at: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../distribution/fixtures/synthetic-v3/release").standardizedFileURL, to: stage)
+        var release = try DictionaryRelease.decodeManifest(Data(contentsOf: stage.appendingPathComponent("manifest.json")))
+        var medical = try XCTUnwrap(release.resources.first { $0.id == "official-domain" })
+        try files.copyItem(at: stage.appendingPathComponent(medical.filename), to: stage.appendingPathComponent("medical.lx"))
+        medical.id = "medical"
+        medical.filename = "medical.lx"
+        medical.url = medical.url.deletingLastPathComponent().appendingPathComponent("medical.lx")
+        release.resources.append(medical)
+        let installation = DictionaryInstallation(root: root)
+        let installed = try installation.prepare(stage: stage, release: release,
+            resourceIDs: release.expectedResourceIDs(wanted: ["medical"]),
+            capabilities: DictionaryCatalog.supportedCapabilities)
+        try installation.finalize(installed) { _, _ in }
+        try installation.activate(installed)
+        try installation.recordWantedResourceIDs(["medical"])
+
+        let library = DictionaryLibrary(root: root)
+        let downloaded = try library.snapshot()
+        XCTAssertEqual(Set(downloaded.extensions.map(\.id)), ["official-domain", "medical"])
+        XCTAssertEqual(downloaded.enabledExtensionIDs, ["official-domain"])
+        XCTAssertEqual(try library.setExtensionEnabled("medical", enabled: true).enabledExtensionIDs,
+                       ["official-domain", "medical"])
+        XCTAssertEqual(try DictionaryLibrary(root: root).snapshot().enabledExtensionIDs, ["official-domain", "medical"])
+        XCTAssertEqual(try library.setExtensionEnabled("medical", enabled: false).enabledExtensionIDs, ["official-domain"])
+    }
+
     func testKeepsOneSelectedBaseAndAllowsMultipleEnabledExtensions() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("DictionaryLibraryTests-\(UUID().uuidString)", isDirectory: true)

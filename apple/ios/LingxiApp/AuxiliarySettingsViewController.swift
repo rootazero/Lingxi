@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import UIKit
 import LingxiIOSShared
+import LingxiDictionaryStorage
 
 @MainActor
 final class AuxiliarySettingsViewController: UIViewController {
@@ -43,34 +44,27 @@ final class AuxiliarySettingsViewController: UIViewController {
     private func reload() {
         content.arrangedSubviews.forEach { content.removeArrangedSubview($0); $0.removeFromSuperview() }
         let settings = model.configuration.auxiliaryCode
-        let snapshot = model.auxiliaryTableSnapshot()
-        let active = snapshot?.items.first(where: { $0.id == snapshot?.activeTableID })
+        let selection = model.auxiliarySelection()
         label("先输入完整拼音，再按“辅”键或触发符并输入辅助码。退格先删辅助码；Esc 返回原拼音。")
         toggle("启用辅助码", key: \.enabled)
         toggle("显示候选辅助码", key: \.showAnnotations)
         toggle("删除最后一码后保留辅助段", key: \.keepEmpty)
         button("触发符：\(settings.trigger)") { [weak self] in self?.editTrigger() }
-        label(active.map { "当前码表：\($0.manifest.displayName)（\($0.isDownloaded ? "官方下载" : ($0.isBundled ? "内置" : "用户导入"))，\(ruleName($0.manifest.wordRule))）" } ?? "当前码表：内置笔画（资源可用时由键盘加载）")
-        button("使用内置笔画码表") { [weak self] in
-            guard let self else { return }
-            model.useBuiltinAuxiliaryTable()
-            reload()
+        switch selection {
+        case let .available(item):
+            label("当前码表：\(item.manifest.displayName)（\(item.isOfficial ? "官方" : "用户导入")，\(item.manifest.wordRule.displayName)）")
+        case let .unavailable(_, reason):
+            label(reason)
+        case nil:
+            label("无法读取辅助码表状态。")
         }
-        button("前往“词库”页管理辅助码表") { [weak self] in
+        button("前往“词库”页下载或选择码表") { [weak self] in
             guard let self else { return }
             if let onDictionaryEntry { onDictionaryEntry(); return }
             self.navigationController?.popViewController(animated: true)
         }
-        label("辅助码表的导入、选择与移除统一在“词库”设置页完成。")
+        label("码表的下载、选择、导入与删除在“词库”页完成。")
         label(model.diagnostic)
-    }
-
-    private func ruleName(_ rule: IOSAuxiliaryWordRule) -> String {
-        switch rule {
-        case .none: "仅显式条目"
-        case .firstLast: "首尾字取码"
-        case .stroke: "笔画组词"
-        }
     }
 
     private func label(_ text: String) {
@@ -86,6 +80,7 @@ final class AuxiliarySettingsViewController: UIViewController {
         let button = UIButton(type: .system)
         button.configuration = .bordered()
         button.setTitle(title, for: .normal)
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         button.addAction(UIAction { _ in action() }, for: .touchUpInside)
         content.addArrangedSubview(button)
     }
@@ -94,6 +89,8 @@ final class AuxiliarySettingsViewController: UIViewController {
         let label = UILabel()
         label.text = title
         label.numberOfLines = 0
+        label.font = .preferredFont(forTextStyle: .body)
+        label.adjustsFontForContentSizeCategory = true
         let control = UISwitch()
         control.isOn = model.configuration.auxiliaryCode[keyPath: key]
         control.accessibilityLabel = title
@@ -102,6 +99,7 @@ final class AuxiliarySettingsViewController: UIViewController {
             self?.update { $0[keyPath: key] = control.isOn }
         }, for: .valueChanged)
         let row = UIStackView(arrangedSubviews: [label, control])
+        row.alignment = .center
         row.spacing = 12
         content.addArrangedSubview(row)
     }

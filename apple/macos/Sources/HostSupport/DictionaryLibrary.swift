@@ -420,10 +420,12 @@ public final class DictionaryLibrary: @unchecked Sendable {
         let availableIDs = Set(extensions.map(\.id))
         let catalogIDs = Set(records.map(\.id))
         let disabledBundledIDs = Set(state.disabledBundledExtensionIDs ?? [])
+        // A downloaded optional extension waits for the user to enable it; the release defaults do not.
+        let optInIDs = Set((try? installation.active())?.release.optionalResources.map(\.id) ?? [])
         let enabled = Set(state.enabledExtensionIDs.filter { availableIDs.contains($0) && !catalogIDs.contains($0) })
             .union(selection.enabledExtensionIDs.intersection(availableIDs))
             .union(extensions.filter {
-                $0.isBundled && !disabledBundledIDs.contains($0.id)
+                $0.isBundled && !optInIDs.contains($0.id) && !disabledBundledIDs.contains($0.id)
                     && !($0.id == "official-domain" && disabledBundledIDs.contains("bundled-domain"))
             }.map(\.id))
         return DictionaryLibrarySnapshot(base: base, extensions: extensions, activeBaseID: activeID, enabledExtensionIDs: enabled)

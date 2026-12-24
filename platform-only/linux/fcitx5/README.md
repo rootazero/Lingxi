@@ -9,13 +9,13 @@
 依赖（Debian 13 / Ubuntu 24.04 包名）：`fcitx5 libfcitx5core-dev libfcitx5utils-dev libfcitx5config-dev extra-cmake-modules cmake g++`。
 
 ```sh
-cargo build --release -p ffi        # 生成 target/release/libffi.a
+cargo build --release -p ffi        # 在仓库根执行，生成 core/target/release/libffi.a
 cmake -S platform-only/linux/fcitx5 -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build && ctest --test-dir build
 sudo cmake --install build          # lingxi.so 装到 fcitx5 插件目录，配置文件装到 /usr/share/fcitx5
 ```
 
-- 系统里也有一个 `libffi`，因此内核静态库按完整路径链接（`LINGXI_CORE_LIB`）。Rust 符号以 `--exclude-libs,ALL` 隐藏，不会和同一 fcitx5 进程里的其他插件冲突。
+- 系统里也有一个 `libffi`，因此内核静态库按完整路径链接（`LINGXI_CORE_LIB`，默认 `core/target/release/libffi.a`，与 `.cargo/config.toml` 的 `target-dir` 一致）。Rust 符号以 `--exclude-libs,ALL` 隐藏，不会和同一 fcitx5 进程里的其他插件冲突。
 - 找不到 Fcitx5Core 时只构建单元测试，所以 macOS 上也能跑 `ctest`。
 - `LINGXI_VOICE_HELPER`（CMake 变量）是默认的 helper 路径，默认为 `<libexecdir>/lingxi-voice`。
 
@@ -25,6 +25,7 @@ sudo cmake --install build          # lingxi.so 装到 fcitx5 插件目录，配
 | --- | --- |
 | 基础词库 | `$XDG_CONFIG_HOME/lingxi/dict/base/base.lx`（默认 `~/.config/lingxi/...`），可用环境变量 `LINGXI_DICT` 指定绝对路径覆盖 |
 | 扩展词库（可选） | `$XDG_CONFIG_HOME/lingxi/dict/extensions/domain.lx` |
+| 辅助码表（可选） | `$XDG_CONFIG_HOME/lingxi/dict/auxiliary/imported/tables/<id>/`，见「辅助码」 |
 | 学习数据 | `$XDG_CONFIG_HOME/lingxi/learning/`；停止打字 2 秒后写盘，插件销毁时再写一次，按键路径上没有磁盘 I/O |
 | 语音模型 | 由 helper 管理，见 `../voice/README.md` |
 
@@ -40,7 +41,76 @@ sudo cmake --install build          # lingxi.so 装到 fcitx5 插件目录，配
 | ←→、Tab、Shift+Tab | 交给应用 | 移动高亮 |
 | ↑↓、PageUp/PageDown、`-` `=` | 交给应用 | 翻页 |
 | 标点 | 交给应用 | 先上屏高亮候选，再输出标点 |
+| 辅助码触发键（默认 `;`，仅在辅助码可用时） | 交给应用 | 拼音能加码时进入辅助段，否则按原来的按键处理 |
 | Ctrl / Alt / Super 组合键 | 交给应用 | 交给应用 |
+
+## 辅助码
+
+默认关闭。没有启用、或旧配置文件里没有这些项时，按键行为与不支持辅助码时相同。
+
+### 放置码表
+
+Linux 没有下载器，插件也不读官方发布目录。**基础词库和辅助码表都要手动放置，因此 Linux 目前不满足「首次安装自动下载」。** 插件和安装包不带任何码表。
+
+每张表是 `~/.config/lingxi/dict/auxiliary/imported/tables/<id>/` 下的两个文件（设置了 `XDG_CONFIG_HOME` 时以它为根）：
+
+- `table.tsv`：UTF-8，每行 `字词<Tab>码`，码只含小写字母；空行和 `#` 开头的行忽略。
+- `manifest.json`：
+
+```json
+{
+  "schema_version": 1,
+  "id": "my-table",
+  "display_name": "我的码表",
+  "format": "lingxi-aux-tsv-v1",
+  "word_rule": "none",
+  "table_sha256": "<table.tsv 的 SHA-256>",
+  "source_kind": "user_import",
+  "source_name": "手动放置",
+  "redistribution": "user_supplied",
+  "license_evidence": "自行提供",
+  "record_counts": { "read": 2, "usable": 2, "skipped": 0 }
+}
+```
+
+插件按以下条件认表，不满足的表被忽略，不影响其他表：
+
+- 目录名等于 `id`，且匹配 `^[a-z0-9]+(-[a-z0-9]+)*$`。
+- `schema_version` 为 1，`format` 为 `lingxi-aux-tsv-v1`，`source_kind` 为 `user_import`，`word_rule` 为 `none`、`first_last` 或 `stroke`。
+- 有非空的 `display_name` 和整数 `record_counts.usable`。
+- 目录和两个文件都不是符号链接；`manifest.json` 不超过 64 KiB。
+
+`record_counts.usable` 必须等于内核实际载入的条数（不重复的「字词 + 码」对），否则整张表不启用。示例里的其余字段用于和其他平台的格式保持一致。
+
+### 配置
+
+在 fcitx5 配置工具里打开 Lingxi，或编辑 `~/.config/fcitx5/conf/lingxi.conf`：
+
+| 配置项 | 默认 | 说明 |
+| --- | --- | --- |
+| `AuxiliaryEnabled` | `False` | 启用辅助码 |
+| `AuxiliaryTrigger` | `;` | 触发键：一个 ASCII 标点，不含 `'`。其他值不启用辅助码，插件给出提示，不改写配置 |
+| `AuxiliaryTable` | 空 | 码表 `id`。配置工具里按显示名单选；已选但缺失的表标为「缺失」并保留 |
+
+在配置工具里保存后立即对当前会话生效，组合中的拼音保留、辅助段清除、不上屏。上次载入失败时，修好码表后再保存一次就会重试。手工编辑配置文件或替换码表后，重启 fcitx5 生效。
+
+### 按键
+
+- 拼音由完整音节组成时（如 `hao`、`nihao`），按触发键进入辅助段，预编辑显示「拼音 + 触发键 + 码」，候选按码的前缀过滤。
+- 音节不完整时（如 `nih`），触发键照原来的行为处理：标点先上屏高亮候选再输出标点。
+- 辅助段内：小写字母加码；空格和数字选词；回车上屏拼音原始字母，丢掉码；退格先删码，码删空后再按一次离开辅助段；Esc 离开辅助段，再按一次取消组合；再按触发键没有效果。
+- 辅助段内按其他标点、大写字母或 `'`：先离开辅助段、丢掉码，再按没有辅助段时的规则处理这个键。因此标点上屏的是未经过滤的首选。
+- 辅助段内按带 Ctrl、Alt 或 Super 的快捷键：交给应用处理，辅助段保留。
+- 过滤后没有候选时，空格和数字 1–9 不上屏，也不传给应用。
+- 触发键设为 `-` 或 `=` 时，能加码的组合里它优先作触发键，不再翻页（仍可用 ↑↓、PageUp/PageDown）。
+
+### 已知限制
+
+- 组合中按大写字母（含 CapsLock）没有反应，不论是否在辅助段内。
+- 高亮候选只覆盖部分拼音时，按标点只上屏这个候选，标点不输出，剩余拼音继续组合。
+- 插件不校验 `table_sha256`，只核对记录数。记录数不变的内容改动发现不了。
+- 没有下载器，没有官方码表目录，候选框不显示候选的辅助码。
+- 选中的表缺失、损坏或无法载入时，辅助码暂停，拼音照常输入，不换用别的表。原因在切换到 Lingxi 时显示在输入面板，开始输入拼音或切走后消失，同时写入 fcitx5 日志。
 
 ## 语音输入
 
@@ -53,7 +123,7 @@ sudo cmake --install build          # lingxi.so 装到 fcitx5 插件目录，配
 ## 测试
 
 ```sh
-# 单元测试：按键映射、JSON 行协议、路径解析，不依赖 fcitx5 和内核
+# 单元测试：按键映射、JSON 解析、路径解析、码表扫描与辅助码配置，不依赖 fcitx5 和内核
 ctest --test-dir build
 
 # 端到端：私有 Xvfb + D-Bus 会话中运行真实 fcitx5，经 GTK3 输入模块向输入框打字
@@ -68,7 +138,7 @@ LINGXI_VOICE_HELPER=.../lingxi-voice LINGXI_VOICE_MODEL=.../model-dir LINGXI_E2E
 
 不传录音时，语音用例使用 `test/e2e/fake_voice.py`。这个脚本按真实协议编号会话，但会推迟 `listening`，并把 `cancel` 的回复扣到下一次 `start` 时再发，用来确定性地复现「松开后立刻重按」的竞态。
 
-用例覆盖：空格上屏、回车上屏原始字母、标点先上屏、退格、Esc、组合外的英文与数字、数字选词；假 helper 下的迟到 `cancelled`、按住时 Esc 取消、密码框拒绝语音；真实 helper 下的按住说话与快速重按。
+用例覆盖：空格上屏、回车上屏原始字母、标点先上屏、退格、Esc、组合外的英文与数字、数字选词；假 helper 下的迟到 `cancelled`、按住时 Esc 取消、密码框拒绝语音；真实 helper 下的按住说话与快速重按。辅助码用例使用脚本自己写的两三条虚构字码，覆盖加码选词、鼠标点选、辅助段内各按键、音节不完整、未启用、缺表及其提示、无法读取的表与修复后重试、记录数不符、各种触发键、运行中改配置和换表、重启后应用。设置 `LINGXI_E2E_SHOTS=DIR` 可保存提示的截图（需要 ImageMagick）。
 
 ## 实测结果（Debian-test，Debian 13 x86_64 虚拟机，4 核）
 

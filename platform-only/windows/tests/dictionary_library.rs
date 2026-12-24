@@ -64,6 +64,7 @@ fn isolated_resources(dir: &TestDir) -> ResourcePaths {
         emoji_search: None,
         statistics_levels: None,
         auxiliary: Vec::new(),
+        auxiliary_errors: Default::default(),
         emoji: lingxi_windows::OptionalResourcePath {
             path: None,
             error: String::new(),
@@ -703,5 +704,36 @@ fn file_limit_covers_every_official_dictionary_size_gate() {
     assert!(
         largest <= lingxi_windows::dictionary_library::MAX_DICTIONARY_FILE_BYTES,
         "official size gate {largest} exceeds MAX_DICTIONARY_FILE_BYTES"
+    );
+}
+
+#[test]
+fn state_written_with_the_retired_compatibility_option_still_loads() {
+    let dir = TestDir::new("old-compatibility");
+    let source = dir.source("mine.tsv", "你\tab\n".as_bytes());
+    let id = {
+        let mut library = open_isolated_library(&dir);
+        let id = library
+            .import_auxiliary(&source, Default::default())
+            .unwrap()
+            .id;
+        library.save_auxiliary_selection(Some(&id)).unwrap();
+        id
+    };
+    let state_path = dir.store().library_dir().join("state.json");
+    let mut state: Value = serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    state["entries"][0]["auxiliaryOptions"]["compatibility"] = "xiaohe".into();
+    fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
+
+    let mut library = open_isolated_library(&dir);
+    assert_eq!(library.snapshot().library_error, None);
+    assert_eq!(library.snapshot().effective_auxiliary_id, Some(id.clone()));
+    // The same file with the same rule is still the same table.
+    assert_eq!(
+        library
+            .import_auxiliary(&source, Default::default())
+            .unwrap()
+            .id,
+        id
     );
 }

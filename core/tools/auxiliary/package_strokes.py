@@ -9,6 +9,20 @@ import sys
 import zipfile
 from pathlib import Path
 
+from verify_manifest import REQUIRED_FIELDS
+
+# The audited manifest keeps the per-character provenance; the published
+# metadata only carries the display and verification fields.
+METADATA_FIELDS = tuple(sorted(set(REQUIRED_FIELDS) | {"source_urls"}))
+
+
+def build_metadata(manifest):
+    """Return the slim metadata published next to the audited manifest."""
+    missing = [field for field in METADATA_FIELDS if field not in manifest]
+    if missing:
+        raise ValueError(f"stroke manifest lacks metadata fields: {', '.join(missing)}")
+    return {field: manifest[field] for field in METADATA_FIELDS}
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -40,6 +54,8 @@ def main():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest["gf_extraction"] = json.loads((source / "gf-provenance.json").read_text(encoding="utf-8"))
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        metadata_path = output / "aux-strokes-metadata.json"
+        metadata_path.write_text(json.dumps(build_metadata(manifest), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         for name in ["NOTICE-auxiliary.txt", "LICENSE-OFL-1.1.txt"]:
             shutil.copyfile(scripts.parents[1] / "assets/licenses/cns11643" / name, output / name)
         subprocess.run([sys.executable, str(scripts / "verify_strokes.py"), "--directory", str(output)], check=True)

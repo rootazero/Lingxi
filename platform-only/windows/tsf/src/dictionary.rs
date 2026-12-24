@@ -1,5 +1,6 @@
 use lingxi_windows_offline_settings::{
     AuxiliaryResource, AuxiliaryRule, OfflineSettingsSnapshot, ResourceIdentity,
+    MAX_DICTIONARY_FILE_BYTES,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -10,7 +11,8 @@ use std::{
 };
 
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-const MAX_DICTIONARY_BYTES: u64 = 64 * 1024 * 1024;
+/// Auxiliary tables and text resources keep the engine's table limit.
+const MAX_TABLE_BYTES: u64 = engine::constants::AUX_TABLE_MAX_BYTES as u64;
 
 #[derive(Deserialize)]
 struct Manifest {
@@ -45,7 +47,7 @@ pub(crate) fn base_path(root: &Path, active: &str, json: &str) -> Option<PathBuf
     official_path(root, active, json, "base", None)
 }
 
-fn official_path(
+pub(crate) fn official_path(
     root: &Path,
     active: &str,
     json: &str,
@@ -59,7 +61,9 @@ fn official_path(
     let mut resources = manifest
         .resources
         .iter()
-        .filter(|r| r.kind == kind && id.is_none_or(|id| r.id == id));
+        .filter(|r| r.kind == kind && id.is_none_or(|id| r.id == id))
+        // Optional extensions are listed beside the default one, which is the only one used here.
+        .filter(|r| kind != "extension" || manifest.default_resource_ids.contains(&r.id));
     let resource = resources.next()?;
     if resources.next().is_some()
         || resource.format_version != 1
@@ -129,7 +133,7 @@ fn resolve_dictionary(
     } else {
         private_resource(root, identity, kind, "lx")?
     };
-    let file = open_verified(root, &path, &identity.sha256)?;
+    let file = open_verified(root, &path, &identity.sha256, MAX_DICTIONARY_FILE_BYTES)?;
     Some((path, file))
 }
 
@@ -177,11 +181,11 @@ fn load_auxiliary(root: &Path, resource: &AuxiliaryResource) -> Option<engine::A
     } else {
         private_resource(root, identity, "auxiliary", "tsv")?
     };
-    let mut lease = open_verified(root, &path, &identity.sha256)?;
+    let mut lease = open_verified(root, &path, &identity.sha256, MAX_TABLE_BYTES)?;
     lease.seek(SeekFrom::Start(0)).ok()?;
     let mut input = String::new();
     lease
-        .take(MAX_DICTIONARY_BYTES + 1)
+        .take(MAX_TABLE_BYTES + 1)
         .read_to_string(&mut input)
         .ok()?;
     let rule = match resource.rule {
@@ -192,7 +196,7 @@ fn load_auxiliary(root: &Path, resource: &AuxiliaryResource) -> Option<engine::A
     engine::AuxiliaryIndex::parse(&input, rule).ok()
 }
 
-fn open_verified(root: &Path, path: &Path, digest: &str) -> Option<fs::File> {
+fn open_verified(root: &Path, path: &Path, digest: &str, limit: u64) -> Option<fs::File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
     const REPARSE_POINT: u32 = 0x400;
@@ -212,24 +216,24 @@ fn open_verified(root: &Path, path: &Path, digest: &str) -> Option<fs::File> {
         .open(path)
         .ok()?;
     let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > MAX_DICTIONARY_BYTES {
+    if !metadata.is_file() || metadata.len() > limit {
         return None;
     }
     let mut hash = Sha256::new();
-    let bytes = std::io::copy(&mut file.by_ref().take(MAX_DICTIONARY_BYTES + 1), &mut hash).ok()?;
+    let bytes = std::io::copy(&mut file.by_ref().take(limit + 1), &mut hash).ok()?;
     (bytes == metadata.len() && format!("{:x}", hash.finalize()).eq_ignore_ascii_case(digest))
         .then_some(file)
 }
 
 fn read_verified(root: &Path, path: &Path, digest: &str) -> Option<Vec<u8>> {
     use std::io::{Seek, SeekFrom};
-    let mut file = open_verified(root, path, digest)?;
+    let mut file = open_verified(root, path, digest, MAX_TABLE_BYTES)?;
     file.seek(SeekFrom::Start(0)).ok()?;
     let mut bytes = Vec::new();
-    file.take(MAX_DICTIONARY_BYTES + 1)
+    file.take(MAX_TABLE_BYTES + 1)
         .read_to_end(&mut bytes)
         .ok()?;
-    ((bytes.len() as u64) <= MAX_DICTIONARY_BYTES).then_some(bytes)
+    ((bytes.len() as u64) <= MAX_TABLE_BYTES).then_some(bytes)
 }
 
 pub(crate) fn load(
@@ -263,12 +267,14 @@ pub(crate) fn load(
         base = base.with_emoji(engine::EmojiIndex::parse_bytes(&bytes).ok()?);
     }
     let mut engine = crate::l1::LocalPinyin::new(base);
-    if let Some(resource) = resources
+    // A table that cannot be used only turns auxiliary codes off.
+    if let Some(index) = resources
         .auxiliary
         .as_ref()
         .filter(|_| snapshot.options.auxiliary.enabled)
+        .and_then(|resource| load_auxiliary(root, resource))
     {
-        engine.load_auxiliary(load_auxiliary(root, resource)?);
+        engine.load_auxiliary(index);
     }
     Some(engine)
 }

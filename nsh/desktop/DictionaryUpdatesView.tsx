@@ -1,4 +1,4 @@
-import { Text, View } from "nsh";
+import { signal, Text, View } from "nsh";
 import { Button, Switch } from "nsh/base";
 import { activeTheme } from "./theme";
 import type { DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
@@ -10,7 +10,19 @@ const labels: Record<string, string> = {
 export function DictionaryUpdatesView(props: {
   state: DictionaryUpdateState | null;
   onCommand: (action: DictionaryUpdateAction, checks?: boolean, install?: boolean) => void;
+  /** `confirmedDropped` are the downloaded resources the user agreed to lose. */
+  onInstall: (confirmedDropped: string[]) => void;
 }) {
+  // What the user was asked about; a different release or set needs a new question.
+  const asked = signal<string | null>(null);
+  const offer = () => JSON.stringify([props.state?.availableReleaseId, props.state?.droppedResourceIds]);
+  const dropped = () => props.state?.phase === "available" ? props.state.droppedResourceIds : [];
+  const droppedNames = () => dropped()
+    .map((id) => props.state?.optionalResources.find((resource) => resource.id === id)?.name ?? id).join("、");
+  function install() {
+    if (dropped().length) asked.set(offer());
+    else props.onInstall([]);
+  }
   const theme = activeTheme();
   const text = { color: theme.candidateText };
   const secondary = { color: theme.candidateSecondaryText };
@@ -38,11 +50,25 @@ export function DictionaryUpdatesView(props: {
       </Switch>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <Button disabled={props.state?.phase === "downloading" || props.state?.phase === "checking"} onPress={() => props.onCommand("check")}><Text style={text}>立即检查</Text></Button>
-        <Button disabled={props.state?.phase !== "available"} onPress={() => props.onCommand("install")}><Text style={text}>下载更新</Text></Button>
+        <Button disabled={props.state?.phase !== "available"} onPress={install}><Text style={text}>下载更新</Text></Button>
         <Button disabled={props.state?.phase !== "available" || props.state?.activeWithdrawn} onPress={() => props.onCommand("ignore")}><Text style={text}>忽略此版本</Text></Button>
         <Button disabled={!props.state?.canRollback} onPress={() => props.onCommand("rollback")}><Text style={text}>回退上一版</Text></Button>
         <If when={props.state?.phase === "downloading"}><Button onPress={() => props.onCommand("cancel")}><Text style={text}>取消下载</Text></Button></If>
       </View>
+      <If when={dropped().length > 0}>
+        <Text style={{ color: theme.errorText }}>新版本不再提供：{droppedNames()}。自动更新已暂停。</Text>
+      </If>
+      <If when={dropped().length > 0 && asked() === offer()}>
+        <Text style={text}>下载这次更新会去掉已下载的 {droppedNames()}，确认继续吗？</Text>
+        <View style={{ flexDirection: "row", gap: 8 }}>
+          <Button onPress={() => {
+            if (asked() !== offer()) return;
+            asked.set(null);
+            props.onInstall([...dropped()]);
+          }}><Text style={text}>确认去掉并下载</Text></Button>
+          <Button onPress={() => asked.set(null)}><Text style={text}>暂不更新</Text></Button>
+        </View>
+      </If>
       <Text style={secondary}>首次使用自动初始化。词库按基础、扩展和辅助码分类保存在配置目录的 dict 文件夹，可随配置一起备份。</Text>
     </View>
   );

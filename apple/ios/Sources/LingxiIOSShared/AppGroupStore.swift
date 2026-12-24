@@ -341,7 +341,6 @@ public struct IOSResourcePaths: Sendable {
     public let domainPaths: [String]
     public var domainPath: String? { domainPaths.isEmpty ? nil : domainPaths.joined(separator: "\n") }
     public let distribution: DictionaryHostResources?
-    public let auxiliaryPath: String?
     public let sharedDirectoryURL: URL?
     public let learningDirectoryPath: String?
     public let learningStorageUnavailable: Bool
@@ -356,7 +355,7 @@ public struct IOSResourcePaths: Sendable {
         dictionaryPath: String, domainPath: String? = nil, learningDirectoryPath: String? = nil,
         dictionarySource: IOSDictionarySource = .bundled,
         englishPath: String? = nil, emojiPath: String? = nil, levelsPath: String? = nil,
-        auxiliaryPath: String? = nil, distribution: DictionaryHostResources? = nil,
+        distribution: DictionaryHostResources? = nil,
         sharedDirectoryURL: URL? = nil
     ) throws(IOSResourceError) {
         let files = FileManager.default
@@ -373,7 +372,6 @@ public struct IOSResourcePaths: Sendable {
         self.englishPath = englishPath
         self.emojiPath = emojiPath
         self.levelsPath = levelsPath
-        self.auxiliaryPath = auxiliaryPath
         var isDirectory: ObjCBool = false
         let available: Bool
         if let learningDirectoryPath, Self.isAbsolutePath(learningDirectoryPath) {
@@ -425,7 +423,6 @@ public struct IOSResourcePaths: Sendable {
                                 learningDirectoryPath: learning?.path, dictionarySource: .downloaded,
                                 englishPath: selection.english?.url.path, emojiPath: selection.emoji?.url.path,
                                 levelsPath: selection.levels?.url.path,
-                                auxiliaryPath: selection.auxiliary.first { $0.id == "builtin-strokes" }?.url.path,
                                 distribution: selection, sharedDirectoryURL: sharedDirectoryURL)
             }
             let flatBase = installation.root.appendingPathComponent("base.lx")
@@ -446,7 +443,7 @@ public struct IOSResourcePaths: Sendable {
         }
         return try Self(dictionaryPath: dictionary.path, domainPath: domain?.path, learningDirectoryPath: learning?.path,
                         englishPath: bundledTable("english-words"), emojiPath: bundledTable("emoji-annotations"),
-                        levelsPath: bundledTable("levels-en"), auxiliaryPath: bundledTable("aux-strokes"),
+                        levelsPath: bundledTable("levels-en"),
                         sharedDirectoryURL: sharedDirectoryURL)
     }
 

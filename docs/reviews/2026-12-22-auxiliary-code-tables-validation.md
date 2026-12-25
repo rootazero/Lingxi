@@ -2,13 +2,14 @@
 
 - 范围：分支 `feat/aux-code-tables`，起点 `de0f9f61`，被测代码截至 `eb43d8da`。
 - 提交号：分支合并前压缩成了一个提交。除起点 `de0f9f61` 外，本文引用的提交号都是压缩前的，仓库历史中已查不到。压缩时代码与 `eb43d8da` 相同，只改了文档。
-- 2026-12-25 补测：分支 `feat/aux-release-readiness`，用真实笔画码表补齐验收，被测代码截至 `d7d62f82`。补测内容见第 2.1 节和第 5.1 节，其余数字仍是 2026-12-24 的结果。
+- 2026-12-25 补测：分支 `feat/aux-release-readiness`，用真实笔画码表补齐验收，被测代码截至 `d7d62f82`。补测内容见第 2.1 节和第 5.1 节。
+- 2026-12-25 补齐功能缺口后又重跑了各平台测试，被测代码截至 `16f4e88f`，见第 2.2 节。未注明日期的数字仍是 2026-12-24 的结果。
 - 设计：[2026-12-22-auxiliary-code-tables-design.md](../superpowers/specs/2026-12-22-auxiliary-code-tables-design.md)
 - 性能原始数据：[2026-12-22-auxiliary-performance.md](2026-12-22-auxiliary-performance.md)
 
 ## 1. 结论
 
-- 自动测试中没有发现本分支引入的失败。剩余 3 项失败在起点 `de0f9f61` 上同样出现，见第 3 节。
+- 2026-12-24 剩余的 3 项既有失败和 1 项偶发失败已于 2026-12-25 修复，见第 3 节。
 - 五项缺陷都有修复前失败、修复后通过的记录，见第 4 节。
 - 真实笔画码表已在 macOS、Windows、Android 模拟器和 Linux 上用于筛选同音字，结果正确，见第 2.1 节。
 - 以下内容没有验证，不能当作通过：iOS 上的真实笔画码表；从正式的 HTTPS 地址下载码表；macOS、Windows 安装为系统输入法后的实际打字；iOS 与 Android 真机。逐项见第 2 节。
@@ -47,6 +48,19 @@
 | Linux | Debian 13、fcitx5：`ctest` 与端到端按键，码表手动放置 | `ctest` 通过；端到端 72 过，0 败，其中 5 项使用笔画码表，例如 `shi;szhhn` 得“是”，`shi;hszhs` 得“事” | 下载：该平台没有下载器 |
 | iOS | 未运行 | 无 | 真实笔画码表的全部行为 |
 
+### 2.2 补齐功能缺口后的重跑（2026-12-25）
+
+| 平台 | 已运行 | 结果 |
+| --- | --- | --- |
+| 共享内核与工具 | 本机逐条运行 CI `check` 的全部命令，另加码表工具与发布工具测试 | 全部通过，行覆盖率 93.60%。GitHub 上的 CI 须推送后才会运行 |
+| macOS | `swift test` 全量，使用独立的用户目录 | 0 败；用户真实的语音设置未被改动 |
+| iOS | 模拟器上的 App、键盘和真实内核测试 | 0 败 |
+| Windows | `windows-dictionaries` 的全部 CI 命令；真实词库下的全量宿主测试；登录桌面中的 TSF 与 `nsh test` | 宿主 405 过、2 忽略；TSF 50 过；界面 206 过；0 败 |
+| Android | API 36 arm64 模拟器上的设备测试 | 55 过，0 败 |
+| Linux | Debian 13、fcitx5：`ctest` 与端到端按键 | `ctest` 通过，端到端 78 过，0 败 |
+
+仍未测的内容与第 2 节、第 2.1 节相同：iOS 上的真实笔画码表、正式 HTTPS 渠道下载、macOS 与 Windows 安装为系统输入法后的实际打字、iOS 与 Android 真机。
+
 重跑方法见 [Linux](../../platform-only/linux/fcitx5/README.md) 和 [Android](../../platform-only/android/README.md) 的说明。
 
 ## 3. 分支起点上已有的失败
@@ -59,9 +73,12 @@
 | iOS 真实内核 `Real explicit selection establishes the default threshold-one preference; passive Space never votes` | `RustFFISmokeTests.swift:716`（现为 731 行）：`rows.contains("号\tP\t0\t")` |
 | iOS App `ownedNativeInsertionCompletesOnceAndNextTakeUsesResultingCaret` | `MainAppVoiceIntegrationTests.swift:461`、`:512` |
 
-三项都不涉及辅助码，本分支没有修改。
+三项都不涉及辅助码，原因和处理如下（2026-12-25）：
 
-另有一项偶发失败：macOS `AudioCaptureTests` 单独连跑 5 次，1 次失败。本分支没有改动录音代码，也没有在起点上复测。
+- macOS 选词阈值、iOS 真实内核：产品默认值早已改为 1000 毫秒和 2 次，测试仍按旧值断言。已改测试（`5a376e74`）。
+- iOS 听写：结果写入后，页面误把自己的写入当作用户换了位置，显示“已取消”。这是产品缺陷，已修复（`bf1d72bf`）。
+
+另有一项偶发失败：macOS `AudioCaptureTests` 单独连跑 5 次，1 次失败。原因是测试没有等旧线程记录完就断言，已改测试（`35ba248d`），录音代码没有改动。
 
 ## 4. 设计列出的五项缺陷
 
@@ -116,14 +133,14 @@ Apple M3 Max，release 构建，只计内核耗时。三张表先后运行，系
 ## 6. 与原设计不同或尚未满足的行为
 
 - [2026-11-13 辅助码设计](../superpowers/specs/2026-11-13-aux-code-design.md)原本要求拒绝与翻页键冲突的触发键。用户于 2026-12-25 决定继续允许 `-`、`=`，设计已加修订说明。Windows 和 Linux 上，能输入辅助码时它们优先作触发键，不翻页。
-- 同一设计要求没有匹配时显示“无匹配候选”，各平台都没有这个提示。
-- 从未选过码表时，Apple 默认使用笔画表（仍须先下载），Windows、Android 和 Linux 不预选。
-- Linux 辅助段内按带 Ctrl、Alt 或 Super 的快捷键时，快捷键交给应用，辅助段保留；原设计要求先退出辅助段。
-- Linux 没有下载器，用户须手动放置词库，因此不满足“首次安装自动下载”。
+- Linux 没有下载器，用户须手动放置词库，因此不满足“首次安装自动下载”，也不默认选中笔画。方案见 [Linux 词库下载器](../superpowers/plans/2026-12-25-linux-dictionary-downloader.md)，尚未立项。
 - iOS 没有扩展词库开关，扩展下载后直接生效。
-- Windows 可以下载可选扩展词库，但还不能启用。发布任何可选扩展前须先补上启用功能。
+
+以下四项在 2026-12-24 尚未满足，2026-12-25 已补上：各平台显示“无匹配候选”；Windows 和 Android 默认选中笔画（不自动下载）；Linux 辅助段内按带 Ctrl、Alt 或 Super 的快捷键时先退出辅助段；Windows 可以启用和停用下载的可选扩展。
 
 ## 7. 正式发布前还需完成
+
+完整的决定、步骤和已试运行的内容见[发布前清单](2026-12-25-dictionary-release-checklist.md)；系统输入法的安装、回退和检查项见[系统输入法检查](../guides/2026-12-25-system-input-method-checklist.md)。要点：
 
 1. 笔画表已用官方原始文件重新打包并通过真实包测试（2026-12-25）。打包脚本会核对输入和产物的摘要，不符就报错。CNS 的两个 ZIP 是滚动更新的，官方不提供固定版本，因此须自行保存当前这份原始文件。
 2. 词库附件能匿名下载。仓库目前是私有的，客户端请求会失败。

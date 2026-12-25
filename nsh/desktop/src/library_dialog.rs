@@ -1,8 +1,7 @@
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 use nsh_core::{
-    element::{pick_paths, pick_save_path},
-    file_dialog::{FileFilter, OpenDialog, SaveDialog},
+    file_dialog::{FileDialog, FileFilter},
     prelude::*,
 };
 
@@ -139,23 +138,21 @@ fn set_path_or_error(result: &mut LibraryDialogResult, path: &PathBuf) {
     }
 }
 
-fn import_dialog(operation: LibraryDialogOperation) -> OpenDialog {
+fn import_dialog(operation: LibraryDialogOperation) -> FileDialog {
     if operation == LibraryDialogOperation::ImportAuxiliary {
-        return OpenDialog::files()
-            .multiple(false)
+        return FileDialog::new()
             .filter(FileFilter::new("辅助码表", ["tsv", "txt"]))
             .title("导入辅助词库")
             .button_label("导入");
     }
-    OpenDialog::files()
-        .multiple(false)
+    FileDialog::new()
         .filter(FileFilter::new("Lingxi dictionary", ["lx"]))
         .title("Import Lingxi dictionary")
         .button_label("Import")
 }
 
-fn export_dialog() -> SaveDialog {
-    SaveDialog::new()
+fn export_dialog() -> FileDialog {
+    FileDialog::new()
         .file_name("dictionary.lx")
         .filter(FileFilter::new("Lingxi dictionary", ["lx"]))
         .title("Export Lingxi dictionary")
@@ -180,12 +177,12 @@ pub fn LibraryDialog(props: LibraryDialogProps, cx: Scope<LibraryDialogEvent>) -
         let task_scope = cx.clone();
         spawn(async move {
             let response = match request.operation {
-                LibraryDialogOperation::Import | LibraryDialogOperation::ImportAuxiliary => match pick_paths(import_dialog(request.operation)).await {
-                    Ok(Some(paths)) => DialogResponse::Paths(paths),
+                LibraryDialogOperation::Import | LibraryDialogOperation::ImportAuxiliary => match import_dialog(request.operation).open_file().await {
+                    Ok(Some(path)) => DialogResponse::Paths(vec![path]),
                     Ok(None) => DialogResponse::Cancelled,
                     Err(error) => DialogResponse::Error(error),
                 },
-                LibraryDialogOperation::Export => match pick_save_path(export_dialog()).await {
+                LibraryDialogOperation::Export => match export_dialog().save_file().await {
                     Ok(Some(path)) => DialogResponse::Path(path),
                     Ok(None) => DialogResponse::Cancelled,
                     Err(error) => DialogResponse::Error(error),

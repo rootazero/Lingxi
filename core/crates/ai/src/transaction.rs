@@ -460,134 +460,6 @@ impl EditTransaction {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn pending(
-        id: u64,
-        generation: u64,
-        session: u64,
-        anchor: Cursor,
-        head: Cursor,
-    ) -> EditTransaction {
-        PendingTransaction::begin(
-            TransactionId::new(id),
-            Generation::new(generation),
-            SessionId::new(session),
-            anchor,
-            head,
-        )
-        .into_pending()
-    }
-
-    #[test]
-    fn transition_to_applied_records_text() {
-        let anchor = Cursor::new(0, 0);
-        let head = Cursor::new(0, 4);
-        let mut tx = pending(1, 1, 1, anchor, head);
-        let target = TargetSnapshot::new(SessionId::new(1), anchor, head);
-        let applied = tx.apply("新", Generation::new(1), &target).unwrap();
-        assert_eq!(applied.text(), "新");
-        assert!(tx.is_applied());
-    }
-
-    #[test]
-    fn cancel_is_idempotent_and_terminal() {
-        let anchor = Cursor::new(0, 0);
-        let head = Cursor::new(0, 1);
-        let mut tx = pending(2, 1, 1, anchor, head);
-        assert!(tx.cancel());
-        assert!(tx.is_cancelled());
-        assert!(!tx.cancel());
-    }
-
-    #[test]
-    fn generation_mismatch_transitions_to_stale_not_rejected() {
-        // 文档化语义：generation mismatch 走 Stale 终态，与 EditTransactionStale 错误码对齐。
-        let anchor = Cursor::new(0, 0);
-        let head = Cursor::new(0, 1);
-        let mut tx = pending(3, 5, 1, anchor, head);
-        let target = TargetSnapshot::new(SessionId::new(1), anchor, head);
-
-        let err = tx
-            .apply("x", Generation::new(6), &target)
-            .expect_err("current generation differs from recorded generation");
-        assert_eq!(err.code(), "edit_transaction_stale");
-        assert!(
-            tx.is_stale(),
-            "generation mismatch must transition to Stale"
-        );
-        assert!(!tx.is_pending());
-        assert!(!tx.is_rejected());
-    }
-
-    #[test]
-    fn terminal_apply_does_not_mutate_state() {
-        // 任意终态上的 apply 不改变事务状态。
-        let anchor = Cursor::new(0, 0);
-        let head = Cursor::new(0, 1);
-
-        let mut applied = pending(4, 1, 1, anchor, head);
-        let target = TargetSnapshot::new(SessionId::new(1), anchor, head);
-        applied.apply("a", Generation::new(1), &target).unwrap();
-        let snapshot = applied.clone();
-        let _ = applied.apply("b", Generation::new(1), &target);
-        assert_eq!(applied, snapshot, "Applied state must not change");
-
-        let mut cancelled = pending(5, 1, 1, anchor, head);
-        cancelled.cancel();
-        let snapshot = cancelled.clone();
-        let _ = cancelled.apply("b", Generation::new(1), &target);
-        assert_eq!(cancelled, snapshot, "Cancelled state must not change");
-
-        let mut rejected = pending(6, 1, 1, anchor, head);
-        let wrong_session = TargetSnapshot::new(SessionId::new(2), anchor, head);
-        rejected
-            .apply("a", Generation::new(1), &wrong_session)
-            .expect_err("should reject");
-        let snapshot = rejected.clone();
-        let _ = rejected.apply("b", Generation::new(1), &target);
-        assert_eq!(rejected, snapshot, "Rejected state must not change");
-
-        let mut stale = pending(7, 1, 1, anchor, head);
-        let wrong_generation = TargetSnapshot::new(SessionId::new(1), anchor, head);
-        stale
-            .apply("a", Generation::new(99), &wrong_generation)
-            .expect_err("should go stale");
-        let snapshot = stale.clone();
-        let _ = stale.apply("b", Generation::new(99), &wrong_generation);
-        assert_eq!(stale, snapshot, "Stale state must not change");
-    }
-
-    #[test]
-    #[should_panic(expected = "anchor must be <= head")]
-    fn anchor_after_head_panics_on_construction() {
-        // anchor 在 head 之后是非法顺序；构造函数直接 panic。
-        let _ = PendingTransaction::begin(
-            TransactionId::new(99),
-            Generation::new(1),
-            SessionId::new(1),
-            Cursor::new(2, 0),
-            Cursor::new(1, 9),
-        );
-    }
-
-    #[test]
-    fn zero_length_selection_is_a_valid_range() {
-        // anchor == head 表示零长度选择，是合法事务。
-        let same = Cursor::new(0, 0);
-        let tx = PendingTransaction::begin(
-            TransactionId::new(100),
-            Generation::new(1),
-            SessionId::new(1),
-            same,
-            same,
-        );
-        assert_eq!(tx.anchor(), tx.head());
-    }
-}
-
 pub type TrackUtf16Span = crate::candidate::Utf16Span;
 fn utf16_units(text: &str) -> usize {
     text.chars().map(char::len_utf16).sum()
@@ -790,5 +662,133 @@ impl ContinuationApply {
             self.continuation_nonce != 0 && self.suffix.len() <= MAX_CONTINUATION_BYTES,
             crate::TrackBCError::Field,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending(
+        id: u64,
+        generation: u64,
+        session: u64,
+        anchor: Cursor,
+        head: Cursor,
+    ) -> EditTransaction {
+        PendingTransaction::begin(
+            TransactionId::new(id),
+            Generation::new(generation),
+            SessionId::new(session),
+            anchor,
+            head,
+        )
+        .into_pending()
+    }
+
+    #[test]
+    fn transition_to_applied_records_text() {
+        let anchor = Cursor::new(0, 0);
+        let head = Cursor::new(0, 4);
+        let mut tx = pending(1, 1, 1, anchor, head);
+        let target = TargetSnapshot::new(SessionId::new(1), anchor, head);
+        let applied = tx.apply("新", Generation::new(1), &target).unwrap();
+        assert_eq!(applied.text(), "新");
+        assert!(tx.is_applied());
+    }
+
+    #[test]
+    fn cancel_is_idempotent_and_terminal() {
+        let anchor = Cursor::new(0, 0);
+        let head = Cursor::new(0, 1);
+        let mut tx = pending(2, 1, 1, anchor, head);
+        assert!(tx.cancel());
+        assert!(tx.is_cancelled());
+        assert!(!tx.cancel());
+    }
+
+    #[test]
+    fn generation_mismatch_transitions_to_stale_not_rejected() {
+        // 文档化语义：generation mismatch 走 Stale 终态，与 EditTransactionStale 错误码对齐。
+        let anchor = Cursor::new(0, 0);
+        let head = Cursor::new(0, 1);
+        let mut tx = pending(3, 5, 1, anchor, head);
+        let target = TargetSnapshot::new(SessionId::new(1), anchor, head);
+
+        let err = tx
+            .apply("x", Generation::new(6), &target)
+            .expect_err("current generation differs from recorded generation");
+        assert_eq!(err.code(), "edit_transaction_stale");
+        assert!(
+            tx.is_stale(),
+            "generation mismatch must transition to Stale"
+        );
+        assert!(!tx.is_pending());
+        assert!(!tx.is_rejected());
+    }
+
+    #[test]
+    fn terminal_apply_does_not_mutate_state() {
+        // 任意终态上的 apply 不改变事务状态。
+        let anchor = Cursor::new(0, 0);
+        let head = Cursor::new(0, 1);
+
+        let mut applied = pending(4, 1, 1, anchor, head);
+        let target = TargetSnapshot::new(SessionId::new(1), anchor, head);
+        applied.apply("a", Generation::new(1), &target).unwrap();
+        let snapshot = applied.clone();
+        let _ = applied.apply("b", Generation::new(1), &target);
+        assert_eq!(applied, snapshot, "Applied state must not change");
+
+        let mut cancelled = pending(5, 1, 1, anchor, head);
+        cancelled.cancel();
+        let snapshot = cancelled.clone();
+        let _ = cancelled.apply("b", Generation::new(1), &target);
+        assert_eq!(cancelled, snapshot, "Cancelled state must not change");
+
+        let mut rejected = pending(6, 1, 1, anchor, head);
+        let wrong_session = TargetSnapshot::new(SessionId::new(2), anchor, head);
+        rejected
+            .apply("a", Generation::new(1), &wrong_session)
+            .expect_err("should reject");
+        let snapshot = rejected.clone();
+        let _ = rejected.apply("b", Generation::new(1), &target);
+        assert_eq!(rejected, snapshot, "Rejected state must not change");
+
+        let mut stale = pending(7, 1, 1, anchor, head);
+        let wrong_generation = TargetSnapshot::new(SessionId::new(1), anchor, head);
+        stale
+            .apply("a", Generation::new(99), &wrong_generation)
+            .expect_err("should go stale");
+        let snapshot = stale.clone();
+        let _ = stale.apply("b", Generation::new(99), &wrong_generation);
+        assert_eq!(stale, snapshot, "Stale state must not change");
+    }
+
+    #[test]
+    #[should_panic(expected = "anchor must be <= head")]
+    fn anchor_after_head_panics_on_construction() {
+        // anchor 在 head 之后是非法顺序；构造函数直接 panic。
+        let _ = PendingTransaction::begin(
+            TransactionId::new(99),
+            Generation::new(1),
+            SessionId::new(1),
+            Cursor::new(2, 0),
+            Cursor::new(1, 9),
+        );
+    }
+
+    #[test]
+    fn zero_length_selection_is_a_valid_range() {
+        // anchor == head 表示零长度选择，是合法事务。
+        let same = Cursor::new(0, 0);
+        let tx = PendingTransaction::begin(
+            TransactionId::new(100),
+            Generation::new(1),
+            SessionId::new(1),
+            same,
+            same,
+        );
+        assert_eq!(tx.anchor(), tx.head());
     }
 }

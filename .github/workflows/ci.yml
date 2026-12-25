@@ -25,7 +25,7 @@ jobs:
         with:
           python-version: '3.x'
       - name: Install native Rust toolchain
-        run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
+        run: rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
       - name: Verify Windows installation and HTTP contracts
         run: cargo test --lib --test distribution --test distribution_http
       - name: Check Windows desktop bindings
@@ -38,7 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install toolchain from rust-toolchain.toml
-        run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy,llvm-tools-preview --target aarch64-apple-ios
+        run: rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy,llvm-tools-preview --target aarch64-apple-ios
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov,cargo-audit,cbindgen@0.29.4

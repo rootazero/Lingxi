@@ -64,7 +64,7 @@ import-lexicon --vocab vocab-basic.tsv --words thuocl-words.tsv \
 无声调拼音音节，没有容纳英文词的键空间。
 
 ## 前置
-- Rust 1.99.1（`rust-toolchain.toml`），`cargo build --release -p lx-build`
+- Rust 1.101.0（`rust-toolchain.toml`），`cargo build --release -p lx-build`
 - uv ≥ 0.12，Python ≥ 3.12（uv 自动装）
 - 网络：huggingface.co 与 github.com；约 2.1GB 下载
 - 磁盘约 15GB，内存 16GB 以上（`count` 峰值见 report）

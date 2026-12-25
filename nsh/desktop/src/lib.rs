@@ -148,6 +148,12 @@ impl From<DictionaryEntry> for DictionaryEntryObject {
 }
 
 #[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct ExtensionErrorObject {
+    pub id: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct DictionaryLibrarySnapshotObject {
     pub entries: Vec<DictionaryEntryObject>,
     pub effective_base_id: String,
@@ -156,6 +162,8 @@ pub struct DictionaryLibrarySnapshotObject {
     pub selected_auxiliary_id: Option<String>,
     /// Why the selected auxiliary table is off; the dictionaries themselves are unaffected.
     pub auxiliary_error: Option<String>,
+    /// Why enabled optional extensions are off; they stay enabled.
+    pub extension_errors: Vec<ExtensionErrorObject>,
     pub pending_desired_base_id: Option<String>,
     pub pending_enabled_extension_ids: Vec<String>,
     pub pending_message: Option<String>,
@@ -175,6 +183,11 @@ impl From<DictionaryLibrarySnapshot> for DictionaryLibrarySnapshotObject {
             library_error: snapshot.library_error,
             selected_auxiliary_id: snapshot.selected_auxiliary_id,
             auxiliary_error: snapshot.auxiliary_error,
+            extension_errors: snapshot
+                .extension_errors
+                .into_iter()
+                .map(|(id, message)| ExtensionErrorObject { id, message })
+                .collect(),
         }
     }
 }

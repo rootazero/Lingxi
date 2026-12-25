@@ -92,7 +92,17 @@ export function CandidateView(props: {
     ? isFocusedAi(word) : index === props.snapshot.highlight && !visibleSupplements().some(isFocusedAi);
   const controlStyle = () => ({ width: 24, height: 24, padding: 0, borderRadius: candidateMetrics.cellCornerRadius,
     backgroundColor: theme().panelBackground });
-  return <If when={props.snapshot.candidates.length > 0}>
+  const matchesNothing = () => props.snapshot.candidates.length === 0
+    && props.snapshot.auxiliaryActive === true && Boolean(props.snapshot.auxiliaryCode);
+  return <><If when={matchesNothing()}>
+    <View testID="candidate-notice" style={{ flexDirection: "column", gap: 2,
+      paddingTop: candidateMetrics.contentInsets.top, paddingBottom: candidateMetrics.contentInsets.bottom,
+      paddingLeft: candidateMetrics.contentInsets.left, paddingRight: candidateMetrics.contentInsets.right,
+      borderRadius: candidateMetrics.cornerRadius, backgroundColor: theme().panelBackground }}>
+      <Text style={{ numberOfLines: 1, fontSize: 13, color: theme().candidateText }}>{props.preeditText}</Text>
+      <Text style={{ fontSize: 13, color: theme().candidateSecondaryText }}>无匹配候选</Text>
+    </View>
+  </If><If when={props.snapshot.candidates.length > 0}>
     <View testID="candidate-surface" style={{ width: layout().panelWidth, flexDirection: "column",
       paddingTop: candidateMetrics.contentInsets.top, paddingBottom: candidateMetrics.contentInsets.bottom,
       paddingLeft: candidateMetrics.contentInsets.left, paddingRight: candidateMetrics.contentInsets.right,
@@ -156,5 +166,5 @@ export function CandidateView(props: {
         </View>
       }</Each>
     </View>
-  </If>;
+  </If></>;
 }

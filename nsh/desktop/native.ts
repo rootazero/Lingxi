@@ -241,6 +241,8 @@ export type DictionaryLibrarySnapshot = {
   /** The chosen table, also while it cannot be used. */
   selectedAuxiliaryId?: string | null;
   auxiliaryError?: string | null;
+  /** Why enabled optional extensions are off; they stay enabled. */
+  extensionErrors?: { id: string; message: string }[];
   pendingDesiredBaseId?: string | null;
   pendingEnabledExtensionIds: string[];
   pendingMessage?: string | null;

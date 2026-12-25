@@ -197,6 +197,8 @@ mod tests {
             statistics_levels: None,
             auxiliary: Vec::new(),
             auxiliary_errors: Default::default(),
+            extensions: Vec::new(),
+            extension_errors: Default::default(),
         };
         let store = ConfigStore::at(root.join("config.json"));
         fs::write(
@@ -267,6 +269,8 @@ mod tests {
             statistics_levels: None,
             auxiliary: Vec::new(),
             auxiliary_errors: Default::default(),
+            extensions: Vec::new(),
+            extension_errors: Default::default(),
         };
         let store = ConfigStore::at(root.join("config.json"));
         let mut config = crate::DesktopConfig::default();

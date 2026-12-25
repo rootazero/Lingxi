@@ -67,6 +67,16 @@ pub struct ReleasedAuxiliary {
     pub(crate) rule: crate::AuxiliaryRule,
 }
 
+/// A downloaded optional extension dictionary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleasedExtension {
+    pub id: String,
+    pub display_name: String,
+    pub(crate) path: PathBuf,
+    pub(crate) byte_length: u64,
+    pub(crate) sha256: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourcePaths {
     pub base: PathBuf,
@@ -79,6 +89,10 @@ pub struct ResourcePaths {
     /// Why each table the release offers but cannot load, whether not downloaded or damaged,
     /// is unavailable, by `ReleasedAuxiliary` ID.
     pub auxiliary_errors: BTreeMap<String, String>,
+    /// Optional extensions besides `domain`, which is the default one.
+    pub extensions: Vec<ReleasedExtension>,
+    /// The same as `auxiliary_errors`, by `ReleasedExtension` ID.
+    pub extension_errors: BTreeMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -161,6 +175,9 @@ impl std::error::Error for ResourceError {
 
 pub(crate) const AUXILIARY_NOT_DOWNLOADED: &str = "辅助码表尚未下载";
 pub(crate) const AUXILIARY_DAMAGED: &str = "辅助码表已损坏，请重新下载";
+pub(crate) const EXTENSION_NOT_DOWNLOADED: &str = "扩展词库尚未下载";
+pub(crate) const EXTENSION_DAMAGED: &str = "扩展词库已损坏，请重新下载";
+pub(crate) const RELEASED_EXTENSION_PREFIX: &str = "released-extension-";
 
 impl ResourcePaths {
     pub fn from_installed(release: &crate::distribution::InstalledRelease) -> Result<Self, String> {
@@ -223,6 +240,34 @@ impl ResourcePaths {
                 }
             }
         }
+        let mut extensions = Vec::new();
+        let mut extension_errors = BTreeMap::new();
+        for resource in manifest
+            .resources
+            .iter()
+            .filter(|r| r.kind == "extension" && !required.contains(&r.id))
+        {
+            let id = format!("{RELEASED_EXTENSION_PREFIX}{}", resource.id);
+            let path = release.path(resource);
+            if release.intact(resource).is_err() {
+                let reason = if path.symlink_metadata().is_ok() {
+                    EXTENSION_DAMAGED
+                } else {
+                    EXTENSION_NOT_DOWNLOADED
+                };
+                extension_errors.insert(id, reason.to_owned());
+            } else if !release.expected.contains(&resource.id) {
+                extension_errors.insert(id, EXTENSION_NOT_DOWNLOADED.to_owned());
+            } else {
+                extensions.push(ReleasedExtension {
+                    id,
+                    display_name: resource.id.clone(),
+                    path,
+                    byte_length: resource.byte_length,
+                    sha256: resource.sha256.clone(),
+                });
+            }
+        }
         let domain = manifest
             .resources
             .iter()
@@ -231,6 +276,8 @@ impl ResourcePaths {
         Ok(Self {
             auxiliary,
             auxiliary_errors,
+            extensions,
+            extension_errors,
             base: release.kind("base").ok_or("Missing base dictionary")?,
             domain: release.path(domain),
             english: optional("english", MAX_ENGLISH_FILE_BYTES, validate_english_resource),
@@ -356,6 +403,8 @@ impl ResourcePaths {
             statistics_levels: None,
             auxiliary: Vec::new(),
             auxiliary_errors: Default::default(),
+            extensions: Vec::new(),
+            extension_errors: Default::default(),
             emoji: resolve_optional_file(
                 &dictionary_root.join("emoji-annotations.tsv"),
                 MAX_EMOJI_FILE_BYTES,

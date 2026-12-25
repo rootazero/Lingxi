@@ -149,3 +149,81 @@ fn the_default_extension_is_found_among_several() {
     let two_defaults = several.replace("\"domain\"]", "\"domain\",\"extra\"]");
     assert!(find(&two_defaults).is_none());
 }
+
+#[test]
+fn an_enabled_optional_extension_is_loaded_and_left_out_when_it_is_unusable() {
+    let root = std::env::temp_dir().join(format!(
+        "lingxi-tsf-extension-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+    ));
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(root.clone());
+    let release = "2026.11.22.082604";
+    let manifest = MANIFEST.replace(
+        "}]}",
+        r#"},{"id":"extra","kind":"extension","filename":"extra.lx","format_version":1}]}"#,
+    );
+    let dict = root.join("dict");
+    fs::create_dir_all(dict.join("releases").join(release)).unwrap();
+    fs::write(
+        dict.join("active.json"),
+        format!(r#"{{"active":"{release}"}}"#),
+    )
+    .unwrap();
+    fs::write(
+        dict.join("releases").join(release).join("manifest.json"),
+        manifest,
+    )
+    .unwrap();
+    let write = |category: &str, name: &str, id: &str, tsv: &str| {
+        let bytes = engine::Dictionary::parse_tsv(tsv).unwrap().to_lx_bytes(1);
+        let folder = dict.join(category).join("official").join(release);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(name), &bytes).unwrap();
+        ResourceIdentity {
+            id: id.into(),
+            sha256: format!("{:x}", Sha256::digest(&bytes)),
+        }
+    };
+    let base = write("base", "base.lx", "bundled-base", "你\tni\t100\n");
+    let domain = write("extensions", "domain.lx", "bundled-domain", "泥\tni\t90\n");
+    let extra = write(
+        "extensions",
+        "extra.lx",
+        "released-extension-extra",
+        "妮\tni\t95\n",
+    );
+    let snapshot = OfflineSettingsSnapshot {
+        version: VERSION,
+        generation: 1,
+        revoked_before: 0,
+        options: OfflineOptions::default(),
+        resources: OfflineResources {
+            base: Some(base),
+            extensions: vec![domain, extra],
+            ..Default::default()
+        },
+    };
+    let offered = |word: &str| {
+        let mut engine = load(&root, &snapshot).unwrap();
+        engine.candidates(b"ni").iter().any(|found| found == word)
+    };
+    assert!(offered("你") && offered("泥") && offered("妮"));
+    let file = dict
+        .join("extensions/official")
+        .join(release)
+        .join("extra.lx");
+    fs::write(&file, b"damaged").unwrap();
+    assert!(offered("你") && offered("泥") && !offered("妮"));
+    fs::remove_file(&file).unwrap();
+    assert!(offered("你") && offered("泥") && !offered("妮"));
+}

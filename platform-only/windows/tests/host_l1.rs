@@ -193,6 +193,8 @@ fn ready_real_candidates_and_number_space_commit_selected_text() {
                 statistics_levels: None,
                 auxiliary: Vec::new(),
                 auxiliary_errors: Default::default(),
+                extensions: Vec::new(),
+                extension_errors: Default::default(),
                 english: OptionalResourcePath {
                     path: None,
                     error: "test unavailable".to_owned(),
@@ -221,6 +223,8 @@ fn ready_real_candidates_and_number_space_commit_selected_text() {
                 statistics_levels: None,
                 auxiliary: Vec::new(),
                 auxiliary_errors: Default::default(),
+                extensions: Vec::new(),
+                extension_errors: Default::default(),
                 english: OptionalResourcePath {
                     path: None,
                     error: "test unavailable".to_owned(),

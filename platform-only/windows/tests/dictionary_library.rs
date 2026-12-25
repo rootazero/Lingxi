@@ -65,6 +65,8 @@ fn isolated_resources(dir: &TestDir) -> ResourcePaths {
         statistics_levels: None,
         auxiliary: Vec::new(),
         auxiliary_errors: Default::default(),
+        extensions: Vec::new(),
+        extension_errors: Default::default(),
         emoji: lingxi_windows::OptionalResourcePath {
             path: None,
             error: String::new(),

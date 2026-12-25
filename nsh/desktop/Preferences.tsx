@@ -979,7 +979,8 @@ export function Preferences(props: {
         <Each of={props.dictionaryLibrary.entries.filter(entry => entry.role !== "auxiliary")} key={(entry) => entry.id}>
           {(entry) => entryLine(entry())}
         </Each>
-        <OptionalExtensionsView updates={props.dictionaryUpdates ?? null}
+        <OptionalExtensionsView library={props.dictionaryLibrary} updates={props.dictionaryUpdates ?? null}
+          onDisable={(id) => toggleExtension(id, false)}
           onResource={(action, id) => props.onDictionaryResource?.(action, id)}
           onLicense={(id) => props.onDictionaryLicense?.(id) ?? ""} />
         <If when={Boolean(props.onImportAuxiliary && props.onSelectAuxiliary)}>

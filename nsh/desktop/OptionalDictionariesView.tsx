@@ -26,6 +26,8 @@ type Row = {
   download: "下载" | "重试" | "取消下载" | null;
   importedId: string | null;
   removable: boolean;
+  /** An enabled extension that cannot be used, which the dictionary list has no switch for. */
+  disableId?: string;
 };
 
 function size(bytes: number) {
@@ -93,14 +95,29 @@ function auxiliaryRows(library: DictionaryLibrarySnapshot, updates: DictionaryUp
   return rows;
 }
 
-function extensionRows(updates: DictionaryUpdateState | null): Row[] {
-  return (updates?.optionalResources ?? []).filter((resource) => resource.kind === "extension").map((resource) => ({
-    key: resource.id, name: resource.name,
-    // Only the default extension is loaded on Windows, so a downloaded one is not offered as enabled.
-    summary: summary("官方", null, resource.byteLength, resourceStatus(resource, "已下载，Windows 版暂不支持启用")),
-    source: "", message: resource.message ?? "", choice: null,
-    resourceId: resource.id, download: downloadLabel(resource), importedId: null, removable: removable(resource),
-  }));
+function extensionRows(library: DictionaryLibrarySnapshot, updates: DictionaryUpdateState | null): Row[] {
+  const errors = library.extensionErrors ?? [];
+  const rows: Row[] = (updates?.optionalResources ?? []).filter((resource) => resource.kind === "extension").map((resource) => {
+    const id = `released-extension-${resource.id}`;
+    const error = errors.find((item) => item.id === id);
+    const installed = library.enabledExtensionIds.includes(id) ? "使用中" : error ? "不可用"
+      : library.entries.some((entry) => entry.id === id && entry.available) ? "已下载，可在上方列表启用" : "已下载，输入结束后可启用";
+    return {
+      key: id, name: resource.name,
+      summary: summary("官方", null, resource.byteLength, resourceStatus(resource, installed)),
+      source: "", message: resource.message ?? error?.message ?? "", choice: null,
+      resourceId: resource.id, download: downloadLabel(resource), importedId: null, removable: removable(resource),
+      disableId: error?.id,
+    };
+  });
+  for (const { id, message } of errors) {
+    if (rows.some((row) => row.key === id)) continue;
+    rows.push({
+      key: id, name: id.replace("released-extension-", ""), summary: "不可用", source: "", message, choice: null,
+      resourceId: null, download: null, importedId: null, removable: false, disableId: id,
+    });
+  }
+  return rows;
 }
 
 function textStyle() {
@@ -125,6 +142,7 @@ function ResourceRows(props: ResourceCommands & {
   rows: Row[];
   onSelect?: (id: string) => void;
   onRemoveImported?: (id: string) => void;
+  onDisable?: (id: string) => void;
   onBeforeAction?: () => void;
 }): JSX.Element {
   // A confirmation expires as soon as the row it was asked about changes.
@@ -151,6 +169,12 @@ function ResourceRows(props: ResourceCommands & {
               if (!download || !resourceId) return;
               props.onBeforeAction?.();
               props.onResource(download === "取消下载" ? "cancel" : "download", resourceId);
+            }} />
+          </If>
+          <If when={row().disableId !== undefined}>
+            <Action label="停用" name={`停用 ${row().name}`} onPress={() => {
+              const id = row().disableId;
+              if (id) props.onDisable?.(id);
             }} />
           </If>
           <If when={row().resourceId !== null}>
@@ -220,17 +244,22 @@ export function AuxiliaryDictionariesView(props: ResourceCommands & {
           props.onImport?.({ rule: rule() });
         }} />
       </View>
-      <Text style={secondaryStyle()}>辅助词库只允许一个生效，下载不会自动选中或启用。没有明确再分发授权的自然码、小鹤等数据，请自行导入。</Text>
+      <Text style={secondaryStyle()}>辅助词库只允许一个生效，下载不会改变选择。没有明确再分发授权的自然码、小鹤等数据，请自行导入。</Text>
     </PreferenceSection>
   );
 }
 
-export function OptionalExtensionsView(props: ResourceCommands & { updates: DictionaryUpdateState | null }) {
+export function OptionalExtensionsView(props: ResourceCommands & {
+  library: DictionaryLibrarySnapshot;
+  updates: DictionaryUpdateState | null;
+  onDisable: (id: string) => void;
+}) {
+  const rows = () => extensionRows(props.library, props.updates);
   return (
-    <If when={props.updates?.resourcesPending === true || extensionRows(props.updates).length > 0}>
+    <If when={props.updates?.resourcesPending === true || rows().length > 0}>
       <PreferenceSection title="可选扩展词库">
         <If when={props.updates?.resourcesPending === true}><Text style={secondaryStyle()}>正在读取…</Text></If>
-        <ResourceRows rows={extensionRows(props.updates)} onResource={props.onResource} onLicense={props.onLicense} />
+        <ResourceRows rows={rows()} onDisable={props.onDisable} onResource={props.onResource} onLicense={props.onLicense} />
       </PreferenceSection>
     </If>
   );

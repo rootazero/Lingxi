@@ -397,3 +397,18 @@ fn punctuation_inside_a_segment_commits_the_unfiltered_first_word() {
         );
     }
 }
+
+#[test]
+fn only_a_typed_code_without_candidates_matches_nothing() {
+    let options = segment_options();
+    let mut local = segment_engine(&options);
+    for (keys, expected) in [
+        ("hao", false),
+        ("hao;", false),
+        ("hao;c", false),
+        ("hao;z", true),
+    ] {
+        let draft = drafted(keys, &mut local, &options);
+        assert_eq!(draft.matches_nothing(), expected, "{keys}");
+    }
+}

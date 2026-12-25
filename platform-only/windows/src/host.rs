@@ -13,7 +13,7 @@ use crate::dictionary_library::{
 use crate::ffi_host::{FfiHost, HostEvent, DELETE_INPUT_KIND, KEY_INPUT_KIND};
 use crate::input::{InputMode, InputPhase, InputState, PunctuationState, WindowInput};
 use crate::output::{OutputDocument, OutputProof};
-use crate::resources::{ResourcePaths, AUXILIARY_DAMAGED};
+use crate::resources::{ResourcePaths, AUXILIARY_DAMAGED, RELEASED_EXTENSION_PREFIX};
 use crate::offline_settings::OfflinePublication;
 use crate::types::{
     DesktopConfig, DesktopInfo, DesktopKey, DesktopSettings, DesktopSnapshot,
@@ -2770,15 +2770,23 @@ impl WindowsHost {
         self.config.auxiliary.enabled || self.config.auxiliary.show_annotations
     }
 
-    /// Official resource ids of the tables in use, which must not be removed.
-    pub fn active_auxiliary_resource_ids(&self) -> std::collections::BTreeSet<String> {
-        self.dictionary_library
-            .as_ref()
+    /// Official resource ids of the table and the optional extensions in use, which must not be
+    /// removed.
+    pub fn active_resource_ids(&self) -> std::collections::BTreeSet<String> {
+        let library = self.dictionary_library.as_ref();
+        let table = library
             .filter(|_| self.auxiliary_in_use())
             .and_then(DictionaryLibrary::selected_auxiliary_id)
-            .and_then(|id| id.strip_prefix("released-auxiliary-"))
+            .and_then(|id| id.strip_prefix("released-auxiliary-"));
+        let pending = self.pending_catalog.iter().flat_map(|(_, ids)| ids);
+        library
+            .map_or(&[][..], DictionaryLibrary::selected_extension_ids)
+            .iter()
+            .chain(&self.active_extension_ids)
+            .chain(pending)
+            .filter_map(|id| id.strip_prefix(RELEASED_EXTENSION_PREFIX))
+            .chain(table)
             .map(str::to_owned)
-            .into_iter()
             .collect()
     }
 
@@ -2822,6 +2830,24 @@ impl WindowsHost {
     }
 
     pub fn set_extension_enabled(&mut self, id: &str, enabled: bool) -> DictionaryOperationResult {
+        if !enabled && !self.library_write_disabled {
+            if let Some(library) = self.dictionary_library.as_mut() {
+                match library.disable_unavailable_extension(id) {
+                    // One that broke after it was loaded still has to leave the engine below.
+                    Ok(true)
+                        if self.pending_catalog.is_none()
+                            && !self.active_extension_ids.iter().any(|active| active == id) =>
+                    {
+                        return self.dictionary_result(None, true, true, false, None);
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        let error = Some(error.to_string());
+                        return self.dictionary_result(None, false, false, false, error);
+                    }
+                }
+            }
+        }
         let (base, mut extensions) = self.pending_catalog.clone().unwrap_or_else(|| {
             (
                 self.active_base_id.clone(),
@@ -2968,6 +2994,7 @@ impl WindowsHost {
                 pending_message: None,
                 library_error: Some("dictionary library is unavailable".to_owned()),
                 auxiliary_error: None,
+                extension_errors: Default::default(),
             });
         snapshot.effective_base_id = self.active_base_id.clone();
         snapshot.enabled_extension_ids = self.active_extension_ids.clone();
@@ -4534,6 +4561,8 @@ mod windows_voice_tests {
                     statistics_levels: None,
                     auxiliary: Vec::new(),
                     auxiliary_errors: Default::default(),
+                    extensions: Vec::new(),
+                    extension_errors: Default::default(),
                     emoji: OptionalResourcePath {
                         path: None,
                         error: String::new(),

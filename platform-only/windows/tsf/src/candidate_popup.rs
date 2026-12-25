@@ -203,7 +203,10 @@ impl CandidatePopup {
         if !current() {
             return Err(E_INVALIDARG.into());
         }
-        if draft.candidates.is_empty() {
+        // The notice is painted and named like a candidate, but no view is published for it, so
+        // it cannot be selected or clicked.
+        let notice = draft.matches_nothing();
+        if draft.candidates.is_empty() && !notice {
             self.measured.replace(None);
             self.hide();
             return Ok(());
@@ -304,6 +307,12 @@ impl CandidatePopup {
                         selected: false,
                     }));
             }
+            if notice {
+                for item in &mut frame.items {
+                    item.ordinal.clear();
+                    item.selected = false;
+                }
+            }
             frame.chevron = view.chevron().map(|bounds| (bounds, selection.expanded));
             let bounds = frame.layout.bounds;
             let height = bounds.bottom - bounds.top;
@@ -360,12 +369,15 @@ impl CandidatePopup {
                 && state.frame.borrow().is_some()
                 && unsafe { IsWindowVisible(hwnd) }.as_bool()
             {
-                state.view.replace(Some(Rc::new(view)));
+                if !notice {
+                    state.view.replace(Some(Rc::new(view)));
+                }
                 // Native STATIC accessibility uses this label; TSF strings stay unadorned.
                 state.setting_title.set(true);
                 let title_result = unsafe { SetWindowTextW(hwnd, PCWSTR(name.as_ptr())) };
                 state.setting_title.set(false);
-                if current() && self.view().is_some() {
+                // Revocation clears the frame together with the view.
+                if current() && state.frame.borrow().is_some() {
                     title_result?;
                     self.measured.replace(Some(measure));
                     return Ok(());
@@ -939,6 +951,8 @@ fn presentation(draft: &Draft, dpi: u32) -> Result<Presentation> {
     })
 }
 
+const NO_MATCH: &str = "无匹配候选";
+
 // Cached for one candidate snapshot and DPI; viewport and selection do not require a new GDI measure.
 pub(crate) struct PreparedL1Popup {
     dpi: u32,
@@ -956,14 +970,18 @@ impl PreparedL1Popup {
     pub(crate) fn measure(hwnd: HWND, draft: &Draft, dpi: u32) -> Result<Self> {
         let dc = MeasureDc::new(hwnd)?;
         let fonts = Rc::new(PopupFonts::new(dpi)?);
-        let ordinals: Vec<_> = (1..=draft.page_size.min(draft.candidates.len()))
+        let words: Vec<Vec<u16>> = if draft.matches_nothing() {
+            vec![NO_MATCH.encode_utf16().collect()]
+        } else {
+            draft
+                .candidates
+                .iter()
+                .enumerate()
+                .map(|(index, word)| popup_word(draft, index, word))
+                .collect()
+        };
+        let ordinals: Vec<_> = (1..=draft.page_size.min(words.len()))
             .map(|ordinal| ordinal.to_string().encode_utf16().collect())
-            .collect();
-        let words: Vec<_> = draft
-            .candidates
-            .iter()
-            .enumerate()
-            .map(|(index, word)| popup_word(draft, index, word))
             .collect();
         // Every row uses the same measured ordinal slot, whether numbered or not.
         let ordinal_sizes = measure_text(dc.1, &fonts.ordinal, ordinals.iter().map(Vec::as_slice))?;
@@ -1741,4 +1759,73 @@ fn candidate_popup_revocation_hides_native_panel_and_clears_name_before_reflow()
     assert!(unsafe { IsWindowVisible(hwnd) }.as_bool());
     assert_eq!(name(), "1 再发布");
     assert_eq!(popup.view().unwrap().view_id, 13);
+}
+
+#[cfg(test)]
+#[test]
+fn candidate_popup_says_when_a_code_matches_nothing_without_offering_a_choice() {
+    use crate::{keys_tests::candidate_draft, l1::Segment};
+
+    let popup = CandidatePopup::new(unsafe { GetForegroundWindow() }, |_| {}).unwrap();
+    let hwnd = popup.state.hwnd.get();
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    assert!(unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool());
+    let work = info.rcWork;
+    let anchor = RECT {
+        left: work.left + 40,
+        top: work.top + 20,
+        right: work.left + 41,
+        bottom: work.top + 40,
+    };
+    let publish = |id, draft: Draft| {
+        popup
+            .present(
+                &Rc::new(draft),
+                &[],
+                Selection::default(),
+                anchor,
+                work,
+                96,
+                || id,
+                || true,
+            )
+            .unwrap();
+        let mut title = [0u16; 64];
+        let len = unsafe { GetWindowTextW(hwnd, &mut title) };
+        (
+            unsafe { IsWindowVisible(hwnd) }.as_bool(),
+            String::from_utf16_lossy(&title[..len as usize]),
+        )
+    };
+    let mut found = candidate_draft();
+    found.candidates = vec!["你".into()];
+    let mut nothing = candidate_draft();
+    nothing.raw = b"ni;z".to_vec();
+    nothing.candidates.clear();
+    nothing.segment = Some(Segment {
+        pinyin: b"ni".to_vec(),
+        first: Some("你".into()),
+    });
+    let mut empty_code = nothing.clone();
+    empty_code.raw = b"ni;".to_vec();
+
+    assert_eq!(publish(1, found.clone()), (true, "1 你".to_owned()));
+    for vertical in [false, true] {
+        nothing.vertical = vertical;
+        assert_eq!(publish(2, nothing.clone()), (true, "无匹配候选".to_owned()));
+        assert!(popup.view().is_none());
+        let mut bounds = RECT::default();
+        unsafe { GetWindowRect(hwnd, &mut bounds) }.unwrap();
+        for x in (0..bounds.right - bounds.left).step_by(4) {
+            assert_eq!(popup.state.hit(x, (bounds.bottom - bounds.top) / 2), None);
+        }
+    }
+    assert_eq!(publish(3, empty_code), (false, String::new()));
+    assert_eq!(publish(4, nothing).1, "无匹配候选");
+    assert_eq!(publish(5, found), (true, "1 你".to_owned()));
+    assert!(popup.view().is_some());
 }

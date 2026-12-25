@@ -268,6 +268,8 @@ struct AudioCaptureTests {
 
         #expect(await collectSequences(from: oldStream).isEmpty)
         #expect(await collectFirstSamples(from: newStream) == [2])
+        // Stopping the new take does not wait for the cancelled take's worker.
+        await waitUntil { converter.observedFirstSamples.contains(1) }
         #expect(converter.observedFirstSamples.contains(1))
         #expect(!converter.observedFirstSamples.contains(9))
         #expect(levels.takes.contains(newTake))
@@ -517,7 +519,13 @@ private final class GatedMarkerConverter: AudioConverting, @unchecked Sendable {
     private let release = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var callCount = 0
-    private(set) var observedFirstSamples: [Float] = []
+    private var firstSamples: [Float] = []
+
+    var observedFirstSamples: [Float] {
+        lock.lock()
+        defer { lock.unlock() }
+        return firstSamples
+    }
 
     func convert(_ buffer: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer {
         lock.lock()
@@ -529,7 +537,7 @@ private final class GatedMarkerConverter: AudioConverting, @unchecked Sendable {
             release.wait()
         }
         lock.lock()
-        observedFirstSamples.append(buffer.floatChannelData![0][0])
+        firstSamples.append(buffer.floatChannelData![0][0])
         lock.unlock()
         return buffer
     }

@@ -200,8 +200,15 @@ const SECOND: &str = "2026.12.31.1";
 fn first_update_downloads_only_the_required_files() {
     let fixture = Fixture::new();
     assert!(fixture.refused(&["list"]).contains("尚未安装"));
+    // Held for a while, because progress is sampled and a local download can be over at once.
+    let hold = fixture.root.join("control/hold/base.lx");
+    fs::write(&hold, "").unwrap();
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(1500));
+        fs::remove_file(hold).unwrap();
+    });
     let output = fixture.ok(&["update"]);
-    // Progress is sampled, so only its presence is certain.
+    release.join().unwrap();
     assert!(output.contains("正在下载 "), "{output}");
     assert_eq!(fixture.active().as_deref(), Some(FIRST));
     for name in REQUIRED_FILES {

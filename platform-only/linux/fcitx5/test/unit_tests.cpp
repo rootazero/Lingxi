@@ -109,11 +109,22 @@ void auxiliaryKeys() {
     for (uint32_t s : {',', '0', 'A', 'Z', '\''}) {
         CHECK(leavesAuxiliary(key(s), open));
         CHECK(!leavesAuxiliary(key(s), aux));
-        CHECK(!leavesAuxiliary({s, false, true}, open));
     }
     for (uint32_t s : {uint32_t{'a'}, uint32_t{'1'}, uint32_t{'9'}, uint32_t{';'}, uint32_t{'-'},
                        sym::Space, sym::Return, sym::BackSpace, sym::Escape, sym::Tab}) {
         CHECK(!leavesAuxiliary(key(s), open));
+        // As part of a shortcut every key closes it; the application still gets the shortcut.
+        for (const KeyPress &shortcut : {KeyPress{s, false, true}, KeyPress{s, false, false, true},
+                                         KeyPress{s, false, false, false, true}}) {
+            CHECK(leavesAuxiliary(shortcut, open));
+            CHECK(!leavesAuxiliary(shortcut, aux));
+            CHECK(decide(shortcut, open).action == KeyAction::Pass);
+        }
+    }
+    // Pressing only modifiers (Shift_L, Control_L, Super_R, ISO_Level3_Shift) is no shortcut yet.
+    for (uint32_t s : {0xffe1u, 0xffe3u, 0xffecu, 0xfe03u}) {
+        CHECK(!leavesAuxiliary(key(s), open));
+        CHECK(!leavesAuxiliary({s, false, true}, open));
     }
 }
 

@@ -234,6 +234,12 @@ check_notice() { # name
     check "$1" shown "$([[ -n "$(panel)" ]] && echo shown || echo hidden)"
 }
 
+check_panel() { # name shown|hidden
+    sleep 0.3
+    if [[ -n "${LINGXI_E2E_SHOTS:-}" ]]; then import -window root "$LINGXI_E2E_SHOTS/$1.png" || true; fi
+    check "$1" "$2" "$([[ -n "$(panel)" ]] && echo shown || echo hidden)"
+}
+
 tables=$XDG_CONFIG_HOME/lingxi/dict/auxiliary/imported/tables
 write_table() { # id display_name declared_usable records
     mkdir -p "$tables/$1"
@@ -301,6 +307,11 @@ keys '1';                                   check_entry aux-empty-swallows ""
 check_preedit aux-empty-still "hao;w"
 cancel
 
+# With no candidate left the panel would disappear; it stays to say that nothing matches.
+keys 'hao;w';                               check_panel aux-empty-notice shown
+press BackSpace;                            check_panel aux-empty-code-panel shown
+cancel;                                     check_panel aux-notice-cleared hidden
+
 keys 'hao;qx'; click_panel;                 check_entry aux-click-selects "号"
 check_preedit aux-click-done ""
 cancel
@@ -315,6 +326,12 @@ for suffix in A "'"; do
     keys "hao;q$suffix";                    check_preedit "aux-leaves-on-$suffix" "$without"
     cancel;                                 check_entry "aux-no-commit-on-$suffix" ""
 done
+
+# A shortcut closes the segment, keeps the pinyin and reaches the application; a modifier pressed
+# on its own changes nothing.
+keys 'hao;q'; press ctrl;                   check_preedit aux-modifier-keeps "hao;q"
+press ctrl+b;                               check_preedit aux-shortcut-leaves "hao"
+cancel;                                     check_entry aux-shortcut-no-commit ""
 
 incomplete=$(top nih)
 keys 'nih;';                                check_entry aux-incomplete "$incomplete;"

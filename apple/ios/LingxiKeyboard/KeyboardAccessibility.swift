@@ -25,7 +25,8 @@ private final class KeyboardAccessibilityElement: UIAccessibilityElement {
 enum KeyboardAccessibility {
     static func makeElements(from layout: KeyboardLayout, in canvas: UIView,
                              router: KeyboardInteractionRouter, tokens: [KeyboardCandidateToken],
-                             statusMessage: String? = nil, panelEchoText: String = "") -> [UIAccessibilityElement] {
+                             statusMessage: String? = nil, panelEchoText: String = "",
+                             notice: String? = nil) -> [UIAccessibilityElement] {
         let candidates: [UIAccessibilityElement] = layout.candidateStrip.cells.compactMap { cell in
             guard cell.accessibilityFrame.width > 0 && cell.accessibilityFrame.height > 0,
                   let binding = KeyboardActivation.bind(cell.candidate, tokens: tokens, epoch: router.engineEpoch) else { return nil }
@@ -69,7 +70,8 @@ enum KeyboardAccessibility {
         }
         let metadata: [UIAccessibilityElement] = [
             (layout.candidateStrip.diagnosticFrame, statusMessage ?? router.diagnostic, "keyboard-status"),
-            (layout.candidateStrip.panelEchoFrame, panelEchoText.isEmpty ? nil : panelEchoText, "panel-echo")
+            (layout.candidateStrip.panelEchoFrame, panelEchoText.isEmpty ? nil : panelEchoText, "panel-echo"),
+            (layout.candidateStrip.contentFrame, notice, "candidate-notice")
         ].compactMap { frame, text, identifier in
             guard let frame, let text else { return nil }
             let element = UIAccessibilityElement(accessibilityContainer: canvas)

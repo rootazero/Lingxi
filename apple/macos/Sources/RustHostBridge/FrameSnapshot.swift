@@ -166,6 +166,12 @@ public struct FrameSnapshot: Equatable, Sendable {
         return base + (auxiliarySegment ?? "")
     }
 
+    /// 已输入辅助码但没有候选匹配；面板据此显示“无匹配候选”。
+    public var matchesNothing: Bool {
+        guard candidates.isEmpty, let auxiliaryView else { return false }
+        return auxiliaryView.isActive && !auxiliaryView.code.isEmpty
+    }
+
     /// 高亮候选在 `candidates` 内的相对行号（§7.4 / §8）。
     ///
     /// `highlight` 是**绝对**候选下标，必须减去 `windowStart` 才能与本窗口的行号比较。

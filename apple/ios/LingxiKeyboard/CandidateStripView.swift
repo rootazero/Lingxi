@@ -59,8 +59,13 @@ enum CandidateStripView {
         showsPinyin ? frame : frame.withDisplayPinyin("")
     }
 
+    /// Read-only text in the empty candidate area; it has no cell, so it cannot be selected.
+    static func notice(for frame: LingxiIOSShared.IOSFrame?, in strip: CandidateStripLayout) -> String? {
+        frame?.matchesNothing == true && strip.cells.isEmpty ? "无匹配候选" : nil
+    }
+
     static func draw(_ strip: CandidateStripLayout, traits: UITraitCollection, statusMessage: String? = nil,
-                     panelEchoText: String = "") {
+                     panelEchoText: String = "", notice: String? = nil) {
         guard let context = UIGraphicsGetCurrentContext(), strip.frame.width > 0 else { return }
         context.saveGState()
         context.clip(to: strip.contentFrame.cgRect)
@@ -80,6 +85,10 @@ enum CandidateStripView {
             }
             KeyboardKeyView.drawText(cell.candidate.text, in: textFrame,
                 font: KeyboardKeyView.font(for: traits, candidates: true), color: .label)
+        }
+        if let notice {
+            KeyboardKeyView.drawText(notice, in: strip.contentFrame.cgRect,
+                font: .systemFont(ofSize: 15), color: .secondaryLabel)
         }
         context.restoreGState()
         if let frame = strip.diagnosticFrame, let statusMessage {

@@ -238,6 +238,84 @@ final class CollapsedPanelVisualTests: XCTestCase {
         XCTAssertEqual(announcements, ["2 原创"], "Binding the selection snapshot must not repeat the label")
     }
 
+    /// 已输入的引导符和辅助码总在面板里显示，与“在候选窗显示拼音”无关；拼音仍按该设置显示。
+    @MainActor
+    func testTypedAuxiliaryCodeIsShownWithAndWithoutPinyin() {
+        _ = NSApplication.shared
+        let base = FrameSnapshot(generation: 1, sessionId: 1, preedit: [], candidates: [], displayPinyin: "ni hao",
+            commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
+        let view = AuxiliaryView(generation: 1, windowStart: 0, rowCount: 0, flags: [.enabled, .available, .active],
+            trigger: 59, code: "n", annotations: [])
+        for (showsPinyin, plain, coded) in [(true, "ni hao", "ni hao;n"), (false, "", ";n")] {
+            let preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398,
+                showPinyinInPanel: showsPinyin)
+            let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+                presentation: .offscreen
+            )
+            defer { panel.hide() }
+            panel.show(frame: base, cursorRect: .zero, targetScreen: nil)
+            XCTAssertEqual(panel.listView.preeditText, plain)
+            let top = panel.listView.contentTop
+            let coding = base.withAuxiliaryView(view)
+            panel.show(frame: coding, cursorRect: .zero, targetScreen: nil)
+            XCTAssertEqual(panel.listView.preeditText, coded)
+            XCTAssertGreaterThan(panel.listView.contentTop, top)
+            XCTAssertEqual(coding.markedText, "ni hao", "The code must stay out of the document")
+        }
+    }
+
+    /// 辅助码没有匹配时只多一行提示：能被读屏读到，不能选中，也不算候选。
+    @MainActor
+    func testUnmatchedAuxiliaryCodeShowsAReadOnlyNotice() throws {
+        _ = NSApplication.shared
+        let preferences = collapsed398
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences },
+            presentation: .offscreen
+        )
+        defer { panel.hide() }
+        var announcements: [String] = []
+        var selections = 0
+        panel.postCandidateAnnouncement = { _, label in announcements.append(label) }
+        panel.onSelect = { _ in selections += 1 }
+
+        func show(code: String, active: Bool = true, count: Int = 0) {
+            let base = frame(count: count)
+            let view = AuxiliaryView(generation: base.generation, windowStart: base.windowStart,
+                rowCount: UInt32(count), flags: active ? [.enabled, .available, .active] : [.enabled, .available],
+                trigger: 59, code: code, annotations: Array(repeating: "", count: count))
+            panel.show(frame: base.withAuxiliaryView(view), cursorRect: .zero, targetScreen: nil)
+        }
+        func labels() -> [String] {
+            (panel.listView.accessibilityChildren() as? [NSAccessibilityElement] ?? [])
+                .compactMap { $0.accessibilityLabel() }
+        }
+
+        show(code: "")
+        XCTAssertEqual(labels(), [], "An empty code filters nothing and must not show the notice")
+        show(code: "zz", active: false)
+        XCTAssertEqual(labels(), [])
+
+        show(code: "z")
+        XCTAssertEqual(labels(), ["无匹配候选"])
+        XCTAssertEqual(announcements, ["无匹配候选"])
+        let notice = try XCTUnwrap(panel.listView.accessibilityChildren()?.first as? NSAccessibilityElement)
+        XCTAssertEqual(notice.accessibilityRole(), .staticText)
+        XCTAssertTrue(notice === panel.listView.accessibilityChildren()?.first as? NSAccessibilityElement)
+        XCTAssertFalse(notice.accessibilityFrame().isEmpty)
+        XCTAssertEqual(panel.visibleAbsoluteIndices, [])
+        XCTAssertNil(panel.visibleSelectionPayload(forSlot: 1))
+        let bounds = panel.listView.bounds
+        for y in stride(from: bounds.minY, to: bounds.maxY, by: 4) {
+            panel.listView.handleClick(at: CGPoint(x: bounds.midX, y: y))
+        }
+        XCTAssertEqual(selections, 0)
+
+        show(code: "zz")
+        XCTAssertEqual(announcements, ["无匹配候选"], "Further unmatched codes must not repeat the notice")
+        show(code: "n", count: 2)
+        XCTAssertEqual(labels(), ["1 原创", "2 原创"])
+    }
+
     @MainActor
     func testChevronAXPressTogglesOnceAndStaleElementsAreRejected() throws {
         _ = NSApplication.shared

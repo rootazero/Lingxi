@@ -387,6 +387,36 @@ struct KeyboardLifecycleTests {
         controller.viewWillDisappear(false)
     }
 
+    /// The notice is read-only text: no cell, no candidate, and nothing for an empty code.
+    @Test(arguments: [("", true, false), ("zz", true, true), ("zz", false, false)])
+    func unmatchedAuxiliaryCodeShowsAReadOnlyNotice(_ code: String, _ active: Bool, _ shown: Bool) throws {
+        let controller = OfflineKeyboardController(), engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "hao", display: "hao").withAuxiliary(
+            .init(enabled: true, available: true, active: active, trigger: ";", code: code), annotations: [])]
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        controller.configurationStore = AppGroupStore(sharedDirectoryURL: nil)
+        controller.engineFactory = { _ in engine }
+        controller.loadViewIfNeeded()
+        defer { controller.viewWillDisappear(false) }
+        try #require(controller.session).handle(.char(104, nowMs: 1))
+        controller.renderKeyboard(traits: keyboardTraits())
+        let root = try #require(controller.rootView)
+        let strip = try #require(root.keyboardLayout?.candidateStrip)
+        #expect(strip.cells.isEmpty)
+        let elements = try #require(root.accessibilityElements as? [UIAccessibilityElement])
+        let notice = elements.first { $0.accessibilityIdentifier == "candidate-notice" }
+        #expect(notice?.accessibilityLabel == (shown ? "无匹配候选" : nil))
+        #expect(!elements.contains { $0.accessibilityIdentifier == "candidate-0" })
+        if let notice {
+            #expect(notice.accessibilityTraits == .staticText)
+            #expect(notice.accessibilityFrameInContainerSpace.width >= 80)
+            if let echo = strip.panelEchoFrame {
+                #expect(!notice.accessibilityFrameInContainerSpace.intersects(echo.cgRect))
+            }
+        }
+    }
+
     @Test func nonXiaoheSchemeUsesItsDisplayNameInActivationDiagnostic() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -946,10 +946,11 @@ public final class CandidatePanelController {
         onLayoutApplied?(report)
     }
 
+    /// 播报高亮候选；没有候选时播报无匹配提示。
     private func announceHighlightedCandidate() {
         guard let panel, panel.isVisible,
               postCandidateAnnouncement != nil || (presentation == .normal && NSWorkspace.shared.isVoiceOverEnabled),
-              let element = listView.highlightedAccessibilityCandidate(),
+              let element = listView.highlightedAccessibilityCandidate() ?? listView.noticeAccessibilityElement(),
               let label = element.accessibilityLabel(), !label.isEmpty else {
             lastCandidateAnnouncementLabel = nil
             return
@@ -1213,7 +1214,8 @@ final class CandidateListView: NSView {
         let insets = theme.contentInsets
         let messageWidth = message?.isEmpty == false ? textWidth(message ?? "", font: theme.candidateFont) : 0
         let preeditWidth = preeditText.isEmpty ? 0 : textWidth(preeditText, font: theme.candidateFont)
-        var width = max(messageWidth, preeditWidth) + insets.left + insets.right
+        let noticeWidth = notice.map { textWidth($0, font: theme.candidateFont) } ?? 0
+        var width = max(messageWidth, preeditWidth, noticeWidth) + insets.left + insets.right
         let height: CGFloat
         if let layout = currentLayout() {
             width = max(width, layout.size.width)
@@ -1764,6 +1766,9 @@ final class CandidateListView: NSView {
             y += Self.pinyinLineHeight
         }
 
+        if let notice {
+            drawText(notice, at: NSPoint(x: insets.left, y: y), color: theme.annotationColor, font: theme.candidateFont)
+        }
 
         // 零 L1 候选、只有补充槽（本地英文词表兜底）时也要画：布局统一由
         // ``currentLayout()`` 给出（此时是 supplement-only 布局），绝不因为「快照没有
@@ -1965,13 +1970,18 @@ final class CandidateListView: NSView {
 
     /// 拼音辅助行仅包含 Pending/Raw；默认隐藏且不占用几何高度。
     var preeditText: String {
-        guard preferences.showPinyinInPanel else { return "" }
-        return snapshot?.markedText ?? ""
+        // 辅助码不进文档，只有面板能显示，因此不受拼音开关影响。
+        (preferences.showPinyinInPanel ? snapshot?.markedText ?? "" : "") + (snapshot?.auxiliarySegment ?? "")
+    }
+
+    /// 辅助码没有匹配时的只读提示：不是候选，没有序号，也没有命中区域。
+    var notice: String? {
+        snapshot?.matchesNothing == true ? "无匹配候选" : nil
     }
 
     private static let pinyinLineHeight: CGFloat = 22
 
-    /// 单元格区域左上角的 y（消息 / 预编辑之下）。
+    /// 单元格区域左上角的 y（消息 / 预编辑 / 无匹配提示之下）。
     ///
     /// L2 补充候选不占用独立行：它们与 L1 首行共用同一行基线，只是追加在右侧。
     var contentTop: CGFloat {
@@ -1979,6 +1989,7 @@ final class CandidateListView: NSView {
         var top = insets.top
         if message?.isEmpty == false { top += theme.rowHeight }
         if !preeditText.isEmpty { top += Self.pinyinLineHeight }
+        if notice != nil { top += theme.rowHeight }
         return top
     }
 
@@ -2113,14 +2124,30 @@ final class CandidateListView: NSView {
     // AX 客户端不会持有进程内的子元素；视图必须保有已发布的元素。
     private var accessibilityCache: (identity: AccessibilityIdentity, children: [AccessibilityChild])?
 
+    private lazy var noticeElement: NSAccessibilityElement = {
+        let element = NSAccessibilityElement()
+        element.setAccessibilityRole(.staticText)
+        element.setAccessibilityParent(self)
+        return element
+    }()
+
     func clearAccessibilityChildren() {
         accessibilityCache = nil
+    }
+
+    func noticeAccessibilityElement() -> NSAccessibilityElement? {
+        guard let notice else { return nil }
+        noticeElement.setAccessibilityLabel(notice)
+        noticeElement.setAccessibilityFrame(screenRect(for: CGRect(
+            x: theme.contentInsets.left, y: contentTop - theme.rowHeight,
+            width: textWidth(notice, font: theme.candidateFont), height: theme.rowHeight)))
+        return noticeElement
     }
 
     override func accessibilityChildren() -> [Any]? {
         guard let layout = currentLayout() else {
             clearAccessibilityChildren()
-            return []
+            return noticeAccessibilityElement().map { [$0] } ?? []
         }
         return retainedAccessibilityChildren(for: layout).map { updateAccessibilityElement($0, layout: layout) }
     }

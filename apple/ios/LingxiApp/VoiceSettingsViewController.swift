@@ -258,7 +258,6 @@ final class VoiceSettingsViewController: UIViewController, UITextViewDelegate {
         } else {
             outputTextView.text.append(text)
         }
-        coordinator.markTargetChanged()
     }
 
     private func refresh() {

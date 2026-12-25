@@ -86,6 +86,16 @@ const CANCELLED: &str = "Dictionary update cancelled";
 const NETWORK: &str = "Dictionary network: ";
 const VALIDATION: &str = "Dictionary validation: ";
 
+/// Errors arrive as text, so the system's code is read from its end. It comes before the network
+/// check because a failed write can surface through the download.
+fn out_of_space(raw: &str) -> bool {
+    // Disk full, then quota (Unix) or full on an open handle (Windows).
+    let codes: [u32; 2] = if cfg!(windows) { [112, 39] } else { [28, 122] };
+    codes
+        .iter()
+        .any(|code| raw.contains(&format!("(os error {code})")))
+}
+
 /// The raw cause goes to the log. The user gets Chinese text without local paths.
 pub fn user_message(raw: &str) -> String {
     eprintln!("Dictionary update: {raw}");
@@ -108,6 +118,8 @@ pub fn user_message(raw: &str) -> String {
     }
     let message = if raw == CANCELLED {
         "已取消下载"
+    } else if out_of_space(raw) {
+        "磁盘空间不足，请清理后重试"
     } else if raw.starts_with(NETWORK) {
         "网络连接失败，请检查网络后重试"
     } else if raw.starts_with("Dictionary size/hash mismatch")
@@ -1311,4 +1323,20 @@ fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_disk_is_named_even_when_the_download_reports_it() {
+        let code = if cfg!(windows) { 112 } else { 28 };
+        let cause = std::io::Error::from_raw_os_error(code).to_string();
+        for raw in [cause.clone(), format!("{NETWORK}io: {cause}")] {
+            assert_eq!(user_message(&raw), "磁盘空间不足，请清理后重试");
+        }
+        let refused = format!("{NETWORK}io: Connection refused (os error 111)");
+        assert_eq!(user_message(&refused), "网络连接失败，请检查网络后重试");
+    }
 }

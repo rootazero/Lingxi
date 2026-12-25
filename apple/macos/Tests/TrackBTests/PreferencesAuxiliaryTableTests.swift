@@ -4,6 +4,8 @@ import LearningTestSupport
 import LingxiDictionaryDistribution
 import LingxiDictionaryStorage
 import LingxiVoiceHost
+import RustHostBridge
+import RustHostBridgeFFI
 import XCTest
 @testable import InputController
 
@@ -335,5 +337,173 @@ final class PreferencesAuxiliaryTableTests: XCTestCase {
         try Data("许可证正文".utf8).write(to: file)
         let text = DictionaryResourcePage.licenseText(source: "墨奇", files: [file, root.appendingPathComponent("gone.txt")])
         XCTAssertEqual(text, "来源：墨奇\n\nNOTICE.txt\n\n许可证正文\n\ngone.txt\n\n无法读取这个文件。")
+    }
+
+    // MARK: - Real tables
+
+    /// `distribution/dev_local_channel.py` serving the real dictionaries of the checkout `repository`.
+    private final class LiveChannel {
+        private(set) var url: URL!
+        private let repository: String
+        private let directory: URL
+        private var process: Process?
+        private var starts = 0
+
+        init(repository: String, directory: URL) throws {
+            self.repository = repository
+            self.directory = directory
+            try start()
+        }
+
+        /// A restart keeps the port, because the installed release records its download addresses.
+        func start() throws {
+            starts += 1
+            let log = directory.appendingPathComponent("requests-\(starts).log")
+            try Data().write(to: log)
+            let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .appendingPathComponent("../../../../distribution/dev_local_channel.py").standardizedFileURL
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = ["python3", "-u", script.path, "--repo", repository,
+                                 "--root", directory.appendingPathComponent("served-\(starts)").path,
+                                 "--port", String(url?.port ?? 0)]
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = try FileHandle(forWritingTo: log)
+            try process.run()
+            self.process = process
+            var text = ""
+            while let bytes = try output.fileHandleForReading.read(upToCount: 1), !bytes.isEmpty {
+                text += String(decoding: bytes, as: UTF8.self)
+                if text.hasSuffix("/channel.json\n") { break }
+            }
+            let line = text.split(separator: "\n").last { $0.hasPrefix("LINGXI_LOCAL_CHANNEL_URL=") }
+            guard let address = line?.split(separator: "=").last, let url = URL(string: String(address)) else {
+                stop()
+                throw HarnessError.noServer
+            }
+            self.url = url
+        }
+
+        func stop() {
+            process?.terminate()
+            process?.waitUntilExit()
+            process = nil
+        }
+
+        func requested(_ name: String) throws -> Bool {
+            try (1...starts).contains {
+                try String(contentsOf: directory.appendingPathComponent("requests-\($0).log"), encoding: .utf8)
+                    .contains("/\(name) ")
+            }
+        }
+    }
+
+    /// Opt-in: `LINGXI_LIVE_CHANNEL_REPO` names a checkout whose `core/data/out` holds the generated
+    /// dictionaries, stroke table included. Nothing is installed outside a temporary directory.
+    func testRealTablesThroughTheLocalChannel() async throws {
+        guard let repository = ProcessInfo.processInfo.environment["LINGXI_LIVE_CHANNEL_REPO"] else {
+            throw XCTSkip("Set LINGXI_LIVE_CHANNEL_REPO to a checkout with generated dictionaries")
+        }
+        let strokes = AuxiliaryTableReference(origin: .official, id: "builtin-strokes")
+        let channel = try LiveChannel(repository: repository, directory: root)
+        defer { channel.stop() }
+        let store = self.store!
+        func startUpdates() -> DictionaryUpdateCoordinator {
+            let updates = DictionaryUpdateCoordinator()
+            updates.start(configurationDirectory: store.directoryURL, channelURL: channel.url,
+                          validateResource: RustFFIBackend.validateDictionaryResource,
+                          validate: RustFFIBackend.validateDictionaryRelease)
+            return updates
+        }
+        func installedFiles() -> Set<String> {
+            let files = FileManager.default.enumerator(at: store.directoryURL, includingPropertiesForKeys: nil)
+            return Set((files?.allObjects as? [URL] ?? []).filter { ["lx", "tsv"].contains($0.pathExtension) }
+                .map(\.lastPathComponent))
+        }
+
+        // The first installation leaves every auxiliary table on the server.
+        let updates = startUpdates()
+        try await waitUntil("first installation") {
+            await updates.poll()
+            if updates.snapshot?.phase == .available { updates.install(dropping: []) }
+            return updates.snapshot?.activeReleaseID != nil
+        }
+        let required: Set = ["base.lx", "domain.lx", "emoji-annotations.tsv", "english-words.tsv", "levels-en.tsv"]
+        XCTAssertEqual(installedFiles(), required)
+        for name in ["aux-strokes.tsv", "wanxiang.tsv", "moqi.tsv"] {
+            XCTAssertFalse(try channel.requested(name), name)
+        }
+
+        let config = HostConfig.installedBundle(configurationDirectory: store.directoryURL)
+        let bridge = RustHostBridge(config: config, queue: DispatchQueue(label: "live-channel"),
+                                    backend: try RustFFIBackend(config: config))
+        func candidates(_ keys: String) throws -> [String] {
+            // The first Escape only leaves the auxiliary segment; the second clears the pinyin.
+            var frame = bridge.process(.escape(nowMs: 0))
+            frame = bridge.process(.escape(nowMs: 0))
+            XCTAssertEqual(frame?.candidates.count, 0)
+            for byte in keys.utf8 { frame = bridge.process(.char(byte, nowMs: 1)) }
+            return try XCTUnwrap(frame).candidates.map(\.text)
+        }
+        func use(_ table: AuxiliaryTableReference) throws {
+            try bridge.applyAuxiliaryRuntime(
+                config: AuxiliaryConfig(settings: AuxiliaryCodeSettings(enabled: true, selectedTable: table)),
+                table: self.library.resolve(table))
+        }
+        XCTAssertEqual(try candidates("shi").first, "是", "pinyin works without any table")
+
+        // Offline: the failure is explained, then the same button succeeds.
+        let (preferences, views) = try await openDictionaryPage(store: store, updates: updates)
+        XCTAssertTrue(detail(strokes, preferences).contains("未下载"), detail(strokes, preferences))
+        channel.stop()
+        try press("action", strokes, in: preferences)
+        try await waitUntil("offline failure") {
+            (self.control("action", strokes, in: preferences) as NSButton?)?.title == "重试"
+        }
+        XCTAssertTrue(detail(strokes, preferences).contains("无法连接词库服务器"), detail(strokes, preferences))
+        XCTAssertEqual(installedFiles(), required)
+        XCTAssertEqual(try candidates("shi").first, "是", "a failed download leaves pinyin alone")
+        try channel.start()
+        try press("action", strokes, in: preferences)
+        // The stroke table is the default selection on Apple platforms.
+        try await waitUntil("strokes installed") { self.detail(strokes, preferences) == "官方 · 已选择 · 76388 条" }
+
+        try await choose(strokes, in: preferences)
+        let enabled = try XCTUnwrap(views.compactMap { $0 as? NSButton }.first { $0.title == "启用辅助码" })
+        enabled.state = .on
+        XCTAssertTrue(enabled.sendAction(enabled.action, to: enabled.target))
+        try await waitUntil("strokes in use") { self.detail(strokes, preferences) == "官方 · 使用中 · 76388 条" }
+        let inUse: NSButton = try XCTUnwrap(control("action", strokes, in: preferences))
+        XCTAssertTrue(inUse.isHidden, "the table in use cannot be removed")
+        try use(strokes)
+        let horizontal = try candidates("shi;hszhs"), vertical = try candidates("shi;szhhn")
+        XCTAssertEqual(horizontal.first, "事")
+        XCTAssertEqual(vertical.first, "是")
+        XCTAssertFalse(vertical.contains("事"), "\(vertical)")
+
+        // Switching frees the stroke table, and removing it leaves the other table working.
+        try press("action", wanxiang, in: preferences)
+        try await waitUntil("wanxiang installed") { self.detail(self.wanxiang, preferences).contains("可用") }
+        try await choose(wanxiang, in: preferences)
+        try use(wanxiang)
+        XCTAssertEqual(try candidates("shi;or").first, "是")
+        XCTAssertEqual(try candidates("shi;aa").first, "事")
+        try press("action", strokes, in: preferences)
+        try await waitUntil("strokes removed") { self.detail(strokes, preferences).contains("未下载") }
+        XCTAssertEqual(installedFiles(), required.union(["wanxiang.tsv"]))
+        XCTAssertEqual(try store.load().auxiliary.selectedTable, wanxiang)
+        try use(wanxiang)
+        XCTAssertEqual(try candidates("shi;or").first, "是")
+
+        // A new process sees the same state.
+        let restarted = startUpdates()
+        try await waitUntil("restarted") { await restarted.poll(); return restarted.snapshot != nil }
+        let (reopened, _) = try await openDictionaryPage(store: store, updates: restarted)
+        XCTAssertTrue(detail(strokes, reopened).contains("未下载"), detail(strokes, reopened))
+        XCTAssertTrue(detail(wanxiang, reopened).contains("使用中"), detail(wanxiang, reopened))
+        XCTAssertFalse(try channel.requested("moqi.tsv"))
+        print("LIVE strokes \(horizontal) \(vertical); files \(installedFiles().sorted())")
+        withExtendedLifetime((preferences, reopened)) {}
     }
 }

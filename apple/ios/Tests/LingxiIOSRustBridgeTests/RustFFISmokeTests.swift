@@ -701,7 +701,7 @@ struct RustFFISmokeTests {
         #expect(first.markedText == "hao" && first.candidates == savedCandidates)
     }
 
-    @Test("Real explicit selection establishes the default threshold-one preference; passive Space never votes")
+    @Test("Real explicit selection twice establishes the default preference; passive Space never votes")
     @MainActor
     func activePreference() throws {
         let learning = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -722,13 +722,13 @@ struct RustFFISmokeTests {
         #expect(try feed().candidates.first?.text != "号")
         _ = try engine.process(.space(nowMs: 2))
         #expect(!(try preferences()).contains("号"))
-        for _ in 1...2 {
+        // One explicit selection is only a vote; the second one makes the preference.
+        for row in ["号\tV\t1\t", "号\tP\t0\t"] {
             let frame = try feed()
+            #expect(frame.candidates.first?.text != "号")
             let choice = try #require(frame.candidates.first { $0.text == "号" })
             _ = try engine.process(.select(index: choice.identity.absoluteIndex, nowMs: 3), selectionIntent: .explicit)
-            let rows = try preferences()
-            #expect(rows.contains("号"))
-            #expect(rows.contains("号\tP\t0\t"))
+            #expect(try preferences().contains(row))
         }
         _ = try engine.process(.reset(nowMs: 4))
         #expect(try feed().candidates.first?.text == "号")

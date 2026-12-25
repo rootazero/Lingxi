@@ -498,7 +498,7 @@ class OptionalResourcesTest {
     }
 
     private fun manifest(release: Release): ByteArray {
-        val dictionary = base()
+        val dictionary = qaBase
         val table = "中\tab\n".toByteArray()
         val metadata = JSONObject()
             .put("schema_version", 1).put("id", "moqi").put("display_name", "墨奇辅助码")
@@ -550,17 +550,6 @@ class OptionalResourcesTest {
             .put("format_version", 1).put("byte_length", bytes.size).put("license", "test-only")
             .put("sha256", sha(bytes)).put("url", "https://example.org/$filename")
             .put("dependencies", JSONArray(dependencies.toList()))
-    }
-
-    private fun base(): ByteArray {
-        val name = InstrumentationRegistry.getArguments().getString("qaDictionary")
-        val file = if (name == null) {
-            checkNotNull(LingxiResources.store(instrumentation.targetContext.filesDir).read().dictionary).file
-        } else {
-            require(name.matches(Regex("[A-Za-z0-9_-]+\\.lx")))
-            File(instrumentation.targetContext.filesDir, name)
-        }
-        return file.readBytes()
     }
 
     private fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)

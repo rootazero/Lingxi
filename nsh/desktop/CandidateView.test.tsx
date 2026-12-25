@@ -23,6 +23,19 @@ test("preedit and paging are integrated without empty chrome", async () => {
   empty.dispose();
 });
 
+test("a code that matches nothing is said without offering a choice", async () => {
+  const none = await candidateApp({ texts: [], auxiliaryCode: "z" });
+  expect(none.texts()).toContain("无匹配候选");
+  expect(none.viewStyle("candidate-surface")).toBe(null);
+  expect(none.shows("下一页")).toBe(false);
+  none.dispose();
+  for (const params of [{ texts: [], auxiliaryCode: "" }, { texts: [] }, { auxiliaryCode: "z" }]) {
+    const other = await candidateApp(params);
+    expect(other.texts()).not.toContain("无匹配候选");
+    other.dispose();
+  }
+});
+
 test("tail expansion stays local and resets only for a new generation", async () => {
   const app = await candidateApp({ width: 300 });
   await app.press("展开更多候选");

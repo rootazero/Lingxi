@@ -130,11 +130,22 @@ constexpr KeyDecision decide(const KeyPress &key, const Composition &composition
     }
 }
 
+// Shift, Control, Alt, Super and the like, and the ISO level shifts such as AltGr.
+constexpr bool isModifier(uint32_t s) {
+    return (s >= 0xffe1 && s <= 0xffee) || (s >= 0xfe01 && s <= 0xfe0f);
+}
+
 // Keys that mean nothing inside the auxiliary segment close it first and then act on the plain
-// pinyin, so that they are neither swallowed nor confirm a filtered candidate.
+// pinyin, so that they are neither swallowed nor confirm a filtered candidate. Shortcuts close it
+// too and then go to the application.
 constexpr bool leavesAuxiliary(const KeyPress &key, const Composition &composition) {
-    if (!composition.active || !composition.inAuxiliary || key.ctrl || key.alt || key.super ||
-        key.sym == composition.auxiliaryTrigger) {
+    if (!composition.active || !composition.inAuxiliary || isModifier(key.sym)) {
+        return false;
+    }
+    if (key.ctrl || key.alt || key.super) {
+        return true;
+    }
+    if (key.sym == composition.auxiliaryTrigger) {
         return false;
     }
     return isUpper(key.sym) || key.sym == '\'' ||

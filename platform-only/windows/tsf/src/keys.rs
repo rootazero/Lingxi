@@ -58,6 +58,15 @@ impl Draft {
         }
     }
 
+    /// Whether a typed auxiliary code leaves no candidate, which the popup says.
+    pub fn matches_nothing(&self) -> bool {
+        self.candidates.is_empty()
+            && self
+                .segment
+                .as_ref()
+                .is_some_and(|segment| self.raw.len() > segment.pinyin.len() + 1)
+    }
+
     /// A segment that matches nothing takes selection and paging keys without acting on them.
     pub fn ignores(&self, key: Key) -> bool {
         self.segment.is_some()

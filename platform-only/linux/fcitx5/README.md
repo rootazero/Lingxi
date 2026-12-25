@@ -100,7 +100,8 @@ Linux 没有下载器，插件也不读官方发布目录。**基础词库和辅
 - 音节不完整时（如 `nih`），触发键照原来的行为处理：标点先上屏高亮候选再输出标点。
 - 辅助段内：小写字母加码；空格和数字选词；回车上屏拼音原始字母，丢掉码；退格先删码，码删空后再按一次离开辅助段；Esc 离开辅助段，再按一次取消组合；再按触发键没有效果。
 - 辅助段内按其他标点、大写字母或 `'`：先离开辅助段、丢掉码，再按没有辅助段时的规则处理这个键。因此标点上屏的是未经过滤的首选。
-- 辅助段内按带 Ctrl、Alt 或 Super 的快捷键：交给应用处理，辅助段保留。
+- 辅助段内按带 Ctrl、Alt 或 Super 的快捷键：先离开辅助段、保留拼音，再交给应用处理。只按下修饰键本身时，辅助段保留。
+- 输入的码没有匹配任何候选时，输入面板显示“无匹配候选”。它只是提示，不能选中，也不改变按键行为。
 - 过滤后没有候选时，空格和数字 1–9 不上屏，也不传给应用。
 - 触发键设为 `-` 或 `=` 时，能加码的组合里它优先作触发键，不再翻页（仍可用 ↑↓、PageUp/PageDown）。
 
@@ -134,7 +135,7 @@ LINGXI_VOICE_HELPER=.../lingxi-voice LINGXI_VOICE_MODEL=.../model-dir LINGXI_E2E
   platform-only/linux/fcitx5/test/e2e/run.sh build core/data/out/base.lx zh01.wav 公园散步
 ```
 
-端到端依赖：`xvfb x11-utils xdotool dbus python3-gi gir1.2-gtk-3.0 fcitx5-frontend-gtk3`，真实语音还需要 `pulseaudio-utils`。设置 `LINGXI_E2E_LOG=FILE` 可保留 fcitx5 调试日志。
+端到端依赖：`xvfb x11-utils xdotool dbus python3-gi gir1.2-gtk-3.0 fcitx5-frontend-gtk3`，真实语音还需要 `pulseaudio-utils`。设置 `LINGXI_E2E_LOG=FILE` 可保留 fcitx5 调试日志。设置 `LINGXI_E2E_STROKES=core/data/out/aux-strokes.tsv` 会加跑真实笔画表用例，同目录须有 `aux-strokes-metadata.json`，两者由 `cd core && make auxiliary-pack` 生成。
 
 不传录音时，语音用例使用 `test/e2e/fake_voice.py`。这个脚本按真实协议编号会话，但会推迟 `listening`，并把 `cancel` 的回复扣到下一次 `start` 时再发，用来确定性地复现「松开后立刻重按」的竞态。
 

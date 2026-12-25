@@ -15,7 +15,7 @@ internal data class SettingsSnapshot(
     /** Counts optional resource changes in this process so that the keyboard reloads; never saved. */
     val resourceRevision: Int = 0,
     val auxiliaryEnabled: Boolean = false,
-    /** Resource ID of the chosen official table; empty when none is chosen. */
+    /** Resource ID of the chosen official table: strokes until one is chosen, empty when the saved ID is unusable. */
     val auxiliaryTableId: String = "",
 )
 
@@ -126,7 +126,7 @@ internal class LingxiStore(private val root: File) {
         return SettingsSnapshot(scheme, json.optBoolean("androidLearningEnabled", false), dictionary,
             json.optBoolean("androidDoubleSpace", true), json.optBoolean("androidAutoCap", true), resourceRevision,
             json.optBoolean("androidAuxiliaryEnabled", false),
-            auxiliaryTableId(json.optString("androidAuxiliaryTable")))
+            auxiliaryTableId(json.optString("androidAuxiliaryTable", DEFAULT_AUXILIARY_TABLE)))
     }
 }
 

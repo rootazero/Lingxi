@@ -16,13 +16,20 @@ const releasedEntry = (id: string, name: string) => ({
 const selected = typeof host.params.selected === "string" ? host.params.selected : "released-auxiliary-moqi";
 const moqiMissing = host.params.moqiMissing === true;
 const pending = host.params.pending === true;
+/** "downloaded", "enabled", "damaged" (still enabled) or "dropped" (enabled, no longer released). */
+const extension = host.params.extension;
+const extensionUsable = extension === "downloaded" || extension === "enabled";
 const library: DictionaryLibrarySnapshot = {
   entries: [
     ...(moqiMissing ? [] : [releasedEntry("moqi", "墨奇辅助码")]),
     releasedEntry("wanxiang", "万象辅助码"),
     { ...releasedEntry("mine", "我的码表"), id: "auxiliary-mine", bundled: false, entryCount: 12 },
+    ...(extensionUsable ? [{ ...releasedEntry("extra-words", "extra-words"), id: "released-extension-extra-words", role: "extension" as const }] : []),
   ],
-  effectiveBaseId: "bundled-base", enabledExtensionIds: [], pendingEnabledExtensionIds: [], libraryError: null,
+  effectiveBaseId: "bundled-base", enabledExtensionIds: extension === "enabled" ? ["released-extension-extra-words"] : [],
+  pendingEnabledExtensionIds: [], libraryError: null,
+  extensionErrors: extension === "damaged" ? [{ id: "released-extension-extra-words", message: "扩展词库已损坏，请重新下载" }]
+    : extension === "dropped" ? [{ id: "released-extension-old-words", message: "当前词库版本不提供此扩展词库" }] : [],
   selectedAuxiliaryId: selected || null,
   effectiveAuxiliaryId: moqiMissing && selected === "released-auxiliary-moqi" ? null : selected || null,
   auxiliaryError: moqiMissing && selected === "released-auxiliary-moqi" ? "辅助码表已损坏，请重新下载" : null,
@@ -40,7 +47,7 @@ const updateText = (dropped: string[]) => JSON.stringify({
     table("leftover", "残留表", "notDownloaded", { removable: true }),
     table("running", "下载表", "downloading", { downloadedBytes: 1024 }),
     table("broken", "broken", "notDownloaded", { recordCount: null, source: null, unavailableReason: "码表说明缺失或无效，请更新词库或 App" }),
-    { id: "extra-words", kind: "extension", byteLength: 3145728, phase: "notDownloaded", message: null, name: "extra-words", recordCount: null, source: null, downloadedBytes: 0, unavailableReason: null },
+    { id: "extra-words", kind: "extension", byteLength: 3145728, phase: extensionUsable ? "installed" : extension === "damaged" ? "failed" : "notDownloaded", removable: extensionUsable, message: null, name: "extra-words", recordCount: null, source: null, downloadedBytes: 0, unavailableReason: null },
   ],
 });
 const updates = signal(decodeDictionaryUpdate(updateText(["moqi"])));
@@ -61,7 +68,7 @@ mount(() => (
       onRemoveImported={(id) => record(`remove:${id}`)}
       onImport={(options) => record(`import:${JSON.stringify(options)}`)}
       onResource={resource} onLicense={license} />
-    <OptionalExtensionsView updates={updates()} onResource={resource} onLicense={license} />
+    <OptionalExtensionsView library={library} updates={updates()} onDisable={(id) => record(`disable:${id}`)} onResource={resource} onLicense={license} />
     <Text>actions: {libraryActions().join(" ")}</Text>
   </View>
 ));

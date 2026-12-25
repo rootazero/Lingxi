@@ -42,6 +42,7 @@ fn task2_library_conversion_preserves_pending_state_and_errors() {
         pending_message: Some("restart required".into()),
         library_error: Some("one entry unavailable".into()),
         auxiliary_error: Some("table unavailable".into()),
+        extension_errors: [("released-extension-extra".into(), "damaged".into())].into(),
     };
 
     let object: crate::DictionaryLibrarySnapshotObject = snapshot.into();
@@ -66,6 +67,13 @@ fn task2_library_conversion_preserves_pending_state_and_errors() {
         Some("private:effective-table")
     );
     assert_eq!(object.auxiliary_error.as_deref(), Some("table unavailable"));
+    assert_eq!(
+        object.extension_errors,
+        [crate::ExtensionErrorObject {
+            id: "released-extension-extra".into(),
+            message: "damaged".into(),
+        }]
+    );
 }
 
 #[test]

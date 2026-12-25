@@ -280,6 +280,7 @@ internal class KeyboardView(
                 val token = CandidateToken(editor, frame.sessionId, frame.generation, frame.windowStart + index, false)
                 candidates.addView(candidateButton(candidate, "候选 $candidate") { onSelect(token) })
             }
+            if (frame.auxiliaryMatchesNothing) candidates.addView(candidateNotice("无匹配候选"))
             if (frame.hasMore) candidates.addView(candidateButton("›", "下一页") { page(1) })
             for ((index, pinyin) in frame.pinyinChoices.withIndex()) {
                 val token = CandidateToken(editor, frame.sessionId, frame.generation, index, true)
@@ -306,6 +307,13 @@ internal class KeyboardView(
             setPadding(dp(9), 0, dp(9), 0)
             minimumWidth = dp(40)
         }
+
+    /** Text in the candidate row that can be read out but not chosen. */
+    private fun candidateNotice(text: String) = label(text, 13f).apply {
+        contentDescription = text
+        layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(if (compact) 32 else 40))
+        setPadding(dp(9), 0, dp(9), 0)
+    }
 
     private fun button(text: String, description: String, special: Boolean, click: () -> Unit) =
         label(text, if (compact || special) 13f else 17f).apply {

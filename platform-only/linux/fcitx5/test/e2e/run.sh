@@ -7,6 +7,8 @@
 # Set LINGXI_E2E_LOG=FILE to keep the fcitx5 debug log. Without VOICE_WAV the voice protocol
 # cases run against test/e2e/fake_voice.py. Real voice cases also need LINGXI_VOICE_HELPER, LINGXI_VOICE_MODEL and LINGXI_E2E_SINK (a
 # PulseAudio sink whose monitor is the default source, i.e. a virtual microphone).
+# Set LINGXI_E2E_STROKES=FILE to a built aux-strokes.tsv, with aux-strokes-metadata.json beside
+# it, to also type with the real stroke table.
 set -euo pipefail
 
 if [[ -z "${LINGXI_E2E_INNER:-}" ]]; then
@@ -192,7 +194,8 @@ else
     talk rapid-repress keyup v keydown v
 fi
 
-# Auxiliary codes. The tables are written here with made-up codes; no published table is used.
+# Auxiliary codes. The tables are written here with made-up codes; only the optional stroke cases
+# at the end use a published table.
 read_preedit() {
     kill -HUP "$APP_PID"
     local line
@@ -229,6 +232,12 @@ check_notice() { # name
     sleep 1.6
     if [[ -n "${LINGXI_E2E_SHOTS:-}" ]]; then import -window root "$LINGXI_E2E_SHOTS/$1.png" || true; fi
     check "$1" shown "$([[ -n "$(panel)" ]] && echo shown || echo hidden)"
+}
+
+check_panel() { # name shown|hidden
+    sleep 0.3
+    if [[ -n "${LINGXI_E2E_SHOTS:-}" ]]; then import -window root "$LINGXI_E2E_SHOTS/$1.png" || true; fi
+    check "$1" "$2" "$([[ -n "$(panel)" ]] && echo shown || echo hidden)"
 }
 
 tables=$XDG_CONFIG_HOME/lingxi/dict/auxiliary/imported/tables
@@ -298,6 +307,11 @@ keys '1';                                   check_entry aux-empty-swallows ""
 check_preedit aux-empty-still "hao;w"
 cancel
 
+# With no candidate left the panel would disappear; it stays to say that nothing matches.
+keys 'hao;w';                               check_panel aux-empty-notice shown
+press BackSpace;                            check_panel aux-empty-code-panel shown
+cancel;                                     check_panel aux-notice-cleared hidden
+
 keys 'hao;qx'; click_panel;                 check_entry aux-click-selects "号"
 check_preedit aux-click-done ""
 cancel
@@ -312,6 +326,12 @@ for suffix in A "'"; do
     keys "hao;q$suffix";                    check_preedit "aux-leaves-on-$suffix" "$without"
     cancel;                                 check_entry "aux-no-commit-on-$suffix" ""
 done
+
+# A shortcut closes the segment, keeps the pinyin and reaches the application; a modifier pressed
+# on its own changes nothing.
+keys 'hao;q'; press ctrl;                   check_preedit aux-modifier-keeps "hao;q"
+press ctrl+b;                               check_preedit aux-shortcut-leaves "hao"
+cancel;                                     check_entry aux-shortcut-no-commit ""
 
 incomplete=$(top nih)
 keys 'nih;';                                check_entry aux-incomplete "$incomplete;"
@@ -396,6 +416,24 @@ for _ in $(seq 50); do
 done
 sleep 0.5
 keys 'hao;zz'; press space;                 check_entry aux-startup-applies "浩"
+
+# The real stroke table, placed by hand as a user would. 是 and 事 share the pinyin, so each code
+# must pick its own character whatever has been learned.
+if [[ -n "${LINGXI_E2E_STROKES:-}" ]]; then
+    mkdir -p "$tables/builtin-strokes"
+    cp "$LINGXI_E2E_STROKES" "$tables/builtin-strokes/table.tsv"
+    python3 -I -c 'import json,sys
+metadata = json.load(open(sys.argv[1], encoding="utf-8"))
+metadata["source_kind"] = "user_import"
+json.dump(metadata, open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False)' \
+        "$(dirname "$LINGXI_E2E_STROKES")/aux-strokes-metadata.json" "$tables/builtin-strokes/manifest.json"
+    set_config AuxiliaryTable builtin-strokes
+    keys 'shi;szhhn';                           check_preedit strokes-preedit "shi;szhhn"
+    press space;                                check_entry strokes-selects-shi  "是"
+    keys 'shi;hszhs'; press space;              check_entry strokes-selects-other "事"
+    keys 'hao;szhhz'; press space;              check_entry strokes-selects-hao "号"
+    keys nihao; press space;                    check_entry strokes-pinyin "你好"
+fi
 
 # Key-path timing of the host (core call + UI update), from the debug log.
 percentiles() { # label; reads one integer per line

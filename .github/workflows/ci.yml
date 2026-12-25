@@ -29,7 +29,7 @@ jobs:
       - name: Verify Windows installation and HTTP contracts
         run: cargo test --lib --test distribution --test distribution_http
       - name: Check Windows desktop bindings
-        run: cargo check --manifest-path ../../nsh/desktop/Cargo.toml
+        run: cargo check --all-targets --manifest-path ../../nsh/desktop/Cargo.toml
       - name: Verify Windows installer preflight
         shell: pwsh
         run: ../../nsh/desktop/scripts/tests/build-windows.test.ps1
@@ -50,10 +50,11 @@ jobs:
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test --workspace
       - run: cargo llvm-cov --workspace --fail-under-lines 80
-      - run: cargo audit
       - run: cargo check -p engine --target aarch64-apple-ios
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked --directory core/tools/corpus
       - run: uv run --directory core/tools/corpus pytest -q
       - name: dictionary policy check
         run: uv run --directory core/tools/corpus python -m corpus.cli check-policy
+      # Last: a new advisory can fail this without any code change, and must not hide the steps above.
+      - run: cargo audit

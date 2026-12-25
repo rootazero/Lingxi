@@ -139,9 +139,14 @@ class SystemImeTest {
 
                 compose("yy")
                 noCandidates()
+                // Only a notice: tapping it changes nothing.
+                find("无匹配候选").click()
+                awaitText("First editor", committed + "zhong")
+                find("无匹配候选")
                 click("，")
                 committed += "$second，"
                 awaitText("First editor", committed)
+                assertTrue(device.wait(Until.gone(By.desc("无匹配候选")), 8_000))
 
                 compose(code)
                 click("中")

@@ -131,6 +131,23 @@ final class RustFFIBackendLocalCandidateTests: XCTestCase {
         XCTAssertNil(try backend.auxiliaryView(expectedGeneration: generation))
     }
 
+    func testUnmatchedAuxiliaryCodeKeepsTheCompositionAndSelectsNothing() throws {
+        let table = url("auxiliary.tsv")
+        try "哈哈\tns\n哈\ths\n".write(to: table, atomically: true, encoding: .utf8)
+        let backend = try makeBackend()
+        defer { backend.destroy() }
+        _ = try backend.loadAuxiliaryTable(path: table.path, rule: .none)
+        _ = try backend.setAuxiliaryConfig(AuxiliaryConfig(enabled: true, trigger: 59, showAnnotations: false, keepEmpty: true))
+        XCTAssertFalse(try type("haha", into: backend).matchesNothing)
+        XCTAssertFalse(try type(";", into: backend).matchesNothing)
+        let unmatched = try type("q", into: backend)
+        XCTAssertEqual(unmatched.candidates, [])
+        XCTAssertTrue(unmatched.matchesNothing)
+        let space = try XCTUnwrap(backend.process(.space(nowMs: 2)))
+        XCTAssertNil(space.commit)
+        XCTAssertTrue(space.matchesNothing)
+    }
+
     func testFailedSelectedTableUnloadsRuntimeWhileRawLoadRemainsAtomic() throws {
         let table = url("auxiliary.tsv")
         try "哈哈\tns\n哈\ths\n".write(to: table, atomically: true, encoding: .utf8)

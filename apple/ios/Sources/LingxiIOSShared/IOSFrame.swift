@@ -112,6 +112,11 @@ public struct IOSFrame: Equatable, Sendable {
         return base + auxiliary.displaySegment
     }
 
+    /// Whether a typed auxiliary code leaves no candidate, which the candidate strip says.
+    public var matchesNothing: Bool {
+        candidates.isEmpty && auxiliary.active && !auxiliary.code.isEmpty
+    }
+
     public var highlightedRow: Int? {
         guard highlight >= windowStart else { return nil }
         let relative = Int(highlight - windowStart)

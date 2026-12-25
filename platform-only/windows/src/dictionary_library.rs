@@ -1,5 +1,8 @@
 use crate::config::{replace_file, ConfigStore};
-use crate::resources::{ResourcePaths, AUXILIARY_DAMAGED, AUXILIARY_NOT_DOWNLOADED};
+use crate::resources::{
+    ResourcePaths, AUXILIARY_DAMAGED, AUXILIARY_NOT_DOWNLOADED, EXTENSION_DAMAGED,
+    RELEASED_EXTENSION_PREFIX,
+};
 use engine::{Base, Dictionary};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,6 +19,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub use lingxi_windows_offline_settings::MAX_DICTIONARY_FILE_BYTES;
 pub const MAX_STATE_BYTES: usize = 1024 * 1024;
 pub const MAX_STATE_ENTRIES: usize = 1024;
+
+/// The table selected until the user makes a choice. Selecting it downloads nothing.
+const DEFAULT_AUXILIARY_ID: &str = "released-auxiliary-builtin-strokes";
 
 static NEXT_LIBRARY_TEMP: AtomicU64 = AtomicU64::new(0);
 
@@ -116,6 +122,8 @@ pub struct DictionaryLibrarySnapshot {
     pub library_error: Option<String>,
     /// Why the selected auxiliary table is off. The selection itself is kept.
     pub auxiliary_error: Option<String>,
+    /// Why enabled optional extensions are off, by ID. They stay enabled.
+    pub extension_errors: BTreeMap<String, String>,
 }
 
 #[derive(Debug)]
@@ -174,11 +182,22 @@ struct DiskState {
     version: u32,
     base: String,
     extensions: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    auxiliary: Option<String>,
+    /// Absent until the user makes a choice; null when they chose no table.
+    #[serde(
+        default,
+        deserialize_with = "chosen",
+        skip_serializing_if = "Option::is_none"
+    )]
+    auxiliary: Option<Option<String>>,
     entries: Vec<DiskEntry>,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
+}
+
+fn chosen<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -241,10 +260,10 @@ impl DictionaryLibrary {
                     .iter()
                     .any(|entry| entry.id == state.base && entry.role == DictionaryRole::Base)
                     || state.extensions.iter().any(|id| {
-                        !library
-                            .entries
-                            .iter()
-                            .any(|entry| entry.id == *id && entry.role == DictionaryRole::Extension)
+                        !id.starts_with(RELEASED_EXTENSION_PREFIX)
+                            && !library.entries.iter().any(|entry| {
+                                entry.id == *id && entry.role == DictionaryRole::Extension
+                            })
                     })
                 {
                     library.state_error = Some("state selects an unknown dictionary".to_owned());
@@ -279,13 +298,17 @@ impl DictionaryLibrary {
         };
         Ok(OfflineResources {
             base: Some(entry_id(&state.base, DictionaryRole::Base)?),
-            extensions: state.extensions.iter()
-                .map(|id| entry_id(id, DictionaryRole::Extension))
+            // An unusable optional extension is left out like an unusable table.
+            extensions: state
+                .extensions
+                .iter()
+                .map(|id| (id, entry_id(id, DictionaryRole::Extension)))
+                .filter(|(id, entry)| entry.is_ok() || !id.starts_with(RELEASED_EXTENSION_PREFIX))
+                .map(|(_, entry)| entry)
                 .collect::<Result<_, _>>()?,
             // An unusable table is left out, which revokes the one published before.
-            auxiliary: state
-                .auxiliary
-                .as_ref()
+            auxiliary: self
+                .selected_auxiliary_id()
                 .and_then(|id| self.available_entry(id, DictionaryRole::Auxiliary).ok())
                 .map(|entry| AuxiliaryResource {
                     identity: identity(&entry.id, &entry.sha256),
@@ -328,7 +351,64 @@ impl DictionaryLibrary {
             pending_message: None,
             library_error: self.state_error.clone().or(selection_error),
             auxiliary_error,
+            extension_errors: self
+                .unavailable_released_extensions()
+                .map(|id| (id.to_owned(), self.extension_unavailable_reason(id)))
+                .collect(),
         }
+    }
+
+    /// Extensions the user enabled, also while they cannot be used.
+    pub(crate) fn selected_extension_ids(&self) -> &[String] {
+        match &self.state {
+            Some(state) if self.state_error.is_none() => &state.extensions,
+            _ => &[],
+        }
+    }
+
+    fn unavailable_released_extensions(&self) -> impl Iterator<Item = &str> {
+        self.selected_extension_ids()
+            .iter()
+            .map(String::as_str)
+            .filter(move |id| {
+                id.starts_with(RELEASED_EXTENSION_PREFIX)
+                    && !self.entries.iter().any(|entry| {
+                        entry.id == *id
+                            && entry.role == DictionaryRole::Extension
+                            && entry.available
+                    })
+            })
+    }
+
+    fn extension_unavailable_reason(&self, id: &str) -> String {
+        if let Some(reason) = self.bundled.extension_errors.get(id) {
+            return reason.clone();
+        }
+        if self.entries.iter().any(|entry| entry.id == id) {
+            EXTENSION_DAMAGED
+        } else {
+            "当前词库版本不提供此扩展词库"
+        }
+        .to_owned()
+    }
+
+    /// Drops an enabled optional extension that cannot be used from the saved selection.
+    /// Returns false when `id` is not such an extension.
+    pub(crate) fn disable_unavailable_extension(
+        &mut self,
+        id: &str,
+    ) -> Result<bool, DictionaryLibraryError> {
+        if !self
+            .unavailable_released_extensions()
+            .any(|other| other == id)
+        {
+            return Ok(false);
+        }
+        let mut state = self.state.clone().expect("listed selection");
+        state.extensions.retain(|other| other != id);
+        self.write_state(&state)?;
+        self.state = Some(state);
+        Ok(true)
     }
 
     /// Why the selected table `id` cannot be used, without its id or any local path.
@@ -605,9 +685,19 @@ impl DictionaryLibrary {
         self.ensure_writable_state()?;
         let normalized_ids = self.normalize_extension_ids(enabled_extension_ids)?;
         self.prepare_selection(base_id, &normalized_ids)?;
+        // Enabled extensions that cannot be used now are not offered to the caller, so they stay.
+        let kept: Vec<_> = self
+            .unavailable_released_extensions()
+            .map(str::to_owned)
+            .collect();
         let mut state = self.state.clone().expect("state checked above");
         state.base = base_id.to_owned();
         state.extensions = normalized_ids;
+        for id in kept {
+            if !state.extensions.contains(&id) {
+                state.extensions.push(id);
+            }
+        }
         self.write_state(&state)?;
         self.state = Some(state);
         self.entries = self.build_entries();
@@ -618,7 +708,21 @@ impl DictionaryLibrary {
         if self.state_error.is_some() {
             return None;
         }
-        self.state.as_ref()?.auxiliary.as_deref()
+        match &self.state.as_ref()?.auxiliary {
+            Some(chosen) => chosen.as_deref(),
+            None => {
+                let offered = self
+                    .bundled
+                    .auxiliary_errors
+                    .contains_key(DEFAULT_AUXILIARY_ID)
+                    || self
+                        .bundled
+                        .auxiliary
+                        .iter()
+                        .any(|table| table.id == DEFAULT_AUXILIARY_ID);
+                offered.then_some(DEFAULT_AUXILIARY_ID)
+            }
+        }
     }
 
     pub fn auxiliary_path(&self, id: &str) -> Result<PathBuf, DictionaryLibraryError> {
@@ -645,7 +749,7 @@ impl DictionaryLibrary {
             self.auxiliary_path(id)?;
         }
         let mut state = self.state.clone().expect("state checked above");
-        state.auxiliary = id.map(str::to_owned);
+        state.auxiliary = Some(id.map(str::to_owned));
         self.write_state(&state)?;
         self.state = Some(state);
         Ok(())
@@ -659,8 +763,13 @@ impl DictionaryLibrary {
             .ok_or_else(|| DictionaryLibraryError::InvalidInput(format!("unknown auxiliary dictionary: {id}")))?;
         let entry = state.entries.remove(index);
         validate_private_path(&self.root, &entry.path)?;
-        if state.auxiliary.as_deref() == Some(id) {
-            state.auxiliary = None;
+        if state
+            .auxiliary
+            .iter()
+            .flatten()
+            .any(|selected| selected == id)
+        {
+            state.auxiliary = Some(None);
         }
         // Revoke the catalog entry first: a cleanup failure cannot restore selection.
         self.write_state(&state)?;
@@ -823,6 +932,23 @@ impl DictionaryLibrary {
             "Bundled domain",
             &self.bundled.domain,
         ));
+        for released in &self.bundled.extensions {
+            let mut entry = self.bundled_entry(
+                &released.id,
+                DictionaryRole::Extension,
+                &released.display_name,
+                &released.path,
+            );
+            if entry.byte_length != released.byte_length
+                || !entry.sha256.eq_ignore_ascii_case(&released.sha256)
+            {
+                entry.available = false;
+            }
+            if !entry.available {
+                entry.error = Some(EXTENSION_DAMAGED.to_owned());
+            }
+            entries.push(entry);
+        }
         for released in &self.bundled.auxiliary {
             let options = AuxiliaryImportOptions { rule: released.rule };
             let result = metadata_for_file_with_rule(&released.path, DictionaryRole::Auxiliary, released.rule);
@@ -1001,7 +1127,8 @@ impl DictionaryLibrary {
                 entry.id == *id && entry.role == DictionaryRole::Extension && entry.available
             }) {
                 extensions.push(id.clone());
-            } else {
+            } else if !id.starts_with(RELEASED_EXTENSION_PREFIX) {
+                // An optional extension is reported on its own and does not affect the others.
                 error = Some(format!("active extension is unavailable: {id}"));
             }
         }
@@ -1106,7 +1233,7 @@ fn validate_state(state: &DiskState) -> Result<(), DictionaryLibraryError> {
     }
     if state.base.is_empty()
         || state.extensions.iter().any(String::is_empty)
-        || state.auxiliary.as_ref().is_some_and(String::is_empty)
+        || state.auxiliary.iter().flatten().any(String::is_empty)
     {
         return Err(DictionaryLibraryError::InvalidInput(
             "state contains an empty dictionary id".to_owned(),

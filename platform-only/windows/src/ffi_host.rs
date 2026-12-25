@@ -1704,10 +1704,7 @@ mod source_ownership_tests {
             std::process::id()
         ));
         std::fs::create_dir_all(&directory).unwrap();
-        let resources = ResourcePaths::resolve_development(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
-        )
-        .unwrap();
+        let resources = crate::test_resources::resources();
         let config = DesktopConfig {
             english_candidates_enabled: false,
             emoji_candidates_enabled: false,

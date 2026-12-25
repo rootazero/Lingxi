@@ -10,6 +10,7 @@ const snapshot = signal<DesktopSnapshot>({
   candidates: texts.map(text => ({ text, keySpan: 5, kind: 0, source: 0, flags: 0 })),
   windowStart: Number(host.params.windowStart ?? 0), highlight: Number(host.params.windowStart ?? 0),
   hasMore: host.params.hasMore !== false, commit: "", error: "",
+  ...(typeof host.params.auxiliaryCode === "string" ? { auxiliaryActive: true, auxiliaryCode: host.params.auxiliaryCode } : {}),
 });
 const settings = signal<DesktopSettings>({
   inputScheme: "quanpin", inputModeSwitchKey: "shift", chinesePunctuationMode: "fullwidth", englishPunctuationMode: "halfwidth",

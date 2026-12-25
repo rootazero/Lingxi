@@ -837,17 +837,14 @@ fn eligible_sentence_span(span: &OutputSpan, engine_epoch: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::{ConfigStore, DesktopConfig, DesktopKey, HostPaths, ResourcePaths, WindowsHost};
+    use crate::{ConfigStore, DesktopConfig, DesktopKey, HostPaths, WindowsHost};
     use std::path::Path;
 
     fn host(root: &Path) -> WindowsHost {
         WindowsHost::create(
             DesktopConfig::default(),
             HostPaths {
-                resources: ResourcePaths::resolve_development(
-                    &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
-                )
-                .unwrap(),
+                resources: crate::test_resources::resources(),
                 learning_dir: root.join("learning"),
                 config: ConfigStore::at(root.join("config.json")),
             },

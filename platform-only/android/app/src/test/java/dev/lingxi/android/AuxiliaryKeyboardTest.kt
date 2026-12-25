@@ -53,6 +53,13 @@ class AuxiliaryKeyboardTest {
         assertEquals("ni;qz", frame(active = true, code = "qz").composingEcho())
     }
 
+    @Test fun onlyATypedCodeWithoutCandidatesMatchesNothing() {
+        assertFalse(frame().auxiliaryMatchesNothing)
+        assertFalse(frame(active = true).auxiliaryMatchesNothing)
+        assertTrue(frame(active = true, code = "qz").auxiliaryMatchesNothing)
+        assertFalse(frame(active = true, code = "qz").copy(candidates = arrayOf("你")).auxiliaryMatchesNothing)
+    }
+
     @Test fun theEditorNeverReceivesTheAuxiliarySegment() {
         for (code in listOf("", "qz")) {
             // Both the code and the composing line carry the segment; neither may reach the editor.

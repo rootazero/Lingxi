@@ -6,6 +6,7 @@ use lingxi_windows::{
     AuxiliaryImportOptions, AuxiliaryRule, ConfigStore, DesktopConfig, DesktopKey, DesktopSnapshot,
     HostPaths, InputPhase, ResourcePaths, WindowInput, WindowsHost,
 };
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,6 +19,11 @@ const MOQI: &str = "released-auxiliary-moqi";
 const WANXIANG: &str = "released-auxiliary-wanxiang";
 /// The synthetic moqi table has no character that can be typed, so the fixture installs this.
 const MOQI_TABLE: &str = "你\tab\n好\tcd\n";
+const STROKES: &str = "builtin-strokes";
+/// An optional extension with one word that no other dictionary here has.
+const EXTRA: &str = "extra-words";
+const EXTRA_ID: &str = "released-extension-extra-words";
+const EXTRA_WORD: &str = "妮拟昵";
 const NOT_DOWNLOADED: &str = "辅助码表尚未下载";
 const DAMAGED: &str = "辅助码表已损坏，请重新下载";
 const NOT_PROVIDED: &str = "当前词库版本不提供所选辅助码表";
@@ -26,8 +32,9 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../distribution/fixtures/synthetic-v3/release")
 }
 
-/// An installed synthetic-v3 release with real dictionaries and the moqi and wanxiang tables.
+/// An installed synthetic-v3 release with real dictionaries and, by default, the moqi and wanxiang tables.
 struct Fixture {
+    tables: BTreeSet<String>,
     root: PathBuf,
     store: ConfigStore,
     installation: Installation,
@@ -37,6 +44,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_tables(&["moqi", "wanxiang"])
+    }
+
+    fn with_tables(tables: &[&str]) -> Self {
         let lock = LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let root = std::env::temp_dir().join(format!(
             "lingxi-host-auxiliary-{}-{}",
@@ -45,14 +56,27 @@ impl Fixture {
         ));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("learning")).unwrap();
-        let manifest: ReleaseManifest =
+        let mut manifest: ReleaseManifest =
             serde_json::from_slice(&fs::read(fixtures().join("manifest.json")).unwrap()).unwrap();
+        if tables.contains(&EXTRA) {
+            let mut extra = manifest
+                .resources
+                .iter()
+                .find(|r| r.id == "official-domain")
+                .unwrap()
+                .clone();
+            extra.id = EXTRA.into();
+            extra.filename = "extra-words.lx".into();
+            extra.url = extra.url.replace("domain.lx", "extra-words.lx");
+            manifest.resources.push(extra);
+        }
         let store = ConfigStore::at(root.join("config.json"));
         let mut config = DesktopConfig::default();
         config.auxiliary.enabled = true;
         config.auxiliary.show_annotations = true;
         store.save(&config).unwrap();
         let mut fixture = Self {
+            tables: tables.iter().map(|&id| id.to_owned()).collect(),
             installation: Installation::new(root.join("dict")),
             root,
             store,
@@ -61,10 +85,7 @@ impl Fixture {
         };
         let manifest = fixture.manifest.clone();
         fixture.manifest = fixture.install(manifest);
-        fixture
-            .installation
-            .record_wanted(&["moqi".to_owned(), "wanxiang".to_owned()].into())
-            .unwrap();
+        fixture.installation.record_wanted(&fixture.tables).unwrap();
         fixture
     }
 
@@ -77,7 +98,7 @@ impl Fixture {
         let wanted = manifest
             .resources
             .iter()
-            .filter(|r| r.id == "moqi" || r.id == "wanxiang")
+            .filter(|r| self.tables.contains(&r.id))
             .map(|r| r.id.clone())
             .collect();
         let ids = manifest.expected_ids(&wanted);
@@ -94,11 +115,19 @@ impl Fixture {
                 "base" | "extension" | "english" | "emoji" | "emoji_search" | "levels" => {
                     development.base.with_file_name(&resource.filename)
                 }
+                _ if resource.id.starts_with(STROKES) => {
+                    development.base.with_file_name(&resource.filename)
+                }
                 _ => fixtures().join(&resource.filename),
             };
             let target = stage.join(&resource.filename);
             match resource.id.as_str() {
                 "moqi" => fs::write(&target, MOQI_TABLE).unwrap(),
+                EXTRA => {
+                    let words = format!("{EXTRA_WORD}\tni ni ni\t1000\n");
+                    let words = dict::Dictionary::parse_tsv(&words).unwrap();
+                    fs::write(&target, words.to_lx_bytes(1)).unwrap();
+                }
                 "moqi-metadata" => {
                     let mut metadata: serde_json::Value =
                         serde_json::from_slice(&fs::read(from).unwrap()).unwrap();
@@ -321,6 +350,27 @@ fn rebuilding_for_new_settings_or_dictionaries_drops_a_table_that_went_bad() {
 }
 
 #[test]
+#[ignore = "needs core/data/out/aux-strokes.tsv from `make auxiliary-pack`"]
+fn the_built_stroke_table_tells_homophones_apart() {
+    let fixture = Fixture::with_tables(&[STROKES]);
+    // Nothing was selected: a downloaded stroke table is the default.
+    let mut host = fixture.host();
+    assert_eq!(host.dictionary_library().auxiliary_error, None);
+    assert!(annotated(&mut host));
+    for (code, wanted, other) in [("szhhn", "是", "事"), ("hszhs", "事", "是")] {
+        let mut frame = DesktopSnapshot::default();
+        for key in format!("shi;{code}").chars() {
+            frame = press(&mut host, &key.to_string());
+        }
+        assert_eq!(frame.auxiliary_code, code);
+        assert_eq!(frame.candidates[0].text, wanted);
+        assert!(frame.candidates.iter().all(|c| c.text != other));
+        assert_eq!(press(&mut host, " ").commit, wanted);
+        host.consume_commit();
+    }
+}
+
+#[test]
 fn released_tables_are_named_by_their_metadata() {
     let fixture = Fixture::new();
     let names: Vec<_> = fixture
@@ -358,7 +408,7 @@ fn a_selected_imported_table_cannot_be_removed_while_it_is_in_use() {
         assert!(error.contains("切换") && error.contains("停用"), "{error}");
         assert_eq!(fixture.selected(), Some(id.clone()));
         // Imported tables have no official resource to protect.
-        assert!(host.active_auxiliary_resource_ids().is_empty());
+        assert!(host.active_resource_ids().is_empty());
     }
 
     let mut config = fixture.store.load().unwrap();
@@ -375,14 +425,14 @@ fn official_resource_ids_in_use_follow_the_switches() {
     let fixture = Fixture::new();
     fixture.select_moqi();
     assert_eq!(
-        fixture.host().active_auxiliary_resource_ids(),
+        fixture.host().active_resource_ids(),
         ["moqi".to_owned()].into()
     );
     let mut config = fixture.store.load().unwrap();
     config.auxiliary.enabled = false;
     config.auxiliary.show_annotations = false;
     fixture.store.save(&config).unwrap();
-    assert!(fixture.host().active_auxiliary_resource_ids().is_empty());
+    assert!(fixture.host().active_resource_ids().is_empty());
 }
 
 const MINE: &str = "你\tab\n好\tcd\n";
@@ -813,4 +863,142 @@ fn native_punctuation_inside_a_segment_leaves_it_before_committing() {
             );
         }
     }
+}
+
+#[test]
+fn strokes_are_selected_until_the_user_chooses_and_are_not_downloaded_for_it() {
+    let fixture = Fixture::with_tables(&[]);
+    let state = fixture.store.library_dir().join("state.json");
+    let strokes = format!("released-auxiliary-{STROKES}");
+    let library = fixture.host().dictionary_library();
+    assert_eq!(library.selected_auxiliary_id, Some(strokes.clone()));
+    assert_eq!(library.effective_auxiliary_id, None);
+    assert_eq!(library.auxiliary_error.as_deref(), Some(NOT_DOWNLOADED));
+    assert_eq!(library.library_error, None);
+    assert!(fixture.installation.wanted().unwrap().is_empty());
+
+    // Saving something else is not a choice of a table.
+    assert!(
+        fixture
+            .host()
+            .set_extension_enabled("bundled-domain", false)
+            .saved
+    );
+    assert!(state.exists());
+    let library = fixture.host().dictionary_library();
+    assert_eq!(library.selected_auxiliary_id, Some(strokes));
+
+    // Choosing no table is a choice.
+    let cleared = fixture.host().select_auxiliary_dictionary(None);
+    assert!(cleared.saved, "{:?}", cleared.error);
+    let library = fixture.host().dictionary_library();
+    assert_eq!(library.selected_auxiliary_id, None);
+    assert_eq!(library.auxiliary_error, None);
+}
+
+#[test]
+fn a_saved_table_is_not_replaced_by_the_default() {
+    let fixture = Fixture::new();
+    fixture.select_moqi();
+    let library = fixture.host().dictionary_library();
+    assert_eq!(library.selected_auxiliary_id.as_deref(), Some(MOQI));
+    assert_eq!(library.effective_auxiliary_id.as_deref(), Some(MOQI));
+}
+
+fn offers_extra(host: &mut WindowsHost) -> bool {
+    let mut frame = DesktopSnapshot::default();
+    for _ in 0..3 {
+        press(host, "n");
+        frame = press(host, "i");
+    }
+    host.process_key(DesktopKey {
+        key: "Escape".into(),
+        ..Default::default()
+    });
+    frame.candidates.iter().any(|c| c.text == EXTRA_WORD)
+}
+
+#[test]
+fn a_downloaded_extension_is_off_until_enabled_and_protected_while_enabled() {
+    let fixture = Fixture::with_tables(&[EXTRA]);
+    let mut host = fixture.host();
+    // The default table is in use too; without it only extensions are listed as in use.
+    assert!(host.select_auxiliary_dictionary(None).saved);
+    let library = host.dictionary_library();
+    assert!(library
+        .entries
+        .iter()
+        .any(|e| e.id == EXTRA_ID && e.available));
+    assert_eq!(library.enabled_extension_ids, ["bundled-domain"]);
+    assert!(library.extension_errors.is_empty());
+    assert!(!offers_extra(&mut host));
+    assert!(host.active_resource_ids().is_empty());
+
+    let enabled = host.set_extension_enabled(EXTRA_ID, true);
+    assert!(enabled.applied && enabled.saved, "{:?}", enabled.error);
+    assert!(offers_extra(&mut host));
+    assert_eq!(host.active_resource_ids(), [EXTRA.to_owned()].into());
+    drop(host);
+
+    let mut host = fixture.host();
+    assert!(offers_extra(&mut host));
+    assert!(host.set_extension_enabled(EXTRA_ID, false).saved);
+    assert!(!offers_extra(&mut host));
+    assert!(host.active_resource_ids().is_empty());
+
+    // One that waits for the composition to end is already protected.
+    press(&mut host, "n");
+    host.set_extension_enabled(EXTRA_ID, true);
+    assert_eq!(host.active_resource_ids(), [EXTRA.to_owned()].into());
+}
+
+#[test]
+fn an_enabled_extension_that_is_missing_or_damaged_only_turns_itself_off() {
+    let fixture = Fixture::with_tables(&[EXTRA]);
+    assert!(fixture.host().set_extension_enabled(EXTRA_ID, true).saved);
+    let file = fixture
+        .installation
+        .active()
+        .unwrap()
+        .unwrap()
+        .resource(EXTRA)
+        .unwrap();
+    let words = fs::read(&file).unwrap();
+    for (contents, reason) in [
+        (None, "扩展词库尚未下载"),
+        (Some("damaged"), "扩展词库已损坏，请重新下载"),
+    ] {
+        let _ = fs::remove_file(&file);
+        if let Some(contents) = contents {
+            fs::write(&file, contents).unwrap();
+        }
+        let mut host = fixture.host();
+        let library = host.dictionary_library();
+        assert_eq!(library.library_error, None);
+        assert_eq!(library.enabled_extension_ids, ["bundled-domain"]);
+        assert_eq!(
+            library.extension_errors,
+            [(EXTRA_ID.to_owned(), reason.to_owned())].into()
+        );
+        assert!(!offers_extra(&mut host));
+        press(&mut host, "n");
+        press(&mut host, "i");
+        assert!(!press(&mut host, " ").commit.is_empty());
+        host.consume_commit();
+        // Other changes keep the choice, which works again once the file is back.
+        for enabled in [false, true] {
+            let toggled = host.set_extension_enabled("bundled-domain", enabled);
+            assert!(toggled.saved, "{:?}", toggled.error);
+        }
+        drop(host);
+        fs::write(&file, &words).unwrap();
+        assert!(offers_extra(&mut fixture.host()));
+    }
+
+    fs::remove_file(&file).unwrap();
+    let disabled = fixture.host().set_extension_enabled(EXTRA_ID, false);
+    assert!(disabled.saved, "{:?}", disabled.error);
+    assert!(disabled.library.extension_errors.is_empty());
+    fs::write(&file, &words).unwrap();
+    assert!(!offers_extra(&mut fixture.host()));
 }

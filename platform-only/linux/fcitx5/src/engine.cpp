@@ -476,6 +476,9 @@ void Engine::render(fcitx::InputContext *ic, FrameCopy copy) {
             list->setGlobalCursorIndex(static_cast<int>(copy.highlight - copy.windowStart));
         }
         panel.setCandidateList(std::move(list));
+    } else if (copy.auxiliarySegment.size() > 1) {
+        // More than the trigger: a code was typed and it filtered everything out.
+        panel.setAuxDown(fcitx::Text("无匹配候选"));
     }
     refresh(ic);
 }

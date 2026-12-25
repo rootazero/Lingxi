@@ -6,6 +6,9 @@ import java.io.File
 /** The auxiliary-code trigger; not a setting. */
 internal const val AUXILIARY_TRIGGER = ';'
 
+/** The table preselected until the user chooses one. It is never downloaded on its own. */
+internal const val DEFAULT_AUXILIARY_TABLE = "builtin-strokes"
+
 /** A verified table and the core's word rule for it. */
 internal data class AuxiliaryTable(val file: File, val rule: Int)
 
@@ -25,6 +28,10 @@ internal fun InputFrame.composingEcho(): String {
     val pinyin = displayPinyin.ifEmpty { preedit }
     return if (auxiliaryActive) "$pinyin$AUXILIARY_TRIGGER$auxiliaryCode" else pinyin
 }
+
+/** Whether a typed auxiliary code has filtered out every candidate. */
+internal val InputFrame.auxiliaryMatchesNothing: Boolean
+    get() = auxiliaryActive && auxiliaryCode.isNotEmpty() && candidates.isEmpty()
 
 /**
  * Commits the composition before literal text. The auxiliary segment is left first, so that a code matching

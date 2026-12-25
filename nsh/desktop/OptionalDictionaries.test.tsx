@@ -75,6 +75,22 @@ test("licenses open in place and imports keep only the word rule", async () => {
   expect(app.texts().join("\n")).not.toContain("兼容性");
 });
 
+test("a downloaded extension says whether it is enabled, and a broken one can be turned off", async () => {
+  const downloaded = await openView({ extension: "downloaded" });
+  expect(downloaded.texts()).toContain("extra-words · 官方 · 3.0 MB · 已下载，可在上方列表启用");
+  expect(downloaded.shows("停用 extra-words")).toBe(false);
+  const enabled = await openView({ extension: "enabled" });
+  expect(enabled.texts()).toContain("extra-words · 官方 · 3.0 MB · 使用中");
+  const damaged = await openView({ extension: "damaged" });
+  expect(damaged.texts()).toContain("扩展词库已损坏，请重新下载");
+  await damaged.press("停用 extra-words");
+  expect(actions(damaged)).toBe("disable:released-extension-extra-words");
+  const dropped = await openView({ extension: "dropped" });
+  expect(dropped.texts()).toContain("当前词库版本不提供此扩展词库");
+  await dropped.press("停用 old-words");
+  expect(actions(dropped)).toBe("disable:released-extension-old-words");
+});
+
 test("optional extensions can be downloaded and do not claim to be usable", async () => {
   const app = await openView();
   expect(app.texts()).toContain("extra-words · 官方 · 3.0 MB · 未下载");

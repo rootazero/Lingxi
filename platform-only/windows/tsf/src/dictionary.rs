@@ -11,6 +11,7 @@ use std::{
 };
 
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const RELEASED_EXTENSION_PREFIX: &str = "released-extension-";
 /// Auxiliary tables and text resources keep the engine's table limit.
 const MAX_TABLE_BYTES: u64 = engine::constants::AUX_TABLE_MAX_BYTES as u64;
 
@@ -62,13 +63,14 @@ pub(crate) fn official_path(
         .resources
         .iter()
         .filter(|r| r.kind == kind && id.is_none_or(|id| r.id == id))
-        // Optional extensions are listed beside the default one, which is the only one used here.
-        .filter(|r| kind != "extension" || manifest.default_resource_ids.contains(&r.id));
+        // Optional extensions are listed beside the default one and are only found by ID.
+        .filter(|r| {
+            kind != "extension" || id.is_some() || manifest.default_resource_ids.contains(&r.id)
+        });
     let resource = resources.next()?;
     if resources.next().is_some()
         || resource.format_version != 1
-        || (matches!(kind, "base" | "extension")
-            && !manifest.default_resource_ids.contains(&resource.id))
+        || (kind == "base" && !manifest.default_resource_ids.contains(&resource.id))
     {
         return None;
     }
@@ -130,6 +132,12 @@ fn resolve_dictionary(
     };
     let path = if identity.id == built_in {
         active_resource(root, kind, None)?
+    } else if let Some(id) = identity
+        .id
+        .strip_prefix(RELEASED_EXTENSION_PREFIX)
+        .filter(|_| !is_base)
+    {
+        active_resource(root, kind, Some(id))?
     } else {
         private_resource(root, identity, kind, "lx")?
     };
@@ -245,7 +253,10 @@ pub(crate) fn load(
     let extensions = resources
         .extensions
         .iter()
-        .map(|entry| resolve_dictionary(root, entry, false))
+        .map(|entry| (entry, resolve_dictionary(root, entry, false)))
+        // An unusable optional extension is left out; the other dictionaries still work.
+        .filter(|(entry, file)| file.is_some() || !entry.id.starts_with(RELEASED_EXTENSION_PREFIX))
+        .map(|(_, file)| file)
         .collect::<Option<Vec<_>>>()?;
     let domains = extensions
         .iter()

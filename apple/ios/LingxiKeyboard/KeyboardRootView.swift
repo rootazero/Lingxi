@@ -189,7 +189,8 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         guard let layout = keyboardLayout, let frame = renderedFrame else { return }
         accessibilityElements = KeyboardAccessibility.makeElements(from: layout, in: self, router: router, tokens: tokens,
             statusMessage: statusMessage,
-            panelEchoText: layout.candidateStrip.panelEchoFrame == nil ? "" : frame.panelEchoText)
+            panelEchoText: layout.candidateStrip.panelEchoFrame == nil ? "" : frame.panelEchoText,
+            notice: CandidateStripView.notice(for: frame, in: layout.candidateStrip))
     }
 
     private func drawCanvas() {
@@ -226,7 +227,8 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             return
         }
         CandidateStripView.draw(layout.candidateStrip, traits: traitCollection,
-            statusMessage: visibleStatusText, panelEchoText: panelEchoText)
+            statusMessage: visibleStatusText, panelEchoText: panelEchoText,
+            notice: CandidateStripView.notice(for: renderedFrame, in: layout.candidateStrip))
         if layout.candidateStrip.cells.isEmpty && layout.candidateStrip.diagnosticFrame == nil && layout.candidateStrip.panelEchoFrame == nil {
             let message = visibleStatusText ?? ""
             KeyboardKeyView.drawText(message, in: CGRect(x: 16, y: 0, width: max(0, bounds.width - 32), height: 44),

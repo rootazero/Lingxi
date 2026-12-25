@@ -382,7 +382,7 @@ impl DictionaryUpdateSession {
             match action {
                 "download" => updater.download_optional(id),
                 "cancel" => updater.cancel_optional(id),
-                "remove" => updater.remove_optional(id, &host.active_auxiliary_resource_ids()),
+                "remove" => updater.remove_optional(id, &host.active_resource_ids()),
                 _ => {}
             }
         }
@@ -419,6 +419,8 @@ pub fn create_host(
             statistics_levels: None,
             auxiliary: Vec::new(),
             auxiliary_errors: Default::default(),
+            extensions: Vec::new(),
+            extension_errors: Default::default(),
             emoji: OptionalResourcePath {
                 path: None,
                 error: "not provided by explicit host constructor".to_owned(),
@@ -469,8 +471,8 @@ mod tests {
         assert!(base.is_absolute());
         assert!(domain.is_absolute());
         assert_eq!(returned_app_root, app_root);
-        assert!(base.is_file());
-        assert!(domain.is_file());
+        assert!(base.ends_with("core/data/out/base.lx"));
+        assert!(domain.ends_with("core/data/out/domain.lx"));
         assert!(!base.components().any(|component| component == Component::ParentDir));
         assert!(!domain.components().any(|component| component == Component::ParentDir));
     }

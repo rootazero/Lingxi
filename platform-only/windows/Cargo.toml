@@ -18,6 +18,9 @@ sha2 = "0.10"
 ureq = "3"
 httpdate = "1"
 
+[dev-dependencies]
+dict = { path = "../../core/crates/dict" }
+
 [workspace]
 exclude = ["offline-settings"]
 

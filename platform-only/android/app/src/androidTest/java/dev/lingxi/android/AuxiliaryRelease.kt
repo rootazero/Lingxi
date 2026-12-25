@@ -11,6 +11,22 @@ import java.security.MessageDigest
 internal const val AUXILIARY_TABLE = "中\tqv\n种\twx\n"
 internal const val AUXILIARY_VERSION = "2026.12.22.1"
 
+/**
+ * The QA base dictionary, read once per process: the full one takes over half of the app's heap, so tests
+ * must not each hold a copy.
+ */
+internal val qaBase: ByteArray by lazy {
+    val name = InstrumentationRegistry.getArguments().getString("qaDictionary")
+    val files = InstrumentationRegistry.getInstrumentation().targetContext.filesDir
+    val file = if (name == null) {
+        checkNotNull(LingxiResources.store(files).read().dictionary).file
+    } else {
+        require(name.matches(Regex("[A-Za-z0-9_-]+\\.lx")))
+        File(files, name)
+    }
+    file.readBytes()
+}
+
 /** A release with one auxiliary table, made up unless stated, over the app's own QA base dictionary. */
 internal class AuxiliaryRelease(private val store: LingxiStore) {
     private val content = mutableMapOf<String, ByteArray>()
@@ -58,7 +74,7 @@ internal class AuxiliaryRelease(private val store: LingxiStore) {
 
     private fun manifest(id: String, table: ByteArray, metadata: ByteArray): ByteArray {
         val resources = listOf(
-            resource("official-base", "base", "base.lx", base(), "notice"),
+            resource("official-base", "base", "base.lx", qaBase, "notice"),
             resource("notice", "license", "NOTICE.txt", "notice".toByteArray()),
             resource(id, "auxiliary", "$id.tsv", table, "$id-metadata", "notice"),
             resource("$id-metadata", "metadata", "$id.json", metadata, "notice"),
@@ -80,18 +96,6 @@ internal class AuxiliaryRelease(private val store: LingxiStore) {
             .put("format_version", 1).put("byte_length", bytes.size).put("license", "test-only")
             .put("sha256", sha(bytes)).put("url", "https://example.org/$filename")
             .put("dependencies", JSONArray(dependencies.toList()))
-    }
-
-    private fun base(): ByteArray {
-        val name = InstrumentationRegistry.getArguments().getString("qaDictionary")
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val file = if (name == null) {
-            checkNotNull(LingxiResources.store(context.filesDir).read().dictionary).file
-        } else {
-            require(name.matches(Regex("[A-Za-z0-9_-]+\\.lx")))
-            File(context.filesDir, name)
-        }
-        return file.readBytes()
     }
 
     private fun sha(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes)

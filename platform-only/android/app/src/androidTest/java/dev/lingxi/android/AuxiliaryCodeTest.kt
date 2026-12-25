@@ -246,7 +246,8 @@ class AuxiliaryCodeTest {
         config.writeText("""{"inputMethod":"quanpin","androidDoubleSpace":false}""")
         val old = LingxiStore(root).read()
         assertFalse(old.auxiliaryEnabled)
-        assertEquals("", old.auxiliaryTableId)
+        assertEquals("strokes are preselected, not downloaded", "builtin-strokes", old.auxiliaryTableId)
+        assertFalse(LingxiStore(root).wantedFile().exists())
         assertFalse(old.doubleSpace)
 
         config.writeText("""{"androidAuxiliaryEnabled":true,"androidAuxiliaryTable":"../codes",""" +

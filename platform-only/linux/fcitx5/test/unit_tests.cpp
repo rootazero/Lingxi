@@ -11,6 +11,7 @@
 #include "auxiliary.h"
 #include "json_line.h"
 #include "keymap.h"
+#include "official.h"
 #include "paths.h"
 
 namespace {
@@ -254,20 +255,129 @@ void auxiliarySettings() {
 
     TempDir temp;
     writeTable(temp.path, "mine", manifest("mine"));
-    const auto off = planAuxiliary(false, "bad", "gone", temp.path);
+    const auto off = planAuxiliary(false, "bad", "gone", scanAuxiliaryTables(temp.path));
     CHECK(!off.enabled && !off.table && off.problem.empty());
-    const auto on = planAuxiliary(true, ";", "mine", temp.path);
+    const auto on = planAuxiliary(true, ";", "mine", scanAuxiliaryTables(temp.path));
     CHECK(on.enabled && on.trigger == ';' && on.table && on.table->id == "mine");
     CHECK(on.problem.empty());
-    const auto trigger = planAuxiliary(true, "a", "mine", temp.path);
+    const auto trigger = planAuxiliary(true, "a", "mine", scanAuxiliaryTables(temp.path));
     CHECK(!trigger.enabled && !trigger.table && trigger.problem.find("触发键") != std::string::npos);
-    const auto missing = planAuxiliary(true, ";", "gone", temp.path);
+    const auto missing = planAuxiliary(true, ";", "gone", scanAuxiliaryTables(temp.path));
     CHECK(missing.enabled && !missing.table && missing.problem.find("gone") != std::string::npos);
-    const auto unselected = planAuxiliary(true, ";", "", temp.path);
+    const auto unselected = planAuxiliary(true, ";", "", scanAuxiliaryTables(temp.path));
     CHECK(unselected.enabled && !unselected.table && !unselected.problem.empty());
     // A hand-written value that is not an id is never echoed, so no local path reaches the panel.
-    const auto path = planAuxiliary(true, ";", temp.path.string(), temp.path);
+    const auto path = planAuxiliary(true, ";", temp.path.string(), scanAuxiliaryTables(temp.path));
     CHECK(!path.table && !path.problem.empty() && path.problem.find('/') == std::string::npos);
+
+    // An own table cannot take the id of an official one.
+    const std::string taken = std::string(ReleasedTablePrefix) + "moqi";
+    writeTable(temp.path, taken, manifest(taken));
+    CHECK(ids(scanAuxiliaryTables(temp.path)) == "mine ");
+    const std::vector<AuxiliaryTable> absent{{taken, "墨奇", {}, AuxiliaryRule::FirstLast, 1, false}};
+    CHECK(auxiliaryChoices(absent, taken).back().second == "墨奇（未下载）");
+    const auto undownloaded = planAuxiliary(true, ";", taken, absent);
+    CHECK(undownloaded.enabled && !undownloaded.table);
+    CHECK(undownloaded.problem.ends_with("lingxi-dict install moqi"));
+}
+
+// A release as lingxi-dict lays it out. Every file holds "data" except the table metadata.
+struct ReleaseTree {
+    TempDir temp;
+    std::string resources;
+    std::string defaults = R"(["official-base","official-domain"])";
+
+    std::filesystem::path file(const std::string &category, const std::string &name) const {
+        return temp.path / (category.empty() ? "releases/r1" : category + "/official/r1") / name;
+    }
+    void add(const std::string &id, const std::string &kind, const std::string &category,
+             const std::string &name, const std::string &dependencies = "[]",
+             const std::string &content = "data") {
+        std::filesystem::create_directories(file(category, name).parent_path());
+        writeFile(file(category, name), content);
+        resources += std::string(resources.empty() ? "" : ",") + R"({"id":")" + id +
+                     R"(","kind":")" + kind + R"(","filename":")" + name +
+                     R"(","sha256":"x","byte_length":)" + std::to_string(content.size()) +
+                     R"(,"dependencies":)" + dependencies + "}";
+    }
+    void addTable(const std::string &id, const std::string &metadata) {
+        add(id, "auxiliary", "auxiliary", id + ".tsv",
+            R"([")" + id + R"(-notice",")" + id + R"(-metadata"])");
+        add(id + "-notice", "license", "", id + ".txt");
+        add(id + "-metadata", "metadata", "", id + ".json", "[]", metadata);
+    }
+    std::optional<OfficialRelease> read(const std::string &active = "r1") const {
+        std::filesystem::create_directories(file("", "x").parent_path());
+        writeFile(temp.path / "active.json", R"({"active":")" + active + R"(","blocked":[]})");
+        writeFile(file("", "manifest.json"),
+                  R"({"schema_version":1,"release_id":"r1","default_resource_ids":)" + defaults +
+                      R"(,"resources":[)" + resources + "]}");
+        return readOfficialRelease(temp.path);
+    }
+};
+
+std::string audited(const std::string &id, const std::string &rule = "first_last") {
+    std::string text = manifest(id, rule, "1", "lingxi-aux-tsv-v1", "bundled");
+    text.insert(text.size() - 1, R"(,"redistribution":"bundled_audited")");
+    return text;
+}
+
+void official() {
+    CHECK(!readOfficialRelease("/nonexistent").has_value());
+
+    ReleaseTree tree;
+    tree.add("official-base", "base", "base", "base.lx");
+    tree.add("official-domain", "extension", "extensions", "domain.lx");
+    tree.add("extra", "extension", "extensions", "extra.lx");
+    tree.add("official-english", "english", "base", "english-words.tsv");
+    tree.add("official-emoji", "emoji", "base", "emoji-annotations.tsv");
+    tree.addTable("moqi", audited("moqi"));
+    tree.addTable("builtin-strokes", audited("builtin-strokes", "stroke"));
+    // Not offered: no word rule, another table's hash, not audited.
+    tree.addTable("no-rule", audited("no-rule", "none"));
+    std::string other = audited("other-hash");
+    other.replace(other.find(R"("table_sha256":"x")"), 18, R"("table_sha256":"y")");
+    tree.addTable("other-hash", other);
+    tree.addTable("unaudited", manifest("unaudited", "stroke", "1", "lingxi-aux-tsv-v1", "bundled"));
+
+    const auto release = tree.read();
+    CHECK(release.has_value());
+    if (release) {
+        CHECK(release->base == tree.file("base", "base.lx"));
+        CHECK(release->domain == tree.file("extensions", "domain.lx"));
+        CHECK(release->english == tree.file("base", "english-words.tsv"));
+        CHECK(release->emoji == tree.file("base", "emoji-annotations.tsv"));
+        CHECK(ids(release->tables) ==
+              "released-auxiliary-builtin-strokes released-auxiliary-moqi ");
+        CHECK(release->tables.front().id == DefaultTable && release->tables.front().available);
+        CHECK(release->tables.front().rule == AuxiliaryRule::Stroke);
+    }
+    // Official tables come before own ones.
+    writeTable(tree.temp.path / "imported", "mine", manifest("mine"));
+    CHECK(ids(listAuxiliaryTables(tree.temp.path, tree.temp.path / "imported")) ==
+          "released-auxiliary-builtin-strokes released-auxiliary-moqi mine ");
+
+    CHECK(!tree.read("r2").has_value());
+    CHECK(!tree.read("../r1").has_value());
+    CHECK(!tree.read("").has_value());
+
+    // Damaged or missing optional files only switch themselves off.
+    writeFile(tree.file("auxiliary", "moqi.tsv"), "cut");
+    std::filesystem::remove(tree.file("base", "emoji-annotations.tsv"));
+    const auto partial = tree.read();
+    CHECK(partial && partial->emoji.empty() && partial->tables.size() == 2 &&
+          !partial->tables.back().available);
+
+    // A required one does not leave half a release.
+    std::filesystem::remove(tree.file("extensions", "domain.lx"));
+    CHECK(!tree.read().has_value());
+
+    ReleaseTree escaping;
+    escaping.add("official-base", "base", "base", "base.lx");
+    escaping.defaults = R"(["official-base"])";
+    CHECK(escaping.read().has_value());
+    escaping.resources.replace(escaping.resources.find("base.lx"), 7, "../base.lx");
+    CHECK(!escaping.read().has_value());
 }
 
 void metadata() {
@@ -286,6 +396,13 @@ void metadata() {
     for (const char *bad : {"", "[]", "{", R"({"a":tru})", R"({"a":{"b":1})", R"({"a":{"b"}})",
                             R"({"a":[1,]})", R"({"a":{]}})", R"({"a":1} x)", R"({"a":01x})"}) {
         CHECK(!json::parseDocument(bad).has_value());
+    }
+    const auto items = json::parseArray(R"([ "a" , {"b":[1]},2 ])");
+    CHECK(items && items->size() == 3 && items->at(0).text == "a" &&
+          items->at(1).text == R"({"b":[1]})" && items->at(2).kind == Kind::Scalar);
+    CHECK(json::parseArray("[]") && json::parseArray("[]")->empty());
+    for (const char *bad : {"", "{}", "1", "[", "[1,]", "[1] x", "[,]"}) {
+        CHECK(!json::parseArray(bad).has_value());
     }
     const auto nest = [](int depth) {
         return "{\"a\":" + std::string(depth, '[') + std::string(depth, ']') + "}";
@@ -344,7 +461,8 @@ void locations() {
     auto relative = from({{"HOME", "/home/u"}, {"XDG_CONFIG_HOME", "cfg"}});
     CHECK(relative && relative->root == "/home/u/.config/lingxi");
     auto dict = from({{"HOME", "/home/u"}, {"LINGXI_DICT", "/opt/base.lx"}});
-    CHECK(dict && dict->base == "/opt/base.lx" && dict->learning == "/home/u/.config/lingxi/learning");
+    CHECK(home->dictionaries == "/home/u/.config/lingxi/dict" && !home->overridden);
+    CHECK(dict && dict->overridden && dict->base == "/opt/base.lx" && dict->learning == "/home/u/.config/lingxi/learning");
     CHECK(!from({{"LINGXI_DICT", "rel.lx"}, {"HOME", "/h"}})->base.starts_with("rel"));
     CHECK(!from({}).has_value());
     CHECK(!from({{"HOME", "relative"}}).has_value());
@@ -357,6 +475,7 @@ int main() {
     auxiliaryKeys();
     auxiliaryScan();
     auxiliarySettings();
+    official();
     metadata();
     protocol();
     locations();

@@ -9,6 +9,8 @@
 # PulseAudio sink whose monitor is the default source, i.e. a virtual microphone).
 # Set LINGXI_E2E_STROKES=FILE to a built aux-strokes.tsv, with aux-strokes-metadata.json beside
 # it, to also type with the real stroke table.
+# Set LINGXI_E2E_DICT=FILE to a lingxi-dict built with the test-channel feature to also check the
+# first download and official tables. BASE_LX must then lie in a complete core/data/out.
 set -euo pipefail
 
 if [[ -z "${LINGXI_E2E_INNER:-}" ]]; then
@@ -240,6 +242,22 @@ check_panel() { # name shown|hidden
     check "$1" "$2" "$([[ -n "$(panel)" ]] && echo shown || echo hidden)"
 }
 
+restart_fcitx() {
+    kill "$fcitx_pid"
+    wait "$fcitx_pid" 2>/dev/null || true
+    for _ in $(seq 100); do fcitx_ready || break; sleep 0.1; done
+    fcitx5 --verbose='default=5' >>"$log" 2>&1 &
+    fcitx_pid=$!
+    pids+=("$fcitx_pid")
+    for _ in $(seq 100); do fcitx_ready && break; sleep 0.1; done
+    for _ in $(seq 50); do
+        sleep 0.2
+        fcitx5-remote -s lingxi 2>/dev/null || true
+        [[ "$(fcitx5-remote -n 2>/dev/null)" == lingxi ]] && break
+    done
+    sleep 0.5
+}
+
 tables=$XDG_CONFIG_HOME/lingxi/dict/auxiliary/imported/tables
 write_table() { # id display_name declared_usable records
     mkdir -p "$tables/$1"
@@ -402,19 +420,7 @@ keys 'hao;zz'; press space;                 check_entry aux-retry-loads "浩"
 
 # Startup: a fresh fcitx5 applies the saved settings without any configuration call.
 write_conf True ';' e2e-own
-kill "$fcitx_pid"
-wait "$fcitx_pid" 2>/dev/null || true
-for _ in $(seq 100); do fcitx_ready || break; sleep 0.1; done
-fcitx5 --verbose='default=5' >>"$log" 2>&1 &
-fcitx_pid=$!
-pids+=("$fcitx_pid")
-for _ in $(seq 100); do fcitx_ready && break; sleep 0.1; done
-for _ in $(seq 50); do
-    sleep 0.2
-    fcitx5-remote -s lingxi 2>/dev/null || true
-    [[ "$(fcitx5-remote -n 2>/dev/null)" == lingxi ]] && break
-done
-sleep 0.5
+restart_fcitx
 keys 'hao;zz'; press space;                 check_entry aux-startup-applies "浩"
 
 # The real stroke table, placed by hand as a user would. 是 and 事 share the pinyin, so each code
@@ -440,6 +446,101 @@ percentiles() { # label; reads one integer per line
     sort -n | awk -v label="$1" '{v[NR]=$1} END {if (NR) printf "%s n=%d P50=%dus P95=%dus P99=%dus max=%dus\n",
         label, NR, v[int(NR*0.5+0.5)], v[int(NR*0.95+0.5)], v[int(NR*0.99+0.5)], v[NR]}'
 }
+if [[ -n "${LINGXI_E2E_DICT:-}" ]]; then
+    repo=$(realpath "$here/../../../../..")
+    synthetic=$repo/distribution/fixtures/synthetic-v3/release
+    served=$work/served
+    control=$work/control
+    mkdir -p "$control/hold" "$control/fail"
+    publish() { python3 -I "$here/make_release.py" "$synthetic" "$(dirname "$base")" "$served/release" "$1"; }
+    publish 2026.12.25.1
+    python3 -I -u "$repo/apple/shared/Tests/LingxiDictionaryDistributionTests/http_fixture.py" \
+        "$served" normal "$control" >"$work/port" 2>/dev/null &
+    pids+=($!)
+    for _ in $(seq 100); do [[ -s "$work/port" ]] && break; sleep 0.1; done
+
+    # A new user: the same input method list, no dictionary and no settings.
+    mkdir -p "$work/fresh/fcitx5"
+    cp "$XDG_CONFIG_HOME/fcitx5/profile" "$XDG_CONFIG_HOME/fcitx5/config" "$work/fresh/fcitx5/"
+    export XDG_CONFIG_HOME=$work/fresh LINGXI_DICT_COMMAND=$LINGXI_E2E_DICT
+    conf=$XDG_CONFIG_HOME/fcitx5/conf/lingxi.conf
+    dict=$XDG_CONFIG_HOME/lingxi/dict
+
+    # Without a network: the reason is shown, it is tried once, and keys still reach the application.
+    export LINGXI_DICT_TEST_CHANNEL=http://127.0.0.1:9/channel.json
+    mark=$(wc -l <"$log")
+    restart_fcitx
+    wait_new 'lingxi-dict: ' 10 "$mark" || true
+    check_notice dict-offline-notice
+    keys abc;                                   check_entry dict-offline-keys "abc"
+    check dict-offline-once 1 "$(since "$mark" | grep -c 'lingxi-dict: lingxi-dict: ' || true)"
+
+    # The first download, held in the middle.
+    export LINGXI_DICT_TEST_CHANNEL=http://127.0.0.1:$(cat "$work/port")/channel.json
+    touch "$control/hold/domain.lx"
+    mark=$(wc -l <"$log")
+    restart_fcitx
+    for _ in $(seq 100); do grep -qs domain.lx "$control/requests.log" && break; sleep 0.1; done
+    check_notice dict-download-notice
+    keys abc;                                   check_entry dict-download-keys "abc"
+    rm "$control/hold/domain.lx"
+    wait_new 'lingxi: dictionary .*/base/official/' 60 "$mark" || true
+    sleep 0.5
+    keys nihao; press space;                    check_entry dict-ready-no-restart "你好"
+    check dict-required-only "" "$(grep -E '(strokes|moqi|wanxiang)\.tsv' "$control/requests.log" || true)"
+
+    # Auxiliary codes switched on for the first time select the strokes, which are not there yet.
+    set_config AuxiliaryEnabled True
+    check_contains strokes-default-why '尚未下载，请运行 lingxi-dict install builtin-strokes' \
+        "$(since "$mark")"
+    check_notice strokes-default-notice
+    "$LINGXI_E2E_DICT" install builtin-strokes >"$work/install.log" 2>&1 || cat "$work/install.log"
+    fcitx5-remote -s keyboard-us; sleep 0.3; fcitx5-remote -s lingxi; sleep 0.5
+    keys 'shi;szhhn'; press space;              check_entry strokes-after-install "是"
+    keys 'shi;hszhs'; press space;              check_entry strokes-after-other "事"
+    check strokes-in-use-kept refused \
+        "$("$LINGXI_E2E_DICT" remove builtin-strokes >/dev/null 2>&1 && echo removed || echo refused)"
+
+    mark=$(wc -l <"$log")
+    restart_fcitx
+    keys 'shi;szhhn'; press space;              check_entry dict-restart "是"
+    check dict-restart-offline 0 "$(since "$mark" | grep -c 'lingxi-dict: ' || true)"
+
+    # A disk that takes no more data: the file size limit fails the write the same way.
+    publish 2026.12.25.2
+    check dict-write-fails refused "$( (trap '' XFSZ; ulimit -f 2048; "$LINGXI_E2E_DICT" update) \
+        >"$work/full.log" 2>&1 && echo installed || echo refused)"
+    # The same with a really full file system, where unprivileged mounts are allowed.
+    if unshare -rm true 2>/dev/null; then
+        mkdir "$work/small"
+        XDG_CONFIG_HOME=$work/small unshare -rm sh -c \
+            'mount -t tmpfs -o size=1m none "$XDG_CONFIG_HOME" && exec "$1" update' sh "$LINGXI_E2E_DICT" \
+            >"$work/full.log" 2>&1 || true
+        check_contains dict-disk-full-why '磁盘空间不足' "$(cat "$work/full.log")"
+    else
+        echo "SKIP dict-disk-full-why     unshare is not permitted"
+    fi
+    check_contains dict-write-keeps '"active":"2026.12.25.1"' "$(tr -d ' \n' <"$dict/active.json")"
+    keys nihao; press space;                    check_entry dict-write-typing "你好"
+
+    # Typing while another process downloads and checks a whole release.
+    key_times() { since "$1" | sed -n 's/.*lingxi: key [0-9]* took \([0-9]*\)us core.*/\1/p'; }
+    mark=$(wc -l <"$log")
+    for _ in $(seq 10); do keys nihao; press space; done
+    key_times "$mark" | percentiles "keys, idle        "
+    read_entry >/dev/null
+    mark=$(wc -l <"$log")
+    "$LINGXI_E2E_DICT" update >"$work/update.log" 2>&1 &
+    update=$!
+    while kill -0 "$update" 2>/dev/null; do keys nihao; press space; done
+    wait "$update" || { cat "$work/update.log"; failures=$((failures + 1)); }
+    key_times "$mark" | percentiles "keys, updating    "
+    read_entry >/dev/null
+    fcitx5-remote -s keyboard-us; sleep 0.3; fcitx5-remote -s lingxi; sleep 0.5
+    check_contains dict-update-loaded 'base/official/2026.12.25.2/base.lx' "$(since "$mark")"
+    keys 'shi;szhhn'; press space;              check_entry strokes-kept-by-update "是"
+fi
+
 sed -n 's/.*lingxi: key [0-9]* took \([0-9]*\)us core \([0-9]*\)us.*/\1/p' "$log" | percentiles "key path (core+UI)"
 sed -n 's/.*lingxi: key [0-9]* took \([0-9]*\)us core \([0-9]*\)us.*/\2/p' "$log" | percentiles "core call         "
 grep -E 'E[0-9]{4}|lingxi: .*(failed|cannot)' "$log" | head -5 || true

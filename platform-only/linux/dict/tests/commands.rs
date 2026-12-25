@@ -330,3 +330,31 @@ fn a_second_command_is_refused_and_a_killed_one_leaves_nothing_behind() {
         .collect();
     assert!(left.is_empty(), "{left:?}");
 }
+
+#[test]
+fn an_unattended_update_leaves_metered_networks_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    let bin = fixture.root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let busctl = bin.join("busctl");
+    let answer = |value: &str| {
+        fs::write(&busctl, format!("#!/bin/sh\necho 'u {value}'\n")).unwrap();
+        fs::set_permissions(&busctl, fs::Permissions::from_mode(0o755)).unwrap();
+        fixture
+            .command(&["update", "--if-unmetered"])
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .unwrap()
+    };
+    for metered in ["1", "3"] {
+        let output = answer(metered);
+        assert!(!output.status.success());
+        assert!(String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("按流量计费"));
+        assert!(!fixture.requested("channel.json"));
+    }
+    assert!(answer("4").status.success());
+    assert_eq!(fixture.active().as_deref(), Some(FIRST));
+}

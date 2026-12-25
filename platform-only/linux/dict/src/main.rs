@@ -8,7 +8,7 @@ use std::{
     collections::BTreeSet,
     env, fs,
     path::{Path, PathBuf},
-    process::ExitCode,
+    process::{Command, ExitCode, Stdio},
     thread,
     time::Duration,
 };
@@ -20,6 +20,8 @@ const USAGE: &str = "用法：
   lingxi-dict remove <id>              删除一个可选词库或辅助码表";
 /// How the addon's settings name an official table, so that it cannot be taken for an own one.
 const RELEASED_TABLE_PREFIX: &str = "released-auxiliary-";
+/// What the addon selects until the user chooses (`DefaultTable` in `auxiliary.h`).
+const DEFAULT_TABLE: &str = "builtin-strokes";
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -29,6 +31,7 @@ fn main() -> ExitCode {
     let result = match arguments[..] {
         ["update"] => update(false),
         ["update", "--drop-missing"] => update(true),
+        ["update", "--if-unmetered"] => unattended_update(),
         ["list"] => list(),
         ["install", id] => install(id),
         ["remove", id] => remove(id),
@@ -196,6 +199,30 @@ fn update(drop_missing: bool) -> Result<()> {
     }
 }
 
+/// How the addon starts the first download, which nobody confirmed.
+fn unattended_update() -> Result<()> {
+    if metered() {
+        return Err("当前网络按流量计费，未自动下载".into());
+    }
+    update(false)
+}
+
+/// NetworkManager says 1 (yes) or 3 (guessed yes). Without it nothing is known.
+fn metered() -> bool {
+    Command::new("busctl")
+        .args(["--system", "--timeout=5", "get-property"])
+        .args([
+            "org.freedesktop.NetworkManager",
+            "/org/freedesktop/NetworkManager",
+            "org.freedesktop.NetworkManager",
+            "Metered",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .is_ok_and(|output| matches!(output.stdout.trim_ascii(), b"u 1" | b"u 3"))
+}
+
 fn list() -> Result<()> {
     for item in Session::open()?.optional()? {
         let state = match item.phase {
@@ -252,17 +279,21 @@ fn remove(id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The official table selected in the addon's settings. It counts as used even while auxiliary
-/// codes are switched off, because switching them on again needs it.
+/// The official table selected in the addon's settings. An explicit choice counts as used even
+/// while auxiliary codes are switched off, because switching them on again needs it; the default
+/// one only counts while they are on.
 fn selected_table(settings: &str) -> Option<String> {
-    settings
-        .lines()
-        .take_while(|line| !line.starts_with('['))
-        .find_map(|line| line.strip_prefix("AuxiliaryTable="))?
-        .trim()
-        .trim_matches('"')
-        .strip_prefix(RELEASED_TABLE_PREFIX)
-        .map(str::to_owned)
+    let value = |name: &str| {
+        settings
+            .lines()
+            .take_while(|line| !line.starts_with('['))
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+            .map(|value| value.trim().trim_matches('"'))
+    };
+    match value("AuxiliaryTable") {
+        Some(table) => table.strip_prefix(RELEASED_TABLE_PREFIX).map(str::to_owned),
+        None => (value("AuxiliaryEnabled") == Some("True")).then(|| DEFAULT_TABLE.to_owned()),
+    }
 }
 
 #[cfg(test)]
@@ -282,6 +313,12 @@ mod tests {
         );
         assert_eq!(selected("AuxiliaryTable=moqi\n"), None);
         assert_eq!(selected("AuxiliaryTable=\n"), None);
+        assert_eq!(selected("AuxiliaryEnabled=True\nAuxiliaryTable=\n"), None);
+        assert_eq!(selected("AuxiliaryEnabled=False\n"), None);
+        assert_eq!(
+            selected("AuxiliaryEnabled=True\n"),
+            Some("builtin-strokes".into())
+        );
         assert_eq!(
             selected("[A]\nAuxiliaryTable=released-auxiliary-moqi\n"),
             None

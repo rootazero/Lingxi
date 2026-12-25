@@ -35,11 +35,15 @@ endif()
 set(LINGXI_VOICE_HELPER "${CMAKE_INSTALL_FULL_LIBEXECDIR}/lingxi-voice" CACHE STRING
     "Default lingxi-voice helper; a bare name is looked up on PATH")
 
-add_library(lingxi MODULE src/engine.cpp src/voice_client.cpp)
+set(LINGXI_DICT_COMMAND "${CMAKE_INSTALL_FULL_BINDIR}/lingxi-dict" CACHE STRING
+    "Default lingxi-dict command; a bare name is looked up on PATH")
+
+add_library(lingxi MODULE src/dictionary_command.cpp src/engine.cpp src/voice_client.cpp)
 set_target_properties(lingxi PROPERTIES PREFIX "")
 target_include_directories(lingxi PRIVATE src "${LINGXI_REPO}/core/crates/ffi/include")
 target_compile_options(lingxi PRIVATE ${LINGXI_WARNINGS})
-target_compile_definitions(lingxi PRIVATE LINGXI_VOICE_HELPER_DEFAULT="${LINGXI_VOICE_HELPER}")
+target_compile_definitions(lingxi PRIVATE LINGXI_VOICE_HELPER_DEFAULT="${LINGXI_VOICE_HELPER}"
+    LINGXI_DICT_COMMAND_DEFAULT="${LINGXI_DICT_COMMAND}")
 # The core is linked by path: the system also has a libffi. Its Rust symbols stay private to
 # this module so they cannot collide with other addons loaded into the same fcitx5 process.
 target_link_libraries(lingxi PRIVATE Fcitx5::Core Fcitx5::Config "${LINGXI_CORE_LIB}"

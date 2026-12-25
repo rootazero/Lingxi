@@ -249,6 +249,12 @@ let package = Package(
             dependencies: ["LingxiVoiceHost"],
             path: "Tools/VoiceEval"
         ),
+        // 从本地发布目录安装词库，校验与激活同下载；只供开发使用，不进 .app。
+        .executableTarget(
+            name: "lingxi-install-dictionaries",
+            dependencies: ["HostSupport", "RustHostBridgeFFI", .product(name: "LingxiDictionaryStorage", package: "shared")],
+            path: "Tools/InstallDictionaries"
+        ),
 
         .target(name: "LearningTestSupport", dependencies: ["HostSupport", .product(name: "LingxiDictionaryStorage", package: "shared")], path: "Tests/LearningTestSupport"),
         .testTarget(name: "CloudAITests", dependencies: ["TranslationContracts", "CloudAI", "HostSupport"]),

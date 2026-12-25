@@ -4,13 +4,11 @@ use crate::ai::{
     AdmissionIdentity, AiSettingsUpdate, PrivacyFact, ProviderPreference, SecretUpdate,
     CLOUD_L2_FIELD_SCOPE,
 };
-use crate::{
-    ConfigStore, DesktopConfig, DesktopKey, HostPaths, OutputSource, ResourcePaths, WindowsHost,
-};
+use crate::{ConfigStore, DesktopConfig, DesktopKey, HostPaths, OutputSource, WindowsHost};
 use std::fs;
 use std::net::TcpListener;
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -56,11 +54,10 @@ impl Fixture {
     }
     fn host(&self, preferences: &AiPreferences) -> WindowsHost {
         self.store().save_ai(preferences).unwrap();
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         WindowsHost::create(
             DesktopConfig::default(),
             HostPaths {
-                resources: ResourcePaths::resolve_development(&root).unwrap(),
+                resources: crate::test_resources::resources(),
                 learning_dir: self.dir.join("learning"),
                 config: self.store(),
             },

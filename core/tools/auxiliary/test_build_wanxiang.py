@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import tempfile
+import tomllib
 import unittest
 from contextlib import ExitStack
 from copy import deepcopy
@@ -207,6 +208,28 @@ class BuildWanxiangTest(unittest.TestCase):
             self.assertEqual(stats["records"], scheme["records"], scheme_id)
             self.assertEqual(stats["invalid_segments"], scheme["invalid_segments"], scheme_id)
             self.assertEqual(stats["sha256"], scheme["sha256"], scheme_id)
+
+
+class RegistryTests(unittest.TestCase):
+    def test_exactly_the_releasable_schemes_are_registered(self):
+        registry = Path(__file__).parents[2] / "dictionaries.toml"
+        assets = tomllib.loads(registry.read_text(encoding="utf-8"))["asset"]
+        registered = {
+            asset["id"]: (asset["display_name"], asset["license"])
+            for asset in assets
+            if asset["build_target"] == "auxiliary-wanxiang"
+        }
+        releasable = {
+            scheme_id: (
+                scheme["display_name"],
+                " AND ".join(
+                    item.split(":", 1)[1] for item in scheme["license_evidence"].split(";")
+                ),
+            )
+            for scheme_id, scheme in SCHEMES.items()
+            if scheme["status"] == build_wanxiang.STATUS_RELEASABLE
+        }
+        self.assertEqual(registered, releasable)
 
 
 if __name__ == "__main__":

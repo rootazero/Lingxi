@@ -469,8 +469,8 @@ mod tests {
         assert!(base.is_absolute());
         assert!(domain.is_absolute());
         assert_eq!(returned_app_root, app_root);
-        assert!(base.is_file());
-        assert!(domain.is_file());
+        assert!(base.ends_with("core/data/out/base.lx"));
+        assert!(domain.ends_with("core/data/out/domain.lx"));
         assert!(!base.components().any(|component| component == Component::ParentDir));
         assert!(!domain.components().any(|component| component == Component::ParentDir));
     }

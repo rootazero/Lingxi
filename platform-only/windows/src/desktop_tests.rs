@@ -66,7 +66,7 @@ fn dictionary_adoption_preserves_owned_output_and_imported_selection_but_revokes
         std::env::temp_dir().join(format!("lingxi-dictionary-adoption-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let resources = ResourcePaths::resolve_development(&repository).unwrap();
+    let resources = crate::test_resources::resources();
     let store = ConfigStore::at(root.join("config.json"));
     store.save(&DesktopConfig::default()).unwrap();
     let mut host = NativeHost::create(
@@ -146,7 +146,7 @@ fn first_dictionary_install_restores_dictionary_mutation_and_learning_persistenc
     ));
     fs::create_dir_all(&root).unwrap();
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let resources = ResourcePaths::resolve_development(&repository).unwrap();
+    let resources = crate::test_resources::resources();
     let store = ConfigStore::at(root.join("config.json"));
     // One explicit pick must establish the preference this test persists.
     let config = DesktopConfig {
@@ -293,9 +293,7 @@ fn optional_table_changes_reload_the_host_only_when_input_is_idle() {
         .join("../../distribution/fixtures/synthetic-v3/release");
     let mut manifest: ReleaseManifest =
         serde_json::from_slice(&fs::read(source.join("manifest.json")).unwrap()).unwrap();
-    let development =
-        ResourcePaths::resolve_development(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-            .unwrap();
+    let development = crate::test_resources::resources();
     let wanted = ["moqi".to_owned(), "wanxiang".to_owned()].into();
     let selected = manifest.expected_ids(&wanted);
     for resource in manifest

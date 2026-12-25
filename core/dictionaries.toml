@@ -135,6 +135,35 @@ notice = ["cns11643"]
 merged_into = []
 min_count = 0
 size_limit = 0
+
+# 两套可发布的辅助码表。上游固定提交写在 core/tools/auxiliary/build_wanxiang.py，与 sources.toml 里
+# 词库用的 rime-wanxiang 版本不同，所以 sources 留空。其余码表待授权，不登记、不发布。
+[[asset]]
+id = "wanxiang"
+display_name = "万象辅助码"
+description = "万象辅助码表，取自万象仓库 aux_code.csv 的「万象」列"
+license = "CC-BY-4.0"
+delivery = "asset"
+build_target = "auxiliary-wanxiang"
+sources = []
+notice = ["rime-wanxiang"]
+merged_into = []
+min_count = 0
+size_limit = 0
+
+[[asset]]
+id = "moqi"
+display_name = "墨奇辅助码"
+description = "墨奇辅助码表，取自万象仓库 aux_code.csv 的「墨奇」列，码制出自墨奇码表仓库"
+license = "CC-BY-4.0 AND MIT"
+delivery = "asset"
+build_target = "auxiliary-wanxiang"
+sources = []
+notice = ["rime-wanxiang", "moqi"]
+merged_into = []
+min_count = 0
+size_limit = 0
+
 [[asset]]
 id = "english-words"
 display_name = "英文词表"

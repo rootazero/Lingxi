@@ -4,12 +4,10 @@ use crate::ai::{
     L3AutomaticAdmissionRequest, PrivacyFact, ProviderPreference, SecretUpdate,
     CLOUD_L3_AUTO_SCOPE,
 };
-use crate::{
-    ConfigStore, DesktopConfig, DesktopKey, HostPaths, OutputSource, ResourcePaths, WindowsHost,
-};
+use crate::{ConfigStore, DesktopConfig, DesktopKey, HostPaths, OutputSource, WindowsHost};
 use serde_json::{json, Value};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -42,10 +40,7 @@ impl Fixture {
         WindowsHost::create(
             DesktopConfig::default(),
             HostPaths {
-                resources: ResourcePaths::resolve_development(
-                    &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
-                )
-                .unwrap(),
+                resources: crate::test_resources::resources(),
                 learning_dir: self.dir.join("learning"),
                 config: store,
             },

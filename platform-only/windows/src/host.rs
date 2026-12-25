@@ -3916,14 +3916,10 @@ mod windows_voice_tests {
     static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
     fn host(root: &Path) -> WindowsHost {
-        let resources = ResourcePaths::resolve_development(
-            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
-        )
-        .unwrap();
         WindowsHost::create(
             DesktopConfig::default(),
             HostPaths {
-                resources,
+                resources: crate::test_resources::resources(),
                 learning_dir: root.join("learning"),
                 config: ConfigStore::at(root.join("config.json")),
             },

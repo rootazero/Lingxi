@@ -16,6 +16,8 @@ mod resource_scope;
 pub mod resources;
 #[cfg(windows)]
 pub mod rewrite;
+#[cfg(test)]
+mod test_resources;
 #[cfg(windows)]
 pub mod transport;
 pub mod types;

@@ -50,10 +50,11 @@ jobs:
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test --workspace
       - run: cargo llvm-cov --workspace --fail-under-lines 80
-      - run: cargo audit
       - run: cargo check -p engine --target aarch64-apple-ios
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --locked --directory core/tools/corpus
       - run: uv run --directory core/tools/corpus pytest -q
       - name: dictionary policy check
         run: uv run --directory core/tools/corpus python -m corpus.cli check-policy
+      # Last: a new advisory can fail this without any code change, and must not hide the steps above.
+      - run: cargo audit

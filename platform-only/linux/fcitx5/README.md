@@ -134,7 +134,7 @@ LINGXI_VOICE_HELPER=.../lingxi-voice LINGXI_VOICE_MODEL=.../model-dir LINGXI_E2E
   platform-only/linux/fcitx5/test/e2e/run.sh build core/data/out/base.lx zh01.wav 公园散步
 ```
 
-端到端依赖：`xvfb x11-utils xdotool dbus python3-gi gir1.2-gtk-3.0 fcitx5-frontend-gtk3`，真实语音还需要 `pulseaudio-utils`。设置 `LINGXI_E2E_LOG=FILE` 可保留 fcitx5 调试日志。
+端到端依赖：`xvfb x11-utils xdotool dbus python3-gi gir1.2-gtk-3.0 fcitx5-frontend-gtk3`，真实语音还需要 `pulseaudio-utils`。设置 `LINGXI_E2E_LOG=FILE` 可保留 fcitx5 调试日志。设置 `LINGXI_E2E_STROKES=core/data/out/aux-strokes.tsv` 会加跑真实笔画表用例，同目录须有 `aux-strokes-metadata.json`，两者由 `cd core && make auxiliary-pack` 生成。
 
 不传录音时，语音用例使用 `test/e2e/fake_voice.py`。这个脚本按真实协议编号会话，但会推迟 `listening`，并把 `cancel` 的回复扣到下一次 `start` 时再发，用来确定性地复现「松开后立刻重按」的竞态。
 

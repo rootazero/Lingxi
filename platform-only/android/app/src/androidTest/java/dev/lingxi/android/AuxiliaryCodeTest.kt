@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -18,7 +19,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-/** Auxiliary codes against the real core. The table and its codes are made up for this test. */
+/** Auxiliary codes against the real core. The table and its codes are made up unless a test says otherwise. */
 @RunWith(AndroidJUnit4::class)
 class AuxiliaryCodeTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -76,6 +77,27 @@ class AuxiliaryCodeTest {
         assertFalse(committed.active)
         assertFalse(committed.auxiliaryActive)
         assertEquals("", committed.auxiliaryCode)
+    }
+
+    /**
+     * Runs only with `-e qaStrokes aux-strokes.tsv`, a built table in the app's files directory with
+     * aux-strokes-metadata.json beside it, and needs a real base dictionary in `qaDictionary`.
+     */
+    @Test fun theBuiltStrokeTableTellsHomophonesApart() {
+        val name = InstrumentationRegistry.getArguments().getString("qaStrokes")
+        assumeTrue("qaStrokes is not set", name != null)
+        val table = File(instrumentation.targetContext.filesDir, name!!)
+        val session = open(AuxiliaryRelease(store).installStrokes(table, table.resolveSibling("aux-strokes-metadata.json")))
+        assertNull(store.auxiliaryProblem)
+        val firstPage = type(session, "shi").candidates.toList()
+        assertTrue("$firstPage", "是" in firstPage)
+        for ((code, wanted, other) in listOf(Triple("szhhn", "是", "事"), Triple("hszhs", "事", "是"))) {
+            session.process(InputEvent(EventKind.Reset))
+            val filtered = type(session, "shi;$code")
+            assertEquals(wanted, filtered.candidates.first())
+            assertFalse(filtered.candidates.contains(other))
+            assertEquals(wanted, session.process(InputEvent(EventKind.Space)).commit)
+        }
     }
 
     @Test fun aCodeWithoutCandidatesNeverBlocksOrReachesTheText() {

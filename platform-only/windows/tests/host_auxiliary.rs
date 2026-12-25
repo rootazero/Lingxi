@@ -6,6 +6,7 @@ use lingxi_windows::{
     AuxiliaryImportOptions, AuxiliaryRule, ConfigStore, DesktopConfig, DesktopKey, DesktopSnapshot,
     HostPaths, InputPhase, ResourcePaths, WindowInput, WindowsHost,
 };
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,6 +19,7 @@ const MOQI: &str = "released-auxiliary-moqi";
 const WANXIANG: &str = "released-auxiliary-wanxiang";
 /// The synthetic moqi table has no character that can be typed, so the fixture installs this.
 const MOQI_TABLE: &str = "你\tab\n好\tcd\n";
+const STROKES: &str = "builtin-strokes";
 const NOT_DOWNLOADED: &str = "辅助码表尚未下载";
 const DAMAGED: &str = "辅助码表已损坏，请重新下载";
 const NOT_PROVIDED: &str = "当前词库版本不提供所选辅助码表";
@@ -26,8 +28,9 @@ fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../distribution/fixtures/synthetic-v3/release")
 }
 
-/// An installed synthetic-v3 release with real dictionaries and the moqi and wanxiang tables.
+/// An installed synthetic-v3 release with real dictionaries and, by default, the moqi and wanxiang tables.
 struct Fixture {
+    tables: BTreeSet<String>,
     root: PathBuf,
     store: ConfigStore,
     installation: Installation,
@@ -37,6 +40,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_tables(&["moqi", "wanxiang"])
+    }
+
+    fn with_tables(tables: &[&str]) -> Self {
         let lock = LOCK.lock().unwrap_or_else(|error| error.into_inner());
         let root = std::env::temp_dir().join(format!(
             "lingxi-host-auxiliary-{}-{}",
@@ -53,6 +60,7 @@ impl Fixture {
         config.auxiliary.show_annotations = true;
         store.save(&config).unwrap();
         let mut fixture = Self {
+            tables: tables.iter().map(|&id| id.to_owned()).collect(),
             installation: Installation::new(root.join("dict")),
             root,
             store,
@@ -61,10 +69,7 @@ impl Fixture {
         };
         let manifest = fixture.manifest.clone();
         fixture.manifest = fixture.install(manifest);
-        fixture
-            .installation
-            .record_wanted(&["moqi".to_owned(), "wanxiang".to_owned()].into())
-            .unwrap();
+        fixture.installation.record_wanted(&fixture.tables).unwrap();
         fixture
     }
 
@@ -77,7 +82,7 @@ impl Fixture {
         let wanted = manifest
             .resources
             .iter()
-            .filter(|r| r.id == "moqi" || r.id == "wanxiang")
+            .filter(|r| self.tables.contains(&r.id))
             .map(|r| r.id.clone())
             .collect();
         let ids = manifest.expected_ids(&wanted);
@@ -92,6 +97,9 @@ impl Fixture {
             // The synthetic dictionaries are placeholders, which native validation rejects.
             let from = match resource.kind.as_str() {
                 "base" | "extension" | "english" | "emoji" | "emoji_search" | "levels" => {
+                    development.base.with_file_name(&resource.filename)
+                }
+                _ if resource.id.starts_with(STROKES) => {
                     development.base.with_file_name(&resource.filename)
                 }
                 _ => fixtures().join(&resource.filename),
@@ -318,6 +326,29 @@ fn rebuilding_for_new_settings_or_dictionaries_drops_a_table_that_went_bad() {
     assert_eq!(applied.snapshot.status, "ready");
     assert_eq!(host.settings(), settings);
     assert!(!annotated(&mut host));
+}
+
+#[test]
+#[ignore = "needs core/data/out/aux-strokes.tsv from `make auxiliary-pack`"]
+fn the_built_stroke_table_tells_homophones_apart() {
+    let fixture = Fixture::with_tables(&[STROKES]);
+    let id = format!("released-auxiliary-{STROKES}");
+    let selected = fixture.host().select_auxiliary_dictionary(Some(&id));
+    assert!(selected.saved, "{:?}", selected.error);
+    let mut host = fixture.host();
+    assert_eq!(host.dictionary_library().auxiliary_error, None);
+    assert!(annotated(&mut host));
+    for (code, wanted, other) in [("szhhn", "是", "事"), ("hszhs", "事", "是")] {
+        let mut frame = DesktopSnapshot::default();
+        for key in format!("shi;{code}").chars() {
+            frame = press(&mut host, &key.to_string());
+        }
+        assert_eq!(frame.auxiliary_code, code);
+        assert_eq!(frame.candidates[0].text, wanted);
+        assert!(frame.candidates.iter().all(|c| c.text != other));
+        assert_eq!(press(&mut host, " ").commit, wanted);
+        host.consume_commit();
+    }
 }
 
 #[test]

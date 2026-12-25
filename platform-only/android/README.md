@@ -43,6 +43,8 @@ adb -s emulator-5554 shell rm /data/local/tmp/lingxi-qa-base.lx
 adb -s emulator-5554 shell am instrument -w -r -e qaDictionary qa-base.lx dev.lingxi.android.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
+`AuxiliaryCodeTest` 默认用虚构码表。要加跑真实笔画表，把 `core/data/out/` 下的 `aux-strokes.tsv` 和 `aux-strokes-metadata.json` 按上述方式复制到应用的 `files` 目录，再给 `am instrument` 加上 `-e qaStrokes aux-strokes.tsv`。不传该参数时此项显示为跳过。
+
 在启用 WHPX 的 Windows 虚拟机中，可用以下命令启动 API 36 AVD，并用 `adb -s emulator-5554 shell getprop sys.boot_completed` 检查启动状态。值为 `1` 时 Android 已完成启动。
 
 ```powershell

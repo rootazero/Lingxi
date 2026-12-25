@@ -227,6 +227,16 @@ impl DictionaryUpdater {
         channel_url: Option<String>,
         validate: fn(&InstalledRelease) -> Result<()>,
     ) -> Result<Self> {
+        let updater = Self::open(root, channel_url, validate)?;
+        updater.check(false);
+        Ok(updater)
+    }
+    /// Like `start`, without the check that may be due at once.
+    pub fn open(
+        root: PathBuf,
+        channel_url: Option<String>,
+        validate: fn(&InstalledRelease) -> Result<()>,
+    ) -> Result<Self> {
         if channel_url
             .as_ref()
             .is_some_and(|url| !crate::distribution::valid_url(url))
@@ -285,7 +295,7 @@ impl DictionaryUpdater {
             .name("dictionary-updates".into())
             .spawn(move || worker.run(rx))
             .map_err(|e| e.to_string())?;
-        let updater = Self {
+        Ok(Self {
             handle: Arc::new(Handle {
                 worker: Mutex::new(Some(worker)),
                 shared,
@@ -293,9 +303,7 @@ impl DictionaryUpdater {
                 stopping,
                 installation,
             }),
-        };
-        updater.check(false);
-        Ok(updater)
+        })
     }
     pub fn snapshot(&self) -> UpdateSnapshot {
         let shared = self.shared();

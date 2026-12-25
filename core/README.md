@@ -19,7 +19,7 @@ cargo run --release -p cli -- query woxian --dict data/out/base.lx --explain --t
 cargo run --release -p cli -- eval --set assets/eval/hand-200.tsv --scheme xiaohe --dict data/out/base.lx --report /tmp/hand.md
 ```
 
-许可：MIT OR Apache-2.0。
+许可：MIT，见根目录 [LICENSE](../LICENSE)。第三方数据各自适用 [`assets/licenses/`](assets/licenses/) 中的许可。
 
 ## 组件
 - `crates/`：`format`、`pinyin`、`dict`、`lm`（只读语言模型）、`engine`、`cli`（`lingxi query` 与 `lingxi eval`）、`ai`（AI 编排运行时公共领域类型，详见下节）

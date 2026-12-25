@@ -1,13 +1,15 @@
 # Track A candidate layout evidence
 
+> Revised 2026-12-25: the desktop screenshots named below were removed before the repository was made public, because they showed personal file names and other app windows. The written observations are unchanged.
+
 - Captured: 2026-10-07 local time 07:47–07:52 (menu bar time in the PNGs)
 - macOS: 27.0.1, build 26A434
 - Hardware: Apple M3 Max; built-in Color LCD, 3024×1964 Retina
-- Application: TextEdit, real installed `/Users/zouguojun/Library/Input Methods/Lingxi.app`
+- Application: TextEdit, real installed `~/Library/Input Methods/Lingxi.app`
 - Input source confirmed after target activation: `com.lingxi.inputmethod.TrackA.Hans`
 - Vocabulary opened by host: local `~/Library/Application Support/Lingxi/dict/base.lx`, 54,856,656 bytes
 - Bundle fallback: `Contents/Resources/seed.lx`, 6,814,344 bytes; `base.lx` absent from bundle
-- All PNGs in this directory are 3024×1964 RGBA Retina captures from the real desktop. The Safari and lock-screen captures from failed attempts are intentionally excluded.
+- The PNGs were 3024×1964 RGBA Retina captures from the real desktop. The Safari and lock-screen captures from failed attempts are intentionally excluded.
 
 ## Confirmed in TextEdit
 

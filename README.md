@@ -2,7 +2,14 @@
 
 意图感知输入系统：L1 确定性输入引擎始终离线可用，AI 只编排输入引擎；Swift 掌握平台，Rust 掌握语言引擎与编排状态机。
 
-单仓库当前整体私有，成熟后整体公开。官方签名发行、更新支持与 Lingxi Cloud 负责商业化；目录分工不再代表公开边界。公开前须复核整个 Git 历史、第三方许可与敏感材料。
+## 许可
+
+灵犀自己编写的代码与文档以 [MIT 许可](LICENSE) 公开。词库、辅助码表、语料统计、模型和其他第三方内容**不**适用 MIT，各自保留原许可：
+
+- 词库与词表来源：[`core/assets/licenses/`](core/assets/licenses/)，每个来源附许可全文和取用说明。发布的词库附件同时带对应的 `NOTICE` 文件。
+- macOS 本地模型与运行库：[`apple/macos/Resources/LocalContextModel/`](apple/macos/Resources/LocalContextModel/) 和 [`apple/macos/Runtime/`](apple/macos/Runtime/)。
+
+默认基础词库含中文维基百科语料的统计结果，再分发时须遵守其 NOTICE 中的 CC BY-SA 与 GFDL 条款。
 
 ## 布局
 
@@ -32,4 +39,4 @@ Rust 规则与命令见 [core/CLAUDE.md](core/CLAUDE.md)，子系统说明见 [c
 
 CI 位于根 `.github/workflows/ci.yml`，命令从仓库根运行。`core/target/`、`core/data/` 与 `.lx` 产物不入库；旧 linked worktree 与外部真实数据不复制进来。
 
-当前治理以 [CLAUDE.md](CLAUDE.md) 和 [单仓库设计](docs/superpowers/specs/2026-10-06-monorepo-unification-design.md) 为准。历史命名与测量记录保留原始身份；本轮重命名与历史核对见 [迁移台账](docs/decisions/2026-10-06-repository-unification-rename.md)。Rust 代码继续采用 MIT OR Apache-2.0（许可全文在 `core/`）；第三方数据按各来源独立许可管理。
+当前治理以 [CLAUDE.md](CLAUDE.md) 和 [单仓库设计](docs/superpowers/specs/2026-10-06-monorepo-unification-design.md) 为准。历史命名与测量记录保留原始身份；本轮重命名与历史核对见 [迁移台账](docs/decisions/2026-10-06-repository-unification-rename.md)。

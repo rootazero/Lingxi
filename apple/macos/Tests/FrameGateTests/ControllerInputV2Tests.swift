@@ -148,7 +148,7 @@ final class ControllerInputV2Tests: XCTestCase {
     }
 
     /// `@` 已把本地部分上屏后，`.` 开启的混合 ASCII 组合只能包含未上屏的按键，
-    /// 否则回车会再次提交 `zouguojun@`，得到 `zouguojun@zhangsan@example.com`。
+    /// 否则回车会再次提交 `zhangsan@`，得到 `zhangsan@zhangsan@example.com`。
     func testEmailDomainPeriodDoesNotRepeatCommittedLocalPart() throws {
         let h = try makeHarness(backendCandidates: ["走过"])
         func type(_ text: String) {
@@ -156,12 +156,12 @@ final class ControllerInputV2Tests: XCTestCase {
                 XCTAssertTrue(h.controller.handle(keyEvent(String(character), keyCode: 0), client: h.client))
             }
         }
-        type("zouguojun")
+        type("zhangsan")
         XCTAssertTrue(h.controller.handle(keyEvent("@", charactersIgnoringModifiers: "2", keyCode: 19,
                                                    modifiers: .shift), client: h.client))
-        type("gmail")
+        type("example")
         XCTAssertTrue(h.controller.handle(keyEvent(".", keyCode: 47), client: h.client))
-        XCTAssertEqual(h.client.marked.last, "gmail.")
+        XCTAssertEqual(h.client.marked.last, "example.")
         type("com")
         XCTAssertTrue(h.controller.handle(keyEvent("\r", keyCode: 36), client: h.client))
         XCTAssertEqual(h.client.inserted.joined(), "zhangsan@example.com")

@@ -163,7 +163,7 @@ test("about_reads_build_version", async () => {
   const app = await openPreferences();
   await app.press("设置分类：关于");
   expect(app.texts().join("\n")).toContain("1.0.0");
-  expect(app.texts().join("\n")).toContain("MIT OR Apache-2.0");
+  expect(app.texts().join("\n")).toContain("灵犀：MIT");
   expect(app.shows("检查软件更新")).toBe(false);
   app.dispose();
 });

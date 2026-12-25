@@ -438,7 +438,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let build = info?["CFBundleVersion"] as? String ?? "未知"
         aboutVersionLabel.stringValue = "\(version)（build \(build)）"
         aboutLicenseLabel.stringValue =
-            "Rust 核心：MIT OR Apache-2.0；第三方词库按各来源独立许可（THUOCL / rime-wanxiang 等）。CEFR 词汇等级：CEFR-J Wordlist 1.5 与 Octanove 1.0，详见随包 NOTICE。"
+            "灵犀：MIT；第三方词库按各来源独立许可（THUOCL / rime-wanxiang 等）。CEFR 词汇等级：CEFR-J Wordlist 1.5 与 Octanove 1.0，详见随包 NOTICE。"
         aboutUpdateNote.stringValue = "未提供：当前版本不包含自动更新或检查更新通道。"
     }
 

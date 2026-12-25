@@ -140,7 +140,7 @@ export function Preferences(props: {
   const build = appInfo();
   const about: PreferencesInfo = {
     version: `${build.version}（构建 ${build.build}）`,
-    license: "灵犀核心：MIT OR Apache-2.0。第三方词库各自适用其许可。CEFR-J 词表版本 1.5，Octanove 词表版本 1.0。",
+    license: "灵犀：MIT。第三方词库各自适用其许可。CEFR-J 词表版本 1.5，Octanove 词表版本 1.0。",
     updateStatus: "当前版本不提供自动更新通道。",
   };
   const confirmStatistics = signal<ConfirmationRequest | null>(null);

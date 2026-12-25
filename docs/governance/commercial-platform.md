@@ -7,7 +7,7 @@
 ## 商业与平台（迁自 `CLAUDE.md` §2）
 
 - 只支持现代苹果生态：macOS 与 iOS 16+；Swift 6 严格并发；不背历史包袱。
-- 单仓库，当前整体私有、未来整体开源；Rust 代码继续 MIT OR Apache-2.0。官方签名发行、更新支持和 Lingxi Cloud 负责商业化，不以闭源 UI 或目录分界作为商业边界。
+- 单仓库，以 MIT 许可整体公开（2026-12-25 修订）。官方签名发行、更新支持和 Lingxi Cloud 负责商业化，不以闭源 UI 或目录分界作为商业边界。
 - 三档：买断版（本地引擎 + 原生 UI + 端侧 AI）；Pro 订阅（云端意图预测、知识代理、云端语音）；cloud（自带 API 密钥）。
 - 买断版端侧 L2 / L3 首选 Apple Foundation Models（macOS 26 / iOS 26+），经 `LanguageModelProvider` 抽象接入；不支持的设备退化为 L1。最低系统不因 AI 提高，AI 能力按设备可用性分层（2026-09-23 修订）。
 - 详见 `Lingxi_Architecture_Notes.md`。

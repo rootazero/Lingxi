@@ -1,6 +1,8 @@
 # macOS Track A 真实验收记录
 
-本目录只保存真实 macOS 图形会话采集的证据，不使用 mock 截图。
+本目录记录真实 macOS 图形会话的验收结果，不使用 mock 截图。
+
+2026-12-25 修订：仓库公开前移除了本目录的桌面截图，因为画面含个人文件名和其他应用窗口。以下保留当时的文字记录。
 
 ## 词库资源选择与 TextEdit 实测
 
@@ -14,10 +16,6 @@
 - base.lx SHA-256：`e09a8a93d04066714457e331f4591bd9b564c885a8d60968c22f87b9192baa7b`
 - 运行时证据：`lsof` 显示 `LingxiHost` 打开了上述 `base.lx`，大小 54,856,656 bytes
 - 观察：候选窗真实显示在 TextEdit 编辑区附近，首选候选为“就是中国”，候选窗包含数字快捷键和多条候选；输入法宿主进程正常运行。
-
-证据图：
-
-![TextEdit 中的 Track A 候选窗](textedit-base-candidates.png)
 
 `base.lx` 是本地由雾凇拼音来源构建的 GPL 词库，当前只作为用户下载到 Application Support 的本地开发验收文件；它没有进入 `Lingxi.app`。安装 bundle 的 Resources 只包含离线回退用的 `seed.lx` 和 `NOTICE-seed.txt`。
 

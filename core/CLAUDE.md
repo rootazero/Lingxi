@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 # Lingxi Rust core
 
-灵犀（Lingxi）中文输入法的 Rust 子系统：平台无关 workspace，全拼 / 小鹤双拼按键 → 候选，以及 AI 编排领域状态机。它是单仓库的 `core/` 子目录，不是独立 Git 仓库；当前整体私有，未来整体公开，Rust 代码许可仍为 MIT OR Apache-2.0。
+灵犀（Lingxi）中文输入法的 Rust 子系统：平台无关 workspace，全拼 / 小鹤双拼按键 → 候选，以及 AI 编排领域状态机。它是单仓库的 `core/` 子目录，不是独立 Git 仓库；仓库以 MIT 许可整体公开（2026-12-25 修订），第三方数据保留各自许可。
 
 2026-10-06 修订（单仓库迁移与命名收口）：本文件自包含 Rust 工程规则，目录、Cargo / Rust crate、Python 模块与当前 spec / plan 文件名统一短名。以下路径与命令除特别标注外均相对 `core/`；当前文件名与链接同步更新，旧提交中的路径和历史记录身份不重写。
 

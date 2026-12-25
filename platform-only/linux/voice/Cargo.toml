@@ -3,7 +3,7 @@ name = "lingxi-voice-linux"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99.1"
-license = "MIT OR Apache-2.0"
+license = "MIT"
 description = "Out-of-process offline streaming dictation helper for Lingxi on Linux (sherpa-onnx + PulseAudio protocol)"
 
 [[bin]]

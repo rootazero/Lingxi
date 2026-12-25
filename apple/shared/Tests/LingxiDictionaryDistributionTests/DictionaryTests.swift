@@ -19,6 +19,21 @@ func temporaryRoot() throws -> URL {
 
 @Suite("Dictionary catalog and installation")
 struct DictionaryInstallationTests {
+    /// Unlike the temporary directory, such a root (and the application support directory) yields URLs
+    /// without a trailing slash until the release directory exists.
+    @Test func newReleaseActivatesBelowARootMadeFromAPath() throws {
+        let root = URL(fileURLWithPath: try temporaryRoot().path, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let stage = root.appendingPathComponent("staging/first")
+        try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
+        let release = try manifest()
+        let installation = DictionaryInstallation(root: root)
+        try installation.activate(installation.prepare(stage: stage, release: release,
+            resourceIDs: Set(release.resources.map(\.id)), capabilities: capabilities))
+        #expect(try installation.activeReleaseID() == release.releaseID)
+    }
+
     @Test(arguments: ["staging", "base", "base/imported"])
     func legacyImportRejectsLinkedParent(linkPath: String) throws {
         let files = FileManager.default

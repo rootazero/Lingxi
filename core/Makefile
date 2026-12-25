@@ -121,7 +121,7 @@ endef
 WX_GOALS := $(if $(filter base-wx,$(MAKECMDGOALS)),1)
 WX_COUNT := $(LXB) count --vocab $(GEN)/vocab-base.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/base-wx
 
-.PHONY: all download corpus lexicon lexicon-thuocl lexicon-english lexicon-wanxiang english-pack english-levels emoji-pack emoji-download vocab counts seed category domain base base-wx retained-base keys eval hand-keys hand-typo hand-fuzzy check check-policy check-nesting check-nesting-wx check-wx clean-data dirs
+.PHONY: all download corpus lexicon lexicon-thuocl lexicon-english lexicon-wanxiang english-pack english-levels english-notice emoji-pack emoji-download vocab counts seed category domain base base-wx retained-base keys eval hand-keys hand-typo hand-fuzzy check check-policy check-nesting check-nesting-wx check-wx clean-data dirs
 
 # 顺序固定：先基础，再大而全（首启下载），最后类别（自有 counts/category）。
 all: seed base category domain english-pack emoji-pack keys check
@@ -191,13 +191,24 @@ lexicon: lexicon-thuocl lexicon-english lexicon-wanxiang
 # 独立的数据资产，运行时由宿主进程读文件，不联网。文件名固定 `english-words.tsv`：
 # 它是 bundle 白名单与 `verify-navigation-bundle.sh` 的 `generated.englishWordsSha256`
 # 对账键，换格式（v1/v2）只改字节不改文件名，所以 hash/manifest 链路无需改动。
-english-pack: dirs lexicon-english english-levels
+english-pack: dirs lexicon-english english-levels english-notice
 	@test "$(ENGLISH_RESOURCE_FORMAT)" = v2 || echo "english-pack: WARN 产出 $(ENGLISH_RESOURCE_FORMAT) 历史两列格式；默认宿主读 v2 版本头，v1 只用于对照旧解析器" >&2
 	@src=$(GEN)/english-words.tsv; dst=$(OUT)/english-words.tsv; \
 	test -s "$$src" || { echo "english-pack: 缺少 $$src（先跑 make lexicon-english）" >&2; exit 1; }; \
 	cp "$$src" "$$dst.tmp"; \
 	mv "$$dst.tmp" "$$dst"; \
 	echo "english-pack: $$dst ($$(wc -c < "$$dst") bytes)"
+
+# 英文词表的来源与许可全文，随 english-words.tsv 一起分发。不依赖 download，可单独运行。
+ENGLISH_SOURCES := esdb cspell-software-terms typos
+english-notice: dirs
+	@dst=$(OUT)/NOTICE-english.txt; \
+	for src in $(ENGLISH_SOURCES); do \
+	    test -s "$(LIC)/$$src/LICENSE" || { echo "english-notice: 缺少 $(LIC)/$$src/LICENSE" >&2; exit 1; }; \
+	done; \
+	printf 'Lingxi English resource (english-words.tsv)\n\nSources: %s.\nThe complete license text of every source follows.\n' "$(ENGLISH_SOURCES)" > "$$dst"
+	$(call append_licenses,$(OUT)/NOTICE-english.txt,$(ENGLISH_SOURCES))
+	@echo "english-notice: $(OUT)/NOTICE-english.txt"
 
 # 引擎只从 english-words.tsv 同目录读取 levels-en.tsv 来放行英文前缀补全；缺它只剩精确
 # 匹配。Windows 调试构建直接读 $(OUT)，所以与已安装词库一样把等级表和声明放在旁边。

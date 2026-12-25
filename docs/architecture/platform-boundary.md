@@ -40,7 +40,7 @@ Unsupported or unverified local toolchains stop at the corresponding gate. The c
 - 完整词库独立构建，规范输入仍为 `core/data/out/base.lx` + `domain.lx` 与配套词表、辅助码及许可；App 不内置词库，`seed.lx` 仅作显式开发 / 测试输入。该规则替代早期 bundle 资源契约。
 - 首次启动只自动下载基础词库、官方 domain 及其依赖；其余扩展与全部辅助码表按需下载，下载后不自动选中。资源附件放在本仓库的 GitHub Releases，标签为 `dict-<release_id>`；仓库私有期间匿名下载会失败。范围规则见 [辅助码与按需下载设计](../superpowers/specs/2026-12-22-auxiliary-code-tables-design.md)，各平台共用 [范围样例](../../distribution/fixtures/resource-scope/cases.json)。
 - 发布渠道与兼容协议见 [独立分发设计](../superpowers/specs/2026-11-13-dictionary-distribution-design.md)。宿主下载、校验和原子安装，输入路径与 iOS 键盘不下载；Swift 的 `LingxiDictionaryStorage` 仅提供本地协议与安装读取，联网的 `LingxiDictionaryDistribution` 只进入宿主。
-- 安装目录与 `config.json` 同根：macOS Application Support/Lingxi、Windows `%APPDATA%/Lingxi`、Linux XDG config/lingxi、iOS App Group、Android 私有 filesDir；统一 `dict/base`、`dict/extensions`、`dict/auxiliary`，官方版本和用户导入分开，持久引用相对根目录。Android 已实现应用私有目录下的验证和原子激活。Linux 沿用同一目录布局，但还没有下载器，基础词库、扩展和辅助码表都要手动放置，因此不满足首次自动下载。
+- 安装目录与 `config.json` 同根：macOS Application Support/Lingxi、Windows `%APPDATA%/Lingxi`、Linux XDG config/lingxi、iOS App Group、Android 私有 filesDir；统一 `dict/base`、`dict/extensions`、`dict/auxiliary`，官方版本和用户导入分开，持久引用相对根目录。Android 已实现应用私有目录下的验证和原子激活。Linux 沿用同一目录布局，由独立命令 `lingxi-dict` 下载，并与 Windows 共用 `platform-only/dictionaries`；手动放置的词库在没有官方版本时继续可用。
 - App 构建 gate 拒绝混入词库；独立资源发布 gate 校验版本、依赖、原生格式、SHA-256、大小与许可。生产打包必须显式提供 HTTPS `LINGXI_DICTIONARY_CHANNEL_URL`；本地测试不伪造生产渠道。
 - iOS 键盘扩展在资源不可用时必须明确失败并保留可诊断信息，不能静默切到空引擎；学习目录不可用只关闭学习，不关闭 L1。
 

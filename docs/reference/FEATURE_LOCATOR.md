@@ -29,6 +29,7 @@
 | Windows 辅助段按键 | [Workbench 宿主](../../platform-only/windows/src/host.rs)、[TSF 按键](../../platform-only/windows/tsf/src/keys.rs)、[TSF 运行时](../../platform-only/windows/tsf/src/runtime.rs) |
 | Android 下载、设置页与键盘 | [`DictionaryInstall`](../../platform-only/android/app/src/main/java/dev/lingxi/android/DictionaryInstall.kt)、[`ResourceSettings`](../../platform-only/android/app/src/main/java/dev/lingxi/android/ResourceSettings.kt)、[`AuxiliaryCode`](../../platform-only/android/app/src/main/java/dev/lingxi/android/AuxiliaryCode.kt)、[设置界面](../../nsh/mobile/App.tsx) |
 | Linux 码表读取、配置与按键 | [`auxiliary.h`](../../platform-only/linux/fcitx5/src/auxiliary.h)、[`engine.cpp`](../../platform-only/linux/fcitx5/src/engine.cpp)、[`keymap.h`](../../platform-only/linux/fcitx5/src/keymap.h)、[使用说明](../../platform-only/linux/fcitx5/README.md#辅助码) |
+| Linux 词库下载与官方目录读取 | [`lingxi-dict`](../../platform-only/linux/dict/src/main.rs)、[与 Windows 共用的下载代码](../../platform-only/dictionaries/src/updates.rs)、[`official.h`](../../platform-only/linux/fcitx5/src/official.h)、[`dictionary_command.cpp`](../../platform-only/linux/fcitx5/src/dictionary_command.cpp) |
 | 发布前清单、系统输入法检查与 Linux 下载器方案 | [发布前清单](../reviews/2026-12-25-dictionary-release-checklist.md)、[系统输入法检查](../guides/2026-12-25-system-input-method-checklist.md)、[Linux 下载器方案](../superpowers/plans/2026-12-25-linux-dictionary-downloader.md) |
 | 使用方法与性能记录 | [辅助码使用指南](../guides/2026-11-13-auxiliary-code.md)、[性能记录](../reviews/2026-12-22-auxiliary-performance.md) |
 

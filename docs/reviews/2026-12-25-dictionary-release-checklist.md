@@ -38,7 +38,7 @@
 | iOS | 环境变量 `LINGXI_DICTIONARY_CHANNEL_URL` | 打包报错 |
 | Windows | 环境变量 `LINGXI_DICTIONARY_CHANNEL_URL` | 打包报错 |
 | Android | Gradle 属性 `lingxiDictionaryChannel` | 能打包，但应用里不能下载词库；发布前须人工确认已设置 |
-| Linux | 无 | 没有下载器，见[方案](../superpowers/plans/2026-12-25-linux-dictionary-downloader.md) |
+| Linux | 编译 `lingxi-dict` 时的环境变量 `LINGXI_DICTIONARY_CHANNEL_URL` | 能编译，但不能下载词库；发布前须人工确认已设置 |
 
 ## 4. 已在本机试运行的步骤
 

@@ -133,7 +133,7 @@ Apple M3 Max，release 构建，只计内核耗时。三张表先后运行，系
 ## 6. 与原设计不同或尚未满足的行为
 
 - [2026-11-13 辅助码设计](../superpowers/specs/2026-11-13-aux-code-design.md)原本要求拒绝与翻页键冲突的触发键。用户于 2026-12-25 决定继续允许 `-`、`=`，设计已加修订说明。Windows 和 Linux 上，能输入辅助码时它们优先作触发键，不翻页。
-- Linux 没有下载器，用户须手动放置词库，因此不满足“首次安装自动下载”，也不默认选中笔画。方案见 [Linux 词库下载器](../superpowers/plans/2026-12-25-linux-dictionary-downloader.md)，尚未立项。
+- Linux 于 2026-12-25 补上[下载命令 `lingxi-dict`](../../platform-only/linux/fcitx5/README.md#词库)：首次启动自动下载必需词库，默认选中笔画。目前只用本机测试服务验证过，正式渠道尚未发布。
 - iOS 没有扩展词库开关，扩展下载后直接生效。
 
 以下四项在 2026-12-24 尚未满足，2026-12-25 已补上：各平台显示“无匹配候选”；Windows 和 Android 默认选中笔画（不自动下载）；Linux 辅助段内按带 Ctrl、Alt 或 Super 的快捷键时先退出辅助段；Windows 可以启用和停用下载的可选扩展。

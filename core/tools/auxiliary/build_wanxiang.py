@@ -39,6 +39,8 @@ SOURCE_SHA256 = "7c53eb354fc1fc4fb7a7b87a9aea0c6204346234ed70bb36375957f80c8c713
 MOQI_REPO = "https://github.com/gaboolic/moqima-tables"
 MOQI_COMMIT = "405a7ca94886f265a00df45dcac2fed245b5bbe1"
 
+LICENSES = Path(__file__).resolve().parents[2] / "assets" / "licenses"
+
 # A cell may hold several codes separated by ASCII comma, fullwidth ｜ or "|".
 CELL_SEPARATORS = re.compile(r"[,\uff5c|]")
 # A segment is valid only when the WHOLE stripped segment is
@@ -64,6 +66,7 @@ SCHEMES: Dict[str, Dict[str, object]] = {
         "license_notice": (
             "CC-BY-4.0（万象仓库，见 core/assets/licenses/rime-wanxiang/LICENSE）"
         ),
+        "license_sources": ("rime-wanxiang",),
     },
     "moqi": {
         "column": "墨奇",
@@ -78,6 +81,7 @@ SCHEMES: Dict[str, Dict[str, object]] = {
             "CC-BY-4.0（万象仓库，见 core/assets/licenses/rime-wanxiang/LICENSE）；"
             "MIT（墨奇码表仓库，见 core/assets/licenses/moqi/LICENSE）"
         ),
+        "license_sources": ("rime-wanxiang", "moqi"),
     },
     "yehe": {
         "column": "野鹤",
@@ -322,7 +326,11 @@ def _notice(scheme_id: str, scheme: Dict[str, object], stats: Dict[str, object])
         f"记录数：{stats['records']}",
         f"表 SHA-256：{stats['sha256']}",
     ]
-    return "\n".join(lines) + "\n"
+    notice = "\n".join(lines) + "\n"
+    # The published table travels without the repository, so the full texts go with it.
+    for name in scheme["license_sources"]:
+        notice += f"\n==== {name} ====\n\n" + (LICENSES / name / "LICENSE").read_text(encoding="utf-8")
+    return notice
 
 
 def _require_replaceable(output: Path, mode: str) -> None:

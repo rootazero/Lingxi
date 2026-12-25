@@ -14,11 +14,13 @@
 
 将以下原始文件放入 `core/data/sources/auxiliary/`：
 
-| 本地文件 | 官方来源 |
-| --- | --- |
-| `Properties.zip` | <https://www.cns11643.gov.tw/opendata/Properties.zip> |
-| `MapingTables.zip` | <https://www.cns11643.gov.tw/opendata/MapingTables.zip> |
-| `gf0023-2020.pdf` | [教育部 GF 0023—2020 正文](https://www.moe.gov.cn/jyb_xwfb/moe_2082/siju/yywzxxgls/ztzl_yywzgfbz/202103/W020210318300204215237.pdf) |
+| 本地文件 | 官方来源 | SHA-256 |
+| --- | --- | --- |
+| `Properties.zip` | <https://www.cns11643.gov.tw/opendata/Properties.zip> | `3d56ef14cc8099893245dac58fe4718d2fa64812b9159352a98a4588ad3efa5c` |
+| `MapingTables.zip` | <https://www.cns11643.gov.tw/opendata/MapingTables.zip> | `4502fcf7b433d679dee51127298929543ec7f4aa99be93cd219df1552bc3d2bf` |
+| `gf0023-2020.pdf` | [教育部 GF 0023—2020 正文](https://www.moe.gov.cn/jyb_xwfb/moe_2082/siju/yywzxxgls/ztzl_yywzgfbz/202103/W020210318300204215237.pdf) | `0ff0890afc34c5e486edeebafb05350dec69a7bf0d1d75044d7d3f7b722ec3d0` |
+
+`package_strokes.py` 固定了这三个摘要，任一文件不符就报错退出，不写任何文件。CNS 的两个 ZIP 会在原地址更新，官方不提供固定版本；教育部的 PDF 地址会从 HTTPS 跳转到 HTTP。所以本地文件要妥善保留。要采用新版文件时，先比较新旧码表，再同时更新脚本里的输入摘要、码表摘要和本文的字数。
 
 CNS 官方授权入口是 <https://data.gov.tw/dataset/5961>；选择其提供的 OFL 1.1 授权。GF 标准不被重新声明为 OFL：仅从其数值文字层提取 Unicode、笔画编号和计数事实，不复制 PDF、字体、字形或排版作品。详情见 `core/assets/licenses/cns11643/NOTICE-auxiliary.txt`。
 
@@ -33,7 +35,9 @@ python3 tools/auxiliary/verify_strokes.py --directory data/out
 
 大陆标准覆盖的所有字符必须有大陆笔顺，CNS 只补充标准以外的字符，不能悄悄混用两岸笔顺。同一 CNS 字符有歧义且无大陆覆盖时不生成该字。逐字来源、输入文件 SHA-256 和表文件 SHA-256 随资源保留。
 
-2026-11-13 的官方输入构建结果：77,052 个单字，其中大陆规范字 8,105 个、CNS 补充 68,947 个，大陆缺字为 0。表文件 SHA-256：`a3bb2a32a4147648d46368f8c207ada153057127ea5991c7a6f1bd407240fab6`。这些是资源覆盖统计，不是输入延迟或候选准确率指标。
+用上述文件构建的结果（2026-12-25）：76,388 个单字，其中大陆规范字 8,105 个、CNS 补充 68,283 个，大陆缺字为 0。表文件 SHA-256：`a4d1f2e5bd6534905625eab7e3812bf637e6448f4bb45615487c3add0acfd081`，打包时同样核对。这些是资源覆盖统计，不是输入延迟或候选准确率指标。
+
+2026-11-13 曾记录 77,052 字（表摘要 `a3bb2a32a4147648d46368f8c207ada153057127ea5991c7a6f1bd407240fab6`），多 664 字。当时的输入文件没有保留，差异原因未知。已确认的是当时的输入与现在不同：即使现有映射表里的每个汉字都有笔顺，也只有 77,041 字。官方现版与 GitHub 镜像 `yintzuyuan/CNS11643-OpenData` 的四个历史版本（2024-09 至 2026-03 的数据）只得到 76,380–76,401 字，都无法重现该数字。
 
 ## 运行时规则与导入
 

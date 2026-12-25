@@ -87,7 +87,7 @@ const NETWORK: &str = "Dictionary network: ";
 const VALIDATION: &str = "Dictionary validation: ";
 
 /// The raw cause goes to the log. The user gets Chinese text without local paths.
-pub(crate) fn user_message(raw: &str) -> String {
+pub fn user_message(raw: &str) -> String {
     eprintln!("Dictionary update: {raw}");
     for known in [
         NOT_CONFIGURED,
@@ -496,10 +496,10 @@ impl DictionaryUpdater {
         self.handle.installation.active()
     }
     /// Reads only the activation record, for callers that poll.
-    pub(crate) fn active_release_id(&self) -> Result<Option<String>> {
+    pub fn active_release_id(&self) -> Result<Option<String>> {
         self.handle.installation.active_id()
     }
-    pub(crate) fn resources_revision(&self) -> u64 {
+    pub fn resources_revision(&self) -> u64 {
         self.shared().revision
     }
 }
@@ -861,7 +861,7 @@ impl Worker {
                     .any(|r| active.path(r).symlink_metadata().is_ok());
                 let intact = parts.iter().all(|r| {
                     active.intact(r).is_ok()
-                        && crate::ffi_host::validate_resource(&active, r).is_ok()
+                        && crate::validation::validate_resource(&active, r).is_ok()
                 });
                 let (phase, message) = if intact && listed {
                     (OptionalPhase::Installed, None)
@@ -888,7 +888,7 @@ impl Worker {
                 };
                 if optional.kind == "auxiliary" {
                     auxiliary_position += 1;
-                    match crate::ffi_host::auxiliary_description(&active, optional) {
+                    match crate::validation::auxiliary_description(&active, optional) {
                         Ok(description) => {
                             state.name = description.display_name;
                             state.record_count = Some(description.record_counts.usable);
@@ -1129,7 +1129,7 @@ impl Worker {
             .resources
             .iter()
             .filter(|r| r.id == id && r.kind == "auxiliary")
-            .any(|r| crate::ffi_host::auxiliary_description(&active, r).is_err())
+            .any(|r| crate::validation::auxiliary_description(&active, r).is_err())
         {
             return Err(INVALID_METADATA.into());
         }
@@ -1139,7 +1139,7 @@ impl Worker {
                 .resources
                 .iter()
                 .filter(|r| own(&id).contains(&r.id))
-                .all(|r| crate::ffi_host::validate_resource(&active, r).is_ok())
+                .all(|r| crate::validation::validate_resource(&active, r).is_ok())
         };
         let present = self.installation.missing(manifest, &closure).is_empty();
         if wanted.contains(&id) && present && usable() {
@@ -1183,7 +1183,7 @@ impl Worker {
         let installed = installed?;
         let new = own(&id);
         for resource in manifest.resources.iter().filter(|r| new.contains(&r.id)) {
-            if let Err(error) = crate::ffi_host::validate_resource(&installed, resource) {
+            if let Err(error) = crate::validation::validate_resource(&installed, resource) {
                 eprintln!("Dictionary update: {error}");
                 self.installation.delete(&installed, &new)?;
                 return Err(INVALID_OPTIONAL.into());

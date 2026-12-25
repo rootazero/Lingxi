@@ -7,10 +7,7 @@ use std::{collections::BTreeSet, fs, path::PathBuf};
 
 impl ReleaseManifest {
     /// The IDs plus everything they depend on. IDs absent from this manifest are ignored.
-    pub(crate) fn closure<'a>(
-        &self,
-        ids: impl IntoIterator<Item = &'a String>,
-    ) -> BTreeSet<String> {
+    pub fn closure<'a>(&self, ids: impl IntoIterator<Item = &'a String>) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
         let mut pending: Vec<&String> = ids.into_iter().collect();
         while let Some(id) = pending.pop() {
@@ -109,7 +106,7 @@ impl Installation {
             },
         )
     }
-    pub(crate) fn installed_optional_ids(&self, release: &InstalledRelease) -> BTreeSet<String> {
+    pub fn installed_optional_ids(&self, release: &InstalledRelease) -> BTreeSet<String> {
         let manifest = &release.manifest;
         let required = manifest.required_ids();
         manifest

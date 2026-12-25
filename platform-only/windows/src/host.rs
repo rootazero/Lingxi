@@ -205,7 +205,7 @@ impl WindowsHost {
         self.engine_epoch
             .checked_add(1)
             .ok_or_else(|| host_error("engine epoch exhausted".to_owned()))?;
-        crate::ffi_host::validate_dictionary_release(release).map_err(host_error)?;
+        lingxi_dictionaries::validation::validate_dictionary_release(release).map_err(host_error)?;
         let resources = ResourcePaths::from_installed(release).map_err(host_error)?;
         let mut replacement = Self::create(
             self.config.clone(),

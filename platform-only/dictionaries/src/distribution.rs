@@ -1,5 +1,5 @@
 //! Platform-owned wire protocol and portable, atomic dictionary installation.
-use crate::config::replace_file;
+use crate::files::replace_file;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -81,7 +81,7 @@ fn capabilities(value: &BTreeMap<String, u32>) -> bool {
             ) && *version == 1
         })
 }
-pub(crate) fn valid_url(value: &str) -> bool {
+pub fn valid_url(value: &str) -> bool {
     let Ok(url) = value.parse::<ureq::http::Uri>() else {
         return false;
     };
@@ -254,12 +254,12 @@ impl InstalledRelease {
             .unwrap_or_else(|| self.root.join("releases").join(&self.manifest.release_id));
         directory.join(&resource.filename)
     }
-    pub(crate) fn intact(&self, resource: &Resource) -> Result<()> {
+    pub fn intact(&self, resource: &Resource) -> Result<()> {
         verify_file(&self.path(resource), resource)
     }
     /// Damage in a required resource fails the release. An optional one only disables itself,
     /// so callers check those one at a time.
-    pub(crate) fn verify(&self) -> Result<()> {
+    pub fn verify(&self) -> Result<()> {
         let required = self.manifest.required_ids();
         for r in self
             .manifest
@@ -305,10 +305,10 @@ impl Installation {
         self.load(self.state()?.active.as_deref())
     }
     /// Reads only the activation record, for callers that poll.
-    pub(crate) fn active_id(&self) -> Result<Option<String>> {
+    pub fn active_id(&self) -> Result<Option<String>> {
         Ok(self.state()?.active)
     }
-    pub(crate) fn has_previous(&self) -> Result<bool> {
+    pub fn has_previous(&self) -> Result<bool> {
         Ok(self.state()?.previous.is_some())
     }
     pub fn previous(&self) -> Result<Option<InstalledRelease>> {
@@ -317,7 +317,7 @@ impl Installation {
     pub fn blocked(&self) -> Result<BTreeSet<String>> {
         Ok(self.state()?.blocked)
     }
-    pub(crate) fn release(&self, id: &str) -> Result<Option<InstalledRelease>> {
+    pub fn release(&self, id: &str) -> Result<Option<InstalledRelease>> {
         self.load_record(Some(id))
     }
     fn load(&self, id: Option<&str>) -> Result<Option<InstalledRelease>> {
@@ -442,7 +442,7 @@ impl Installation {
         Ok(installed)
     }
     /// A linked directory below the root would redirect writes or deletions outside it.
-    pub(crate) fn reject_links(&self, directory: &Path) -> Result<()> {
+    pub fn reject_links(&self, directory: &Path) -> Result<()> {
         let linked = directory
             .ancestors()
             .take_while(|path| *path != self.root)
@@ -477,7 +477,7 @@ impl Installation {
         self.rollback_prepared(&target)?;
         Ok(target)
     }
-    pub(crate) fn rollback_prepared(&self, target: &InstalledRelease) -> Result<()> {
+    pub fn rollback_prepared(&self, target: &InstalledRelease) -> Result<()> {
         let mut state = self.state()?;
         if state.previous.as_ref() != Some(&target.manifest.release_id) || target.root != self.root
         {
@@ -493,7 +493,7 @@ impl Installation {
     }
 }
 static SERIAL: AtomicU64 = AtomicU64::new(0);
-pub(crate) fn atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+pub fn atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let parent = path.parent().ok_or("Missing record parent")?;
     fs::create_dir_all(parent).map_err(error)?;
     let temp = parent.join(format!(
@@ -514,7 +514,7 @@ pub(crate) fn atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     }
     result
 }
-pub(crate) fn read_json<T: for<'a> Deserialize<'a> + Default>(path: &Path) -> Result<T> {
+pub fn read_json<T: for<'a> Deserialize<'a> + Default>(path: &Path) -> Result<T> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(error),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),

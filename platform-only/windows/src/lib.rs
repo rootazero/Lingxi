@@ -2,8 +2,6 @@ pub mod ai;
 pub mod config;
 pub mod desktop;
 pub mod dictionary_library;
-pub mod dictionary_updates;
-pub mod distribution;
 mod ffi_host;
 pub mod host;
 pub mod input;
@@ -12,7 +10,6 @@ mod output;
 pub mod offline_settings;
 #[cfg(windows)]
 pub mod provider;
-mod resource_scope;
 pub mod resources;
 #[cfg(windows)]
 pub mod rewrite;
@@ -25,6 +22,7 @@ pub mod types;
 pub mod voice;
 mod workbench_history;
 
+pub use lingxi_dictionaries::{distribution, updates as dictionary_updates};
 pub use workbench_history::{WorkbenchHistorySettings, WorkbenchHistoryStatus};
 pub use config::{ConfigError, ConfigStore};
 pub use dictionary_library::{

@@ -132,7 +132,7 @@ pub fn create_user_host(app_root: &Path) -> NativeHost {
     )
     .active()
     {
-        Ok(Some(release)) => crate::ffi_host::validate_dictionary_release(&release)
+        Ok(Some(release)) => lingxi_dictionaries::validation::validate_dictionary_release(&release)
             .and_then(|()| ResourcePaths::from_installed(&release)),
         Ok(None) if cfg!(debug_assertions) => ResourcePaths::resolve_development(&development_root)
             .map_err(|e| e.to_string()),
@@ -187,7 +187,7 @@ pub fn dictionary_updater() -> Result<crate::dictionary_updates::DictionaryUpdat
     let updater = crate::dictionary_updates::DictionaryUpdater::start(
         root.clone(),
         channel,
-        crate::ffi_host::validate_dictionary_release,
+        lingxi_dictionaries::validation::validate_dictionary_release,
     )?;
     updaters.insert(root, updater.clone());
     Ok(updater)

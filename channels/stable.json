@@ -1,0 +1,18 @@
+{
+  "releases": [
+    {
+      "capabilities": {
+        "auxiliary": 1,
+        "emoji": 1,
+        "english": 1,
+        "lx": 1
+      },
+      "manifest_sha256": "6bc505db82ffd9d303ba71bde1ffb18124c83d8fafd1b6ac1edf2e2294ed1228",
+      "manifest_url": "https://github.com/rootazero/Lingxi/releases/download/dict-2026.12.27.1/manifest.json",
+      "release_id": "2026.12.27.1",
+      "series": "lx1"
+    }
+  ],
+  "schema_version": 1,
+  "withdrawn_release_ids": []
+}

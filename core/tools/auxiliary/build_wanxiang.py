@@ -392,11 +392,6 @@ def build(source: Path, output: Path, mode: str) -> Dict[str, object]:
             if mode == "release":
                 table_path = staging / f"{scheme_id}.tsv"
                 metadata_path = staging / f"{scheme_id}-metadata.json"
-                table_path.write_text(str(stats["text"]), encoding="utf-8")
-                metadata_path.write_text(
-                    json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                    encoding="utf-8",
-                )
                 (staging / f"NOTICE-{scheme_id}.txt").write_text(
                     _notice(scheme_id, scheme, stats), encoding="utf-8"
                 )
@@ -404,11 +399,12 @@ def build(source: Path, output: Path, mode: str) -> Dict[str, object]:
                 table_path = staging / f"local-{scheme_id}" / "table.tsv"
                 metadata_path = staging / f"local-{scheme_id}" / "manifest.json"
                 table_path.parent.mkdir(parents=True, exist_ok=True)
-                table_path.write_text(str(stats["text"]), encoding="utf-8")
-                metadata_path.write_text(
-                    json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-                    encoding="utf-8",
-                )
+            # Preserve the exact bytes hashed above, including LF on Windows.
+            table_path.write_bytes(str(stats["text"]).encode("utf-8"))
+            metadata_path.write_text(
+                json.dumps(metadata, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
             verify_manifest.validate(metadata_path, table_path)
 
         _require_replaceable(output, mode)

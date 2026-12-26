@@ -16,7 +16,7 @@ sudo cmake --install build          # lingxi.so 装到 fcitx5 插件目录，配
 
 # 词库命令；渠道地址在编译时写入，只接受 HTTPS，不设置就不能下载
 cd platform-only/linux/dict
-LINGXI_DICTIONARY_CHANNEL_URL=https://…/channel.json CARGO_TARGET_DIR=target cargo build --release --locked
+LINGXI_DICTIONARY_CHANNEL_URL=https://raw.githubusercontent.com/rootazero/Lingxi/dictionary-channel/channels/stable.json CARGO_TARGET_DIR=target cargo build --release --locked
 sudo install target/release/lingxi-dict /usr/local/bin/
 ```
 

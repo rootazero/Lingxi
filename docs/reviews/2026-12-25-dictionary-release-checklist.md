@@ -1,6 +1,13 @@
 # 词库与辅助码正式发布前清单（2026-12-25）
 
-现状：词库还没有正式发布过。发布流程只在本机用真实资源试运行过，没有创建 GitHub Release，也没有改动任何渠道文件。
+现状（2026-12-27 更新）：仓库已公开，首个正式词库 [`dict-2026.12.27.1`](https://github.com/rootazero/Lingxi/releases/tag/dict-2026.12.27.1) 已发布，带笔画、万象、墨奇三套码表。这次由人工用 `distribution/assemble.py` 和 `distribution/release.py` 组装、上传和核对，没有使用第 2 节的工作流。
+
+- 渠道地址：`https://raw.githubusercontent.com/rootazero/Lingxi/dictionary-channel/channels/stable.json`，存放在只含渠道文件的 `dictionary-channel` 分支。
+- 已验证：全部附件匿名下载后哈希一致；Linux 从空配置首次下载，再安装和删除码表。
+- 未验证：macOS、iOS、Windows、Android 用正式渠道首次启动；撤回与恢复。
+- 未完成：第 2 节的工作流改写、`dictionary-channel` 分支保护。
+
+以下为发布前的记录。
 
 下面的事项按先后排列，前一组没完成时，后一组无法验证。
 

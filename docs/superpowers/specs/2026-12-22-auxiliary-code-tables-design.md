@@ -153,7 +153,7 @@ Apple、Windows、Android 各自实现这项计算，并共用 `distribution/fix
 
 资源附件放在当前仓库的 GitHub Releases，标签使用 `dict-<release_id>`，与 App 版本区分，不再另建 `lingxi-dictionaries` 仓库。客户端只有一个由构建配置注入的渠道地址，继续要求 HTTPS，仅本机回环地址可用 HTTP。
 
-仓库私有期间，匿名请求会失败，界面显示下载失败原因和重试入口。客户端不内置 GitHub 令牌。官网建成后，按分发设计第 9 节切换渠道，客户端代码不变。正式发布前，仓库或附件必须能匿名访问。
+仓库已公开，附件可匿名下载；渠道地址为 `https://raw.githubusercontent.com/rootazero/Lingxi/dictionary-channel/channels/stable.json`（2026-12-27 修订）。下载失败时界面显示原因和重试入口。客户端不内置 GitHub 令牌。官网建成后，按分发设计第 9 节切换渠道，客户端代码不变。仓库和附件必须保持可匿名访问。
 
 ### 6.6 本地测试
 

@@ -27,6 +27,14 @@ class ReleaseChannelTest {
         assertNull(choose(tables, withdrawn = setOf(tables.releaseId)))
     }
 
+    @Test fun onlyAnOfferedReleaseCanNeedANewerApp() {
+        val newer = tables.copy(releaseId = "2027.1.1.1", capabilities = tables.capabilities + ("lx" to 2))
+        val withdrawn = setOf(tables.releaseId)
+        assertEquals("当前通道没有兼容的词库版本", noReleaseMessage(listOf(newer, tables), withdrawn))
+        assertEquals("暂时没有可用的词库版本，请稍后重试", noReleaseMessage(listOf(tables), withdrawn))
+        assertEquals("暂时没有可用的词库版本，请稍后重试", noReleaseMessage(emptyList(), emptySet()))
+    }
+
     @Test fun releaseNeedingSomethingUnsupportedIsSkipped() {
         val newer = "2027.1.1.1"
         val wubi = ChannelRelease("wubi86-v1", newer, tables.capabilities + ("wubi86" to 1))

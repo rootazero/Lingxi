@@ -807,9 +807,21 @@ impl Worker {
                 }
             }
         } else {
+            // Only a release that is still offered can need a newer program.
+            let offered = channel
+                .releases
+                .iter()
+                .any(|entry| !channel.withdrawn_release_ids.contains(&entry.release_id));
+            let message = if offered {
+                "没有兼容词库；请检查 App 更新"
+            } else if withdrawn {
+                "已安装的词库版本已被撤回，暂时没有可替换的版本"
+            } else {
+                "暂时没有可用的词库版本，请稍后重试"
+            };
             self.update(|s| {
                 s.view.phase = "incompatible".into();
-                s.view.message = Some("没有兼容词库；请检查 App 更新".into());
+                s.view.message = Some(message.into());
             });
             Ok(())
         };

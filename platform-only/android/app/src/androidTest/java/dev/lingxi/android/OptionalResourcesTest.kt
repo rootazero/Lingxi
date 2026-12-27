@@ -71,7 +71,7 @@ class OptionalResourcesTest {
 
         channel.put("withdrawn_release_ids", JSONArray(listOf("2026.12.22.3")))
         val refused = runCatching { installer.channelRelease(channel.toString().toByteArray()) }.exceptionOrNull()
-        assertEquals("当前通道没有兼容的词库版本", refused?.message)
+        assertEquals("暂时没有可用的词库版本，请稍后重试", refused?.message)
     }
 
     @Test fun firstInstallDownloadsOnlyRequiredAndOpensWithoutOptionalExtension() {

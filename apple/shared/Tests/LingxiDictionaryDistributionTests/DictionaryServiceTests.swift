@@ -309,6 +309,57 @@ struct DictionaryServiceTests {
         #expect(try DictionaryInstallation(root: root).blockedReleaseIDs().contains("2026.11.14.1"))
     }
 
+    @Test func withdrawalReturnsToTheOlderReleaseAndTheOnlyReleaseKeepsWorking() async throws {
+        let first = "2026.11.13.1", second = "2026.11.14.1"
+        let files = FileManager.default
+        let served = try temporaryRoot().appendingPathComponent("served"), root = try temporaryRoot(), empty = try temporaryRoot()
+        defer { for url in [served.deletingLastPathComponent(), root, empty] { try? files.removeItem(at: url) } }
+        try files.copyItem(at: fixture, to: served)
+        let manifestURL = served.appendingPathComponent("release/manifest.json")
+        let original = try Data(contentsOf: manifestURL)
+        func withdraw(_ id: String) throws {
+            try JSONEncoder().encode([id]).write(to: served.appendingPathComponent("withdrawn.json"))
+        }
+        let server = try HTTPFixture(root: served)
+        func service(_ root: URL) throws -> DictionaryUpdateService {
+            try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { _ in })
+        }
+        let updates = try service(root)
+        await updates.check(manual: true)
+        try await updates.activatePrepared()
+        var newer = try JSONDecoder().decode(DictionaryRelease.self, from: original)
+        newer.releaseID = second
+        newer.resources = newer.resources.map { var item = $0; item.version = second; return item }
+        try JSONEncoder().encode(newer).write(to: manifestURL)
+        await updates.check(manual: true)
+        await updates.installAvailable()
+        try await updates.activatePrepared()
+        #expect(await updates.snapshot().activeReleaseID == second)
+
+        try withdraw(second)
+        try original.write(to: manifestURL)
+        await updates.check(manual: true)
+        #expect(await updates.snapshot().activeWithdrawn)
+        #expect(await updates.snapshot().phase == .available)
+        #expect(await updates.snapshot().availableReleaseID == first)
+        await updates.installAvailable()
+        try await updates.activatePrepared()
+        await updates.check(manual: true)
+        #expect(await updates.snapshot().phase == .current)
+        #expect(await updates.snapshot().activeReleaseID == first)
+        #expect(await updates.snapshot().activeWithdrawn == false)
+
+        try withdraw(first)
+        await updates.check(manual: true)
+        #expect(await updates.snapshot().message == "已安装的词库版本已被撤回，暂时没有可替换的版本。")
+        #expect(try DictionaryInstallation(root: root).active()?.release.releaseID == first)
+
+        let fresh = try service(empty)
+        await fresh.check(manual: true)
+        #expect(await fresh.snapshot().message == "暂时没有可用的词库版本，请稍后重试。")
+        #expect(await fresh.snapshot().activeReleaseID == nil)
+    }
+
     private func prepare(_ id: String, in installation: DictionaryInstallation) throws -> InstalledDictionaryRelease {
         let stage = installation.root.appendingPathComponent("staging/\(id)")
         try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)

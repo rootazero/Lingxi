@@ -478,7 +478,14 @@ public actor DictionaryUpdateService {
                 } else { view.phase = .current }
             } else {
                 view.phase = .incompatible
-                view.message = "没有适用于当前 App 的词库版本，请先更新 App。"
+                // Only a release that is still offered can need a newer App.
+                let offered = catalog.releases.contains { !catalog.withdrawnReleaseIDs.contains($0.releaseID) }
+                view.message = switch (view.activeWithdrawn, offered) {
+                case (true, true): "已安装的词库版本已被撤回，请先更新 App 再获取新版本。"
+                case (true, false): "已安装的词库版本已被撤回，暂时没有可替换的版本。"
+                case (false, true): "没有适用于当前 App 的词库版本，请先更新 App。"
+                case (false, false): "暂时没有可用的词库版本，请稍后重试。"
+                }
             }
             persistent.catalog = data
             persistent.etag = http.value(forHTTPHeaderField: "ETag") ?? persistent.etag

@@ -13,6 +13,11 @@ internal fun compatibleRelease(releases: List<ChannelRelease>, withdrawn: Set<St
             release.capabilities.all { (name, version) -> version in 1..(SUPPORTED_CAPABILITIES[name] ?: 0) }
     }.maxWithOrNull { left, right -> compareReleaseIds(left.releaseId, right.releaseId) }
 
+/** Why [compatibleRelease] found nothing. Only a release that is still offered can need a newer app. */
+internal fun noReleaseMessage(releases: List<ChannelRelease>, withdrawn: Set<String>): String =
+    if (releases.any { it.releaseId !in withdrawn }) "当前通道没有兼容的词库版本"
+    else "暂时没有可用的词库版本，请稍后重试"
+
 private fun compareReleaseIds(left: String, right: String): Int {
     val a = left.split('.').map { it.toLongOrNull() ?: 0 }
     val b = right.split('.').map { it.toLongOrNull() ?: 0 }

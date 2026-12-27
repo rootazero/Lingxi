@@ -43,7 +43,10 @@ class Handler(BaseHTTPRequestHandler):
         # Reloaded per request so a test can publish another release mid-run.
         manifest = json.loads((root / "release/manifest.json").read_text())
         origin = f"http://127.0.0.1:{self.server.server_port}"
-        etag = f'"{manifest["release_id"]}"'
+        # Optional list of withdrawn IDs. A withdrawn release is no longer offered.
+        listed = root / "withdrawn.json"
+        withdrawn = json.loads(listed.read_text()) if listed.is_file() else []
+        etag = f'"{"-".join([manifest["release_id"], *withdrawn])}"'
         if mode == "slow" and self.path == "/channel.json":
             time.sleep(0.3)
         updated = {**manifest, "resources": [{**r, "url": f"{origin}/{r['filename']}"} for r in manifest["resources"]]}
@@ -60,9 +63,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Retry-After", "3600")
                 self.end_headers()
                 return
-            channel = {"schema_version": 1, "withdrawn_release_ids": [], "releases": [
+            channel = {"schema_version": 1, "withdrawn_release_ids": withdrawn, "releases": [
                 dict(series="lx1", release_id=manifest["release_id"], capabilities=manifest["capabilities"],
-                     manifest_url=f"{origin}/manifest.json", manifest_sha256=hashlib.sha256(body).hexdigest())]}
+                     manifest_url=f"{origin}/manifest.json", manifest_sha256=hashlib.sha256(body).hexdigest())]
+                if manifest["release_id"] not in withdrawn else []}
             body = json.dumps(channel).encode()
         elif self.path == "/manifest.json":
             if mode == "bad-manifest":

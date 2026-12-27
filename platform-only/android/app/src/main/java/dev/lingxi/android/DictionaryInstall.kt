@@ -93,9 +93,10 @@ internal class DictionaryInstall(private val store: LingxiStore) {
             ChannelRelease(entry.getString("series"), entry.getString("release_id"),
                 capabilities.keys().asSequence().associateWith { capabilities.optInt(it) })
         }
-        val chosen = compatibleRelease(published.keys.toList(),
-            objectsAsStrings(channel.getJSONArray("withdrawn_release_ids")))
-            ?: throw ResourceException("当前通道没有兼容的词库版本")
+        val releases = published.keys.toList()
+        val withdrawn = objectsAsStrings(channel.getJSONArray("withdrawn_release_ids"))
+        val chosen = compatibleRelease(releases, withdrawn)
+            ?: throw ResourceException(noReleaseMessage(releases, withdrawn))
         return published.getValue(chosen)
     }
 

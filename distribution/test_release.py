@@ -760,6 +760,19 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "revision"):
             self.build()
 
+    def test_withdrawal_removes_only_that_release(self):
+        other = dict(series="legacy", release_id="2025.01.01.1")
+        channel = {"schema_version": 1, "releases": [other, dict(series="lx1", release_id="2026.11.13.1")],
+                   "withdrawn_release_ids": ["2026.11.12.1"]}
+        result = release.withdraw_release(channel, "2026.11.13.1")
+        self.assertEqual(result["releases"], [other])
+        self.assertEqual(result["withdrawn_release_ids"], ["2026.11.12.1", "2026.11.13.1"])
+        self.assertEqual(release.withdraw_release(result, "2026.11.13.1"), result)
+
+    def test_withdrawal_of_an_invalid_id_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "release ID"):
+            release.withdraw_release({"schema_version": 1, "releases": [], "withdrawn_release_ids": []}, "latest")
+
     def test_withdrawn_release_cannot_be_promoted(self):
         self.build()
         with self.assertRaisesRegex(ValueError, "withdrawn"):

@@ -113,6 +113,14 @@ impl Fixture {
         fs::write(file, serde_json::to_vec(&manifest).unwrap()).unwrap();
     }
 
+    fn withdraw(&self, id: &str) {
+        fs::write(
+            self.root.join("fixture/withdrawn.json"),
+            serde_json::to_vec(&[id]).unwrap(),
+        )
+        .unwrap();
+    }
+
     fn command(&self, arguments: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_lingxi-dict"));
         command
@@ -273,6 +281,45 @@ fn an_update_that_drops_a_downloaded_table_needs_confirmation() {
     assert_eq!(fixture.active().as_deref(), Some(FIRST));
     fixture.ok(&["update", "--drop-missing"]);
     assert_eq!(fixture.active().as_deref(), Some(SECOND));
+}
+
+#[test]
+fn a_withdrawn_release_is_replaced_by_the_one_the_channel_returns_to() {
+    let fixture = Fixture::new();
+    fixture.ok(&["update"]);
+    fixture.ok(&["install", "moqi"]);
+    fixture.publish(|manifest| manifest.release_id = SECOND.into());
+    fixture.ok(&["update"]);
+    assert_eq!(fixture.active().as_deref(), Some(SECOND));
+
+    fixture.withdraw(SECOND);
+    fixture.publish(|manifest| manifest.release_id = FIRST.into());
+    assert!(fixture.ok(&["update"]).contains(FIRST));
+    assert_eq!(fixture.active().as_deref(), Some(FIRST));
+    assert!(fixture.row("moqi").contains("已下载"));
+    assert!(fixture.ok(&["update"]).contains("已是最新版本"));
+
+    // The corrected version is a new release.
+    fixture.publish(|manifest| manifest.release_id = "2026.12.31.2".into());
+    fixture.ok(&["update"]);
+    assert_eq!(fixture.active().as_deref(), Some("2026.12.31.2"));
+}
+
+#[test]
+fn withdrawing_the_only_release_keeps_it_working_and_does_not_blame_the_program() {
+    let fixture = Fixture::new();
+    fixture.ok(&["update"]);
+    fixture.withdraw(FIRST);
+    let reason = fixture.refused(&["update"]);
+    assert!(reason.contains("撤回"), "{reason}");
+    assert_eq!(fixture.active().as_deref(), Some(FIRST));
+    assert!(fixture.row("moqi").contains("未下载"));
+
+    let fresh = Fixture::new();
+    fresh.withdraw(FIRST);
+    let reason = fresh.refused(&["update"]);
+    assert!(reason.contains("暂时没有可用"), "{reason}");
+    assert_eq!(fresh.active(), None);
 }
 
 #[test]

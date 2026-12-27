@@ -65,11 +65,15 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def require_release_id(value) -> None:
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}\.\d{2}\.\d{2}\.\d+", value):
+        raise ValueError(f"invalid release ID: {value!r}")
+
+
 def validate_manifest(manifest):
     if manifest.get("schema_version") != 1:
         raise ValueError("unsupported manifest schema")
-    if not re.fullmatch(r"\d{4}\.\d{2}\.\d{2}\.\d+", manifest["release_id"]):
-        raise ValueError("invalid release_id")
+    require_release_id(manifest["release_id"])
     for field in ["tool_revision", "source_revision"]:
         if not re.fullmatch(r"[0-9a-f]{40}", manifest.get(field, "")):
             raise ValueError(f"{field} must be a pinned full revision")
@@ -283,6 +287,23 @@ def promote_channel(channel: dict, directory: Path, series: str, manifest_url: s
     return {**channel, "releases": [r for r in channel["releases"] if r["series"] != series] + [entry]}
 
 
+def withdraw_release(channel: dict, release_id: str) -> dict:
+    """Stops offering a release. Promote an older one afterwards to give its users a replacement."""
+    if channel.get("schema_version") != 1:
+        raise ValueError("unsupported channel schema")
+    require_release_id(release_id)
+    withdrawn = channel.get("withdrawn_release_ids", [])
+    return {**channel, "releases": [r for r in channel["releases"] if r["release_id"] != release_id],
+            "withdrawn_release_ids": withdrawn if release_id in withdrawn else [*withdrawn, release_id]}
+
+
+def save_channel(path: Path, channel: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pending = path.with_suffix(".pending")
+    write_json(pending, channel)
+    pending.replace(path)
+
+
 def download(url, target):
     require_url(url)
     with urlopen(Request(url, headers={"User-Agent": "Lingxi-release-verifier/1"}), timeout=120) as response:
@@ -322,6 +343,9 @@ def main():
     channel.add_argument("--directory", type=Path, required=True)
     channel.add_argument("--series", required=True)
     channel.add_argument("--manifest-url", required=True)
+    withdraw = commands.add_parser("withdraw")
+    withdraw.add_argument("--channel", type=Path, required=True)
+    withdraw.add_argument("--release-id", required=True)
     args = parser.parse_args()
     if args.command == "build":
         result = build_release(args.source, args.output, args.release_id, args.base_url)
@@ -330,11 +354,10 @@ def main():
     elif args.command == "verify-remote":
         result = verify_remote(args.manifest_url, args.sha256)
     else:
-        result = promote_channel(json.loads(args.channel.read_text()), args.directory, args.series, args.manifest_url)
-        args.channel.parent.mkdir(parents=True, exist_ok=True)
-        pending = args.channel.with_suffix(".pending")
-        write_json(pending, result)
-        pending.replace(args.channel)
+        channel = json.loads(args.channel.read_text())
+        result = (withdraw_release(channel, args.release_id) if args.command == "withdraw"
+                  else promote_channel(channel, args.directory, args.series, args.manifest_url))
+        save_channel(args.channel, result)
     print(json.dumps({"status": "verified", "release_id": result.get("release_id"), "schema_version": result["schema_version"]}))
 
 

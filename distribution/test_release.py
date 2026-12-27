@@ -452,27 +452,20 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(promoted["releases"][:-1], channel["releases"])
         self.assertEqual([r for r in promoted["releases"] if r["capabilities"] == legacy["capabilities"]], channel["releases"])
 
-    def test_workflow_verifier_accepts_legacy_release_without_recipe_tools(self):
+    def test_verify_command_checks_the_series(self):
         self.build()
-        script = Path(__file__).parent / "repository/verify_release_series.py"
-        verifier = self.root / script.name
-        verifier.write_bytes(script.read_bytes())
-        command = [sys.executable, str(verifier), str(self.output / "manifest.json"), "--series"]
+        command = [sys.executable, str(Path(release.__file__).resolve()), "verify", str(self.output), "--series"]
         subprocess.run(command + ["lx1"], cwd=self.root, check=True, capture_output=True, text=True)
         mismatch = subprocess.run(command + ["wubi86-v1"], cwd=self.root, capture_output=True, text=True)
         self.assertNotEqual(mismatch.returncode, 0)
         self.assertIn("wubi86-v1", mismatch.stderr)
 
-        manifest_path = self.output / "manifest.json"
-        manifest = json.loads(manifest_path.read_text())
+        manifest = json.loads((self.output / "manifest.json").read_text())
         for invalid in (0, 2, True, 1.0, "1", None):
-            with self.subTest(capability=repr(invalid)):
-                manifest["capabilities"]["wubi86"] = invalid
-                release.write_json(manifest_path, manifest)
-                for series in ("lx1", "wubi86-v1"):
-                    result = subprocess.run(command + [series], cwd=self.root, capture_output=True, text=True)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("wubi86", result.stderr)
+            manifest["capabilities"]["wubi86"] = invalid
+            for series in ("lx1", "wubi86-v1"):
+                with self.subTest(capability=repr(invalid), series=series), self.assertRaisesRegex(ValueError, "wubi86"):
+                    release.validate_release_series(manifest, series)
 
     def test_golden_lexical_companions_share_the_release_contract(self):
         manifest = release.verify_release(Path(__file__).parent / "fixtures/synthetic-v2/release")

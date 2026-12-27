@@ -11,11 +11,8 @@ import tempfile
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-if __package__:
-    from .repository.verify_release_series import MAX_RELEASE_MANIFEST_BYTES, safe_name, validate_release_series
-else:
-    from repository.verify_release_series import MAX_RELEASE_MANIFEST_BYTES, safe_name, validate_release_series
-
+WUBI_SERIES = "wubi86-v1"
+MAX_RELEASE_MANIFEST_BYTES = 256 * 1024
 MAX_LEXICONS = 256  # native distribution adapter, excluding sidecars
 KINDS = {"base", "extension", "english", "emoji", "emoji_search", "levels", "auxiliary", "metadata", "license", "wubi86"}
 OFFICIAL_AUXILIARY_IDS = {"builtin-strokes", "wanxiang", "moqi"}
@@ -33,6 +30,27 @@ PUBLICATION_FILENAME_PATTERNS = {
     "license": r"(?!.*(?:\.tsv|\.lx|\.json)$).+",
 }
 AUXILIARY_ROW = re.compile(r"[^\x00-\x7F]\t[a-z]+")
+
+
+def safe_name(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value) or value in {".", ".."}:
+        raise ValueError(f"unsafe name: {value!r}")
+    return value
+
+
+def validate_release_series(manifest: dict, series: str) -> None:
+    safe_name(series)
+    capabilities = manifest.get("capabilities")
+    resources = manifest.get("resources")
+    if not isinstance(capabilities, dict) or not isinstance(resources, list):
+        raise ValueError("invalid dictionary manifest capabilities or resources")
+    has_capability = "wubi86" in capabilities
+    wubi_version = capabilities.get("wubi86")
+    if has_capability and (type(wubi_version) is not int or wubi_version != 1):
+        raise ValueError("wubi86 capability must be the integer 1")
+    wubi_resources = sum(resource["kind"] == "wubi86" for resource in resources)
+    if (series == WUBI_SERIES) != has_capability or wubi_resources != int(has_capability):
+        raise ValueError("the wubi86-v1 series, wubi86 capability, and exactly one wubi86 resource must be used together")
 
 
 def require_url(value):

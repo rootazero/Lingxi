@@ -3,9 +3,11 @@
 现状（2026-12-27 更新）：仓库已公开，首个正式词库 [`dict-2026.12.27.1`](https://github.com/rootazero/Lingxi/releases/tag/dict-2026.12.27.1) 已发布，带笔画、万象、墨奇三套码表。这次由人工用 `distribution/assemble.py` 和 `distribution/release.py` 组装、上传和核对，没有使用第 2 节的工作流。
 
 - 渠道地址：`https://raw.githubusercontent.com/rootazero/Lingxi/dictionary-channel/channels/stable.json`，存放在只含渠道文件的 `dictionary-channel` 分支。
-- 已验证：全部附件匿名下载后哈希一致；Linux 从空配置首次下载，再安装和删除码表。
-- 未验证：macOS、iOS、Windows、Android 用正式渠道首次启动；撤回与恢复。
-- 未完成：第 2 节的工作流改写、`dictionary-channel` 分支保护。
+- 已用正式渠道从空状态首次下载：Linux、macOS、iOS 模拟器、Android 模拟器、Windows。其中 macOS 和 Windows 用的是测试程序，未走打包后的界面；iOS 未测码表下载和打字。
+- 撤回与恢复：2026-12-27 在本机用真实词库、真实发布命令和 `lingxi-dict` 演练通过，没有改动线上渠道。
+- 发布流程已改写，第 2 节的各项均已处理，操作步骤见[发布说明](../../distribution/README.md)。工作流本身还没有在 GitHub 上运行过。
+- `dictionary-channel` 分支已禁止强推和删除。
+- 未完成：在仓库设置中建立带审批人的 `dictionary-stable` 环境。
 
 以下为发布前的记录。
 
@@ -22,7 +24,7 @@
 
 ## 2. 需要改写的发布流程
 
-[`distribution/repository/`](../../distribution/repository/README.md) 仍按“另建词库仓库”编写。既然改用本仓库的 Releases，以下各处要改。它们取决于第 1 节的渠道位置，所以本轮只列出，没有改动。
+`distribution/repository/`（已删除）当时仍按“另建词库仓库”编写。既然改用本仓库的 Releases，以下各处要改。它们取决于第 1 节的渠道位置，所以本轮只列出，没有改动。
 
 | 位置 | 现在 | 应改为 |
 | --- | --- | --- |

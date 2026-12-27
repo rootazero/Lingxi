@@ -1,0 +1,67 @@
+# Publishes or withdraws official dictionaries. Never builds them: see distribution/README.md.
+name: dictionary-release
+run-name: ${{ inputs.action }} ${{ inputs.release_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Publish an uploaded draft, or withdraw a release
+        type: choice
+        options: [publish, withdraw]
+        required: true
+      release_id:
+        description: Release to publish or withdraw (YYYY.MM.DD.N)
+        required: true
+      replacement:
+        description: Withdraw only - published release to offer instead
+        required: false
+      manifest_sha256:
+        description: Manifest SHA-256 of the release being published, or of the replacement
+        required: false
+      series:
+        description: Compatibility series
+        default: lx1
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: dictionary-release
+  cancel-in-progress: false
+env:
+  GH_TOKEN: ${{ github.token }}
+  RELEASE_ID: ${{ inputs.release_id }}
+  REPLACEMENT: ${{ inputs.replacement }}
+  MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+  SERIES: ${{ inputs.series }}
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # Drafts are invisible to read-only tokens.
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify the draft
+        if: inputs.action == 'publish'
+        run: python3 distribution/publish.py check --release-id "$RELEASE_ID" --sha256 "$MANIFEST_SHA256" --series "$SERIES"
+      - name: Verify the replacement
+        if: inputs.action == 'withdraw' && inputs.replacement != ''
+        run: python3 distribution/publish.py check --release-id "$REPLACEMENT" --sha256 "$MANIFEST_SHA256" --series "$SERIES"
+  release:
+    needs: check
+    runs-on: ubuntu-latest
+    environment: dictionary-stable
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Publish, verify anonymously, then offer in the channel
+        if: inputs.action == 'publish'
+        run: python3 distribution/publish.py publish --release-id "$RELEASE_ID" --sha256 "$MANIFEST_SHA256" --series "$SERIES"
+      - name: Withdraw
+        if: inputs.action == 'withdraw'
+        run: python3 distribution/publish.py withdraw --release-id "$RELEASE_ID" --replacement "$REPLACEMENT" --sha256 "$MANIFEST_SHA256" --series "$SERIES"

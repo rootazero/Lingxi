@@ -943,6 +943,51 @@ struct DictionaryServiceTests {
         #expect(await missing.snapshot().message == "没有配置词库下载地址。")
     }
 
+    @Test func aBrieflyBusyServerIsAskedAgainWithinTheSameCheck() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try harness.fail("channel.json", "busy 2")
+        try harness.fail("manifest.json", "busy 1")
+        try harness.fail("base.lx", "busy 1")
+        let service = try harness.service()
+        await service.check(manual: true)
+        #expect(await service.snapshot().phase == .readyToActivate)
+        #expect(await service.snapshot().policy.failureCount == 0)
+        for (name, count) in [("channel.json", 3), ("manifest.json", 2), ("base.lx", 2)] {
+            #expect(harness.requests().filter { $0 == name }.count == count, "\(name)")
+        }
+    }
+
+    /// Four tries, or one when the server asks for a longer wait than a check may take.
+    @Test(arguments: [("busy 99", 4), ("busy 99 3600", 1)])
+    func aServerThatStaysBusyCountsAsOneFailure(rule: String, tries: Int) async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try harness.fail("channel.json", rule)
+        let service = try harness.service()
+        await service.check(manual: true)
+        let view = await service.snapshot()
+        #expect(view.phase == .failed)
+        #expect(view.lastHTTPStatus == 503)
+        #expect(view.policy.failureCount == 1)
+        #expect(harness.requests().count == tries)
+    }
+
+    @Test func cancellingWhileWaitingToAskAgainStopsTheCheck() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try harness.fail("channel.json", "busy 99")
+        let service = try harness.service()
+        let check = Task { await service.check(manual: true) }
+        try await harness.waitForRequest("channel.json", times: 2)
+        try await Task.sleep(for: .milliseconds(200))
+        await service.cancel()
+        await check.value
+        #expect(await service.snapshot().phase == .idle)
+        #expect(await service.snapshot().policy.failureCount == 0)
+        #expect(harness.requests().count == 2)
+    }
+
     @Test func concurrentChecksCoalesceAndCancellationLeavesNoActiveVersion() async throws {
         let server = try HTTPFixture(mode: "slow")
         let root = try temporaryRoot()

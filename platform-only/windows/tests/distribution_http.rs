@@ -71,7 +71,7 @@ fn root() -> PathBuf {
     path
 }
 fn wait(handle: &DictionaryUpdater, predicate: impl Fn(&UpdateSnapshot) -> bool) -> UpdateSnapshot {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let status = handle.snapshot();
         if predicate(&status) {
@@ -150,6 +150,45 @@ fn throttling_and_native_preflight_failure_are_explicit() {
     assert!(handle.active().unwrap().is_none());
     drop(handle);
     fs::remove_dir_all(root).unwrap();
+}
+/// Serves synthetic-v1 with the given `fail` rules; returns the final view and the requests made.
+fn check_against(rules: &[(&str, &str)]) -> (UpdateSnapshot, Vec<String>) {
+    let control = root();
+    fs::create_dir_all(control.join("fail")).unwrap();
+    for (name, rule) in rules {
+        fs::write(control.join("fail").join(name), rule).unwrap();
+    }
+    let server = Server::serve(&fixtures().join("synthetic-v1"), "normal", Some(&control));
+    let root = root();
+    let handle =
+        DictionaryUpdater::start(root.clone(), Some(server.url.clone()), |_| Ok(())).unwrap();
+    let view = wait(&handle, |s| {
+        s.phase == "readyToActivate" || s.phase == "failed"
+    });
+    let log = fs::read_to_string(control.join("requests.log")).unwrap();
+    drop(handle);
+    drop(server);
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(control).unwrap();
+    (view, log.lines().map(str::to_owned).collect())
+}
+#[test]
+fn a_briefly_busy_server_is_asked_again_within_the_same_check() {
+    let (view, requests) = check_against(&[("channel.json", "busy 2"), ("base.lx", "busy 1")]);
+    assert_eq!(view.phase, "readyToActivate", "{view:?}");
+    let count = |name: &str| requests.iter().filter(|r| *r == name).count();
+    assert_eq!((count("channel.json"), count("base.lx")), (3, 2));
+}
+#[test]
+fn a_server_that_stays_busy_counts_as_one_failure() {
+    // Four tries, or one when the server asks for a longer wait than a check may take.
+    for (rule, tries) in [("busy 99", 4), ("busy 99 3600", 1)] {
+        let (view, requests) = check_against(&[("channel.json", rule)]);
+        assert_eq!(view.phase, "failed", "{view:?}");
+        assert_eq!(view.last_http_status, Some(503));
+        assert_eq!(view.policy.failure_count, 1);
+        assert_eq!(requests.len(), tries, "{rule}");
+    }
 }
 #[test]
 fn cancellation_leaves_no_active_or_prepared_dictionary() {

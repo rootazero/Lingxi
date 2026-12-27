@@ -1,5 +1,6 @@
 package dev.lingxi.android
 
+import android.os.SystemClock
 import android.system.Os
 import android.util.Log
 import org.json.JSONArray
@@ -50,6 +51,33 @@ internal typealias ResourceOpener = (String, (InputStream) -> Unit) -> Unit
 internal fun isNetworkFailure(error: Throwable): Boolean = generateSequence(error) { it.cause }.any {
     it is SocketException || it is InterruptedIOException || it is UnknownHostException ||
         it is SSLException || it is ProtocolException || it is EOFException
+}
+
+/** The server is briefly unavailable (HTTP 502 to 504). */
+internal class ServerBusyException(status: Int, val retryAfterSeconds: Long?) :
+    ResourceException("词库服务返回 HTTP $status")
+
+/**
+ * Asks again after 1, 2 and 4 seconds while the server is briefly unavailable. No try starts later than
+ * 10 seconds after the first, so a slow timeout is not repeated.
+ */
+internal fun <T> withShortRetry(nowMillis: () -> Long, sleep: (Long) -> Unit, request: () -> T): T {
+    val start = nowMillis()
+    for (delay in longArrayOf(1, 2, 4)) {
+        try {
+            return request()
+        } catch (error: Exception) {
+            val asked = when {
+                error is ServerBusyException -> error.retryAfterSeconds ?: 0
+                isNetworkFailure(error) && error !is UnknownHostException -> 0
+                else -> throw error
+            }
+            val wait = maxOf(delay, asked)
+            if (wait > 10 || nowMillis() - start + wait * 1_000 > 10_000) throw error
+            sleep(wait * 1_000)
+        }
+    }
+    return request()
 }
 
 internal class DictionaryInstall(private val store: LingxiStore) {
@@ -579,10 +607,7 @@ internal class DictionaryInstall(private val store: LingxiStore) {
             demand(target.scheme.equals("https", true) && target.host != null && target.userInfo == null) {
                 "词库通道需要 HTTPS"
             }
-            val connection = target.toURL().openConnection() as HttpsURLConnection
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 30_000
-            connection.instanceFollowRedirects = false
+            val connection = withShortRetry(SystemClock::elapsedRealtime, Thread::sleep) { connect(target) }
             try {
                 when (val status = connection.responseCode) {
                     200 -> return connection.inputStream.use(read)
@@ -596,6 +621,24 @@ internal class DictionaryInstall(private val store: LingxiStore) {
             }
         }
         throw ResourceException("词库重定向次数过多")
+    }
+
+    /** A connection whose response has started. */
+    private fun connect(target: URI): HttpsURLConnection {
+        val connection = target.toURL().openConnection() as HttpsURLConnection
+        connection.connectTimeout = 15_000
+        connection.readTimeout = 30_000
+        connection.instanceFollowRedirects = false
+        try {
+            val status = connection.responseCode
+            if (status in 502..504) {
+                throw ServerBusyException(status, connection.getHeaderField("Retry-After")?.trim()?.toLongOrNull())
+            }
+            return connection
+        } catch (error: Exception) {
+            connection.disconnect()
+            throw error
+        }
     }
 
     private fun ByteArray.hex() = joinToString("") { "%02x".format(it.toInt() and 0xff) }

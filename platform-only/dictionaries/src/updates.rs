@@ -15,7 +15,7 @@ use std::{
         Arc, Mutex,
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -676,11 +676,39 @@ impl Worker {
             }
         }
     }
+    /// Asks again after 1, 2 and 4 seconds while the server is briefly unavailable. No try starts
+    /// later than 10 seconds after the first, so a slow timeout is not repeated.
     fn response(
         &mut self,
         url: &str,
         conditional: bool,
     ) -> Result<ureq::http::Response<ureq::Body>> {
+        let start = Instant::now();
+        for delay in [1, 2, 4] {
+            self.retry_after = None;
+            let (error, brief) = match self.request(url, conditional) {
+                Ok(response) => return Ok(response),
+                Err(failure) => failure,
+            };
+            let wait = Duration::from_secs(self.retry_after.unwrap_or(0).max(delay));
+            if !brief || start.elapsed().saturating_add(wait) > Duration::from_secs(10) {
+                return Err(error);
+            }
+            let resume = Instant::now() + wait;
+            while Instant::now() < resume {
+                self.check_cancelled()?;
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+        self.retry_after = None;
+        self.request(url, conditional).map_err(|(error, _)| error)
+    }
+    /// One try. A failure also says whether it may pass within seconds.
+    fn request(
+        &mut self,
+        url: &str,
+        conditional: bool,
+    ) -> std::result::Result<ureq::http::Response<ureq::Body>, (String, bool)> {
         let mut request = self.agent.get(url);
         if conditional {
             if let Some(etag) = &self.persistent.etag {
@@ -689,7 +717,10 @@ impl Worker {
                 request = request.header("If-Modified-Since", modified);
             }
         }
-        let response = request.call().map_err(|e| format!("{NETWORK}{e}"))?;
+        let response = request.call().map_err(|e| {
+            let offline = matches!(e, ureq::Error::HostNotFound);
+            (format!("{NETWORK}{e}"), !offline)
+        })?;
         let status = response.status().as_u16();
         self.update(|s| s.view.last_http_status = Some(status));
         if status != 200 && status != 304 {
@@ -706,7 +737,10 @@ impl Worker {
                         })
                     })
                 });
-            return Err(format!("Dictionary server HTTP {status}"));
+            return Err((
+                format!("Dictionary server HTTP {status}"),
+                (502..=504).contains(&status),
+            ));
         }
         Ok(response)
     }

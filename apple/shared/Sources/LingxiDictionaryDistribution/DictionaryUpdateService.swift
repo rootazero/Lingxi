@@ -435,9 +435,15 @@ public actor DictionaryUpdateService {
         let transfer = FileTransfer(size: resource.byteLength)
         self.transfer = transfer
         defer { self.transfer = nil }
-        let (temporary, response) = try await session.download(for: request, delegate: transfer)
+        let temporary = try await retrying {
+            let (file, response) = try await session.download(for: request, delegate: transfer)
+            do { try requireSuccess(requireHTTP(response)) } catch {
+                try? FileManager.default.removeItem(at: file)
+                throw error
+            }
+            return file
+        }
         defer { try? FileManager.default.removeItem(at: temporary) }
-        try requireSuccess(requireHTTP(response))
         try Task.checkCancellation()
         try FileManager.default.moveItem(at: temporary, to: stage.appendingPathComponent(resource.filename))
     }
@@ -454,16 +460,19 @@ public actor DictionaryUpdateService {
             request.cachePolicy = .reloadIgnoringLocalCacheData
             if let etag = persistent.etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
             if let modified = persistent.lastModified { request.setValue(modified, forHTTPHeaderField: "If-Modified-Since") }
-            let (body, response) = try await session.data(for: request)
+            let (body, http) = try await retrying {
+                let (body, response) = try await session.data(for: request)
+                let http = try requireHTTP(response)
+                view.lastHTTPStatus = http.statusCode
+                if http.statusCode != 304 { try requireSuccess(http) }
+                return (body, http)
+            }
             try Task.checkCancellation()
-            let http = try requireHTTP(response)
-            view.lastHTTPStatus = http.statusCode
             let data: Data
             if http.statusCode == 304 {
                 guard let cached = persistent.catalog else { throw DictionaryDistributionError.invalid("Dictionary channel has no cached response") }
                 data = cached
             } else {
-                try requireSuccess(http)
                 data = body
             }
             let (catalog, entry) = try readResponse {
@@ -490,8 +499,11 @@ public actor DictionaryUpdateService {
                         expecting: installed.release.expectedResourceIDs(wanted: wantedIDs().ids))
                 }
                 if needsDownload {
-                    let (manifestBytes, manifestResponse) = try await session.data(from: entry.manifestURL)
-                    try requireSuccess(requireHTTP(manifestResponse))
+                    let manifestBytes = try await retrying {
+                        let (bytes, response) = try await session.data(from: entry.manifestURL)
+                        try requireSuccess(requireHTTP(response))
+                        return bytes
+                    }
                     let release = try readResponse {
                         guard dictionarySHA256(manifestBytes) == entry.manifestSHA256 else { throw DictionaryDistributionError.invalid("Dictionary manifest mismatch") }
                         let release = try DictionaryRelease.decodeManifest(manifestBytes)
@@ -588,6 +600,26 @@ public actor DictionaryUpdateService {
             view.phase = .available
             view.message = "已取消下载。"
         } catch { failed(error) }
+    }
+
+    /// Asks again after 1, 2 and 4 seconds while the server is briefly unavailable. No try starts later than
+    /// 10 seconds after the first, so a slow timeout is not repeated.
+    private func retrying<Value>(_ request: () async throws -> Value) async throws -> Value {
+        let start = ContinuousClock.now
+        for delay in [1.0, 2, 4] {
+            do { return try await request() } catch {
+                let wait: Double
+                switch error {
+                case DictionaryServiceError.http(502...504, let retryAfter): wait = max(delay, retryAfter ?? 0)
+                case let error as URLError where [.cannotConnectToHost, .secureConnectionFailed, .timedOut].contains(error.code):
+                    wait = delay
+                default: throw error
+                }
+                guard wait <= 10, start.duration(to: .now) + .seconds(wait) <= .seconds(10) else { throw error }
+                try await Task.sleep(for: .seconds(wait))
+            }
+        }
+        return try await request()
     }
 
     private func requireHTTP(_ response: URLResponse) throws -> HTTPURLResponse {

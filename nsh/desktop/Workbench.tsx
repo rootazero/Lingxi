@@ -286,6 +286,9 @@ export function Workbench(props: {
   }
 
   function synchronize(runAi = true) {
+    // A change refused for want of dictionaries has nothing left to say once they are loaded.
+    if (snapshot().status === "resourceError" && controller.state.snapshot.status !== "resourceError"
+      && settingsError() === snapshot().error) settingsError.set("");
     voice.set(controller.state.voice);
     snapshot.set(controller.state.snapshot);
     committedText.set(controller.state.committedText);

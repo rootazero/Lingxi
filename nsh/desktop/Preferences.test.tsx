@@ -790,6 +790,18 @@ test("engine-unavailable apply keeps prior settings and never claims success", a
   expect(app.texts()).not.toContain("已生效但未保存");
 });
 
+test("a change refused during the first download leaves no message once the dictionary is loaded", async () => {
+  const app = await openPreferences({ resourceError: true, firstInstall: true });
+  const banner = () => app.texts().filter((text) => /unavailable/.test(text));
+  await app.press("id:settings-page-size");
+  await app.press("6 个");
+  expect(banner()).toEqual(["fixture resources unavailable"]);
+  await app.press("设置分类：词库");
+  await app.press("立即检查");
+  expect(app.texts()).toContain("词库已就绪");
+  expect(banner()).toEqual([]);
+});
+
 test("explicit reload adopts returned settings and snapshot with one reload call", async () => {
   const app = await openPreferences({
     reloadSettings: {

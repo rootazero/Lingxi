@@ -199,7 +199,9 @@ export class WorkbenchController {
     const learning = this.host.learningStatistics();
     this.updateDictionaryLibrary(library);
     this.state.learning = learning.statistics;
-    this.state.maintenanceError = [library.libraryError, learning.error].filter((error): error is string => Boolean(error)).join("\n");
+    // Without dictionaries both only repeat what the snapshot already explains.
+    this.state.maintenanceError = learning.snapshot.status === "resourceError" ? ""
+      : [library.libraryError, learning.error].filter((error): error is string => Boolean(error)).join("\n");
     this.apply(learning.snapshot);
   }
 

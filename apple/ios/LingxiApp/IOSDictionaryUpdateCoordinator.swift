@@ -14,6 +14,7 @@ final class IOSDictionaryUpdateCoordinator {
     private let service: DictionaryUpdateService?
     private var timer: Timer?
     private var refreshing = false
+    private var checking = false
     private var rollbackRequested = false
 
     init(configurationDirectory: URL?, channelURL: URL? = nil, appBundle: Bundle = .main,
@@ -84,7 +85,10 @@ final class IOSDictionaryUpdateCoordinator {
     func foreground() {
         if timer == nil {
             timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-                Task { @MainActor [weak self] in await self?.refresh() }
+                Task { @MainActor [weak self] in
+                    await self?.refresh()
+                    await self?.checkWhenDue()
+                }
             }
         }
         check(manual: false)
@@ -144,6 +148,14 @@ final class IOSDictionaryUpdateCoordinator {
             await progress.value
             await refresh()
         }
+    }
+
+    /// A failed download is retried while the App stays open. The service decides when a check is due.
+    private func checkWhenDue() async {
+        guard let service, !checking else { return }
+        checking = true
+        defer { checking = false }
+        await service.check()
     }
 
     private func refresh() async {

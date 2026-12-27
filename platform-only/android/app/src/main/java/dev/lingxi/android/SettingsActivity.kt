@@ -5,6 +5,9 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.WindowInsets
@@ -22,6 +25,13 @@ class SettingsActivity : Activity() {
     private var settingsView: NshView? = null
     private val store by lazy { LingxiResources.store(filesDir) }
     private val dictionaries by lazy { DictionaryInstall(store) }
+    private val clock = Handler(Looper.getMainLooper())
+    private val firstDictionary = object : Runnable {
+        override fun run() {
+            downloadFirstDictionary()
+            clock.postDelayed(this, FIRST_DICTIONARY_INTERVAL)
+        }
+    }
     private val resourcesChanged: () -> Unit = {
         runOnUiThread { if (!isDestroyed) settingsView?.send("resourcesChanged", null) }
     }
@@ -162,10 +172,12 @@ class SettingsActivity : Activity() {
         }
         resourceJobs.addListener(resourcesChanged)
         view.loadAssetBundle("nsh")
-        downloadFirstDictionary()
     }
 
-    /** Opening the page without a base dictionary fetches one, unless the network is metered. */
+    /**
+     * A visible page without a base dictionary fetches one, unless the network is metered. It is asked again
+     * every minute, so a failed download is retried and a network that comes back is used.
+     */
     private fun downloadFirstDictionary() {
         val install = channelInstall()
         val installer = dictionaries
@@ -276,6 +288,12 @@ class SettingsActivity : Activity() {
     override fun onResume() {
         super.onResume()
         settingsView?.send("settingsResumed", null)
+        firstDictionary.run()
+    }
+
+    override fun onPause() {
+        clock.removeCallbacks(firstDictionary)
+        super.onPause()
     }
 
     override fun onDestroy() {
@@ -287,12 +305,13 @@ class SettingsActivity : Activity() {
 
     companion object {
         private const val IMPORT_DICTIONARY = 1
+        private const val FIRST_DICTIONARY_INTERVAL = 60_000L
         private const val TAG = "SettingsActivity"
 
         /** Reads and saves settings; never waits for an installation. */
         private val resourceWorker = Executors.newSingleThreadExecutor()
 
-        private val resourceJobs = ResourceJobs(Executors.newSingleThreadExecutor()) {
+        private val resourceJobs = ResourceJobs(Executors.newSingleThreadExecutor(), SystemClock::elapsedRealtime) {
             Log.w(TAG, "Resource job failed", it)
         }
     }

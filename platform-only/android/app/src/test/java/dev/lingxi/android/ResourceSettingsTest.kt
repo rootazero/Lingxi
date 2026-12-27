@@ -19,7 +19,8 @@ class ResourceSettingsTest {
 
     private val worker = ManualExecutor()
     private val unexpected = mutableListOf<Throwable>()
-    private val jobs = ResourceJobs(worker) { unexpected += it }
+    private var minutes = 0L
+    private val jobs = ResourceJobs(worker, { minutes * 60_000 }) { unexpected += it }
 
     private fun table(
         id: String = "moqi", status: ResourceStatus = ResourceStatus.Installed,
@@ -239,6 +240,40 @@ class ResourceSettingsTest {
         assertTrue(worker.pending.isEmpty())
         assertEquals(1, runs)
         assertEquals(JobState.Failed(JobKind.Download, "下载词库失败"), jobs.state(BASE_JOB))
+    }
+
+    @Test fun aFailedFirstInstallIsRetriedLaterAndLater() {
+        val fail = { _: Set<String> -> throw ResourceException("下载词库失败") }
+        fun tryInstall(metered: Boolean = false) = jobs.autoInstallBase(true, false, metered, fail)
+        assertEquals(AutoDownload.Start, tryInstall())
+        worker.runNext()
+        for (wait in listOf(5L, 30L, 120L, 1_440L, 1_440L)) {
+            minutes += wait - 1
+            assertEquals(AutoDownload.No, tryInstall())
+            minutes += 1
+            // The network may have changed since the first attempt.
+            assertEquals(AutoDownload.AskFirst, tryInstall(metered = true))
+            assertEquals(AutoDownload.Start, tryInstall())
+            assertEquals(AutoDownload.No, tryInstall())
+            worker.runNext()
+        }
+        assertTrue(worker.pending.isEmpty())
+    }
+
+    @Test fun aFailureTheUserCausedAlsoPostponesTheRetryAndASuccessResetsIt() {
+        val fail = { _: Set<String> -> throw ResourceException("下载词库失败") }
+        jobs.installBase(fail)
+        worker.runNext()
+        minutes = 4
+        assertEquals(AutoDownload.No, jobs.autoInstallBase(true, false, false, fail))
+        jobs.installBase {}
+        worker.runNext()
+        assertNull(jobs.state(BASE_JOB))
+        // The dictionary was lost afterwards: the waits start over.
+        assertEquals(AutoDownload.Start, jobs.autoInstallBase(true, false, false, fail))
+        worker.runNext()
+        minutes += 5
+        assertEquals(AutoDownload.Start, jobs.autoInstallBase(true, false, false, fail))
     }
 
     @Test fun firstInstallAsksOnAMeteredNetwork() {

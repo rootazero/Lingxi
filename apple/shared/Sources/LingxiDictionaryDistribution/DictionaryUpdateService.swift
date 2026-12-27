@@ -82,9 +82,21 @@ public actor DictionaryUpdateService {
         let file = root.appendingPathComponent("update-state.json")
         persistent = FileManager.default.fileExists(atPath: file.path)
             ? try JSONDecoder().decode(Persistent.self, from: Data(contentsOf: file)) : Persistent()
-        view.policy = persistent.policy
         view.activeReleaseID = try installation.activeReleaseID()
+        // A check is recorded before its download. If the process ended in between, there is still no
+        // dictionary, so only the wait after a failure holds back the next check.
+        if view.activeReleaseID == nil, persistent.policy.failureCount == 0 { persistent.policy.nextCheck = nil }
+        view.policy = persistent.policy
+        Self.removeInterruptedDownloads(in: root)
         view.optionalResources = Self.optionalStates(installation, failures: [:])
+    }
+
+    /// Downloads use a folder named by a UUID; other work in `staging` has a prefix and cleans up itself.
+    private static func removeInterruptedDownloads(in root: URL) {
+        let staging = root.appendingPathComponent("staging")
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: staging.path)) ?? [] where UUID(uuidString: name) != nil {
+            try? FileManager.default.removeItem(at: staging.appendingPathComponent(name))
+        }
     }
 
     /// Memory only: hosts poll this, so it never reads or hashes dictionary files.

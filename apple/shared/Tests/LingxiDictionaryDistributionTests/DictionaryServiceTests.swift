@@ -360,6 +360,49 @@ struct DictionaryServiceTests {
         #expect(await fresh.snapshot().activeReleaseID == nil)
     }
 
+    @Test func aFirstInstallCutShortStartsAgainAtTheNextLaunch() async throws {
+        let files = FileManager.default
+        let root = try temporaryRoot()
+        defer { try? files.removeItem(at: root) }
+        let server = try HTTPFixture(root: fixture)
+        func launch() throws -> DictionaryUpdateService {
+            try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { _ in })
+        }
+        // The process ends after the check was recorded and before anything was activated.
+        await (try launch()).check()
+        #expect(try DictionaryInstallation(root: root).activeReleaseID() == nil)
+        let leftover = root.appendingPathComponent("staging/\(UUID().uuidString)")
+        let importing = root.appendingPathComponent("staging/import-base")
+        for url in [leftover, importing] { try files.createDirectory(at: url, withIntermediateDirectories: true) }
+
+        let relaunched = try launch()
+        #expect(!files.fileExists(atPath: leftover.path))
+        #expect(files.fileExists(atPath: importing.path))
+        await relaunched.check()
+        #expect(await relaunched.snapshot().completedChecks == 1)
+        #expect(await relaunched.snapshot().phase == .readyToActivate)
+        try await relaunched.activatePrepared()
+
+        // Once something is installed the normal day applies again.
+        let installed = try launch()
+        await installed.check()
+        #expect(await installed.snapshot().completedChecks == 0)
+    }
+
+    @Test func aRelaunchDoesNotShortenTheWaitAfterAFailure() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let policy: [String: Any] = ["automaticChecks": true, "automaticInstall": false, "failureCount": 1,
+                                     "nextCheck": Date().addingTimeInterval(300).timeIntervalSinceReferenceDate]
+        try JSONSerialization.data(withJSONObject: ["policy": policy]).write(to: root.appendingPathComponent("update-state.json"))
+        let server = try HTTPFixture(root: fixture)
+        let updates = try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { _ in })
+        await updates.check()
+        #expect(await updates.snapshot().phase == .idle)
+        #expect(await updates.snapshot().completedChecks == 0)
+    }
+
     private func prepare(_ id: String, in installation: DictionaryInstallation) throws -> InstalledDictionaryRelease {
         let stage = installation.root.appendingPathComponent("staging/\(id)")
         try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)

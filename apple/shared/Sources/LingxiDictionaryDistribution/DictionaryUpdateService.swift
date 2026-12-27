@@ -31,6 +31,21 @@ public struct DictionaryOptionalDownloadInProgress: LocalizedError {
 
 /// Network and large-file validation stay off the input path. Hosts explicitly
 /// activate preflighted releases and let live engines adopt them when idle.
+/// The file being downloaded. Its session reports from other threads.
+private final class FileTransfer: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let size: Int64
+    private let lock = NSLock()
+    private var task: URLSessionTask?
+
+    init(size: Int64) { self.size = size }
+
+    var receivedBytes: Int64 { min(size, lock.withLock { task }?.countOfBytesReceived ?? 0) }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        lock.withLock { self.task = task }
+    }
+}
+
 public actor DictionaryUpdateService {
     public static let capabilities = DictionaryCatalog.supportedCapabilities
     private struct Persistent: Codable {
@@ -45,6 +60,7 @@ public actor DictionaryUpdateService {
     private let channelURL: URL?
     private let supported: [String: Int]
     private let session: URLSession
+    private var transfer: FileTransfer?
     private let jitter: TimeInterval
     private let validateResource: DictionaryResourceValidator
     private let validate: @Sendable (InstalledDictionaryRelease) throws -> Void
@@ -102,6 +118,8 @@ public actor DictionaryUpdateService {
     /// Memory only: hosts poll this, so it never reads or hashes dictionary files.
     public func snapshot() -> DictionaryUpdateSnapshot {
         var value = view
+        // `downloadBytes` holds the finished files.
+        if value.phase == .downloading, let transfer { value.downloadBytes += transfer.receivedBytes }
         value.optionalResources = value.optionalResources.map { item in
             let download = Operation.downloadOptional(item.id)
             let phase: DictionaryOptionalResourceState.Phase
@@ -414,7 +432,10 @@ public actor DictionaryUpdateService {
         var request = URLRequest(url: resource.url)
         request.allowsConstrainedNetworkAccess = !automatic
         request.allowsExpensiveNetworkAccess = !automatic
-        let (temporary, response) = try await session.download(for: request)
+        let transfer = FileTransfer(size: resource.byteLength)
+        self.transfer = transfer
+        defer { self.transfer = nil }
+        let (temporary, response) = try await session.download(for: request, delegate: transfer)
         defer { try? FileManager.default.removeItem(at: temporary) }
         try requireSuccess(requireHTTP(response))
         try Task.checkCancellation()

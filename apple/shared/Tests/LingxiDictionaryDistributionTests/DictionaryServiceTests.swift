@@ -1115,6 +1115,39 @@ extension DictionaryServiceTests {
         #expect(optional.allSatisfy { $0.phase == .notDownloaded })
     }
 
+    @Test func progressCountsWhatALargeFileHasReceivedSoFar() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        let large = Data(repeating: 1, count: 4_000_000)
+        try large.write(to: harness.served.appendingPathComponent("release/base.lx"))
+        let file = harness.served.appendingPathComponent("release/manifest.json")
+        var release = try DictionaryRelease.decodeManifest(Data(contentsOf: file))
+        let base = try #require(release.resources.firstIndex { $0.filename == "base.lx" })
+        release.resources[base].byteLength = Int64(large.count)
+        release.resources[base].sha256 = dictionarySHA256(large)
+        try JSONEncoder().encode(release).write(to: file)
+        try harness.fail("base.lx", "stall")
+        let service = try harness.service()
+
+        let check = Task { await service.check(manual: true) }
+        var half = false
+        for _ in 0..<500 where !half {
+            half = await service.snapshot().downloadBytes >= 2_000_000
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(half)
+        let stalled = await service.snapshot()
+        #expect(stalled.phase == .downloading)
+        #expect(stalled.downloadBytes < stalled.totalBytes)
+        harness.heal("base.lx")
+        await check.value
+
+        // Nothing is counted twice once the file is complete.
+        let done = await service.snapshot()
+        #expect(done.phase == .readyToActivate)
+        #expect(done.downloadBytes == done.totalBytes)
+    }
+
     @Test func downloadingMoqiRequestsOnlyItsTable() async throws {
         let harness = try OptionalHarness()
         defer { harness.remove() }

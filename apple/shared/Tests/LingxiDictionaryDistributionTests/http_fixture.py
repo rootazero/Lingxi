@@ -10,7 +10,8 @@ import time
 root = Path(sys.argv[1])
 mode = sys.argv[2] if len(sys.argv) > 2 else "normal"
 # Optional control directory: requests.log records every GET, hold/<name> blocks that
-# response while it exists, and fail/<name> holds "<corrupt|interrupt> [requests to pass first]".
+# response while it exists, and fail/<name> holds "<corrupt|interrupt|stall> [requests to pass first]".
+# A stalled response stops halfway until that file is removed.
 control = Path(sys.argv[3]) if len(sys.argv) > 3 else None
 served = {}
 lock = threading.Lock()
@@ -84,7 +85,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("ETag", etag)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body[:len(body) // 2] if failure == "interrupt" else body)
+        half = len(body) // 2
+        self.wfile.write(body[:half] if failure in ("interrupt", "stall") else body)
+        if failure == "stall":
+            rule = control / "fail" / self.path.removeprefix("/")
+            deadline = time.monotonic() + 30
+            while rule.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            self.wfile.write(body[half:])
 
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

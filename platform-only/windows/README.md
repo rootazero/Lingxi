@@ -37,6 +37,8 @@ The script resolves the repository from its own location, so invoking it by abso
 
 The interactive installer defaults to **all users** (`%ProgramFiles%\lingxi`, elevation required) and offers **current user** (`%LOCALAPPDATA%\Programs\lingxi` by default, no elevation). For an existing Lingxi installation, run the new installer and select the same scope and directory; do not uninstall first. Cross-scope upgrades are not supported. Neither mode moves configuration, learning data, or dictionaries out of the current user's `%APPDATA%\Lingxi`. The separate legacy diagnostic `lingxi-desktop` build is not an upgrade target. The script prints the installer and portable executable paths; it does not sign the installer.
 
+Without `-SignedTsfPayload` the build warns that the installer lacks the Lingxi system keyboard. Such an installer refuses to upgrade an installation that has the keyboard and says so; do not hand it to users who installed for all users.
+
 The **all-users** upgrade requires a signed TSF payload. Build it from the same checkout into a new directory using an x64 Visual Studio Developer shell with the Windows SDK installed:
 
 ```powershell

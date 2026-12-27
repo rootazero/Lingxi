@@ -37,4 +37,32 @@ try {
     $user.Dispose()
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse }
 }
+# A registered keyboard belongs to an all-users install, so this needs an elevated interactive session.
+$elevated = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
+if ($elevated -and [Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0) {
+    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', 'Registry64')
+    $com = "Software\Classes\CLSID\$clsid"
+    $tip = "Software\Microsoft\CTF\TIP\$clsid"
+    try {
+        New-Item -ItemType Directory -Path $root | Out-Null
+        foreach ($file in 'lingxi.exe', 'unins000.exe', 'unins000.dat') { Set-Content -LiteralPath (Join-Path $root $file) -Value 'fixture' }
+        $record = $machine.CreateSubKey($key)
+        $record.SetValue('InstallLocation', "$root\")
+        $record.SetValue('Inno Setup: App Path', $root)
+        $record.SetValue('UninstallString', '"' + (Join-Path $root 'unins000.exe') + '"')
+        $record.Dispose()
+        Test-State 11 -Scope machine
+        $machine.CreateSubKey($com).Dispose()
+        Test-State 21 -Scope machine
+        $machine.CreateSubKey($tip).Dispose()
+        Test-State 22 -Scope machine
+    } finally {
+        foreach ($name in $key, $com, $tip) { $machine.DeleteSubKeyTree($name, $false) }
+        $machine.Dispose()
+        if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse }
+    }
+    Write-Output 'Installer classification passed: a Setup without the keyboard is told apart from unknown ownership.'
+} else {
+    Write-Warning 'Skipped the installed-keyboard case: it needs an elevated interactive session.'
+}
 Write-Output 'Installer classification passed: fresh, unknown contents, owned desktop, other scope, wrong path, reparse point, invalid uninstall command.'

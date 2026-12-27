@@ -119,8 +119,18 @@ public struct DictionaryRelease: Codable, Equatable, Sendable {
         value.wholeMatch(of: /[A-Za-z0-9][A-Za-z0-9._-]*/) != nil && value != "." && value != ".."
     }
 
+    /// `YY.M.D` without leading zeros.
+    /// IDs published up to 2026-12-27 look like `2026.12.27.1` and stay valid.
     public static func validReleaseID(_ value: String) -> Bool {
-        value.wholeMatch(of: /[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+/) != nil
+        value.wholeMatch(of: /[0-9]{2}\.[1-9][0-9]?\.[1-9][0-9]?/) != nil
+            || value.wholeMatch(of: /[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+/) != nil
+    }
+
+    /// Both forms as year, month, day and number, so that `26.12.28` is newer than `2026.12.27.1`.
+    static func releaseOrder(_ id: String) -> [Int] {
+        var order = id.split(separator: ".").map { Int($0) ?? 0 }
+        order[0] %= 100
+        return order.count == 3 ? order + [1] : order
     }
 
     public static func validateURL(_ url: URL) throws {
@@ -297,7 +307,9 @@ public struct DictionaryCatalog: Codable, Sendable {
                 : entry.capabilities["wubi86"] == nil
             return matchesSeries && !withdrawnReleaseIDs.contains(entry.releaseID)
                 && entry.capabilities.allSatisfy { capabilities[$0.key, default: 0] >= $0.value }
-        }.max { $0.releaseID.compare($1.releaseID, options: .numeric) == .orderedAscending }
+        }.max {
+            DictionaryRelease.releaseOrder($0.releaseID).lexicographicallyPrecedes(DictionaryRelease.releaseOrder($1.releaseID))
+        }
     }
 }
 

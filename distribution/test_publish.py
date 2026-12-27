@@ -13,7 +13,7 @@ except ImportError:
     import release
     from test_assemble import AssembledRelease
 
-OLD, NEW = "2026.01.02.1", "2026.01.03.1"
+OLD, NEW = "26.1.2", "26.1.3"
 
 
 class PublishTests(AssembledRelease, unittest.TestCase):

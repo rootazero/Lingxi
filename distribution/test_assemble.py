@@ -11,7 +11,7 @@ except ImportError:
     import assemble
     import release
 
-RELEASE_ID = "2026.01.02.1"
+RELEASE_ID = "26.1.2"
 AUXILIARY = {"builtin-strokes": "stroke", "wanxiang": "first_last", "moqi": "first_last"}
 
 

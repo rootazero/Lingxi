@@ -2,7 +2,7 @@
 
 词库在维护者的电脑上构建和组装，GitHub 只负责核对、发布和更新渠道。原因是部分原始文件不在 Git 中，其中笔画码表的上游压缩包会滚动更新，在别处无法重建同样的产物。设计依据见[辅助码与按需下载设计 6.5 节](../docs/superpowers/specs/2026-12-22-auxiliary-code-tables-design.md#65-下载地址)。
 
-- 附件：本仓库的 GitHub Releases，标签为 `dict-<版本号>`，版本号格式为 `YYYY.MM.DD.N`。
+- 附件：本仓库的 GitHub Releases，标签为 `dict-<版本号>`，版本号就是发布日期 `YY.M.D`，月和日不补零，例如 `27.3.1`。默认一天最多发布一版；当天要再发紧急修复版时，用下一天的日期，例如 `27.3.1` 之后是 `27.3.2`，并在发布说明里写明实际日期；第二天若还要发版，继续往后顺延。2026-12-27 及以前的旧编号（如 `2026.12.27.1`）仍然有效，也可以撤回。
 - 渠道：`dictionary-channel` 分支的 `channels/stable.json`。所有客户端只读这个文件来决定下载哪个版本。
 - 已发布的附件不能修改或覆盖。出错时撤回，再用新版本号发布。
 
@@ -18,14 +18,14 @@
 2. 把当前提交推送到 `main`，然后组装。脚本会检查每个来源的许可全文都已随附：
 
    ```bash
-   python3 distribution/assemble.py --data core/data --release-id 2026.12.27.1 --output target/releases/2026.12.27.1
+   python3 distribution/assemble.py --data core/data --release-id 27.3.1 --output target/releases/27.3.1
    ```
 
-3. 用真实引擎检查组装结果，在 `target/releases/2026.12.27.1` 中运行 `lingxi validate-resources --base base.lx --domain domain.lx --english english-words.tsv --emoji emoji-annotations.tsv --emoji-search emoji-search.tsv --levels levels-en.tsv`。
+3. 用真实引擎检查组装结果，在 `target/releases/27.3.1` 中运行 `lingxi validate-resources --base base.lx --domain domain.lx --english english-words.tsv --emoji emoji-annotations.tsv --emoji-search emoji-search.tsv --levels levels-en.tsv`。
 4. 写好发布说明，上传草稿。记下输出的清单 SHA-256：
 
    ```bash
-   python3 distribution/publish.py draft --directory target/releases/2026.12.27.1 --notes notes.md
+   python3 distribution/publish.py draft --directory target/releases/27.3.1 --notes notes.md
    ```
 
 5. 在 Actions 中运行 `dictionary-release`，选择 `publish`，填写版本号和清单 SHA-256。

@@ -22,6 +22,16 @@ class ReleaseChannelTest {
         assertEquals(tables, choose(tables, plain))
     }
 
+    /** The "ascending" list of distribution/fixtures/release-id/cases.json; org.json is a stub here. */
+    @Test fun shortIdsAreNewerThanTheLongOnesTheyReplaced() {
+        val ascending = listOf("2026.11.13.1", "2026.12.27.1", "2026.12.27.2", "26.12.28",
+            "27.3.1", "27.3.2", "27.3.10", "27.10.1")
+        for ((older, newer) in ascending.zipWithNext { a, b -> plain.copy(releaseId = a) to tables.copy(releaseId = b) }) {
+            assertEquals(newer, choose(older, newer))
+            assertEquals(newer, choose(newer, older))
+        }
+    }
+
     @Test fun withdrawnReleaseFallsBackToTheNextOne() {
         assertEquals(plain, choose(tables, plain, withdrawn = setOf(tables.releaseId)))
         assertNull(choose(tables, withdrawn = setOf(tables.releaseId)))

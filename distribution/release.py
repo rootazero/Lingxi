@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build and verify immutable dictionary releases; never uploads by default."""
 import argparse
+import datetime
 import hashlib
 from importlib.util import module_from_spec, spec_from_file_location
 import json
@@ -83,9 +84,24 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def parse_version(value) -> tuple[int, int, int]:
+    """`YY.M.D` without leading zeros. A second release on one day uses the next day's date."""
+    match = isinstance(value, str) and re.fullmatch(r"([0-9]{2})\.([1-9][0-9]?)\.([1-9][0-9]?)", value)
+    if not match:
+        raise ValueError(f"invalid version: {value!r}")
+    year, month, day = map(int, match.groups())
+    try:
+        datetime.date(2000 + year, month, day)
+    except ValueError as error:
+        raise ValueError(f"invalid version: {value!r}: {error}") from None
+    return year, month, day
+
+
 def require_release_id(value) -> None:
-    if not isinstance(value, str) or not re.fullmatch(r"\d{4}\.\d{2}\.\d{2}\.\d+", value):
-        raise ValueError(f"invalid release ID: {value!r}")
+    # IDs published up to 2026-12-27 look like 2026.12.27.1. They can still be offered and withdrawn.
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+", value):
+        return
+    parse_version(value)
 
 
 def validate_manifest(manifest):

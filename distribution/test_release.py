@@ -753,6 +753,25 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "revision"):
             self.build()
 
+    def test_release_ids_match_the_shared_cases(self):
+        folder = Path(__file__).parent
+        cases = json.loads((folder / "fixtures/release-id/cases.json").read_text(encoding="utf-8"))
+        schema = json.loads((folder / "schema/manifest.schema.json").read_text(encoding="utf-8"))
+        pattern = schema["properties"]["release_id"]["pattern"]
+        for value in cases["valid"]:
+            release.require_release_id(value)
+            self.assertRegex(value, pattern)
+        for value in cases["invalid"]:
+            with self.assertRaises(ValueError, msg=value):
+                release.require_release_id(value)
+            self.assertNotRegex(value, pattern)
+
+    def test_versions_are_real_dates(self):
+        self.assertEqual(release.parse_version("28.2.29"), (28, 2, 29))
+        for value in ["27.2.29", "26.13.1", "26.4.31", "26.12.27.2", "2026.12.27.1"]:
+            with self.assertRaises(ValueError, msg=value):
+                release.parse_version(value)
+
     def test_withdrawal_removes_only_that_release(self):
         other = dict(series="legacy", release_id="2025.01.01.1")
         channel = {"schema_version": 1, "releases": [other, dict(series="lx1", release_id="2026.11.13.1")],
@@ -763,7 +782,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(release.withdraw_release(result, "2026.11.13.1"), result)
 
     def test_withdrawal_of_an_invalid_id_is_refused(self):
-        with self.assertRaisesRegex(ValueError, "release ID"):
+        with self.assertRaisesRegex(ValueError, "invalid version"):
             release.withdraw_release({"schema_version": 1, "releases": [], "withdrawn_release_ids": []}, "latest")
 
     def test_withdrawn_release_cannot_be_promoted(self):

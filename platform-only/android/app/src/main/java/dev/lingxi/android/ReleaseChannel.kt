@@ -18,8 +18,13 @@ internal fun noReleaseMessage(releases: List<ChannelRelease>, withdrawn: Set<Str
     if (releases.any { it.releaseId !in withdrawn }) "当前通道没有兼容的词库版本"
     else "暂时没有可用的词库版本，请稍后重试"
 
-private fun compareReleaseIds(left: String, right: String): Int {
-    val a = left.split('.').map { it.toLongOrNull() ?: 0 }
-    val b = right.split('.').map { it.toLongOrNull() ?: 0 }
-    return a.zip(b).map { (x, y) -> x.compareTo(y) }.firstOrNull { it != 0 } ?: a.size.compareTo(b.size)
+private fun compareReleaseIds(left: String, right: String): Int =
+    releaseOrder(left).zip(releaseOrder(right)) { a, b -> a.compareTo(b) }.firstOrNull { it != 0 } ?: 0
+
+/**
+ * `26.12.28` and the older `2026.12.27.1` as year, month, day and number, so that the first is newer.
+ */
+private fun releaseOrder(id: String): List<Long> {
+    val parts = id.split('.').map { it.toLongOrNull() ?: 0 }
+    return listOf(parts[0] % 100) + parts.drop(1) + if (parts.size == 3) listOf(1L) else emptyList()
 }

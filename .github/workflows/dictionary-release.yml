@@ -10,7 +10,7 @@ on:
         options: [publish, withdraw]
         required: true
       release_id:
-        description: Release to publish or withdraw (YYYY.MM.DD.N)
+        description: Release to publish or withdraw (YY.M.D)
         required: true
       replacement:
         description: Withdraw only - published release to offer instead

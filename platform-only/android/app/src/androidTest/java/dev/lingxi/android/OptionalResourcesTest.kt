@@ -142,6 +142,23 @@ class OptionalResourcesTest {
         assertEquals(ResourceStatus.Installed, row("moqi").status)
     }
 
+    @Test fun whatAKilledDownloadLeftBehindIsRemovedByTheNextOne() {
+        fun leftBehind(directory: File, name: String) = File(directory, name).apply {
+            assertTrue(parentFile!!.isDirectory || parentFile!!.mkdirs())
+            writeText("half")
+        }
+        leftBehind(store.releaseDirectory(), "install-cut/base/download-1.tmp")
+        val import = leftBehind(store.baseDirectory(), "install-1.tmp")
+        val installed = install(FIRST)
+        assertEquals(listOf(installed.distributionRoot!!.name), store.releaseDirectory().list()!!.toList())
+        assertFalse(import.exists())
+
+        val table = leftBehind(official(installed, "auxiliary", "moqi.tsv").parentFile!!, "download-2.tmp")
+        download("moqi")
+        assertFalse(table.exists())
+        assertEquals(ResourceStatus.Installed, row("moqi").status)
+    }
+
     @Test fun missingWantedListIsDerivedAndWrittenBeforeTheReleaseChanges() {
         install(FIRST)
         download("moqi")

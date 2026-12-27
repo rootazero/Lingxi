@@ -56,6 +56,7 @@ internal class DictionaryInstall(private val store: LingxiStore) {
     fun install(source: InputStream, version: String = "本地导入"): InstalledDictionary =
         userFacing("不是有效的灵犀基础词库") {
             synchronized(store.installLock) {
+                removeUnfinished()
                 val directory = store.baseDirectory()
                 demand(directory.isDirectory || directory.mkdirs()) { "无法创建词库目录" }
                 val staged = File.createTempFile("install-", ".tmp", directory)
@@ -108,6 +109,7 @@ internal class DictionaryInstall(private val store: LingxiStore) {
         openResource: ResourceOpener,
     ): InstalledDictionary = userFacing("词库安装失败，请稍后重试") {
         synchronized(store.installLock) {
+            removeUnfinished()
             val manifest = ReleaseManifest.parse(manifestBytes, releaseId)
             val current = currentRelease()
             val wanted = wanted(current)
@@ -246,6 +248,7 @@ internal class DictionaryInstall(private val store: LingxiStore) {
     fun downloadOptional(id: String, openResource: ResourceOpener = { url, read -> fetch(url, read) }) =
         userFacing("下载失败，请稍后重试") {
             synchronized(store.installLock) {
+                removeUnfinished()
                 val release = changeableRelease()
                 val manifest = release.manifest
                 val resource = release.optionalResource(id)
@@ -473,6 +476,19 @@ internal class DictionaryInstall(private val store: LingxiStore) {
             }
             DroppedResource(resource.id, name)
         })
+    }
+
+    /**
+     * Drops the staged files of an operation that was killed. Only with [LingxiStore.installLock] held: no
+     * other operation is writing then, so every staged file is a leftover.
+     */
+    private fun removeUnfinished() {
+        for (directory in listOf(store.baseDirectory(), store.releaseDirectory())) {
+            directory.listFiles().orEmpty().filter { it.name.startsWith("install-") }.forEach(File::deleteRecursively)
+        }
+        val installed = currentRelease()?.root ?: return
+        installed.walk().filter { it.isFile && it.name.startsWith("download-") && it.name.endsWith(".tmp") }
+            .toList().forEach(File::delete)
     }
 
     private fun downloadResource(resource: ReleaseResource, destination: File, openResource: ResourceOpener) {

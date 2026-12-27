@@ -278,6 +278,7 @@ impl DictionaryUpdater {
         let stopping = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let worker = Worker {
+            _staging_lock: lock_staging(&root),
             installation: installation.clone(),
             channel_url: channel_url.clone(),
             persistent,
@@ -523,7 +524,29 @@ impl DictionaryUpdater {
         self.shared().revision
     }
 }
+/// Removes what killed downloads left behind, unless another program has the same root open. The
+/// returned lock is shared by all of them. Without it nothing is removed, and downloads still work.
+fn lock_staging(root: &Path) -> Option<File> {
+    fs::create_dir_all(root).ok()?;
+    let lock = File::create(root.join(".staging.lock")).ok()?;
+    if lock.try_lock().is_ok() {
+        for entry in fs::read_dir(root.join("staging"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if entry.file_name().to_string_lossy().starts_with("download-") {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+        lock.unlock().ok()?;
+    }
+    lock.lock_shared().ok()?;
+    Some(lock)
+}
 struct Worker {
+    /// Tells other programs that the staged downloads may be in use.
+    _staging_lock: Option<File>,
     installation: Installation,
     channel_url: Option<String>,
     persistent: Persistent,
@@ -1350,5 +1373,34 @@ mod tests {
         }
         let refused = format!("{NETWORK}io: Connection refused (os error 111)");
         assert_eq!(user_message(&refused), "网络连接失败，请检查网络后重试");
+    }
+
+    #[test]
+    fn a_killed_download_is_removed_unless_another_program_may_be_using_it() {
+        let root = std::env::temp_dir().join(format!("lingxi-staging-{}", std::process::id()));
+        let staging = root.join("staging");
+        let open = || DictionaryUpdater::open(root.clone(), None, |_| Ok(())).unwrap();
+        let leave = |name: &str| {
+            let folder = staging.join(name);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("base.lx"), b"half").unwrap();
+            folder
+        };
+        let killed = leave("download-1");
+        let unrelated = leave("import-1");
+        let first = open();
+        assert!(!killed.exists());
+        assert!(unrelated.exists());
+
+        let in_use = leave("download-2");
+        let second = open();
+        assert!(in_use.exists());
+        drop(first);
+        drop(open());
+        assert!(in_use.exists(), "the second program is still running");
+        drop(second);
+        drop(open());
+        assert!(!in_use.exists());
+        fs::remove_dir_all(root).unwrap();
     }
 }

@@ -605,7 +605,7 @@ export function Workbench(props: {
       <If when={snapshot().error || controller.state.startupError || persistenceError() || settingsError() || maintenanceError() || offlinePublication() === "failed"}>
         <View style={{ paddingHorizontal: 16, paddingTop: 8 }}>
           <Text style={{ fontSize: 12, color: theme().errorText }}>
-            {[snapshot().error, controller.state.startupError, persistenceError(), settingsError(), maintenanceError(), offlinePublication() === "failed" ? "系统输入法配置未更新；可在高级设置中重试" : ""].filter((error) => error).join(" · ")}
+            {[...new Set([snapshot().error, controller.state.startupError, persistenceError(), settingsError(), maintenanceError(), offlinePublication() === "failed" ? "系统输入法配置未更新；可在高级设置中重试" : ""])].filter((error) => error).join(" · ")}
           </Text>
         </View>
       </If>

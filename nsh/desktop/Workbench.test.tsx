@@ -317,6 +317,15 @@ test("Workbench uses L1 fallback on first-open capture failure and retries only 
   expect(app.texts()).toContain("processKey calls: 1");
 });
 
+test("a load error reported by the frame and by the host is shown once", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 700,
+    host: { params: { resourceError: true, infoError: "fixture resources unavailable" } },
+  });
+  expect(app.texts()).toContain("fixture resources unavailable");
+  app.dispose();
+});
+
 test("resource errors lock real keyboard and candidate selection", async () => {
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 700, host: { params: { resourceError: true } },

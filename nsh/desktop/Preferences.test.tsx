@@ -952,6 +952,31 @@ test("real native AI persistence failures stay on the cloud page", async () => {
   expect(app.texts().join(" · ")).not.toContain("synthetic-failed-key");
 });
 
+test("auxiliary switches changed one after the other are all kept", async () => {
+  const app = await openPreferences({ height: 2400 });
+  await app.press("设置分类：中文输入");
+  await app.press("启用辅助码");
+  await app.press("显示辅助码注释");
+  await app.press("辅助码触发键 /");
+  const saved = calls(app, "applySettings").map((post) => (post.data as { settings: { auxiliary: unknown } }).settings.auxiliary);
+  expect(saved.at(-1)).toEqual({ enabled: true, trigger: "/", showAnnotations: true, keepEmpty: true });
+  app.dispose();
+});
+
+for (const label of ["日期与时间候选", "启用辅助码"]) {
+  test(`${label} keeps the keyboard focus after it changes`, async () => {
+    const app = await openPreferences({ height: 2400 });
+    await app.press("设置分类：中文输入");
+    const focused = () => Boolean(app.viewStyle(label)?.borderWidths);
+    for (let index = 0; index < 80 && !focused(); index++) await app.keyboard.press("Tab");
+    expect(focused()).toBe(true);
+    await app.keyboard.press("space");
+    await app.keyboard.press("space");
+    expect(calls(app, "applySettings").length).toBe(2);
+    app.dispose();
+  });
+}
+
 test("auxiliary tables download from the input page, then are selected on the dictionary page", async () => {
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 1000, height: 2400,

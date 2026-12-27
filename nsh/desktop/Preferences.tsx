@@ -870,29 +870,30 @@ export function Preferences(props: {
   }
 
   function auxiliaryInputSection() {
-    const auxiliary = props.settings.auxiliary ?? {
+    // Read inside the controls: a read here would rebuild them all on every change and drop the focus.
+    const auxiliary = () => props.settings.auxiliary ?? {
       enabled: false, trigger: ";", showAnnotations: false, keepEmpty: true,
     };
     function apply(patch: Partial<AuxiliarySettings>) {
-      applySettings({ ...props.settings, auxiliary: { ...auxiliary, ...patch } });
+      applySettings({ ...props.settings, auxiliary: { ...auxiliary(), ...patch } });
     }
     return <PreferenceSection title="辅助码">
-      <SettingsSwitch checked={auxiliary.enabled} accessibilityLabel="启用辅助码"
+      <SettingsSwitch checked={auxiliary().enabled} accessibilityLabel="启用辅助码"
         onChange={({ checked }) => apply({ enabled: checked })}><Text style={textStyle()}>启用辅助码</Text></SettingsSwitch>
-      <SettingsSwitch checked={auxiliary.showAnnotations} accessibilityLabel="显示辅助码注释"
+      <SettingsSwitch checked={auxiliary().showAnnotations} accessibilityLabel="显示辅助码注释"
         onChange={({ checked }) => apply({ showAnnotations: checked })}><Text style={textStyle()}>显示辅助码注释</Text></SettingsSwitch>
-      <SettingsSwitch checked={auxiliary.keepEmpty} accessibilityLabel="删除最后一码后保留辅助段"
+      <SettingsSwitch checked={auxiliary().keepEmpty} accessibilityLabel="删除最后一码后保留辅助段"
         onChange={({ checked }) => apply({ keepEmpty: checked })}><Text style={textStyle()}>删除最后一码后保留辅助段</Text></SettingsSwitch>
       <PreferenceFormRow label="触发键">
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
           {[";", ",", "/", ":", "?", "\\", "-", "="].map(trigger =>
-            choiceButton(trigger, `辅助码触发键 ${trigger}`, auxiliary.trigger === trigger, () => apply({ trigger })))}
+            choiceButton(trigger, `辅助码触发键 ${trigger}`, auxiliary().trigger === trigger, () => apply({ trigger })))}
         </View>
       </PreferenceFormRow>
       <Button onPress={() => selectCategory("dictionary")}><Text style={textStyle()}>管理辅助词库…</Text></Button>
       <Text style={secondaryStyle()}>{props.dictionaryLibrary.effectiveAuxiliaryId
         ? "已选择辅助词库。" : props.dictionaryLibrary.auxiliaryError ?? "没有可用的已选辅助词库。"}</Text>
-      <If when={auxiliary.enabled && !props.dictionaryLibrary.effectiveAuxiliaryId && Boolean(props.onDictionaryResource)}>
+      <If when={auxiliary().enabled && !props.dictionaryLibrary.effectiveAuxiliaryId && Boolean(props.onDictionaryResource)}>
         <StrokeDownloadPrompt updates={props.dictionaryUpdates ?? null}
           onResource={(action, id) => props.onDictionaryResource?.(action, id)} />
       </If>

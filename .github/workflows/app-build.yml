@@ -1,0 +1,243 @@
+# Builds the App for every platform and uploads the packages as artifacts. Publishes nothing.
+# See distribution/README.md for the release steps.
+name: app-build
+run-name: App ${{ github.ref_name }}
+on:
+  workflow_dispatch:
+  push:
+    branches: ['app-build/**']
+permissions:
+  contents: read
+concurrency:
+  group: app-build-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  LINGXI_DICTIONARY_CHANNEL_URL: https://raw.githubusercontent.com/rootazero/Lingxi/dictionary-channel/channels/stable.json
+  NSH_RELEASE: https://github.com/longbridge/nsh/releases/download/v0.11.0
+  CARGO_TERM_COLOR: never
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Every platform has the same version
+        id: version
+        run: |
+          version=$(python3 distribution/app_version.py)
+          echo "version=$version" | tee -a "$GITHUB_OUTPUT"
+
+  macos:
+    needs: version
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust and fetch crates (the build itself is offline)
+        run: |
+          rustup toolchain install
+          cargo fetch --locked
+      - name: Build the disk image
+        run: apple/macos/Scripts/build-input-method.sh
+      - name: Install it and check the version
+        run: |
+          mkdir "$RUNNER_TEMP/image"
+          hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/image" "apple/macos/dist/Lingxi-$VERSION-arm64.dmg"
+          sudo installer -pkg "$RUNNER_TEMP/image/Lingxi-$VERSION-arm64.pkg" -target /
+          app="/Library/Input Methods/Lingxi.app"
+          codesign --verify --deep --strict "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lingxi-${{ needs.version.outputs.version }}-macos-arm64
+          path: apple/macos/dist/Lingxi-*.dmg
+          if-no-files-found: error
+
+  ios:
+    needs: version
+    runs-on: xcode-27
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust and fetch crates (the build itself is offline)
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          cargo fetch --locked
+      - name: Build the unsigned device App
+        run: |
+          apple/ios/Scripts/build-ios.sh --device-unsigned
+          app=apple/ios/.build/ios-device-derived/Build/Products/Release-iphoneos/Lingxi.app
+          for plist in "$app/Info.plist" "$app/PlugIns/LingxiKeyboard.appex/Info.plist"; do
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" = "$VERSION"
+          done
+          mv apple/ios/.build/Lingxi-unsigned.ipa "$RUNNER_TEMP/Lingxi-$VERSION-ios-unsigned.ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lingxi-${{ needs.version.outputs.version }}-ios-unsigned
+          path: ${{ runner.temp }}/Lingxi-*.ipa
+          if-no-files-found: error
+
+  android:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust, NSH and the pinned NDK
+        run: |
+          rustup toolchain install
+          rustup target add aarch64-linux-android x86_64-linux-android
+          curl -fsSL --retry 3 "$NSH_RELEASE/nsh-linux-x86_64.tar.gz" -o "$RUNNER_TEMP/nsh.tar.gz"
+          echo "518c8536ce9c4bbcf47b5827af70404027a2bb7d287c05f1537d0dbbdd4dc287  $RUNNER_TEMP/nsh.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/nsh.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/nsh/bin" >> "$GITHUB_PATH"
+          echo "JAVA_HOME=$JAVA_HOME_25_X64" >> "$GITHUB_ENV"
+          (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358" > /dev/null
+      - name: Test and build
+        working-directory: platform-only/android
+        run: >
+          ./gradlew --console=plain -PlingxiDictionaryChannel="$LINGXI_DICTIONARY_CHANNEL_URL"
+          :app:testDebugUnitTest :app:assembleRelease
+      - name: Sign with a key made for this build
+        run: |
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          unsigned=platform-only/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          apk="$RUNNER_TEMP/Lingxi-$VERSION-android-test-signed.apk"
+          "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$RUNNER_TEMP/test.jks" -storepass android -alias test \
+            -dname "CN=Lingxi test build $VERSION" -keyalg RSA -keysize 3072 -validity 365
+          "$tools/zipalign" -P 16 4 "$unsigned" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/test.jks" --ks-pass pass:android --out "$apk" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" verify --print-certs "$apk"
+          "$tools/aapt2" dump badging "$apk" | tee "$RUNNER_TEMP/badging.txt" | head -3
+          grep -q "versionName='$VERSION'" "$RUNNER_TEMP/badging.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lingxi-${{ needs.version.outputs.version }}-android-test-signed
+          path: ${{ runner.temp }}/Lingxi-*.apk
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          rustup toolchain install
+          sudo apt-get update
+          sudo apt-get install -y fcitx5 libfcitx5core-dev libfcitx5utils-dev libfcitx5config-dev extra-cmake-modules \
+            cmake g++ libpulse-dev pkg-config dpkg-dev
+      - name: Build the package
+        run: platform-only/linux/package-deb.sh "$RUNNER_TEMP/deb"
+      - name: Install it on each supported system and download the dictionaries
+        run: |
+          for image in ubuntu:24.04 debian:13; do
+            echo "== $image"
+            docker run --rm -e VERSION -v "$RUNNER_TEMP/deb:/deb:ro" "$image" bash -euc '
+              apt-get update -qq
+              DEBIAN_FRONTEND=noninteractive apt-get install -y -qq /deb/*.deb ca-certificates > /dev/null
+              test "$(dpkg-query -W -f "\${Version}" lingxi-fcitx5)" = "$VERSION"
+              addon=$(dpkg -L lingxi-fcitx5 | grep "/lingxi\.so$")
+              for file in "$addon" /usr/bin/lingxi-dict /usr/libexec/lingxi-voice; do
+                if ldd "$file" | grep "not found"; then exit 1; fi
+              done
+              lingxi-dict update
+              lingxi-dict list'
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lingxi-${{ needs.version.outputs.version }}-linux-x64
+          path: ${{ runner.temp }}/deb/*.deb
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    runs-on: windows-2025
+    timeout-minutes: 180
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust, NSH and find Inno Setup
+        run: |
+          rustup toolchain install
+          $zip = "$env:RUNNER_TEMP\nsh.zip"
+          Invoke-WebRequest "$env:NSH_RELEASE/nsh-windows-x86_64.zip" -OutFile $zip -MaximumRetryCount 3
+          if ((Get-FileHash $zip).Hash -ne '3872f4cb9644823488c3324f5f98fb683cda577813d0f3163d3d110a228822f6') { throw 'NSH checksum mismatch' }
+          Expand-Archive $zip $env:RUNNER_TEMP
+          "$env:RUNNER_TEMP\nsh\bin", "${env:ProgramFiles(x86)}\Inno Setup 6" | Add-Content $env:GITHUB_PATH
+      - name: Build the keyboard, sign it with a certificate made for this build, build Setup
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $out = "$env:RUNNER_TEMP\tsf"
+          $qa = "$env:RUNNER_TEMP\package"
+          $files = 'lingxi_windows_tsf.dll', 'lingxi-tsf-register.exe'
+          ./nsh/desktop/scripts/build-windows-tsf-payload.ps1 -OutputDirectory $out
+          $null = New-Item -ItemType Directory $qa
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Lingxi local QA $env:VERSION" `
+            -CertStoreLocation Cert:\CurrentUser\My -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 `
+            -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(14)
+          $null = Export-Certificate -Cert $cert -FilePath "$qa\lingxi-local-qa.cer"
+          foreach ($f in $files) { $null = Set-AuthenticodeSignature "$out\payload\$f" $cert -HashAlgorithm SHA256 }
+          # This machine is thrown away afterwards, and the key with it. Never use the machine store elsewhere.
+          $null = Import-Certificate "$qa\lingxi-local-qa.cer" -CertStoreLocation Cert:\LocalMachine\Root
+          ./nsh/desktop/scripts/build-windows.ps1 -SignedTsfPayload "$out\payload"
+          Copy-Item ./nsh/desktop/.nsh/out/lingxi-setup.exe "$qa\lingxi-local-qa-setup.exe"
+          Copy-Item "$out\payload" "$qa\payload" -Recurse
+          $hashes = foreach ($f in 'lingxi-local-qa-setup.exe', 'lingxi-local-qa.cer', "payload\$($files[0])", "payload\$($files[1])") {
+            [pscustomobject]@{ Name = $f; Hash = (Get-FileHash "$qa\$f").Hash }
+          }
+          $hashes | Export-Csv "$qa\hashes.csv" -NoTypeInformation
+          $hashes | Format-List
+          "Certificate thumbprint: $($cert.Thumbprint)" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+      - name: Install it for all users and check the version and the registered keyboard
+        run: |
+          $qa = "$env:RUNNER_TEMP\package"
+          $setup = Start-Process "$qa\lingxi-local-qa-setup.exe" -PassThru `
+            -ArgumentList '/ALLUSERS', '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$env:RUNNER_TEMP\setup.log"
+          if (-not $setup.WaitForExit(600000)) { throw 'Setup did not finish in 10 minutes' }
+          if ($setup.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\setup.log" -Tail 60; throw "Setup exit code $($setup.ExitCode)" }
+          $installed = (Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\dev.nsh.lingxi.desktop_is1').DisplayVersion
+          if ($installed -ne $env:VERSION) { throw "Installed version $installed" }
+          $dll = (Get-Item 'HKLM:\Software\Classes\CLSID\{E5E8DD65-01DD-4282-8054-986A076CDDA8}\InprocServer32').GetValue('')
+          if ((Get-FileHash $dll).Hash -ne (Get-FileHash "$qa\payload\lingxi_windows_tsf.dll").Hash) { throw "Another keyboard is registered: $dll" }
+          "Installed $installed, keyboard $dll"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lingxi-${{ needs.version.outputs.version }}-windows-x64-selfsigned
+          path: ${{ runner.temp }}/package
+          if-no-files-found: error
+
+  checksums:
+    needs: [version, macos, ios, android, linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+      - name: List every package with its SHA-256
+        run: |
+          cd packages
+          find . -type f -print0 | sort -z | xargs -0 sha256sum | tee ../SHA256SUMS.txt
+          { echo '```'; cat ../SHA256SUMS.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Lingxi-${{ needs.version.outputs.version }}-SHA256SUMS
+          path: SHA256SUMS.txt

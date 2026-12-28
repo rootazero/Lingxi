@@ -15,6 +15,7 @@ usage() {
 Usage:
   build-ios.sh --simulator [--destination UDID] [--full-dictionaries DIR]
   build-ios.sh --simulator-signed [--destination UDID] [--full-dictionaries DIR]
+  build-ios.sh --device-unsigned
   build-ios.sh --archive --signing-identity ID --team-id TEAM [options] -- [extra xcodebuild settings]
 
 All lanes stage the shared complete base.lx/domain.lx dictionary and normally build
@@ -24,7 +25,8 @@ no Cargo rebuild. The receipt is rechecked after Xcode/bundle auditing.
 
 The simulator lane is intentionally unsigned for offline CI. Use
 --simulator-signed for interactive keyboard-host testing so Xcode embeds the
-local simulated entitlements. Archive lane refuses to run without an explicit
+local simulated entitlements. The device-unsigned lane builds the real device App and
+packs .build/Lingxi-unsigned.ipa; no device installs it until it is signed. Archive lane refuses to run without an explicit
 signing identity and team; provisioning/profile settings may be passed after
 `--` (for example PROVISIONING_PROFILE_SPECIFIER=...). With --current-receipt,
 only PROVISIONING_PROFILE_SPECIFIER and PROVISIONING_PROFILE assignments are accepted;
@@ -45,6 +47,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --simulator) LANE=simulator; shift ;;
         --simulator-signed) LANE=simulator; SIGNED_SIMULATOR=1; shift ;;
+        --device-unsigned) LANE=device-unsigned; shift ;;
         --archive) LANE=archive; shift ;;
         --current-receipt) [[ $# -ge 2 && -n $2 ]] || fail "--current-receipt requires a path"; CURRENT_RECEIPT=$2; shift 2 ;;
         --destination) [[ $# -ge 2 ]] || fail "--destination requires a simulator UDID"; DESTINATION=$2; shift 2 ;;
@@ -63,7 +66,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ -n "$LANE" ]] || { usage >&2; exit 2; }
-if [[ "$LANE" == archive ]]; then
+if [[ "$LANE" != simulator ]]; then
     python3 - "$DICTIONARY_CHANNEL" <<'PYCHANNEL' || fail "set a valid HTTPS LINGXI_DICTIONARY_CHANNEL_URL before packaging"
 import sys
 from urllib.parse import urlsplit
@@ -127,6 +130,25 @@ if [[ "$LANE" == simulator ]]; then
     else
         printf 'iOS unsigned simulator build PASS: %s\n' "$DESTINATION"
     fi
+    exit 0
+fi
+
+if [[ "$LANE" == device-unsigned ]]; then
+    DERIVED="$IOS_ROOT/.build/ios-device-derived"
+    xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
+        -destination 'generic/platform=iOS' -derivedDataPath "$DERIVED" \
+        -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile build \
+        ARCHS=arm64 "LINGXI_DICTIONARY_CHANNEL_URL=$DICTIONARY_CHANNEL" \
+        CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+    APP="$DERIVED/Build/Products/Release-iphoneos/Lingxi.app"
+    python3 -I "$SCRIPT_DIR/check-ios-inputs.py" bundle "$APP"
+    if [[ -n "$CURRENT_RECEIPT" ]]; then check_current_receipt; fi
+    IPA="$IOS_ROOT/.build/Lingxi-unsigned.ipa"
+    rm -rf "$DERIVED/Payload" "$IPA"
+    mkdir "$DERIVED/Payload"
+    ditto "$APP" "$DERIVED/Payload/Lingxi.app"
+    ditto -c -k --keepParent "$DERIVED/Payload" "$IPA"
+    printf 'iOS unsigned device build PASS: %s\n' "$IPA"
     exit 0
 fi
 

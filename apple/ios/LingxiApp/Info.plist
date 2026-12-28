@@ -15,9 +15,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>26.12.28</string>
+    <string>26.12.29</string>
     <key>CFBundleVersion</key>
-    <string>261228</string>
+    <string>261229</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>

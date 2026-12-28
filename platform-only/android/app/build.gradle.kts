@@ -24,8 +24,8 @@ android {
         applicationId = "dev.lingxi.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 261228
-        versionName = "26.12.28"
+        versionCode = 261229
+        versionName = "26.12.29"
         buildConfigField("String", "DICTIONARY_CHANNEL", "\"$dictionaryChannel\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {

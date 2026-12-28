@@ -29,18 +29,26 @@
 1. **定版本号。** 版本号是发布日期 `YY.M.D`，不补零；当天再发时用下一天的日期。从最新的 `main` 建分支，worktree 只能放在 `.worktrees/` 下：
 
    ```bash
-   git fetch origin
-   git worktree add .worktrees/app-27.3.1 -b app-build/27.3.1 origin/main
+   git fetch --no-tags --no-prune origin refs/heads/main:refs/remotes/origin/main
+   git worktree add --no-track -b app-build/27.3.1 .worktrees/app-27.3.1 origin/main
    cd .worktrees/app-27.3.1
    python3 distribution/app_version.py 27.3.1
-   git commit -am "chore(release): App 版本 27.3.1"
+   python3 distribution/app_version.py
+   git diff --check && git diff
+   (cd distribution && python3 -m unittest -v)
+   bash apple/Scripts/cargo-guarded.sh cargo fmt --all --check
+   git add -- apple/{macos/Sources/MacInputMethodApp,ios/LingxiApp,ios/LingxiKeyboard}/Info.plist \
+     nsh/{desktop,mobile}/nsh.json platform-only/android/app/build.gradle.kts platform-only/linux/fcitx5/CMakeLists.txt
+   git diff --cached --check && git diff --cached --stat
+   git commit -m "chore: App 版本 27.3.1" -- apple/{macos/Sources/MacInputMethodApp,ios/LingxiApp,ios/LingxiKeyboard}/Info.plist \
+     nsh/{desktop,mobile}/nsh.json platform-only/android/app/build.gradle.kts platform-only/linux/fcitx5/CMakeLists.txt
    ```
 
 2. **推送分支，构建自动开始。** 修复也在这个分支上做，`main` 不会留下失败的尝试：
 
    ```bash
    git push -u origin app-build/27.3.1
-   gh run list --workflow app-build --branch app-build/27.3.1 --limit 1
+   gh run list --workflow app-build --branch app-build/27.3.1 --commit "$(git rev-parse HEAD)"
    ```
 
 3. **等待结果。** Windows 约 70 分钟，其他平台约 5–10 分钟：
@@ -57,7 +65,7 @@
    cd target/releases/app-27.3.1 && shasum -a 256 -c Lingxi-27.3.1-SHA256SUMS/SHA256SUMS.txt
    ```
 
-6. **在测试设备上试装。** 工作流没有真实打字，也没有从旧版升级（只用同一个安装包覆盖安装过）。Windows 必须在测试机上从旧版升级一次，因为缺少系统键盘的安装包可以全新安装，只有升级时才报错。
+6. **在测试设备上试装。** Windows 作业只验证全新安装和同包覆盖。按[运行中升级步骤](../platform-only/windows/README.md#2-try-the-upgrade-on-the-test-machine)从旧版所有用户安装升级，再按[系统输入法清单](../docs/guides/2026-12-25-system-input-method-checklist.md#windows)实测打字。记录两版 Setup 的 SHA-256、证书完整指纹和有效期。缺少系统键盘的包也能全新安装，因此必须核对升级后注册的 DLL。
 7. **合入 `main`。** 只用快进，这样 `main` 上就有构建时的那个提交：
 
    ```bash

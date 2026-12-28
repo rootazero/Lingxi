@@ -124,9 +124,11 @@ Keep the printed hashes and thumbprint outside the package folder as well, for e
 
 #### 2. Try the upgrade on the test machine
 
-A fresh install is not enough: a package without the system keyboard installs cleanly and fails only when it upgrades. Start from the version that the target machine has, installed for all users, then install the new package with [step 3](#3-install) and check that:
+A fresh install is not enough: a package without the system keyboard installs cleanly and fails only when it upgrades. Install the previous version for all users on a clean test machine. Record the registered TSF DLL path and hash, and create test settings and learning data. Start Lingxi and leave it running during [step 3](#3-install). For 26.12.28, verify that the process is alive even though the settings window is hidden. Check that:
 
-- the version is new and the registered DLL is the signed one;
+- the old process exits normally, Setup exits with code 0, and the log shows successful `begin`, `verify` and `commit` operations without a leftover recovery directory;
+- the registered DLL matches the signed payload by hash and the input method appears once;
+- the new version shows “灵犀偏好设置”, the preview opens from the menu and with `Ctrl+Shift+P`, and closing settings ends the app;
 - `%APPDATA%\Lingxi` is unchanged by Setup, and the app opens the existing dictionaries without an error;
 - typing in Notepad works, including an auxiliary code when that changed. The candidate window appears only in a connected, unlocked desktop session, so keep the remote desktop window open.
 
@@ -139,7 +141,7 @@ Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
 
 #### 3. Install
 
-Copy the whole package folder to the target machine. Quit Lingxi, then open a normal PowerShell window, **not** as administrator, under the account that uses Lingxi. Enter the approved thumbprint and check the package. Any error means stop:
+Copy the whole package folder to the target machine. For a routine install, quit Lingxi. For the running upgrade test in step 2, leave it open. Open a normal PowerShell window, **not** as administrator, under the account that uses Lingxi. Enter the approved thumbprint and check the package. Any error means stop:
 
 ```powershell
 $qa = "$HOME\Desktop\lingxi-local-qa-2132ec1d"
@@ -147,7 +149,9 @@ $thumb = '<approved thumbprint>'
 $payload = "$qa\payload\lingxi_windows_tsf.dll", "$qa\payload\lingxi-tsf-register.exe"
 foreach ($h in Import-Csv "$qa\hashes.csv") { if ((Get-FileHash "$qa\$($h.Name)").Hash -ne $h.Hash) { throw "Changed file: $($h.Name)" } }
 $cer = New-Object Security.Cryptography.X509Certificates.X509Certificate2 "$qa\lingxi-local-qa.cer"
-if ($cer.Thumbprint -ne $thumb -or (Get-Date) -ge $cer.NotAfter) { throw 'Wrong or expired certificate' }
+$now = Get-Date
+if ($cer.Thumbprint -ne $thumb -or $now -lt $cer.NotBefore -or $now -ge $cer.NotAfter) { throw 'Wrong certificate or outside validity period' }
+if (Test-Path "Cert:\CurrentUser\Root\$thumb") { throw 'Already trusted. Stop and preserve the existing trust.' }
 foreach ($f in $payload) { if ((Get-AuthenticodeSignature $f).SignerCertificate.Thumbprint -ne $thumb) { throw "Wrong signer: $f" } }
 'Package verified'
 ```
@@ -169,7 +173,7 @@ $setup.WaitForExit()
 
 Do not use `Start-Process -Wait`: it also waits for the Lingxi app that Setup opens at the end, so the next step would not run until that app is closed. For an unattended install add `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`, and always name the scope: without `/ALLUSERS` or `/CURRENTUSER`, Setup installs for all users.
 
-**Always remove the trust, whether Setup succeeded, failed or was cancelled**, and choose **Yes** when Windows asks. The last line must be `False`:
+**Remove only the trust added in this step, whether Setup succeeded, failed or was cancelled**, and choose **Yes** when Windows asks. The last line must be `False`:
 
 ```powershell
 certutil.exe -user -delstore Root $thumb
@@ -415,7 +419,7 @@ The current packaged Windows release was built from source `b144a0227c3f5120a2e5
 
 Fix-round settings evidence used BOM-free config writes, actual UI clickable points, isolated child `APPDATA`, and owned HWND checks. It asserted UI and disk values for Shift/Control/Caps Lock/disabled, Chinese and English punctuation widths, and smart punctuation; restart/reload, wrong-type JSON, and applied-unsaved save-error behavior all passed. The machine record is `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix1-settings-pass3/settings.json`.
 
-Release semantic evidence passed six bounded synthetic-input cases, and the existing native-controls record passed six L1 navigation/raw-commit cases. Width evidence captured actual PNGs at 2000×1600 and 1280×1600 physical client sizes at 192 DPI, including long-path dictionary content and a real save-error surface. Records and screenshots are indexed by the [modes and platform keys verification](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md) and detailed [Task 4 report](../../.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-report.md).
+Release semantic evidence passed six bounded synthetic-input cases, and the existing native-controls record passed six L1 navigation/raw-commit cases. Width evidence captured actual PNGs at 2000×1600 and 1280×1600 physical client sizes at 192 DPI, including long-path dictionary content and a real save-error surface. Records and screenshots are indexed by the [modes and platform keys verification](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md) and detailed Task 4 report (local archive `.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-report.md`).
 
 
 ### Modes and platform-key verification (2026-11-15, fix round 2)
@@ -458,7 +462,7 @@ The current Windows package remains in progress. Package identity is recorded at
 
 The current package punctuation matrix remains 10/12 PASS: `cn-url` and `cn-email` are still FAIL. A fresh source-only actual-host fixture at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix4-production-host-trace-round4-url-email/trace.jsonl` drove both cases with Chinese mode, halfwidth punctuation, smart punctuation enabled, and CapsLock false. The 216-line/49,540-byte trace records the actual `NshWindow`, production component availability, shared conversion, and DesktopHost. It reaches the URL/email prefixes, then shows the first `a`/`x` continuation arriving unchanged through component/shared conversion while DesktopHost has empty structured context and creates Chinese candidates; subsequent periods commit `啊.`/`月.`. This is a concrete runtime RED, not an exact package PASS. The earlier 7,483-byte CapsLock-stalled trace remains preserved separately and is not counted as URL/email evidence.
 
-The package build/test evidence is reused from the unchanged current package: Windows groups 3 + 15 + 22 + 21 + 20 + 17 passed, NSH 88/88 passed, and the release host timing record has 201 samples with P50/P95/P99/max `1.207300/1.358200/1.808400/1.882100 ms`, excluding NSH rendering. Physical keyboard F, alternate layout, real-screen ≤20 ms P95, startup I/O, Preferences keyboard accessibility, unknown/dead/IME, full punctuation semantics, and installer/signing gates remain open. See the [current modes and platform keys verification](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md) and [Task 4 recovery report](../../.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-fix4-report.md) for evidence paths and limits.
+The package build/test evidence is reused from the unchanged current package: Windows groups 3 + 15 + 22 + 21 + 20 + 17 passed, NSH 88/88 passed, and the release host timing record has 201 samples with P50/P95/P99/max `1.207300/1.358200/1.808400/1.882100 ms`, excluding NSH rendering. Physical keyboard F, alternate layout, real-screen ≤20 ms P95, startup I/O, Preferences keyboard accessibility, unknown/dead/IME, full punctuation semantics, and installer/signing gates remain open. See the [current modes and platform keys verification](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md) and Task 4 recovery report (local archive `.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-fix4-report.md`) for evidence paths and limits.
 
 ### Current Task 4 source correction (2026-11-15, Shift-prefix fix)
 
@@ -468,7 +472,7 @@ The corrected canonical build used process-local `CARGO_TARGET_DIR=C:\Temp\lingx
 
 The current owned-window/UIA punctuation matrix at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix4-current-release-punctuation-o/punctuation-matrix.json` passes **12/12** with child-only APPDATA and synthetic SendKeys/keybd_event input. It records `capsInitial=false` and `capsRestored=true`; `cn-url` commits `https://a.com` and `cn-email` commits `x@y.com`. Current-source release host timing at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix4-current-host-perf-5f107314.log` is 201 samples, P50/P95/P99/max **1.206500/1.319600/1.883300/2.030600 ms**, excluding NSH rendering.
 
-This scoped fix does not close physical keyboard F, alternate layout, full Preferences keyboard accessibility, startup I/O, historical real-screen ≤20 ms P95, unknown/dead/IME, broader modifier/punctuation, installer/signing, or non-Windows gates. Milestone B remains incomplete. The full evidence is in the [updated verification record](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md) and [updated Task 4 fix4 report](../../.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-fix4-report.md).
+This scoped fix does not close physical keyboard F, alternate layout, full Preferences keyboard accessibility, startup I/O, historical real-screen ≤20 ms P95, unknown/dead/IME, broader modifier/punctuation, installer/signing, or non-Windows gates. Milestone B remains incomplete. The full evidence is in the [updated verification record](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md) and updated Task 4 fix4 report (local archive `.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-fix4-report.md`).
 
 ## Dictionary and learning verification (2026-11-15)
 
@@ -478,10 +482,10 @@ The historical package identity and native records are retained at `C:/Temp/ling
 
 The required `cargo run --manifest-path platform-only/windows/Cargo.toml --release --example l1_perf` command, plus a larger-stack release rerun and a debug rerun, ended with Windows `STATUS_STACK_OVERFLOW` before samples. No P50/P95/P99/max metric is claimed. The detailed historical gate matrix and exact command outcomes are in [the Task 5 verification record](../../docs/superpowers/verification/2026-11-15-nsh-dictionary-learning.md).
 
-The follow-up Task 5 continuation exercises these native dialogs and records both the original source package and an explicitly authorized, narrowly scoped correction with separate evidence. Its test evidence reproduces and fixes stale maintenance views after idle adoption. See the [continuation execution report](../../.superpowers/sdd/2026-11-15-nsh-dictionary-learning/task-5-continuation-report.md); this pointer does not supersede any unresolved acceptance gate above.
+The follow-up Task 5 continuation exercises these native dialogs and records both the original source package and an explicitly authorized, narrowly scoped correction with separate evidence. Its test evidence reproduces and fixes stale maintenance views after idle adoption. See the continuation execution report (local archive `.superpowers/sdd/2026-11-15-nsh-dictionary-learning/task-5-continuation-report.md`); this pointer does not supersede any unresolved acceptance gate above.
 
 ### Current package reconciliation (2026-11-19)
 
 Current product source `a14c36600f322da0188b7967979c25a432b25525` contains a one-line heap allocation for the 1 MiB `copy_bounded` buffer. The exact source passed Release all-targets **261/0/1**, explicit NSH **124/124**, and host-only Release `l1_perf` P50/P95/P99/max **1.301500 / 1.472600 / 1.836300 / 2.176800 ms** (20 warmups/201 samples, no NSH rendering). The unchanged official build script produced a package after a retained OpenSSL child-PATH fixture correction; all 11 payloads match their ZIP entries. ZIP SHA-256 is `9547ca7b0fdc22076d7e07cc030e59a5b3e6f89bdb8d39855a8bfe835337147c`.
 
-The fixed package passed a bounded real native-dialog import smoke (5/5), retained inactive-import semantics and a byte-identical private dictionary, and recorded owned 192-DPI wide/narrow captures. Complete parent-pinned native behavior, the exact delta and current package are mapped separately in [the verification record](../../docs/superpowers/verification/2026-11-15-nsh-dictionary-learning.md) and [Task 5 report](../../.superpowers/sdd/2026-11-15-nsh-dictionary-learning/task-5-report.md). Native capture/#19, physical keyboard F, installer/signing, startup/import I/O and NSH rendering latency remain open; no PMv2 claim is made for the capture runner.
+The fixed package passed a bounded real native-dialog import smoke (5/5), retained inactive-import semantics and a byte-identical private dictionary, and recorded owned 192-DPI wide/narrow captures. Complete parent-pinned native behavior, the exact delta and current package are mapped separately in [the verification record](../../docs/superpowers/verification/2026-11-15-nsh-dictionary-learning.md) and Task 5 report (local archive `.superpowers/sdd/2026-11-15-nsh-dictionary-learning/task-5-report.md`). Native capture/#19, physical keyboard F, installer/signing, startup/import I/O and NSH rendering latency remain open; no PMv2 claim is made for the capture runner.

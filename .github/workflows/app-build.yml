@@ -188,9 +188,10 @@ jobs:
           if (-not (Get-Desktop)) { Start-Process explorer.exe; Start-Sleep 10 }
           $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
           $owners = @(Get-Desktop | ForEach-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid).Sid } | Select-Object -Unique)
-          $chinese = @(Get-WinUserLanguageList | Where-Object LanguageTag -eq 'zh-Hans-CN')
+          $list = Get-WinUserLanguageList  # Piped directly, the whole list would arrive as one object.
+          $chinese = @($list | Where-Object LanguageTag -eq 'zh-Hans-CN')
           "session $session, account $sid, desktop owners: $($owners -join ', ')"
-          Get-WinUserLanguageList | ForEach-Object { "$($_.LanguageTag): $($_.InputMethodTips -join ', ')" }
+          $list | ForEach-Object { "$($_.LanguageTag): $($_.InputMethodTips -join ', ')" }
           # The same conditions as nsh/desktop/scripts/windows-tsf-account.ps1; checked before the long build.
           if ($session -eq 0 -or $owners.Count -ne 1 -or $owners[0] -ne $sid) { throw 'No desktop of this account in this session' }
           if ($chinese.Count -ne 1 -or $chinese[0].InputMethodTips.Count -eq 0) { throw 'No Simplified Chinese keyboard' }

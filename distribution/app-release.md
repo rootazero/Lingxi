@@ -1,8 +1,10 @@
-# App 各平台安装包的标准构建流程
+# App 五平台标准发版流程
 
 五个平台的安装包统一由 GitHub 上的 [`app-build` 工作流](../.github/workflows/app-build.yml)构建。工作流只生成安装包，不对外发布。2026-12-28 首次用它构建出 26.12.28 的全部安装包（[运行 52217493957](https://github.com/rootazero/Lingxi/actions/runs/52217493957)，提交 `bb54cd8e`）。
 
-词库单独发布，见[词库的发布与撤回](README.md)。安装包不含词库，用户首次启动时下载，所以**渠道里必须先有可用的词库版本**。
+**每个版本使用一个临时分支 `app-build/<版本>`。** 从最新的 `main` 建分支，推送后自动构建。五平台包核对、升级和打字验收通过后，将同一提交快进合入 `main`。主线 CI 通过、交付物归档后，删除这一个版本的远端分支、本地工作树和本地分支。下次发版从当时的 `main` 重新开始。这样构建失败时，主线仍保留上一个已验证版本。
+
+`main` 是长期代码分支。`dictionary-channel` 长期提供客户端读取的 `channels/stable.json`，清理构建分支时保留它。词库单独发布，见[词库的发布与撤回](README.md)。安装包不含词库，用户首次启动时下载，所以**渠道里必须先有可用的词库版本**。
 
 ## 产物
 
@@ -24,7 +26,7 @@
 
 ## 步骤
 
-需要 Python 3.11 以上和已登录的 `gh`。下面以 `27.3.1` 为例。
+需要 Python 3.11 以上和已登录的 `gh`。下文从仓库根目录开始，以 `27.3.1` 为例。任何检查失败时停止当前步骤。推送构建分支、更新主线及清理远端分支前，分别核对操作范围和授权。
 
 1. **定版本号。** 版本号是发布日期 `YY.M.D`，不补零；当天再发时用下一天的日期。从最新的 `main` 建分支，worktree 只能放在 `.worktrees/` 下：
 
@@ -37,43 +39,56 @@
    git diff --check && git diff
    (cd distribution && python3 -m unittest -v)
    bash apple/Scripts/cargo-guarded.sh cargo fmt --all --check
-   git add -- apple/{macos/Sources/MacInputMethodApp,ios/LingxiApp,ios/LingxiKeyboard}/Info.plist \
-     nsh/{desktop,mobile}/nsh.json platform-only/android/app/build.gradle.kts platform-only/linux/fcitx5/CMakeLists.txt
+   files=(apple/{macos/Sources/MacInputMethodApp,ios/LingxiApp,ios/LingxiKeyboard}/Info.plist
+          nsh/{desktop,mobile}/nsh.json platform-only/android/app/build.gradle.kts platform-only/linux/fcitx5/CMakeLists.txt)
+   git add -- "${files[@]}"
    git diff --cached --check && git diff --cached --stat
-   git commit -m "chore: App 版本 27.3.1" -- apple/{macos/Sources/MacInputMethodApp,ios/LingxiApp,ios/LingxiKeyboard}/Info.plist \
-     nsh/{desktop,mobile}/nsh.json platform-only/android/app/build.gradle.kts platform-only/linux/fcitx5/CMakeLists.txt
+   git commit -m "chore: App 版本 27.3.1" -- "${files[@]}"
    ```
 
 2. **推送分支，构建自动开始。** 修复也在这个分支上做，`main` 不会留下失败的尝试：
 
    ```bash
    git push -u origin app-build/27.3.1
-   gh run list --workflow app-build --branch app-build/27.3.1 --commit "$(git rev-parse HEAD)"
+   built=$(git rev-parse HEAD)
+   gh run list --workflow app-build --branch app-build/27.3.1 --commit "$built"
    ```
 
 3. **等待结果。** Windows 约 70 分钟，其他平台约 5–10 分钟：
 
    ```bash
-   gh run watch <运行编号> --exit-status
+   read -r -p "本次 app-build 运行编号 " run
+   gh run watch "$run" --exit-status
    ```
 
 4. **有任务失败就修复**，方法见下一节。
 5. **下载并核对。** 所有任务（包括 `checksums`）都成功后，换一个空目录下载：
 
    ```bash
-   gh run download <运行编号> --dir target/releases/app-27.3.1
-   cd target/releases/app-27.3.1 && shasum -a 256 -c Lingxi-27.3.1-SHA256SUMS/SHA256SUMS.txt
+   test "$(gh run view "$run" --json headSha --jq .headSha)" = "$built"
+   gh run view "$run" --json jobs --jq '.jobs[] | [.name, .conclusion] | @tsv'
+   out="target/releases/app-27.3.1-$run"
+   mkdir -p target/releases && mkdir "$out"
+   gh run download "$run" --dir "$out"
+   (cd "$out" && shasum -a 256 -c Lingxi-27.3.1-SHA256SUMS/SHA256SUMS.txt)
    ```
 
 6. **在测试设备上试装。** Windows 作业只验证全新安装和同包覆盖。按[运行中升级步骤](../platform-only/windows/README.md#2-try-the-upgrade-on-the-test-machine)从旧版所有用户安装升级，再按[系统输入法清单](../docs/guides/2026-12-25-system-input-method-checklist.md#windows)实测打字。记录两版 Setup 的 SHA-256、证书完整指纹和有效期。缺少系统键盘的包也能全新安装，因此必须核对升级后注册的 DLL。
 7. **合入 `main`。** 只用快进，这样 `main` 上就有构建时的那个提交：
 
    ```bash
-   git fetch origin && git merge-base --is-ancestor origin/main HEAD && git push origin HEAD:main
+   git fetch --no-tags --no-prune origin refs/heads/main:refs/remotes/origin/main
+   test "$(git rev-parse HEAD)" = "$built" &&
+     git merge-base --is-ancestor origin/main "$built" &&
+     git push origin "$built:refs/heads/main"
    ```
 
-   如果 `main` 在此期间有了新提交，先合并 `main`，推送分支重新构建，再从第 3 步继续。
-8. **记录并清理。** 在发布记录中写下版本号、提交、运行编号和 `SHA256SUMS`，然后删除 worktree 和 `app-build/27.3.1` 分支。
+   如果 `main` 已前进，先审阅差异并在构建分支合并最新主线，逐文件解决冲突。从第 2 步重新构建并验收，使用新提交和新运行编号。
+8. **归档并清理。** 核对远端 `main` 含已验收的提交，并确认该提交的 CI 通过。记录版本、提交、运行链接和校验清单。把安装包和证据复制到工作树外的项目归档目录，再次校验摘要。确认工作树干净且远端临时分支仍指向 `$built`，再依次删除远端临时分支、工作树和本地分支。若有新提交或未归档文件，保留现场复核。
+
+## 例外：手动构建主线
+
+推送 `main` 只触发常规 CI。经明确确认需要从已有主线提交构建时，可以用 `gh workflow run app-build.yml --ref main` 手动触发。记录返回的运行编号，核对 `headSha` 和预期提交一致，再按第 3–6 步验证并归档。此路径无法在合入前拦住构建失败。若主线版本号已用于其他提交，先解决版本冲突。
 
 ## 构建失败时
 

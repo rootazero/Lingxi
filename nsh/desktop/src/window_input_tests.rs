@@ -341,6 +341,16 @@ mod capture_target {
                 visible: true,
                 owner: Some(10),
             },
+            // NSH's app host: never shown, and titled like the settings window.
+            WindowIdentity {
+                hwnd: 5,
+                title: "灵犀偏好设置".into(),
+                class: "NshWindow".into(),
+                process: 42,
+                thread: 7,
+                visible: false,
+                owner: None,
+            },
         ]
     }
 
@@ -362,7 +372,7 @@ mod capture_target {
     }
 
     #[test]
-    fn window_input_target_rejects_wrong_app_role_missing_and_duplicate_titles() {
+    fn window_input_target_rejects_wrong_app_role_missing_and_ambiguous_windows() {
         let windows = settings_and_preview();
         assert!(select_target("main", &windows, 42, 7, 20).is_err());
         assert!(select_target("", &windows, 42, 7, 20).is_err());
@@ -370,16 +380,19 @@ mod capture_target {
             let mut missing = windows.clone();
             missing.remove(role);
             assert!(select_target("input-preview", &missing, 42, 7, 20).is_err());
-            let mut duplicate = windows.clone();
-            let mut extra = windows[role].clone();
-            extra.hwnd = 30;
-            extra.visible = false; // A hidden duplicate must not escape ambiguity checks.
-            duplicate.push(extra);
-            assert!(select_target("input-preview", &duplicate, 42, 7, 20).is_err());
             let mut wrong_title = windows.clone();
             wrong_title[role].title.push('x');
             assert!(select_target("input-preview", &wrong_title, 42, 7, 20).is_err());
         }
+        let mut duplicate = windows.clone();
+        let mut extra = windows[1].clone();
+        extra.hwnd = 30;
+        extra.visible = false; // A hidden duplicate must not escape the ambiguity check.
+        duplicate.push(extra);
+        assert!(select_target("input-preview", &duplicate, 42, 7, 20).is_err());
+        let mut owned_by_host = windows;
+        owned_by_host[1].owner = Some(5);
+        assert!(select_target("input-preview", &owned_by_host, 42, 7, 20).is_err());
     }
 
     #[test]

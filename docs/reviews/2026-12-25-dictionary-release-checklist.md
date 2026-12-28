@@ -3,7 +3,7 @@
 现状（2026-12-27 更新）：仓库已公开，首个正式词库 [`dict-2026.12.27.1`](https://github.com/rootazero/Lingxi/releases/tag/dict-2026.12.27.1) 已发布，带笔画、万象、墨奇三套码表。这次由人工用 `distribution/assemble.py` 和 `distribution/release.py` 组装、上传和核对，没有使用第 2 节的工作流。
 
 - 渠道地址：`https://raw.githubusercontent.com/rootazero/Lingxi/dictionary-channel/channels/stable.json`，存放在只含渠道文件的 `dictionary-channel` 分支。
-- 已用正式渠道从空状态首次下载：Linux、macOS、iOS 模拟器、Android 模拟器、Windows。其中 macOS 和 Windows 用的是测试程序，未走打包后的界面；iOS 未测码表下载和打字。
+- 2026-12-28 更新　Linux、macOS、iOS 模拟器、Android 模拟器和 Windows 均已用正式渠道从空状态首次下载。macOS 使用测试宿主。Windows 补测了安装后的设置页下载。iOS 模拟器用万象验证了键盘筛选、无匹配提示、退格和上屏。分平台结果和未覆盖项见[验证记录第 2.3 节](2026-12-22-auxiliary-code-tables-validation.md)。
 - 撤回与恢复：2026-12-27 在本机用真实词库、真实发布命令和 `lingxi-dict` 演练通过，没有改动线上渠道。
 - 发布流程已改写，第 2 节的各项均已处理，操作步骤见[发布说明](../../distribution/README.md)。工作流本身还没有在 GitHub 上运行过。
 - `dictionary-channel` 分支已禁止强推和删除。
@@ -58,7 +58,7 @@
 - `lx1` 系列检查与渠道文件生成通过。
 - 五种错误输入都被拒绝：重复输出、系列不符、使用已撤回的编号、把辅助码设为默认资源、打包后文件被改动。
 
-没有试运行：GitHub 工作流本身、草稿上传与回读、匿名下载核对、撤回与恢复。
+本节记录 2026-12-25 当时的本机试运行。此后已核对线上 21 个附件的匿名下载和摘要，并在本机演练撤回与恢复。词库发布工作流的实际执行情况见文首。
 
 ## 5. 发布当天
 

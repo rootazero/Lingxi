@@ -193,7 +193,7 @@ Apps that were already open keep the old keyboard until they are restarted or yo
 | `This Setup does not include the Lingxi system keyboard …` | The package was built without `-SignedTsfPayload` | Rebuild from step 1 |
 | `Setup could not verify ownership …` | Packages built before `2132ec1d` also show this when they lack the system keyboard; otherwise the existing registration does not match the installation | Check the build output first, then inspect the registration. Do not uninstall |
 | `Lingxi is already installed for a different scope …` | The chosen scope differs from the existing one | Restart Setup with the existing scope |
-| `A Lingxi file that Setup must replace is in use …` | Lingxi or another program holds a file | Quit it and retry |
+| `A Lingxi file that Setup must replace is in use …` | Setup asks a running Lingxi to save and exit by itself. Another program holds the file, or Lingxi did not exit; packages up to 26.12.28 never ask it, and 26.12.27 and 26.12.28 run without a visible window | Close the program that the Setup log names. For an invisible Lingxi, end `lingxi.exe` in Task Manager. Then retry |
 
 **If Setup says “Windows does not trust the Lingxi keyboard signature, or could not verify it,”** cancel Setup. Check `Get-AuthenticodeSignature` for **both** embedded files under the installing account. Reopening a QA executable after its temporary trust was removed is expected to fail: the embedded signatures are still present but the signing chain is no longer trusted. To test again, start a new scoped QA run, or use a publicly trusted release installer. Do not weaken or skip the signature check, change scopes to avoid it, or uninstall a working copy. A preflight rejection does not change application files.
 

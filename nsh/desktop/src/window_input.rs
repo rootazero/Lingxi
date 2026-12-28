@@ -575,8 +575,9 @@ mod native {
         pub(super) owner: Option<usize>,
     }
 
-    // Bounded adapter until NSH exposes a public WindowRef -> HWND mapping. Both
-    // exact titles must be unique even among hidden/non-NSH windows on this UI thread.
+    // Bounded adapter until NSH exposes a public WindowRef -> HWND mapping. The preview's
+    // exact title must be unique even among hidden/non-NSH windows on this UI thread. The
+    // settings window is the preview's owner: NSH's hidden app host has the same title.
     pub(super) fn select_target(
         window_id: &str,
         windows: &[WindowIdentity],
@@ -587,18 +588,20 @@ mod native {
         if window_id != "input-preview" {
             return Err("owned_window_target_id_mismatch".into());
         }
-        let unique_title = |title: &str, role: &str| {
-            let matches: Vec<_> = windows
-                .iter()
-                .filter(|window| window.title == title)
-                .collect();
-            if matches.len() != 1 {
-                return Err(format!("owned_window_{role}_title_count_{}", matches.len()));
-            }
-            Ok(matches[0])
+        let previews: Vec<_> = windows
+            .iter()
+            .filter(|window| window.title == "灵犀输入预览")
+            .collect();
+        let [preview] = previews[..] else {
+            return Err(format!(
+                "owned_window_preview_title_count_{}",
+                previews.len()
+            ));
         };
-        let preview = unique_title("灵犀输入预览", "preview")?;
-        let settings = unique_title("灵犀偏好设置", "settings")?;
+        let settings = windows
+            .iter()
+            .find(|window| preview.owner == Some(window.hwnd) && window.title == "灵犀偏好设置")
+            .ok_or("owned_window_wrong_settings_owner")?;
         for (window, role) in [(preview, "preview"), (settings, "settings")] {
             if window.process != process
                 || window.thread != thread
@@ -608,7 +611,7 @@ mod native {
                 return Err(format!("owned_window_{role}_unverified"));
             }
         }
-        if preview.owner != Some(settings.hwnd) || settings.owner.is_some() {
+        if settings.owner.is_some() {
             return Err("owned_window_wrong_settings_owner".into());
         }
         if foreground != preview.hwnd {

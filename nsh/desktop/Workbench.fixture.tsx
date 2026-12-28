@@ -1,4 +1,5 @@
 import { host, mount, signal, Text, View } from "nsh";
+import { SettingsWindow } from "./SettingsWindow";
 import { Workbench } from "./Workbench";
 import { CandidateTextMeasurement, LibraryDialog, OwnedWindowInput } from "./native";
 import type { WorkbenchHost } from "./workbenchController";
@@ -620,7 +621,11 @@ const ready = signal(false);
 if (host.params.auxiliaryTables === true) Object.assign(fakeHost, auxiliaryBindings);
 if (host.params.firstInstall === true) Object.assign(fakeHost, firstInstallBindings);
 
-mount(() => (
+// `appRoot` mounts what App.tsx does. The other tests add Workbench later, inside the window NSH opens for a root
+// without a `<Window>`, so they cannot tell whether the app opens a window itself.
+mount(() => host.params.appRoot === true ? (
+  <SettingsWindow host={fakeHost} settings={actualSettings} resizeSettingsForMenu={false} capture={captureComponent} libraryDialog={dialogComponent} />
+) : (
   <View>
     <CandidateTextMeasurement />
     <If when={host.params.observeDictionaryOperations === true}>

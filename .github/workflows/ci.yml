@@ -35,7 +35,7 @@ jobs:
       - name: Verify Windows installer preflight
         shell: pwsh
         run: |
-          foreach ($suite in 'build-windows', 'windows-tsf-recipe', 'windows-install-state') {
+          foreach ($suite in 'build-windows', 'windows-tsf-recipe', 'windows-install-state', 'windows-upgrade-files') {
             & "../../nsh/desktop/scripts/tests/$suite.test.ps1"
           }
   check:

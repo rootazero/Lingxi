@@ -12,7 +12,7 @@
 | iOS | `ios-unsigned` | 未签名，须用开发者证书重新签名才能安装 | App 与键盘扩展的版本 |
 | Android | `android-test-signed` | 每次构建临时生成的密钥 | 单元测试、签名、版本 |
 | Linux（x64，Ubuntu 24.04 与 Debian 13） | `linux-x64` | 无 | 在两个系统中安装，并真实下载词库 |
-| Windows（x64） | `windows-x64-selfsigned` | 每次构建临时生成的证书，14 天到期 | 桌面测试、全新安装、注册的键盘与安装包一致 |
+| Windows（x64） | `windows-x64-selfsigned` | 每次构建临时生成的证书，14 天到期 | 桌面测试、全新安装、注册的键盘与安装包一致、窗口可见、运行时覆盖安装、关窗后退出 |
 
 另有 `SHA256SUMS` 列出全部文件的摘要。
 
@@ -57,7 +57,7 @@
    cd target/releases/app-27.3.1 && shasum -a 256 -c Lingxi-27.3.1-SHA256SUMS/SHA256SUMS.txt
    ```
 
-6. **在测试设备上试装。** 工作流没有真实打字，也没有从旧版升级。Windows 必须在测试机上从旧版升级一次，因为缺少系统键盘的安装包可以全新安装，只有升级时才报错。
+6. **在测试设备上试装。** 工作流没有真实打字，也没有从旧版升级（只用同一个安装包覆盖安装过）。Windows 必须在测试机上从旧版升级一次，因为缺少系统键盘的安装包可以全新安装，只有升级时才报错。
 7. **合入 `main`。** 只用快进，这样 `main` 上就有构建时的那个提交：
 
    ```bash
@@ -88,6 +88,7 @@
 | Windows 宿主测试找不到 `base.lx` | runner 上没有词库 | 构建前从正式渠道下载，逐个核对 SHA-256 |
 | Windows 安装以退出码 40 结束，提示 `Cannot establish the initiating account…` | runner 没有简体中文语言 | 开始时加入 `zh-Hans-CN`，并确认桌面会话可用，不满足就立即失败 |
 | Windows 安装测试全部通过，步骤却失败 | 被测命令预期的非零退出码成了脚本的退出码 | 测试末尾明确返回 0 |
+| Windows 设置窗口从不显示，升级又提示文件被占用（26.12.27 与 26.12.28） | NSH 0.11 起，根节点里只要声明了窗口，就不再自动打开首窗口；测试夹具延迟挂载，没有暴露问题 | `SettingsWindow.tsx` 明确声明设置窗口；安装程序先请运行中的灵犀退出；构建后用 `check-installed-app.ps1` 检查 |
 | Android 报 `gradlew` 没有执行权限 | 文件入库时缺少可执行位 | 已补上 |
 | macOS、iOS 因内存不足拒绝构建 | runner 的空闲内存达不到开发机的 4 GiB 门槛 | GitHub 上的门槛为 2 GiB，开发机不变 |
 | macOS 下载 ONNX Runtime 失败 | 微软的下载地址已失效 | 从本仓库的 [`deps-onnxruntime-1.24.2`](https://github.com/rootazero/Lingxi/releases/tag/deps-onnxruntime-1.24.2) 下载，SwiftPM 核对校验和。**不要删除这个 Release** |

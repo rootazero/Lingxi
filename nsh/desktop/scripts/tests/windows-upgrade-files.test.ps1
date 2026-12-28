@@ -11,6 +11,14 @@ function Invoke-Phase([string]$Operation, [int]$Expected) {
     & $hostExe -NoProfile -File $script -Operation $Operation -Scope user -InstallRoot $root -AppId $id -Manifest $manifest
     if ($LASTEXITCODE -ne $Expected) { throw "$Operation`: expected $Expected, got $LASTEXITCODE" }
 }
+$started = @()
+function Start-Fake([string]$Path, [string[]]$Arguments) {
+    $process = Start-Process $Path -ArgumentList $Arguments -PassThru
+    $script:started += $process
+    $null = $process.Handle  # Keeps the exit state readable.
+    if (-not $process.WaitForInputIdle(60000)) { throw 'The test app did not start.' }
+    $process
+}
 try {
     New-Item -ItemType Directory -Path (Join-Path $root 'nsh') -Force | Out-Null
     Set-Content (Join-Path $fixture 'config.json') 'external sentinel'
@@ -27,6 +35,41 @@ try {
     try { Invoke-Phase begin 30 }
     finally { $locked.Dispose() }
     if (Test-Path -LiteralPath $backup) { throw 'Occupied path committed a backup.' }
+
+    # A running Lingxi whose window is hidden, as in 26.12.27 and 26.12.28, so its user cannot close it.
+    $source = Join-Path $fixture 'fake.cs'
+    Set-Content $source @'
+using System; using System.IO; using System.Windows.Forms;
+class Fake : Form {
+    static string saved; static bool refuse;
+    protected override void SetVisibleCore(bool value) { if (!IsHandleCreated) CreateHandle(); base.SetVisibleCore(false); }
+    protected override void WndProc(ref Message m) {
+        if (m.Msg == 0x11) { m.Result = (IntPtr)(refuse ? 0 : 1); return; }
+        if (m.Msg == 0x16) { if (m.WParam != IntPtr.Zero) { File.WriteAllText(saved, "saved"); Application.Exit(); } return; }
+        base.WndProc(ref m);
+    }
+    static void Main(string[] args) { saved = args[0]; refuse = args.Length > 1; Application.Run(new Fake()); }
+}
+'@
+    $fake = Join-Path $fixture 'fake.exe'
+    & (Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\csc.exe') /nologo /target:winexe "/out:$fake" $source
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build the test app.' }
+    $elsewhere = Join-Path $fixture 'elsewhere\lingxi.exe'
+    New-Item -ItemType Directory (Split-Path $elsewhere) | Out-Null
+    Copy-Item $fake $elsewhere
+    Copy-Item $fake (Join-Path $root 'lingxi.exe') -Force
+    $saved = Join-Path $fixture 'saved.txt'
+    $other = Start-Fake $elsewhere "`"$(Join-Path $fixture 'other.txt')`""
+    $refusing = Start-Fake (Join-Path $root 'lingxi.exe') "`"$saved`"", 'refuse'
+    Invoke-Phase begin 30
+    if ($refusing.HasExited -or (Test-Path -LiteralPath $backup)) { throw 'An app that refuses to exit must be left alone.' }
+    $refusing.Kill(); $refusing.WaitForExit()
+    $running = Start-Fake (Join-Path $root 'lingxi.exe') "`"$saved`""
+    Invoke-Phase begin 0
+    if (-not $running.WaitForExit(5000) -or -not (Test-Path $saved)) { throw 'The running app was not asked to save and exit.' }
+    if ($other.HasExited) { throw 'An app outside the installation was closed.' }
+    Invoke-Phase restore 0
+    Set-Content (Join-Path $root 'lingxi.exe') 'old'
     Invoke-Phase begin 0
     Invoke-Phase begin 31
     Copy-Item $new (Join-Path $root 'lingxi.exe') -Force
@@ -59,7 +102,8 @@ try {
     Invoke-Phase commit 0
     if (Test-Path -LiteralPath $backup) { throw 'Commit left a recovery marker.' }
 } finally {
+    foreach ($process in $started) { if (-not $process.HasExited) { $process.Kill(); $process.WaitForExit() } }
     if (Test-Path $uninstall) { Remove-Item $uninstall }
     if (Test-Path $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
 }
-Write-Output 'Upgrade file transaction passed: occupied file, interrupted marker, incomplete upgrade, retryable restore, verified commit.'
+Write-Output 'Upgrade file transaction passed: occupied file, running app, interrupted marker, incomplete upgrade, retryable restore, verified commit.'

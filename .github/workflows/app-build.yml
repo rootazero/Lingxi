@@ -269,6 +269,10 @@ jobs:
           $dll = (Get-Item 'HKLM:\Software\Classes\CLSID\{E5E8DD65-01DD-4282-8054-986A076CDDA8}\InprocServer32').GetValue('')
           if ((Get-FileHash $dll).Hash -ne (Get-FileHash "$qa\payload\lingxi_windows_tsf.dll").Hash) { throw "Another keyboard is registered: $dll" }
           "Installed $installed, keyboard $dll"
+      - name: Open the installed app, upgrade it while it runs, close it
+        run: |
+          ./nsh/desktop/scripts/tests/check-installed-app.ps1 -App "$env:ProgramFiles\lingxi\lingxi.exe" -Scope ALLUSERS `
+            -Setup "$env:RUNNER_TEMP\package\lingxi-local-qa-setup.exe" -Log "$env:RUNNER_TEMP\upgrade.log"
       - uses: actions/upload-artifact@v4
         with:
           name: Lingxi-${{ needs.version.outputs.version }}-windows-x64-selfsigned

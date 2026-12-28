@@ -88,6 +88,50 @@ function Verify-InstalledPayload {
     }
 }
 
+# Asks this installation's running app to save and exit, as Windows does when it ends a session. It also reaches an
+# app without a visible window, which its user cannot close. One that stays keeps its file open, which stops the upgrade.
+function Close-RunningApp {
+    $app = Join-Path $root 'lingxi.exe'
+    $running = @(Get-Process -Name lingxi -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $app })
+    if (-not $running.Count) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class LingxiRestartManager {
+    [StructLayout(LayoutKind.Sequential)]
+    struct UniqueProcess { public int Id; public System.Runtime.InteropServices.ComTypes.FILETIME Started; }
+    [DllImport("rstrtmgr", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern int RmStartSession(out uint session, uint flags, StringBuilder key);
+    [DllImport("rstrtmgr", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern int RmRegisterResources(uint session, uint files, string[] names, uint count, UniqueProcess[] processes,
+        uint services, string[] serviceNames);
+    [DllImport("rstrtmgr", ExactSpelling=true)]
+    static extern int RmShutdown(uint session, uint flags, IntPtr progress);
+    [DllImport("rstrtmgr", ExactSpelling=true)]
+    static extern int RmEndSession(uint session);
+
+    public static int Close(int id, long started) {
+        uint session;
+        int error = RmStartSession(out session, 0, new StringBuilder(33));
+        if (error != 0) return error;
+        try {
+            var process = new UniqueProcess { Id = id };
+            process.Started.dwLowDateTime = unchecked((int)started);
+            process.Started.dwHighDateTime = (int)(started >> 32);
+            error = RmRegisterResources(session, 0, null, 1, new[] { process }, 0, null);
+            return error != 0 ? error : RmShutdown(session, 0, IntPtr.Zero);
+        } finally { RmEndSession(session); }
+    }
+}
+'@
+    foreach ($process in $running) {
+        $result = [LingxiRestartManager]::Close($process.Id, $process.StartTime.ToFileTimeUtc())
+        $exited = $process.WaitForExit(5000)
+        [Console]::Error.WriteLine("Asked the running Lingxi ($($process.Id)) to exit: result $result, exited $exited")
+    }
+}
+
 function Save-InstalledPackage {
     if ($null -ne (Get-LocalAttributes $backup)) { return 31 }
     $values = @(Read-UninstallRecord)
@@ -99,6 +143,7 @@ function Save-InstalledPackage {
     if ($newDll -and $null -ne (Get-LocalAttributes ([IO.Path]::GetDirectoryName($newDll)))) {
         throw 'The new TSF generation already exists.'
     }
+    Close-RunningApp
     $priorFiles = @('lingxi.exe', 'nsh\app.json', 'nsh\bundle.nshc', 'nsh\capabilities.json') + @(Get-UninstallerPaths)
     if ($Scope -eq 'machine' -and $WithTsf) { $priorFiles += $tsfFiles }
     $files = @()
@@ -177,7 +222,7 @@ function Restore-InstalledPackage {
         } elseif ($newDll -and $target -ieq $newDll -and [IO.File]::Exists($target)) {
             . (Join-Path $PSScriptRoot 'windows-tsf-delete.ps1')
             $stagedDllMapped = -not (Remove-LingxiReleasedDll $target)
-        } else { [IO.File]::Delete($target) }
+        } elseif ([IO.File]::Exists($target)) { [IO.File]::Delete($target) }  # Its folder may not exist yet.
     }
     foreach ($relative in @(Get-UninstallerPaths)) {
         if ($relative -notin $saved.Files.Path) {

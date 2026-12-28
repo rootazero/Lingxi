@@ -337,6 +337,22 @@ test("resource errors lock real keyboard and candidate selection", async () => {
   expect(app.texts()).toContain("已提交：—");
 });
 
+test("the app opens its settings window, which owns the preview and saves when closed", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 820,
+    host: { params: { appRoot: true, observePersistence: true }, handlers: { persist: null } },
+  });
+  const settings = app.window("main");
+  expect(settings.state()?.visible).toBe(true);
+  await app.keyboard.press("ctrl+shift+p");
+  expect(app.window("input-preview").state()?.focused).toBe(true);
+  await app.keyboard.press("1");
+  await settings.pressClose();
+  expect(settings.state()).toBe(null);
+  expect(app.window("input-preview").state()).toBe(null);
+  expect(app.host.posts().filter((post) => post.name === "persist").length).toBe(1);
+});
+
 test("close button synchronously flushes pending learning persistence", async () => {
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 700, host: { params: { observePersistence: true }, handlers: { persist: null } },

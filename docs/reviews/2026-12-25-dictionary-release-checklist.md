@@ -71,5 +71,5 @@
 ## 6. App 发布的其他前提
 
 - macOS 目前是 ad-hoc 签名，没有公证，其他用户的 Mac 会拦截。
-- Windows 的“所有用户”安装需要受公众信任的代码签名，见 [Windows 说明](../../platform-only/windows/README.md)。
+- Windows 的“所有用户”安装需要受公众信任的代码签名。取得之前，自己的机器按 [自签名安装包的标准步骤](../../platform-only/windows/README.md#current-standard-self-signed-installer) 构建和安装，不对外分发。
 - 完成[系统输入法打字检查](../guides/2026-12-25-system-input-method-checklist.md)。

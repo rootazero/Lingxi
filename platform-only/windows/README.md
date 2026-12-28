@@ -45,21 +45,153 @@ The **all-users** upgrade requires a signed TSF payload. Build it from the same 
 .\nsh\desktop\scripts\build-windows-tsf-payload.ps1 -OutputDirectory C:\Temp\lingxi-tsf-new
 ```
 
-The script uses the TSF lockfile and a private Cargo target directory. Choose a signing workflow below before compiling Setup. In both workflows, sign `lingxi_windows_tsf.dll` and `lingxi-tsf-register.exe` in the reported `payload` directory in place with the same signer. Never substitute previously signed binaries. Generate the installer manifest **after** signing the payload, and verify the hashes of the embedded files against that manifest.
+The script uses the TSF lockfile and a private Cargo target directory. Until Lingxi has a publicly trusted signing certificate, follow [the current standard procedure](#current-standard-self-signed-installer). In both signing workflows, sign `lingxi_windows_tsf.dll` and `lingxi-tsf-register.exe` in the reported `payload` directory in place with the same signer. Never substitute previously signed binaries. Generate the installer manifest **after** signing the payload, and verify the hashes of the embedded files against that manifest.
 
 ### Release installer: no manual certificate import
+
+This workflow applies once Lingxi has a publicly trusted signing certificate. Update this README when that happens: the self-signed procedure below then stops being the standard one.
 
 Use a publicly trusted Windows Authenticode signer (for example, [Microsoft Artifact Signing Public Trust](https://learn.microsoft.com/azure/artifact-signing/concept-trust-models)) and an RFC 3161 timestamp. Sign and timestamp both TSF payload files before running `build-windows.ps1 -SignedTsfPayload C:\Temp\lingxi-tsf-new\payload` with the published HTTPS dictionary channel. Sign and timestamp `lingxi-setup.exe` **after** its final compilation; signing Setup alone does not make the files it embeds trusted.
 
 Before calling the package release-ready, run `signtool verify /pa /tw /v` on Setup and on both TSF files extracted from Setup. Require exit code 0 and a valid timestamp for each. Record the final signed Setup hash and test an all-users install on a representative clean Windows account or machine **without** importing a Lingxi or QA root. Confirm that Setup's signature preflight and TSF activation both pass. If the public signer, dictionary channel, or clean-target verification is missing, do not promote a local package to a release.
 
-### Local QA installer: start it only with scoped trust
+### Current standard: self-signed installer
 
-A self-signed payload is for local testing only. Use a separate output directory such as `lingxi-local-qa-<commit>` and label the executable `lingxi-local-qa-setup.exe` when handing it off. Keep the public `.cer`, expected signer thumbprint, and SHA-256 hashes of Setup and both signed payload files with the QA receipt. Do not include the private key or distribute the package as a release.
+There is no publicly trusted signing certificate yet, so this is the standard way to build and install the all-users version during development. It was used on 2026-12-28 to upgrade an all-users 1.0.0 installation to 26.12.27 (`2132ec1d`). The package is for our own machines only; never publish it or hand it to other users.
 
-1. Before launching Setup (interactive **or** silent), verify the Setup hash and the two embedded payload hashes, confirm both embedded signatures identify the recorded signer, and verify the `.cer` thumbprint and expiry. Ask for explicit authorization for this exact certificate before changing trust. If authorization is absent or the certificate has expired, stop; do not open the raw QA executable as a substitute.
-2. From the installing interactive Windows account, temporarily import **only** the approved certificate into `Cert:\CurrentUser\Root`. Keep machine trust and Windows security policy unchanged. Run `Get-AuthenticodeSignature` on both verified payload files and require `Status = Valid` and the expected signer thumbprint on each **before** starting Setup. If either check fails, do not launch Setup.
-3. Launch Setup in the existing installation scope and keep the same trust in place until Setup exits. On success, compare the installed desktop and active TSF DLL with the build hashes. Whether Setup succeeds, fails, or is cancelled, remove only the trust entry added for this run and verify it is gone. Do not reuse an old authorization for a different signer.
+Rules that hold for every run:
+
+- Build and test on the test machine first. Install on a machine in daily use only after its owner approves this exact certificate, identified by its thumbprint. An approval does not carry over to another certificate.
+- Trust the certificate only in `Cert:\CurrentUser\Root`, only while it is needed. Never add it to the machine store and never change Windows security policy.
+- Keep the private key on the build machine. It is not exportable and is deleted after the build.
+- Cloned virtual machines can share a host name. Before changing anything over SSH, check `(Get-CimInstance Win32_ComputerSystemProduct).UUID`.
+
+#### 1. Build and sign
+
+Use the logged-on desktop session of the test machine, because two desktop tests open Explorer. In an x64 Visual Studio Developer PowerShell, from the repository root, choose a new output directory and build the payload:
+
+```powershell
+$version = '26.12.27'   # the version in nsh/desktop/nsh.json
+$out = 'C:\Temp\lingxi-tsf-new'
+$qa = "C:\Temp\lingxi-local-qa-$(git rev-parse --short=8 HEAD)"
+.\nsh\desktop\scripts\build-windows-tsf-payload.ps1 -OutputDirectory $out
+```
+
+Create a certificate that expires after 14 days and sign both payload files with it:
+
+```powershell
+$files = 'lingxi_windows_tsf.dll', 'lingxi-tsf-register.exe'
+$null = New-Item -ItemType Directory $qa
+$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Lingxi local QA $version" `
+    -CertStoreLocation Cert:\CurrentUser\My -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 `
+    -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(14)
+$null = Export-Certificate -Cert $cert -FilePath "$qa\lingxi-local-qa.cer"
+foreach ($f in $files) { $null = Set-AuthenticodeSignature "$out\payload\$f" $cert -HashAlgorithm SHA256 }
+$cert.Thumbprint
+```
+
+The build accepts the payload only when both signatures are `Valid`, so trust the certificate on the build machine. Compare the thumbprint in the Windows warning with the one printed above before choosing **Yes**:
+
+```powershell
+certutil.exe -user -addstore Root "$qa\lingxi-local-qa.cer"
+foreach ($f in $files) { (Get-AuthenticodeSignature "$out\payload\$f").Status }   # Valid, twice
+```
+
+Build Setup. This runs all tests and can take more than an hour, so do not put a short time limit on it:
+
+```powershell
+$env:LINGXI_DICTIONARY_CHANNEL_URL = 'https://raw.githubusercontent.com/rootazero/Lingxi/dictionary-channel/channels/stable.json'
+.\nsh\desktop\scripts\build-windows.ps1 -SignedTsfPayload "$out\payload"
+```
+
+The last line must be `System keyboard: included, signed by <thumbprint>`. A warning that the installer lacks the system keyboard means the package cannot upgrade an all-users installation; do not hand it over.
+
+Collect the package and record its hashes:
+
+```powershell
+Copy-Item .\nsh\desktop\.nsh\out\lingxi-setup.exe "$qa\lingxi-local-qa-setup.exe"
+Copy-Item "$out\payload" "$qa\payload" -Recurse
+$hashes = foreach ($f in 'lingxi-local-qa-setup.exe', 'lingxi-local-qa.cer', "payload\$($files[0])", "payload\$($files[1])") {
+    [pscustomobject]@{ Name = $f; Hash = (Get-FileHash "$qa\$f").Hash }
+}
+$hashes | Export-Csv "$qa\hashes.csv" -NoTypeInformation
+$hashes | Format-List
+```
+
+Keep the printed hashes and thumbprint outside the package folder as well, for example in the handoff message.
+
+#### 2. Try the upgrade on the test machine
+
+A fresh install is not enough: a package without the system keyboard installs cleanly and fails only when it upgrades. Start from the version that the target machine has, installed for all users, then install the new package with [step 3](#3-install) and check that:
+
+- the version is new and the registered DLL is the signed one;
+- `%APPDATA%\Lingxi` is unchanged by Setup, and the app opens the existing dictionaries without an error;
+- typing in Notepad works, including an auxiliary code when that changed. The candidate window appears only in a connected, unlocked desktop session, so keep the remote desktop window open.
+
+Afterwards uninstall the test version. Once the package is built and tested, delete the certificate and its key from the build machine:
+
+```powershell
+certutil.exe -user -delstore Root $cert.Thumbprint
+Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+```
+
+#### 3. Install
+
+Copy the whole package folder to the target machine. Quit Lingxi, then open a normal PowerShell window, **not** as administrator, under the account that uses Lingxi. Enter the approved thumbprint and check the package. Any error means stop:
+
+```powershell
+$qa = "$HOME\Desktop\lingxi-local-qa-2132ec1d"
+$thumb = '<approved thumbprint>'
+$payload = "$qa\payload\lingxi_windows_tsf.dll", "$qa\payload\lingxi-tsf-register.exe"
+foreach ($h in Import-Csv "$qa\hashes.csv") { if ((Get-FileHash "$qa\$($h.Name)").Hash -ne $h.Hash) { throw "Changed file: $($h.Name)" } }
+$cer = New-Object Security.Cryptography.X509Certificates.X509Certificate2 "$qa\lingxi-local-qa.cer"
+if ($cer.Thumbprint -ne $thumb -or (Get-Date) -ge $cer.NotAfter) { throw 'Wrong or expired certificate' }
+foreach ($f in $payload) { if ((Get-AuthenticodeSignature $f).SignerCertificate.Thumbprint -ne $thumb) { throw "Wrong signer: $f" } }
+'Package verified'
+```
+
+Also compare the Setup hash with the one in the handoff message. Trust the certificate, checking the thumbprint in the warning before choosing **Yes**. Both files must then be `Valid`; otherwise skip Setup and go to the removal step:
+
+```powershell
+certutil.exe -user -addstore Root "$qa\lingxi-local-qa.cer"
+foreach ($f in $payload) { (Get-AuthenticodeSignature $f).Status }   # Valid, twice
+```
+
+Run Setup and approve the administrator prompt:
+
+```powershell
+$setup = Start-Process "$qa\lingxi-local-qa-setup.exe" -ArgumentList '/ALLUSERS', "/LOG=`"$qa\setup.log`"" -PassThru
+$setup.WaitForExit()
+"Setup exit code: $($setup.ExitCode)"   # 0
+```
+
+Do not use `Start-Process -Wait`: it also waits for the Lingxi app that Setup opens at the end, so the next step would not run until that app is closed. For an unattended install add `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`, and always name the scope: without `/ALLUSERS` or `/CURRENTUSER`, Setup installs for all users.
+
+**Always remove the trust, whether Setup succeeded, failed or was cancelled**, and choose **Yes** when Windows asks. The last line must be `False`:
+
+```powershell
+certutil.exe -user -delstore Root $thumb
+Test-Path "Cert:\CurrentUser\Root\$thumb"   # False
+```
+
+Check the result. Expect the new version and `True`:
+
+```powershell
+(Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\dev.nsh.lingxi.desktop_is1').DisplayVersion
+$dll = (Get-Item 'HKLM:\Software\Classes\CLSID\{E5E8DD65-01DD-4282-8054-986A076CDDA8}\InprocServer32').GetValue('')
+(Get-FileHash $dll).Hash -eq (Get-FileHash $payload[0]).Hash
+```
+
+Apps that were already open keep the old keyboard until they are restarted or you sign out.
+
+#### When Setup refuses
+
+| Message | Cause | What to do |
+| --- | --- | --- |
+| `This Setup does not include the Lingxi system keyboard …` | The package was built without `-SignedTsfPayload` | Rebuild from step 1 |
+| `Setup could not verify ownership …` | Packages built before `2132ec1d` also show this when they lack the system keyboard; otherwise the existing registration does not match the installation | Check the build output first, then inspect the registration. Do not uninstall |
+| `Lingxi is already installed for a different scope …` | The chosen scope differs from the existing one | Restart Setup with the existing scope |
+| `A Lingxi file that Setup must replace is in use …` | Lingxi or another program holds a file | Quit it and retry |
 
 **If Setup says “Windows does not trust the Lingxi keyboard signature, or could not verify it,”** cancel Setup. Check `Get-AuthenticodeSignature` for **both** embedded files under the installing account. Reopening a QA executable after its temporary trust was removed is expected to fail: the embedded signatures are still present but the signing chain is no longer trusted. To test again, start a new scoped QA run, or use a publicly trusted release installer. Do not weaken or skip the signature check, change scopes to avoid it, or uninstall a working copy. A preflight rejection does not change application files.
 

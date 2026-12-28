@@ -66,3 +66,5 @@ if ($elevated -and [Diagnostics.Process]::GetCurrentProcess().SessionId -ne 0) {
     Write-Warning 'Skipped the installed-keyboard case: it needs an elevated interactive session.'
 }
 Write-Output 'Installer classification passed: fresh, unknown contents, owned desktop, other scope, wrong path, reparse point, invalid uninstall command.'
+# The last classification exits nonzero on purpose; do not let the caller read it as this suite's result.
+exit 0

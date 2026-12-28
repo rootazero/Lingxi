@@ -174,6 +174,26 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v4
+      - name: Give this account what Setup requires, a desktop and Simplified Chinese
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $list = Get-WinUserLanguageList
+          if (-not ($list | Where-Object LanguageTag -eq 'zh-Hans-CN')) {
+            $list.Add('zh-Hans-CN')
+            Set-WinUserLanguageList $list -Force
+          }
+          $session = (Get-Process -Id $PID).SessionId
+          function Get-Desktop { @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe' AND SessionId=$session") }
+          if (-not (Get-Desktop)) { Start-Process explorer.exe; Start-Sleep 10 }
+          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $owners = @(Get-Desktop | ForEach-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid).Sid } | Select-Object -Unique)
+          $chinese = @(Get-WinUserLanguageList | Where-Object LanguageTag -eq 'zh-Hans-CN')
+          "session $session, account $sid, desktop owners: $($owners -join ', ')"
+          Get-WinUserLanguageList | ForEach-Object { "$($_.LanguageTag): $($_.InputMethodTips -join ', ')" }
+          # The same conditions as nsh/desktop/scripts/windows-tsf-account.ps1; checked before the long build.
+          if ($session -eq 0 -or $owners.Count -ne 1 -or $owners[0] -ne $sid) { throw 'No desktop of this account in this session' }
+          if ($chinese.Count -ne 1 -or $chinese[0].InputMethodTips.Count -eq 0) { throw 'No Simplified Chinese keyboard' }
       - name: Install Rust, NSH and find Inno Setup
         run: |
           rustup toolchain install

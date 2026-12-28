@@ -63,6 +63,11 @@ begin
       Result := 'Lingxi is already installed for a different scope. Restart Setup and choose the existing installation scope.';
       Exit;
     end;
+    22: begin
+      Result := 'This Setup does not include the Lingxi system keyboard that is installed on this computer, so it cannot upgrade it. ' +
+        'No files were changed. Keep the installed version and use a Setup that includes the keyboard.';
+      Exit;
+    end;
   else
     Exit;
   end;

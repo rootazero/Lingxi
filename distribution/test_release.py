@@ -452,27 +452,20 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(promoted["releases"][:-1], channel["releases"])
         self.assertEqual([r for r in promoted["releases"] if r["capabilities"] == legacy["capabilities"]], channel["releases"])
 
-    def test_workflow_verifier_accepts_legacy_release_without_recipe_tools(self):
+    def test_verify_command_checks_the_series(self):
         self.build()
-        script = Path(__file__).parent / "repository/verify_release_series.py"
-        verifier = self.root / script.name
-        verifier.write_bytes(script.read_bytes())
-        command = [sys.executable, str(verifier), str(self.output / "manifest.json"), "--series"]
+        command = [sys.executable, str(Path(release.__file__).resolve()), "verify", str(self.output), "--series"]
         subprocess.run(command + ["lx1"], cwd=self.root, check=True, capture_output=True, text=True)
         mismatch = subprocess.run(command + ["wubi86-v1"], cwd=self.root, capture_output=True, text=True)
         self.assertNotEqual(mismatch.returncode, 0)
         self.assertIn("wubi86-v1", mismatch.stderr)
 
-        manifest_path = self.output / "manifest.json"
-        manifest = json.loads(manifest_path.read_text())
+        manifest = json.loads((self.output / "manifest.json").read_text())
         for invalid in (0, 2, True, 1.0, "1", None):
-            with self.subTest(capability=repr(invalid)):
-                manifest["capabilities"]["wubi86"] = invalid
-                release.write_json(manifest_path, manifest)
-                for series in ("lx1", "wubi86-v1"):
-                    result = subprocess.run(command + [series], cwd=self.root, capture_output=True, text=True)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertIn("wubi86", result.stderr)
+            manifest["capabilities"]["wubi86"] = invalid
+            for series in ("lx1", "wubi86-v1"):
+                with self.subTest(capability=repr(invalid), series=series), self.assertRaisesRegex(ValueError, "wubi86"):
+                    release.validate_release_series(manifest, series)
 
     def test_golden_lexical_companions_share_the_release_contract(self):
         manifest = release.verify_release(Path(__file__).parent / "fixtures/synthetic-v2/release")
@@ -759,6 +752,38 @@ class ReleaseTests(unittest.TestCase):
         self.save_recipe()
         with self.assertRaisesRegex(ValueError, "revision"):
             self.build()
+
+    def test_release_ids_match_the_shared_cases(self):
+        folder = Path(__file__).parent
+        cases = json.loads((folder / "fixtures/release-id/cases.json").read_text(encoding="utf-8"))
+        schema = json.loads((folder / "schema/manifest.schema.json").read_text(encoding="utf-8"))
+        pattern = schema["properties"]["release_id"]["pattern"]
+        for value in cases["valid"]:
+            release.require_release_id(value)
+            self.assertRegex(value, pattern)
+        for value in cases["invalid"]:
+            with self.assertRaises(ValueError, msg=value):
+                release.require_release_id(value)
+            self.assertNotRegex(value, pattern)
+
+    def test_versions_are_real_dates(self):
+        self.assertEqual(release.parse_version("28.2.29"), (28, 2, 29))
+        for value in ["27.2.29", "26.13.1", "26.4.31", "26.12.27.2", "2026.12.27.1"]:
+            with self.assertRaises(ValueError, msg=value):
+                release.parse_version(value)
+
+    def test_withdrawal_removes_only_that_release(self):
+        other = dict(series="legacy", release_id="2025.01.01.1")
+        channel = {"schema_version": 1, "releases": [other, dict(series="lx1", release_id="2026.11.13.1")],
+                   "withdrawn_release_ids": ["2026.11.12.1"]}
+        result = release.withdraw_release(channel, "2026.11.13.1")
+        self.assertEqual(result["releases"], [other])
+        self.assertEqual(result["withdrawn_release_ids"], ["2026.11.12.1", "2026.11.13.1"])
+        self.assertEqual(release.withdraw_release(result, "2026.11.13.1"), result)
+
+    def test_withdrawal_of_an_invalid_id_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "invalid version"):
+            release.withdraw_release({"schema_version": 1, "releases": [], "withdrawn_release_ids": []}, "latest")
 
     def test_withdrawn_release_cannot_be_promoted(self):
         self.build()

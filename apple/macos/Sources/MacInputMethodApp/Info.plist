@@ -26,9 +26,9 @@
 	<key>CFBundleSignature</key>
 	<string>????</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>26.12.28</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>261228</string>
 	<!-- App 图标（Dock / Finder / 「添加输入法」列表里的应用图标）。
 	     彩色版本，由 design/logo-app-icon.svg 经 Scripts/make-app-icon.sh 生成并入库
 	     （10 个标准 iconset 表示，最大 1024）。构建期先对照 SVG 校验，再拷贝。 -->

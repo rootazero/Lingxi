@@ -20,6 +20,9 @@ try {
         if ([regex]::Matches($text, 'function PrepareToInstall\(').Count -ne 1 -or $text -notmatch 'LingxiClassifyInstall' -or $text -notmatch 'DestName: "lingxi-install-state.ps1"; Flags: dontcopy noencryption') {
             throw 'Both scopes require the same install ownership preflight.'
         }
+        if ($text -notmatch '(?s)22: begin.*?does not include the Lingxi system keyboard') {
+            throw 'Setup must say when it lacks the keyboard that is already installed.'
+        }
     }
     if ($output -notmatch '(?s)function PrepareToInstall\(.*?LingxiPrepareTsf\(.*?procedure CurStepChanged') {
         throw 'TSF payload trust must be checked before installation writes application files.'

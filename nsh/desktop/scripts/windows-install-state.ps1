@@ -77,7 +77,9 @@ function Get-LingxiInstallMode {
             if (-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) { return 21 }
         }
         if (-not ($com -or $tip)) { return 11 }
-        if (-not ($com -and $tip) -or -not $WithTsf) { return 21 }
+        if (-not ($com -and $tip)) { return 21 }
+        # Upgrading only the desktop app would leave the registered keyboard behind on the old version.
+        if (-not $WithTsf) { return 22 }
         $binding = Get-LingxiTsfBinding $machine $root $Clsid $Profile
         if ($binding.Owner -cne $sid) { return 21 }
         Assert-LingxiMachinePath $binding.Dll

@@ -60,14 +60,31 @@ fn safe(value: &str) -> bool {
             .bytes()
             .all(|x| x.is_ascii_alphanumeric() || b"._-".contains(&x))
 }
+/// `YY.M.D` without leading zeros.
+/// IDs published up to 2026-12-27 look like `2026.12.27.1` and stay valid.
 fn release_id(value: &str) -> bool {
     let p: Vec<_> = value.split('.').collect();
-    p.len() == 4
-        && p[0].len() == 4
-        && p[1].len() == 2
-        && p[2].len() == 2
-        && p.iter()
-            .all(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit()))
+    if !p
+        .iter()
+        .all(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    let plain = |x: &&str| x.len() <= 2 && !x.starts_with('0');
+    match p[0].len() {
+        2 => p.len() == 3 && p[1..].iter().all(plain),
+        4 => p.len() == 4 && p[1].len() == 2 && p[2].len() == 2,
+        _ => false,
+    }
+}
+/// Both forms as year, month, day and number, so that `26.12.28` is newer than `2026.12.27.1`.
+fn release_order(id: &str) -> [u32; 4] {
+    let mut order = [0, 0, 0, 1];
+    for (slot, part) in order.iter_mut().zip(id.split('.')) {
+        *slot = part.parse().unwrap_or_default();
+    }
+    order[0] %= 100;
+    order
 }
 fn hash(value: &str, size: usize) -> bool {
     value.len() == size && value.bytes().all(|x| x.is_ascii_hexdigit())
@@ -189,13 +206,7 @@ impl Channel {
                 capabilities(&entry.capabilities)
                     && !self.withdrawn_release_ids.contains(&entry.release_id)
             })
-            .max_by_key(|entry| {
-                entry
-                    .release_id
-                    .split('.')
-                    .map(|p| p.parse::<u32>().unwrap_or_default())
-                    .collect::<Vec<_>>()
-            })
+            .max_by_key(|entry| release_order(&entry.release_id))
             .cloned())
     }
 }
@@ -562,5 +573,50 @@ impl UpdatePolicy {
         let delay = [300, 1800, 7200, 86400][self.failure_count.min(3)];
         self.failure_count += 1;
         self.next_check = now + delay.max(retry_after.unwrap_or_default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cases() -> BTreeMap<String, Vec<String>> {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../distribution/fixtures/release-id/cases.json");
+        serde_json::from_slice(&fs::read(file).unwrap()).unwrap()
+    }
+
+    fn entry(series: usize, id: &str) -> ChannelEntry {
+        serde_json::from_value(serde_json::json!({
+            "series": format!("s{series}"), "release_id": id, "capabilities": {"lx": 1},
+            "manifest_url": "https://example.invalid/manifest.json", "manifest_sha256": "a".repeat(64),
+        }))
+        .unwrap()
+    }
+
+    fn newest(ids: &[&String]) -> Result<Option<String>> {
+        let releases = ids.iter().enumerate().map(|(i, id)| entry(i, id)).collect();
+        let channel = Channel {
+            schema_version: 1,
+            releases,
+            withdrawn_release_ids: vec![],
+        };
+        Ok(channel.compatible_release()?.map(|entry| entry.release_id))
+    }
+
+    #[test]
+    fn release_ids_match_the_shared_cases() {
+        let cases = cases();
+        for id in &cases["valid"] {
+            assert_eq!(newest(&[id]).unwrap().as_ref(), Some(id));
+        }
+        for id in &cases["invalid"] {
+            assert!(newest(&[id]).is_err(), "{id}");
+        }
+        for pair in cases["ascending"].windows(2) {
+            let (older, newer) = (&pair[0], &pair[1]);
+            assert_eq!(newest(&[older, newer]).unwrap().as_ref(), Some(newer));
+            assert_eq!(newest(&[newer, older]).unwrap().as_ref(), Some(newer));
+        }
     }
 }

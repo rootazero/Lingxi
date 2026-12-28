@@ -93,7 +93,9 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "onnxruntime",
-            url: "https://download.onnxruntime.ai/pod-archive-onnxruntime-c-1.24.2.zip",
+            // Microsoft's unmodified archive. Its own host, download.onnxruntime.ai, no longer serves it
+            // (microsoft/onnxruntime#34408).
+            url: "https://github.com/rootazero/Lingxi/releases/download/deps-onnxruntime-1.24.2/pod-archive-onnxruntime-c-1.24.2.zip",
             checksum: "f7100a992d2a8135168c8afd831e6a58b465349101982aa58b3e11d36e600b54"
         ),
         .target(name: "ORTContextBridge", dependencies: ["onnxruntime"]),

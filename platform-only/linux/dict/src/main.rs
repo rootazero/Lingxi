@@ -7,7 +7,7 @@ use lingxi_dictionaries::{
 use std::{
     collections::BTreeSet,
     env, fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, ExitCode, Stdio},
     thread,
     time::Duration,
@@ -101,8 +101,6 @@ impl Session {
             }
             Err(fs::TryLockError::Error(error)) => return Err(failed(error)),
         }
-        // Left behind by a run that was killed; the lock says nobody is using them.
-        remove_stale_downloads(&root.join("staging"));
         let updater = DictionaryUpdater::open(root, channel(), validate_dictionary_release)?;
         Ok(Self {
             updater,
@@ -152,14 +150,6 @@ impl Session {
             .into_iter()
             .find(|item| item.id == id)
             .ok_or_else(|| format!("没有名为 {id} 的可选词库，可用 lingxi-dict list 查看"))
-    }
-}
-
-fn remove_stale_downloads(staging: &Path) {
-    for entry in fs::read_dir(staging).into_iter().flatten().flatten() {
-        if entry.file_name().to_string_lossy().starts_with("download-") {
-            let _ = fs::remove_dir_all(entry.path());
-        }
     }
 }
 

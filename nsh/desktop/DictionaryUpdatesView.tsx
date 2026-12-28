@@ -5,7 +5,7 @@ import type { DictionaryUpdateAction, DictionaryUpdateState } from "./dictionary
 
 const labels: Record<string, string> = {
   idle: "等待检查", checking: "正在检查词库更新", available: "发现可用词库更新", downloading: "正在下载词库",
-  readyToActivate: "下载完成，输入结束后生效", current: "词库已就绪", incompatible: "新词库需要更新 App", failed: "词库更新未完成",
+  readyToActivate: "下载完成，输入结束后生效", current: "词库已就绪", incompatible: "没有可用的新词库", failed: "词库更新未完成",
 };
 export function DictionaryUpdatesView(props: {
   state: DictionaryUpdateState | null;

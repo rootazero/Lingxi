@@ -128,6 +128,24 @@ fn selected_private_dictionaries_are_bound_to_owned_location_and_bytes() {
 }
 
 #[test]
+fn short_release_ids_are_found_and_unsafe_ones_are_not() {
+    let path = |id: &str| {
+        base_path(
+            Path::new("dict"),
+            id,
+            &MANIFEST.replace("2026.11.22.082604", id),
+        )
+    };
+    for id in ["26.12.27", "27.3.1", "2026.12.27.1"] {
+        let expected = Path::new("dict/base/official").join(id).join("base.lx");
+        assert_eq!(path(id).unwrap(), expected);
+    }
+    for id in ["", "..", "26.12.", "26.12/27", "latest"] {
+        assert!(path(id).is_none(), "{id}");
+    }
+}
+
+#[test]
 fn the_default_extension_is_found_among_several() {
     let several = MANIFEST.replace(
         "}]}",

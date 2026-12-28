@@ -21,14 +21,18 @@ try {
     $env:LINGXI_DICTIONARY_CHANNEL_URL = 'https://example.invalid/channel.json'
     $env:PATH = ''
     $failure = $null
+    $warnings = [Collections.Generic.List[string]]::new()
     try {
-        & $build
+        & $build 3>&1 | ForEach-Object { $warnings.Add([string]$_) }
     }
     catch {
         $failure = $_.Exception.Message
     }
     if ($failure -notlike '*openssl was not found on PATH*') {
         throw "Expected an actionable OpenSSL preflight error; got: $failure"
+    }
+    if (-not ($warnings -like '*without the Lingxi system keyboard*')) {
+        throw 'A build without a signed TSF payload must warn that the keyboard is missing.'
     }
 }
 finally {

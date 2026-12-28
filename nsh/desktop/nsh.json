@@ -1,8 +1,8 @@
 {
   "name": "lingxi",
   "id": "dev.nsh.lingxi.desktop",
-  "version": "1.0.0",
-  "build": 1,
+  "version": "26.12.28",
+  "build": 261228,
   "rust": ".",
   "nsh": "=0.11.0",
   "icon": "icon.png",

@@ -1,4 +1,5 @@
 import { host, mount, signal, Text, View } from "nsh";
+import { SettingsWindow } from "./SettingsWindow";
 import { Workbench } from "./Workbench";
 import { CandidateTextMeasurement, LibraryDialog, OwnedWindowInput } from "./native";
 import type { WorkbenchHost } from "./workbenchController";
@@ -281,6 +282,18 @@ const strokesUpdates = () => JSON.stringify({
 function auxiliaryResult(): DictionaryOperationResult {
   return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: null, applied: true, saved: true, cancelled: false, error: null };
 }
+// The first download: nothing works until the check asked for by the test installs a release.
+const firstInstallUpdates = () => JSON.stringify({
+  phase: frame.status === "ready" ? "current" : "failed", activeReleaseId: frame.status === "ready" ? "2026.12.22.3" : null,
+  loadedRevision: 0, policy: { automaticChecks: true, automaticInstall: false },
+});
+const firstInstallBindings: Partial<WorkbenchHost> = {
+  dictionaryUpdates: firstInstallUpdates,
+  dictionaryUpdateCommand: () => {
+    frame = { ...frame, status: "ready", error: "" };
+    return firstInstallUpdates();
+  },
+};
 const auxiliaryBindings: Partial<WorkbenchHost> = {
   dictionaryUpdates: strokesUpdates,
   dictionaryLicense: (id: string) => `${id} 许可证全文`,
@@ -521,7 +534,8 @@ const fakeHost: WorkbenchHost = {
     dictionaryExportCount.update((count) => count + 1);
     return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: dictionaryLibraryState.entries.find((entry) => entry.id === id) ?? null, applied: overwriteConfirmed, saved: overwriteConfirmed, cancelled: !overwriteConfirmed, error: overwriteConfirmed ? null : "overwrite confirmation required" };
   },
-  learningStatistics: (): LearningOperationResult => ({ statistics: { ...learningStatisticsState }, snapshot: { ...frame }, applied: false, error: null }),
+  learningStatistics: (): LearningOperationResult => ({ statistics: { ...learningStatisticsState }, snapshot: { ...frame }, applied: false,
+    error: frame.status === "resourceError" ? "engine is unavailable" : null }),
   clearLearningStatistics: (): LearningOperationResult => {
     learningStatisticsState = { ...learningStatisticsState, counts: 0, ngrams: 0, tick: 0 };
     return { statistics: { ...learningStatisticsState }, snapshot: { ...frame }, applied: true, error: null };
@@ -532,7 +546,7 @@ const fakeHost: WorkbenchHost = {
   applySettings: (next) => {
     applyCount += 1;
     host.post("applySettings", { count: applyCount, settings: { ...next } });
-    if (host.params.engineUnavailable === true) {
+    if (host.params.engineUnavailable === true || frame.status === "resourceError") {
       return {
         settings: { ...actualSettings }, snapshot: { ...frame },
         persistenceError: "fixture resources unavailable",
@@ -605,8 +619,13 @@ let actualSettings: DesktopSettings = {
 
 const ready = signal(false);
 if (host.params.auxiliaryTables === true) Object.assign(fakeHost, auxiliaryBindings);
+if (host.params.firstInstall === true) Object.assign(fakeHost, firstInstallBindings);
 
-mount(() => (
+// `appRoot` mounts what App.tsx does. The other tests add Workbench later, inside the window NSH opens for a root
+// without a `<Window>`, so they cannot tell whether the app opens a window itself.
+mount(() => host.params.appRoot === true ? (
+  <SettingsWindow host={fakeHost} settings={actualSettings} resizeSettingsForMenu={false} capture={captureComponent} libraryDialog={dialogComponent} />
+) : (
   <View>
     <CandidateTextMeasurement />
     <If when={host.params.observeDictionaryOperations === true}>

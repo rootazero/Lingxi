@@ -31,15 +31,11 @@ struct Resource {
     format_version: u32,
 }
 
+/// Whether the ID is safe as a folder name. The host checked its form when it was installed.
 fn valid_release(id: &str) -> bool {
-    let parts: Vec<_> = id.split('.').collect();
-    parts.len() == 4
-        && parts[0].len() == 4
-        && parts[1].len() == 2
-        && parts[2].len() == 2
-        && parts[3].len() <= 16
-        && parts
-            .iter()
+    id.len() <= 32
+        && id
+            .split('.')
             .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
 }
 

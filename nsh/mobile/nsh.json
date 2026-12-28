@@ -1,8 +1,8 @@
 {
   "name": "lingxi-mobile",
   "id": "dev.lingxi.android",
-  "version": "0.1.0",
-  "build": 1,
+  "version": "26.12.28",
+  "build": 261228,
   "nsh": "=0.11.0",
   "capabilities": {
     "host": [

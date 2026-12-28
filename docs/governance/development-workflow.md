@@ -76,5 +76,6 @@ Key routing rules:
 | [词库分层与数据准入决定](../decisions/2026-10-21-dictionary-tier-architecture.md) | 基础 ⊂ 类别 ⊂ 大而全、裁剪名额、许可子集、词频/读音来源与治理方式 |
 | [停放裁决项](../decisions/2026-09-24-parked-for-later-specs.md) | 停放给后续 spec 的裁决项 P1–P3 |
 | [引擎分期 4 开放项](../decisions/2026-09-24-phase-4-open-items.md) | 引擎分期 4 合入 main 后的开放裁决 |
+| [App 标准构建流程](../../distribution/app-release.md) | 在 GitHub 上构建、核对和合入各平台安装包，以及失败时的处理 |
 | [`docs/governance/`](./) | 开发流程、词库管理与数据许可红线 |
 | [`screenshot/`](../../screenshot/) | iPhone / iPad 原生键盘参考截图 |

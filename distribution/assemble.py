@@ -4,7 +4,7 @@
 Reads the files the core Makefile writes to DATA/out, attaches each source's notice, and hands a
 recipe to release.build_release, which checks and hashes everything.
 
-Usage: assemble.py --data core/data --release-id YYYY.MM.DD.N --output DIR [--base-url URL]
+Usage: assemble.py --data core/data --release-id YY.M.D --output DIR [--base-url URL]
 """
 import argparse
 import json
@@ -70,6 +70,7 @@ def missing_license_texts(notices: str, sources: list[str]) -> list[str]:
 
 
 def assemble(data: Path, output: Path, release_id: str, base_url: str) -> dict:
+    release.parse_version(release_id)  # New releases never use the older long form.
     registered = registry()
     paths = {resource_id: data / "out" / path for resource_id, _, path, _ in RESOURCES}
     kinds = {resource_id: kind for resource_id, kind, _, _ in RESOURCES}

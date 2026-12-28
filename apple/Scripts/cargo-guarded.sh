@@ -5,7 +5,7 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 if [[ ${1:-} == --help || $# == 0 ]]; then
     printf '%s\n' 'Usage: cargo-guarded.sh COMMAND [ARG ...]' \
         'Acquires /tmp/lingxi-cargo.lock then /tmp/lingxi-cargo-build.lock.' \
-        'Inside both locks: actual vm_stat (free+inactive+speculative)*page_size >=4GiB.' \
+        'Inside both locks: actual vm_stat (free+inactive+speculative)*page_size >=4GiB (2GiB on GitHub runners).' \
         'Low or unreadable memory: refuse without cleanup or starting COMMAND.' \
         'Use for EVERY Cargo child, including fmt. No downloads or automatic target installation.'
     [[ $# != 0 ]] || exit 2

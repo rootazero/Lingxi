@@ -1,6 +1,6 @@
 # 灵犀词库管理标准流程
 
-> **独立分发（2026-11-13）**：本规程继续治理来源、许可与 `core/data/out` 构建；App 不再内置词库或配套词表。基础、扩展、辅助码、英文、Emoji、Emoji 搜索、等级表和许可作为兼容资源集合发布。发布、撤回与回退以 [独立分发设计](../superpowers/specs/2026-11-13-dictionary-distribution-design.md) 为准；工具和独立数据仓库模板见 [distribution](../../distribution/repository/README.md)。发布前运行原生格式及现有许可检查，公开下载复验后才推广渠道。历史 `delivery` 字段描述数据产物策略，不构成 App 嵌入授权。
+> **独立分发（2026-11-13）**：本规程继续治理来源、许可与 `core/data/out` 构建；App 不再内置词库或配套词表。基础、扩展、辅助码、英文、Emoji、Emoji 搜索、等级表和许可作为兼容资源集合发布。发布、撤回与回退以 [独立分发设计](../superpowers/specs/2026-11-13-dictionary-distribution-design.md) 为准；操作步骤见 [distribution](../../distribution/README.md)。发布前运行原生格式及现有许可检查，公开下载复验后才推广渠道。历史 `delivery` 字段描述数据产物策略，不构成 App 嵌入授权。
 
 > 本文是灵犀词库变更的唯一操作规程：任何人新增、删除、替换、重新打包词库，都必须按这里的步骤走完。**唯一事实源是 `core/dictionaries.toml`**（词库注册表），本文只解释怎么用它、怎么改它，不复制它的数据。
 >

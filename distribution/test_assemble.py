@@ -11,11 +11,13 @@ except ImportError:
     import assemble
     import release
 
-RELEASE_ID = "2026.01.02.1"
+RELEASE_ID = "26.1.2"
 AUXILIARY = {"builtin-strokes": "stroke", "wanxiang": "first_last", "moqi": "first_last"}
 
 
-class AssembleTests(unittest.TestCase):
+class AssembledRelease:
+    """Invented files for every resource, with the real license texts."""
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -47,6 +49,8 @@ class AssembleTests(unittest.TestCase):
                         stream.write(path.read_text(encoding="utf-8"))
         self.base_notice = paths["base-notice"]
 
+
+class AssembleTests(AssembledRelease, unittest.TestCase):
     def assemble(self):
         return assemble.assemble(self.data, self.output, RELEASE_ID,
                                  f"{assemble.DOWNLOADS}/dict-{RELEASE_ID}")

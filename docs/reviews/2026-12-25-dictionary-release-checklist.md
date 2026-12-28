@@ -3,9 +3,11 @@
 现状（2026-12-27 更新）：仓库已公开，首个正式词库 [`dict-2026.12.27.1`](https://github.com/rootazero/Lingxi/releases/tag/dict-2026.12.27.1) 已发布，带笔画、万象、墨奇三套码表。这次由人工用 `distribution/assemble.py` 和 `distribution/release.py` 组装、上传和核对，没有使用第 2 节的工作流。
 
 - 渠道地址：`https://raw.githubusercontent.com/rootazero/Lingxi/dictionary-channel/channels/stable.json`，存放在只含渠道文件的 `dictionary-channel` 分支。
-- 已验证：全部附件匿名下载后哈希一致；Linux 从空配置首次下载，再安装和删除码表。
-- 未验证：macOS、iOS、Windows、Android 用正式渠道首次启动；撤回与恢复。
-- 未完成：第 2 节的工作流改写、`dictionary-channel` 分支保护。
+- 2026-12-28 更新　Linux、macOS、iOS 模拟器、Android 模拟器和 Windows 均已用正式渠道从空状态首次下载。macOS 使用测试宿主。Windows 补测了安装后的设置页下载。iOS 模拟器用万象验证了键盘筛选、无匹配提示、退格和上屏。分平台结果和未覆盖项见[验证记录第 2.3 节](2026-12-22-auxiliary-code-tables-validation.md)。
+- 撤回与恢复：2026-12-27 在本机用真实词库、真实发布命令和 `lingxi-dict` 演练通过，没有改动线上渠道。
+- 发布流程已改写，第 2 节的各项均已处理，操作步骤见[发布说明](../../distribution/README.md)。工作流本身还没有在 GitHub 上运行过。
+- `dictionary-channel` 分支已禁止强推和删除。
+- `dictionary-stable` 环境已建立，审批人为仓库所有者，只允许 `main` 使用。
 
 以下为发布前的记录。
 
@@ -22,7 +24,7 @@
 
 ## 2. 需要改写的发布流程
 
-[`distribution/repository/`](../../distribution/repository/README.md) 仍按“另建词库仓库”编写。既然改用本仓库的 Releases，以下各处要改。它们取决于第 1 节的渠道位置，所以本轮只列出，没有改动。
+`distribution/repository/`（已删除）当时仍按“另建词库仓库”编写。既然改用本仓库的 Releases，以下各处要改。它们取决于第 1 节的渠道位置，所以本轮只列出，没有改动。
 
 | 位置 | 现在 | 应改为 |
 | --- | --- | --- |
@@ -56,11 +58,11 @@
 - `lx1` 系列检查与渠道文件生成通过。
 - 五种错误输入都被拒绝：重复输出、系列不符、使用已撤回的编号、把辅助码设为默认资源、打包后文件被改动。
 
-没有试运行：GitHub 工作流本身、草稿上传与回读、匿名下载核对、撤回与恢复。
+本节记录 2026-12-25 当时的本机试运行。此后已核对线上 21 个附件的匿名下载和摘要，并在本机演练撤回与恢复。词库发布工作流的实际执行情况见文首。
 
 ## 5. 发布当天
 
-1. 用新的 `YYYY.MM.DD.N` 编号运行工作流，只生成草稿。
+1. 用新的 `YY.M.D` 编号（当天再发时用下一天的日期）运行工作流，只生成草稿。
 2. 核对草稿中的文件数量、大小和许可，然后批准 `dictionary-stable`。
 3. 在未登录的机器上下载清单和全部附件，核对 SHA-256。工作流也会做这一步，失败时不更新渠道。
 4. macOS、iOS、Windows、Android 各用一个空配置目录首次启动：只下载必需资源，拼音可用；再下载笔画、万象、墨奇各一次，并切换、删除。
@@ -69,5 +71,5 @@
 ## 6. App 发布的其他前提
 
 - macOS 目前是 ad-hoc 签名，没有公证，其他用户的 Mac 会拦截。
-- Windows 的“所有用户”安装需要受公众信任的代码签名，见 [Windows 说明](../../platform-only/windows/README.md)。
+- Windows 的“所有用户”安装需要受公众信任的代码签名。取得之前，自己的机器按 [自签名安装包的标准步骤](../../platform-only/windows/README.md#current-standard-self-signed-installer) 构建和安装，不对外分发。
 - 完成[系统输入法打字检查](../guides/2026-12-25-system-input-method-checklist.md)。

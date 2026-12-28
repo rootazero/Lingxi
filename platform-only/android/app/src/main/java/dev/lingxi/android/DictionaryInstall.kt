@@ -1,5 +1,6 @@
 package dev.lingxi.android
 
+import android.os.SystemClock
 import android.system.Os
 import android.util.Log
 import org.json.JSONArray
@@ -52,10 +53,38 @@ internal fun isNetworkFailure(error: Throwable): Boolean = generateSequence(erro
         it is SSLException || it is ProtocolException || it is EOFException
 }
 
+/** The server is briefly unavailable (HTTP 502 to 504). */
+internal class ServerBusyException(status: Int, val retryAfterSeconds: Long?) :
+    ResourceException("词库服务返回 HTTP $status")
+
+/**
+ * Asks again after 1, 2 and 4 seconds while the server is briefly unavailable. No try starts later than
+ * 10 seconds after the first, so a slow timeout is not repeated.
+ */
+internal fun <T> withShortRetry(nowMillis: () -> Long, sleep: (Long) -> Unit, request: () -> T): T {
+    val start = nowMillis()
+    for (delay in longArrayOf(1, 2, 4)) {
+        try {
+            return request()
+        } catch (error: Exception) {
+            val asked = when {
+                error is ServerBusyException -> error.retryAfterSeconds ?: 0
+                isNetworkFailure(error) && error !is UnknownHostException -> 0
+                else -> throw error
+            }
+            val wait = maxOf(delay, asked)
+            if (wait > 10 || nowMillis() - start + wait * 1_000 > 10_000) throw error
+            sleep(wait * 1_000)
+        }
+    }
+    return request()
+}
+
 internal class DictionaryInstall(private val store: LingxiStore) {
     fun install(source: InputStream, version: String = "本地导入"): InstalledDictionary =
         userFacing("不是有效的灵犀基础词库") {
             synchronized(store.installLock) {
+                removeUnfinished()
                 val directory = store.baseDirectory()
                 demand(directory.isDirectory || directory.mkdirs()) { "无法创建词库目录" }
                 val staged = File.createTempFile("install-", ".tmp", directory)
@@ -93,9 +122,10 @@ internal class DictionaryInstall(private val store: LingxiStore) {
             ChannelRelease(entry.getString("series"), entry.getString("release_id"),
                 capabilities.keys().asSequence().associateWith { capabilities.optInt(it) })
         }
-        val chosen = compatibleRelease(published.keys.toList(),
-            objectsAsStrings(channel.getJSONArray("withdrawn_release_ids")))
-            ?: throw ResourceException("当前通道没有兼容的词库版本")
+        val releases = published.keys.toList()
+        val withdrawn = objectsAsStrings(channel.getJSONArray("withdrawn_release_ids"))
+        val chosen = compatibleRelease(releases, withdrawn)
+            ?: throw ResourceException(noReleaseMessage(releases, withdrawn))
         return published.getValue(chosen)
     }
 
@@ -107,6 +137,7 @@ internal class DictionaryInstall(private val store: LingxiStore) {
         openResource: ResourceOpener,
     ): InstalledDictionary = userFacing("词库安装失败，请稍后重试") {
         synchronized(store.installLock) {
+            removeUnfinished()
             val manifest = ReleaseManifest.parse(manifestBytes, releaseId)
             val current = currentRelease()
             val wanted = wanted(current)
@@ -245,6 +276,7 @@ internal class DictionaryInstall(private val store: LingxiStore) {
     fun downloadOptional(id: String, openResource: ResourceOpener = { url, read -> fetch(url, read) }) =
         userFacing("下载失败，请稍后重试") {
             synchronized(store.installLock) {
+                removeUnfinished()
                 val release = changeableRelease()
                 val manifest = release.manifest
                 val resource = release.optionalResource(id)
@@ -474,6 +506,19 @@ internal class DictionaryInstall(private val store: LingxiStore) {
         })
     }
 
+    /**
+     * Drops the staged files of an operation that was killed. Only with [LingxiStore.installLock] held: no
+     * other operation is writing then, so every staged file is a leftover.
+     */
+    private fun removeUnfinished() {
+        for (directory in listOf(store.baseDirectory(), store.releaseDirectory())) {
+            directory.listFiles().orEmpty().filter { it.name.startsWith("install-") }.forEach(File::deleteRecursively)
+        }
+        val installed = currentRelease()?.root ?: return
+        installed.walk().filter { it.isFile && it.name.startsWith("download-") && it.name.endsWith(".tmp") }
+            .toList().forEach(File::delete)
+    }
+
     private fun downloadResource(resource: ReleaseResource, destination: File, openResource: ResourceOpener) {
         val directory = destination.parentFile!!
         demand(directory.isDirectory || directory.mkdirs()) { "无法创建词库目录" }
@@ -562,10 +607,7 @@ internal class DictionaryInstall(private val store: LingxiStore) {
             demand(target.scheme.equals("https", true) && target.host != null && target.userInfo == null) {
                 "词库通道需要 HTTPS"
             }
-            val connection = target.toURL().openConnection() as HttpsURLConnection
-            connection.connectTimeout = 15_000
-            connection.readTimeout = 30_000
-            connection.instanceFollowRedirects = false
+            val connection = withShortRetry(SystemClock::elapsedRealtime, Thread::sleep) { connect(target) }
             try {
                 when (val status = connection.responseCode) {
                     200 -> return connection.inputStream.use(read)
@@ -579,6 +621,24 @@ internal class DictionaryInstall(private val store: LingxiStore) {
             }
         }
         throw ResourceException("词库重定向次数过多")
+    }
+
+    /** A connection whose response has started. */
+    private fun connect(target: URI): HttpsURLConnection {
+        val connection = target.toURL().openConnection() as HttpsURLConnection
+        connection.connectTimeout = 15_000
+        connection.readTimeout = 30_000
+        connection.instanceFollowRedirects = false
+        try {
+            val status = connection.responseCode
+            if (status in 502..504) {
+                throw ServerBusyException(status, connection.getHeaderField("Retry-After")?.trim()?.toLongOrNull())
+            }
+            return connection
+        } catch (error: Exception) {
+            connection.disconnect()
+            throw error
+        }
     }
 
     private fun ByteArray.hex() = joinToString("") { "%02x".format(it.toInt() and 0xff) }

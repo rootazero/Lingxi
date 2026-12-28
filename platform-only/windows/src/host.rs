@@ -160,6 +160,9 @@ pub struct WindowsHost {
     last_candidate_repeat: Option<String>,
 }
 
+/// Shown on the dictionary page until the first release is loaded.
+const LIBRARY_UNAVAILABLE: &str = "词库尚未就绪";
+
 /// Loads the selected table. A table that cannot be used leaves the engine without one; the
 /// flag reports a table that passed the library checks and that the engine then rejected.
 fn load_selected_auxiliary(
@@ -2673,7 +2676,7 @@ impl WindowsHost {
         // Whether the engine may be missing the selected table that this import could restore.
         let mut selected_unloaded = false;
         let entry = self.dictionary_library.as_mut()
-            .ok_or_else(|| "dictionary library is unavailable".to_owned())
+            .ok_or_else(|| LIBRARY_UNAVAILABLE.to_owned())
             .and_then(|library| {
                 let imported = if role == DictionaryRole::Auxiliary {
                     selected_unloaded =
@@ -2879,7 +2882,7 @@ impl WindowsHost {
         let result = match self.dictionary_library.as_ref() {
             Some(library) => library.export_dictionary(id, destination, overwrite_confirmed),
             None => Err(DictionaryLibraryError::InvalidInput(
-                "dictionary library is unavailable".to_owned(),
+                LIBRARY_UNAVAILABLE.to_owned(),
             )),
         };
         match result {
@@ -2992,7 +2995,7 @@ impl WindowsHost {
                 pending_desired_base_id: None,
                 pending_enabled_extension_ids: Vec::new(),
                 pending_message: None,
-                library_error: Some("dictionary library is unavailable".to_owned()),
+                library_error: Some(LIBRARY_UNAVAILABLE.to_owned()),
                 auxiliary_error: None,
                 extension_errors: Default::default(),
             });
@@ -3321,7 +3324,7 @@ impl WindowsHost {
         let catalog = self
             .dictionary_library
             .as_ref()
-            .ok_or_else(|| "dictionary library is unavailable".to_owned())?
+            .ok_or_else(|| LIBRARY_UNAVAILABLE.to_owned())?
             .prepare_selection(&base_id, &extension_ids)
             .map_err(|error| error.to_string())?;
         self.replace_runtime(next, &catalog, &base_id, &extension_ids)

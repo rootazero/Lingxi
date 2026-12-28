@@ -548,7 +548,7 @@ def verify_bundle(app: Path) -> None:
 
 def bundle(app: Path) -> None:
     verify_bundle(app)
-    print("built resource/embed/metadata/imported-symbol audit PASS; simulator bundle")
+    print(f"built resource/embed/metadata/imported-symbol audit PASS: {app}")
     print("Source entitlements checked; device signing/provisioning and runtime interception NOT RUN")
 
 

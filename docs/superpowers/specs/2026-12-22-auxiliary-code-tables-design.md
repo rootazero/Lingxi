@@ -155,6 +155,15 @@ Apple、Windows、Android 各自实现这项计算，并共用 `distribution/fix
 
 仓库已公开，附件可匿名下载；渠道地址为 `https://raw.githubusercontent.com/rootazero/Lingxi/dictionary-channel/channels/stable.json`（2026-12-27 修订）。下载失败时界面显示原因和重试入口。客户端不内置 GitHub 令牌。官网建成后，按分发设计第 9 节切换渠道，客户端代码不变。仓库和附件必须保持可匿名访问。
 
+#### 发布与撤回（2026-12-27 修订）
+
+完整词库依赖不在 Git 中的原始文件，其中笔画码表的上游压缩包会滚动更新，GitHub 上无法重建同样的产物。因此取代分发设计 6.2 节“由 tag 触发工作流构建”的做法：
+
+1. 维护者在本机构建、组装并校验，把完整文件集上传为草稿 Release。清单中的 `tool_revision` 必须已在 `main` 上。
+2. 维护者手动触发本仓库的 `dictionary-release` 工作流，填写版本号和本机得到的清单 SHA-256。工作流下载草稿，核对清单摘要、每个文件、兼容系列和发布门禁。
+3. `dictionary-stable` 环境的审批人批准后，工作流发布草稿，再匿名下载全部文件复验，最后更新 `dictionary-channel` 分支。复验失败时不改渠道；用同样的输入重跑即可继续，不会覆盖已发布的文件。
+4. 撤回用同一个工作流。撤回编号和换回替代版本写入同一次渠道提交，客户端不会遇到中间没有可用版本的状态。替代版本必须是已经发布过的版本，并重新匿名复验。没有替代版本时也可以只撤回，已安装的用户继续使用现有词库。
+
 ### 6.6 本地测试
 
 1. **本地渠道**：扩展 `distribution/dev_local_channel.py`，加入笔画、万象、墨奇，验证完整下载流程。
@@ -209,6 +218,7 @@ FFI 结构和函数签名不变，只改两处行为：
 - 安装逻辑支持 `auxiliary` 目录和可选资源。
 - 通过 JNI 接入现有的加载、配置和视图接口。
 - 设置页提供启用开关、下载和单选。键盘上提供触发键和辅助段显示。
+- **2026-12-27 修订**：还没有基础词库时，设置页在前台每分钟检查一次是否该下载。失败后按分发设计第 7.3 节的间隔（5 分钟、30 分钟、2 小时，之后每天一次）自动重试；每次重试前重新判断网络是否按流量计费，按流量计费时仍等用户点击。
 
 ### 8.5 Linux（fcitx5）
 
@@ -277,7 +287,7 @@ FFI 结构和函数签名不变，只改两处行为：
 ## 11. 文档
 
 - `docs/reference/FEATURE_LOCATOR.md` 增加辅助码的数据、引擎、下载和各平台入口。
-- 更新 `docs/architecture/system-contract.md`、`platform-boundary.md` 和 `distribution/repository/README.md` 中的首次下载范围与仓库位置。
+- 更新 `docs/architecture/system-contract.md`、`platform-boundary.md` 和 `distribution/README.md` 中的首次下载范围与仓库位置。
 - 在两份被修订的设计顶部加上指向本文的说明。
 
 ## 12. 实施顺序

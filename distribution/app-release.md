@@ -1,0 +1,106 @@
+# App 各平台安装包的标准构建流程
+
+五个平台的安装包统一由 GitHub 上的 [`app-build` 工作流](../.github/workflows/app-build.yml)构建。工作流只生成安装包，不对外发布。2026-12-28 首次用它构建出 26.12.28 的全部安装包（[运行 52217493957](https://github.com/rootazero/Lingxi/actions/runs/52217493957)，提交 `bb54cd8e`）。
+
+词库单独发布，见[词库的发布与撤回](README.md)。安装包不含词库，用户首次启动时下载，所以**渠道里必须先有可用的词库版本**。
+
+## 产物
+
+| 平台 | 产物名后缀 | 签名状态 | 工作流已验证 |
+|---|---|---|---|
+| macOS（Apple 芯片） | `macos-arm64` | ad-hoc 签名，未公证 | 构建门禁、包内版本 |
+| iOS | `ios-unsigned` | 未签名，须用开发者证书重新签名才能安装 | App 与键盘扩展的版本 |
+| Android | `android-test-signed` | 每次构建临时生成的密钥 | 单元测试、签名、版本 |
+| Linux（x64，Ubuntu 24.04 与 Debian 13） | `linux-x64` | 无 | 在两个系统中安装，并真实下载词库 |
+| Windows（x64） | `windows-x64-selfsigned` | 每次构建临时生成的证书，14 天到期 | 桌面测试、全新安装、注册的键盘与安装包一致 |
+
+另有 `SHA256SUMS` 列出全部文件的摘要。
+
+这些安装包供自己的设备和测试使用，**还不能当作正式版分发**：
+
+- Android 每次构建的密钥都不同，新包不能覆盖旧包，只能先卸载，旧数据会随之删除。
+- Windows 的使用限制与安装步骤见 [Windows 说明](../platform-only/windows/README.md#current-standard-self-signed-installer)。
+- 仓库公开期间，登录 GitHub 的任何人都能下载这些产物，直到它们过期（目前约 90 天）。产物里不能放私钥、个人数据或其他不能公开的内容。
+
+## 步骤
+
+需要 Python 3.11 以上和已登录的 `gh`。下面以 `27.3.1` 为例。
+
+1. **定版本号。** 版本号是发布日期 `YY.M.D`，不补零；当天再发时用下一天的日期。从最新的 `main` 建分支，worktree 只能放在 `.worktrees/` 下：
+
+   ```bash
+   git fetch origin
+   git worktree add .worktrees/app-27.3.1 -b app-build/27.3.1 origin/main
+   cd .worktrees/app-27.3.1
+   python3 distribution/app_version.py 27.3.1
+   git commit -am "chore(release): App 版本 27.3.1"
+   ```
+
+2. **推送分支，构建自动开始。** 修复也在这个分支上做，`main` 不会留下失败的尝试：
+
+   ```bash
+   git push -u origin app-build/27.3.1
+   gh run list --workflow app-build --branch app-build/27.3.1 --limit 1
+   ```
+
+3. **等待结果。** Windows 约 70 分钟，其他平台约 5–10 分钟：
+
+   ```bash
+   gh run watch <运行编号> --exit-status
+   ```
+
+4. **有任务失败就修复**，方法见下一节。
+5. **下载并核对。** 所有任务（包括 `checksums`）都成功后，换一个空目录下载：
+
+   ```bash
+   gh run download <运行编号> --dir target/releases/app-27.3.1
+   cd target/releases/app-27.3.1 && shasum -a 256 -c Lingxi-27.3.1-SHA256SUMS/SHA256SUMS.txt
+   ```
+
+6. **在测试设备上试装。** 工作流没有真实打字，也没有从旧版升级。Windows 必须在测试机上从旧版升级一次，因为缺少系统键盘的安装包可以全新安装，只有升级时才报错。
+7. **合入 `main`。** 只用快进，这样 `main` 上就有构建时的那个提交：
+
+   ```bash
+   git fetch origin && git merge-base --is-ancestor origin/main HEAD && git push origin HEAD:main
+   ```
+
+   如果 `main` 在此期间有了新提交，先合并 `main`，推送分支重新构建，再从第 3 步继续。
+8. **记录并清理。** 在发布记录中写下版本号、提交、运行编号和 `SHA256SUMS`，然后删除 worktree 和 `app-build/27.3.1` 分支。
+
+## 构建失败时
+
+- **先看日志，找到根因再改。** `gh run view --log-failed` 可能因日志含终端控制符而报错，这时直接取原始日志：
+
+  ```bash
+  gh run view <运行编号> --json jobs --jq '.jobs[]|"\(.databaseId) \(.name) \(.conclusion)"'
+  gh api --allow-escape-sequences repos/rootazero/Lingxi/actions/jobs/<任务编号>/logs > target/job.log
+  ```
+
+- **一次推送会取消同一分支上正在运行的构建。** Windows 耗时最长，先等它出结果，把几处修复攒在一起再推送。
+- **只有确认是网络或 runner 的偶发故障时才原样重跑**：`gh run rerun <运行编号> --failed`。
+- **不要靠跳过测试、放宽检查或去掉校验和来通过构建。**
+
+首次构建遇到过的问题，都已在代码或工作流中修好，再出现时可以对照：
+
+| 现象 | 根因 | 现在的做法 |
+|---|---|---|
+| Windows 键盘组件用错 Rust 版本 | 在仓库目录外调用 Cargo，读不到仓库指定的版本 | 构建脚本固定使用仓库指定的版本 |
+| Windows 宿主测试找不到 `base.lx` | runner 上没有词库 | 构建前从正式渠道下载，逐个核对 SHA-256 |
+| Windows 安装以退出码 40 结束，提示 `Cannot establish the initiating account…` | runner 没有简体中文语言 | 开始时加入 `zh-Hans-CN`，并确认桌面会话可用，不满足就立即失败 |
+| Windows 安装测试全部通过，步骤却失败 | 被测命令预期的非零退出码成了脚本的退出码 | 测试末尾明确返回 0 |
+| Android 报 `gradlew` 没有执行权限 | 文件入库时缺少可执行位 | 已补上 |
+| macOS、iOS 因内存不足拒绝构建 | runner 的空闲内存达不到开发机的 4 GiB 门槛 | GitHub 上的门槛为 2 GiB，开发机不变 |
+| macOS 下载 ONNX Runtime 失败 | 微软的下载地址已失效 | 从本仓库的 [`deps-onnxruntime-1.24.2`](https://github.com/rootazero/Lingxi/releases/tag/deps-onnxruntime-1.24.2) 下载，SwiftPM 核对校验和。**不要删除这个 Release** |
+
+## 维护工作流
+
+- NSH、Android NDK 和 Xcode 的版本都写死在工作流里。升级 NSH 时，同时修改下载地址和两处 SHA-256（Linux 与 Windows）。
+- 新增平台时，把任务加进 `checksums` 的 `needs`，否则缺少它也会显示成功。
+- 新增写有 App 版本号的文件时，把它加进 [`app_version.py`](app_version.py) 的 `PLACES`。各处版本不一致时，`version` 任务会让整个构建失败。
+
+## 正式分发前还缺什么
+
+- **Windows**：公开信任的代码签名证书。
+- **macOS**：Developer ID 签名与公证。
+- **iOS**：开发者证书、描述文件和 App Store 或 TestFlight 流程。
+- **Android**：一把长期保管的发布密钥。丢失后，已安装的用户无法再升级。

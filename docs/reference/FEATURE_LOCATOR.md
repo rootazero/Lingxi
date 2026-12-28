@@ -19,6 +19,7 @@
 | 笔画码表生成与打包 | [`build_strokes.py`](../../core/tools/auxiliary/build_strokes.py)、[`package_strokes.py`](../../core/tools/auxiliary/package_strokes.py) |
 | 发布门禁、首次下载范围与本地渠道 | [`release.py` 的 `validate_publication`](../../distribution/release.py)、[各平台共用的范围样例](../../distribution/fixtures/resource-scope/cases.json)、[`dev_local_channel.py`](../../distribution/dev_local_channel.py) |
 | 官方词库的组装、发布与撤回 | [操作说明](../../distribution/README.md)、[`assemble.py`](../../distribution/assemble.py)、[`publish.py`](../../distribution/publish.py)、[`dictionary-release` 工作流](../../.github/workflows/dictionary-release.yml) |
+| 各平台 App 安装包的构建与核对 | [标准流程](../../distribution/app-release.md)、[`app-build` 工作流](../../.github/workflows/app-build.yml)、[Linux 打包脚本](../../platform-only/linux/package-deb.sh)、[iOS `build-ios.sh`](../../apple/ios/Scripts/build-ios.sh) |
 | App 版本号（查看与统一修改）、词库编号规则 | [`app_version.py`](../../distribution/app_version.py)、[`release.py` 的 `parse_version`](../../distribution/release.py)、[各端共用的编号样例](../../distribution/fixtures/release-id/cases.json) |
 | 码表解析、多码词语匹配 | [`AuxiliaryIndex`](../../core/crates/engine/src/auxiliary/index.rs) |
 | 辅助段按键、候选筛选与退出 | [引擎接入](../../core/crates/engine/src/engine/auxiliary.rs)、[筛选](../../core/crates/engine/src/auxiliary/filter.rs)、[C 接口](../../core/crates/ffi/src/host/auxiliary.rs) |

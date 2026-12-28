@@ -2,9 +2,10 @@
 
 ## 正常发布
 
-从干净工作树执行：
+发布用的安装包由 GitHub 构建，见 [App 标准构建流程](../../../distribution/app-release.md)。在本机构建时，从干净工作树执行：
 
 ```sh
+export LINGXI_DICTIONARY_CHANNEL_URL=https://raw.githubusercontent.com/rootazero/Lingxi/dictionary-channel/channels/stable.json
 bash apple/macos/Scripts/build-input-method.sh
 ```
 
@@ -12,11 +13,7 @@ bash apple/macos/Scripts/build-input-method.sh
 
 双击 DMG 内的 pkg 即可安装或覆盖升级系统级的 `/Library/Input Methods/Lingxi.app`，供本机所有用户使用。安装器会请求管理员授权，不需要手动拖拽；没有安装脚本，不打包或改写用户配置、API key、个人词库与学习记录。安装完成后注销并重新登录，让系统加载新进程和图标。首次安装需在系统设置的键盘输入源中添加“灵犀”。
 
-构建完整词库版时，指定包含 `base.lx`、`domain.lx` 及各自 NOTICE 的正式资源目录：
-
-```sh
-bash apple/macos/Scripts/build-input-method.sh --full-dictionaries core/data/out
-```
+安装包不含词库，首次启动时从上面的渠道地址下载。
 
 DMG 卷和 App 使用同一份 `AppIcon.icns` 灵犀 Logo；pkg 文件也保留灵犀 Logo。构建先创建可写 HFS+ 镜像，写入 `.VolumeIcon.icns` 并设置卷自定义图标，再转换为压缩 DMG。对外只分发 DMG，不能只复制文件字节或剥离扩展属性，否则可能丢失图标元数据。
 

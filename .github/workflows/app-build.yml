@@ -1,5 +1,5 @@
 # Builds the App for every platform and uploads the packages as artifacts. Publishes nothing.
-# See distribution/README.md for the release steps.
+# See distribution/app-release.md for the release steps.
 name: app-build
 run-name: App ${{ github.ref_name }}
 on:

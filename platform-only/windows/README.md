@@ -68,6 +68,8 @@ Rules that hold for every run:
 
 #### 1. Build and sign
 
+The standard build runs on GitHub: follow [the App build steps](../../distribution/app-release.md), download the `windows-x64-selfsigned` artifact and continue with [step 2](#2-try-the-upgrade-on-the-test-machine). Its folder has the same layout as `$qa` below, the run summary shows the certificate thumbprint, and the private key is discarded with the runner. Build by hand as follows only when GitHub is unavailable.
+
 Use the logged-on desktop session of the test machine, because two desktop tests open Explorer. In an x64 Visual Studio Developer PowerShell, from the repository root, choose a new output directory and build the payload:
 
 ```powershell

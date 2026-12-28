@@ -35,8 +35,8 @@ class CargoGateTests(unittest.TestCase):
             path.chmod(0o755)
         self.events = self.root / "events"
 
-    def run_gate(self, fixture: str, *command: str) -> subprocess.CompletedProcess[str]:
-        env = {**os.environ, "PATH": f"{self.tools}:{os.environ['PATH']}",
+    def run_gate(self, fixture: str, *command: str, github: str = "") -> subprocess.CompletedProcess[str]:
+        env = {**os.environ, "PATH": f"{self.tools}:{os.environ['PATH']}", "GITHUB_ACTIONS": github,
                "LINGXI_VM_FIXTURE": fixture, "TEST_EVENTS": str(self.events)}
         return subprocess.run(["bash", str(self.root / "cargo-guarded.sh"), *command],
                               env=env, text=True, capture_output=True, timeout=15)
@@ -45,6 +45,14 @@ class CargoGateTests(unittest.TestCase):
         result = self.run_gate(HIGH, '/bin/sh', '-c', 'exit 37')
         self.assertEqual(result.returncode, 37, result.stderr)
         self.assertFalse(self.events.exists())
+
+    def test_github_runners_need_two_gib(self) -> None:
+        two = HIGH.replace('262142.', '131070.')
+        below = HIGH.replace('262142.', '131069.')
+        for fixture, github, expected in [(two, 'true', 37), (below, 'true', 1), (two, '', 1)]:
+            with self.subTest(github=github, fixture=fixture):
+                result = self.run_gate(fixture, '/bin/sh', '-c', 'exit 37', github=github)
+                self.assertEqual(result.returncode, expected, result.stderr)
 
     def test_legacy_entries_forward_to_shared_gate(self) -> None:
         shared = self.root / 'apple/Scripts'

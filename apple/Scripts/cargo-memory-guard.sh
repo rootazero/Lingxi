@@ -15,10 +15,13 @@ print(int(page.group(1)) * sum(int(value.group(1)) for value in counts))
 '
 }
 
-minimum_bytes=$((4 * 1024 * 1024 * 1024))
+# GitHub's throwaway macOS runners start with about 3 GiB available; nobody else works on them.
+minimum_gib=4
+if [[ "${GITHUB_ACTIONS:-}" == true ]]; then minimum_gib=2; fi
+minimum_bytes=$((minimum_gib * 1024 * 1024 * 1024))
 bytes=$(available_bytes) || exit 1
 if ((bytes < minimum_bytes)); then
-    printf 'Cargo memory guard: 4 GiB minimum not met (%s bytes available); command not run\n' "$bytes" >&2
+    printf 'Cargo memory guard: %s GiB minimum not met (%s bytes available); command not run\n' "$minimum_gib" "$bytes" >&2
     exit 1
 fi
 if (($#)); then

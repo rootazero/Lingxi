@@ -29,7 +29,7 @@ DMG 卷和 App 使用同一份 `AppIcon.icns` 灵犀 Logo；pkg 文件也保留�
 脚本先在 `core/` 经仓库内 `apple/Scripts/cargo-guarded.sh` 执行
 `cargo build -p ffi --release --locked --offline --target-dir core/target`。
 wrapper 按顺序持有 `/tmp/lingxi-cargo.lock`、`/tmp/lingxi-cargo-build.lock`，
-并经过同目录 `cargo-memory-guard.sh` 的 4 GiB 内存门禁；内存不足或无法读取即拒绝，不清理缓存、不调用 `purge` 或 `sudo`。缺少 wrapper/guard 或构建失败即停止，无直接 Cargo 旁路。
+并经过同目录 `cargo-memory-guard.sh` 的 4 GiB 内存门禁（GitHub Actions 的一次性 runner 为 2 GiB）；内存不足或无法读取即拒绝，不清理缓存、不调用 `purge` 或 `sudo`。缺少 wrapper/guard 或构建失败即停止，无直接 Cargo 旁路。
 Rust archive 产出后才运行 Swift build，并删除旧最终 executable 强制重新链接外部 archive。
 不提交 `core/target/`、Swift `.build/` 或 `dist/`。
 

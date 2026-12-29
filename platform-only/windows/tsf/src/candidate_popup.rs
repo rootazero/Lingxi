@@ -657,10 +657,10 @@ unsafe extern "system" fn window_proc(
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
 
-struct GdiObject(HGDIOBJ);
+pub(crate) struct GdiObject(HGDIOBJ);
 
 impl GdiObject {
-    fn new(handle: HGDIOBJ) -> Result<Self> {
+    pub(crate) fn new(handle: HGDIOBJ) -> Result<Self> {
         if handle.is_invalid() {
             Err(E_FAIL.into())
         } else {
@@ -668,7 +668,7 @@ impl GdiObject {
         }
     }
 
-    fn font(height: i32) -> Result<Self> {
+    pub(crate) fn font(height: i32) -> Result<Self> {
         let mut font = LOGFONTW {
             lfHeight: -height,
             lfCharSet: DEFAULT_CHARSET,
@@ -689,10 +689,10 @@ impl Drop for GdiObject {
     }
 }
 
-struct SelectedObject(HDC, HGDIOBJ);
+pub(crate) struct SelectedObject(HDC, HGDIOBJ);
 
 impl SelectedObject {
-    fn new(dc: HDC, object: &GdiObject) -> Result<Self> {
+    pub(crate) fn new(dc: HDC, object: &GdiObject) -> Result<Self> {
         let prior = unsafe { SelectObject(dc, object.0) };
         if prior.is_invalid() {
             Err(E_FAIL.into())
@@ -773,10 +773,16 @@ fn candidate_popup_is_never_bitmap_scaled_by_a_dpi_unaware_host() {
         )
     };
     let restored = unsafe {
-        AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), DPI_AWARENESS_CONTEXT_UNAWARE)
+        AreDpiAwarenessContextsEqual(
+            GetThreadDpiAwarenessContext(),
+            DPI_AWARENESS_CONTEXT_UNAWARE,
+        )
     };
     unsafe { SetThreadDpiAwarenessContext(host) };
-    assert!(sharp.as_bool(), "the popup inherited the host's DPI awareness");
+    assert!(
+        sharp.as_bool(),
+        "the popup inherited the host's DPI awareness"
+    );
     assert!(restored.as_bool(), "the host thread's DPI awareness leaked");
 }
 
@@ -1370,6 +1376,24 @@ struct Palette {
     selected_text: COLORREF,
 }
 
+/// Reads one of the user's light-theme switches. A missing value means the light theme.
+pub(crate) fn light_theme_disabled(value: PCWSTR) -> bool {
+    let mut light = 1u32;
+    let mut size = std::mem::size_of_val(&light) as u32;
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            value,
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut light as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    read.is_ok() && light == 0
+}
+
 impl Palette {
     fn system() -> Self {
         let mut contrast = HIGHCONTRASTW {
@@ -1397,24 +1421,12 @@ impl Palette {
                 selected_text: system(COLOR_HIGHLIGHTTEXT),
             };
         }
-        let mut light = 1u32;
-        let mut size = std::mem::size_of_val(&light) as u32;
-        let read = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
-                w!("AppsUseLightTheme"),
-                RRF_RT_REG_DWORD,
-                None,
-                Some((&mut light as *mut u32).cast()),
-                Some(&mut size),
-            )
-        };
-        let (background, outline, foreground, ordinal, selected) = if read.is_ok() && light == 0 {
-            (0x242424, 0x686868, 0xf2f2f2, 0xbdbdbd, 0x075cb5)
-        } else {
-            (0xfcfcfc, 0xc7c7c7, 0x202020, 0x606060, 0x0a64d8)
-        };
+        let (background, outline, foreground, ordinal, selected) =
+            if light_theme_disabled(w!("AppsUseLightTheme")) {
+                (0x242424, 0x686868, 0xf2f2f2, 0xbdbdbd, 0x075cb5)
+            } else {
+                (0xfcfcfc, 0xc7c7c7, 0x202020, 0x606060, 0x0a64d8)
+            };
         let rgb = |v: u32| COLORREF(((v & 0xff) << 16) | (v & 0xff00) | ((v >> 16) & 0xff));
         Self {
             background: rgb(background),

@@ -12,6 +12,7 @@ mod edit_session;
 mod field;
 mod keys;
 mod l1;
+mod language_bar;
 mod offline;
 mod runtime;
 mod target;

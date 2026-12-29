@@ -1,9 +1,10 @@
+use crate::language_bar::{Installed, Mode};
 use crate::runtime::{decode, Runtime};
 use core::cell::{Cell, RefCell};
 use core::ffi::c_void;
 use core::ptr;
 use core::sync::atomic::{AtomicUsize, Ordering};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use windows::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_INVALIDARG, E_POINTER, E_UNEXPECTED,
     LPARAM, S_FALSE, S_OK, WPARAM,
@@ -42,6 +43,7 @@ struct Processor {
     active: Cell<bool>,
     runtime: RefCell<Option<Rc<Runtime>>>,
     sinks: RefCell<Option<Sinks>>,
+    button: RefCell<Option<Installed>>,
     foreground: Cell<bool>,
     _object: Object,
 }
@@ -74,6 +76,7 @@ impl ITfTextInputProcessor_Impl for Processor_Impl {
             runtime.stop();
         }
         drop(self.sinks.replace(None));
+        drop(self.button.replace(None));
         Ok(())
     }
 }
@@ -93,9 +96,17 @@ impl ITfTextInputProcessorEx_Impl for Processor_Impl {
             self.active.set(true);
             return Ok(());
         }
-        let Some(runtime) = Runtime::load(manager.clone(), client) else {
+        let mode = Rc::new(Mode::default());
+        let runtime = Runtime::load(manager.clone(), client, mode.clone());
+        // Optional: typing must work without it, and without a dictionary it still opens settings.
+        let target = runtime.as_ref().map_or_else(Weak::new, Rc::downgrade);
+        let button = Installed::new(manager, mode, target).ok();
+        #[cfg(feature = "local-diagnostic")]
+        crate::trace(&format!("Mode button installed={}", button.is_some()));
+        let Some(runtime) = runtime else {
             #[cfg(feature = "local-diagnostic")]
             crate::trace("No dictionary");
+            self.button.replace(button);
             self.active.set(true);
             return Ok(());
         };
@@ -111,6 +122,7 @@ impl ITfTextInputProcessorEx_Impl for Processor_Impl {
         #[cfg(feature = "local-diagnostic")]
         crate::trace("Sinks advised");
         self.runtime.replace(Some(runtime));
+        self.button.replace(button);
         self.sinks.replace(Some(Sinks {
             keys,
             source,
@@ -244,6 +256,7 @@ impl IClassFactory_Impl for Factory_Impl {
             active: Cell::new(false),
             runtime: RefCell::new(None),
             sinks: RefCell::new(None),
+            button: RefCell::new(None),
             foreground: Cell::new(false),
             _object: Object::new(),
         }

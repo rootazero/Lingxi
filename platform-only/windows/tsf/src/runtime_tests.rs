@@ -99,7 +99,7 @@ fn active_with(
     }
     .unwrap();
     let candidates = Rc::new(Candidates::begin_for_test(&manager, doc, owner).unwrap());
-    let runtime = Runtime::new(manager, client, engine, offline);
+    let runtime = Runtime::new(manager, client, engine, offline, Rc::default());
     let view = unsafe { context.GetActiveView() }.unwrap();
     assert_eq!(unsafe { view.GetWnd() }.unwrap(), owner);
     let id = runtime.next_id();

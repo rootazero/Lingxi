@@ -7,6 +7,7 @@ use crate::{
     edit_session::{request_layout_read, request_write},
     keys::{self, Action, Draft, Key},
     l1::LocalPinyin,
+    language_bar::Mode,
     offline::Refresh,
     target::{can_edit, focused},
     transaction::{Admission, Completion, Receipt},
@@ -46,7 +47,7 @@ pub(crate) struct Runtime {
     layout_busy: Cell<bool>,
     busy: Cell<bool>,
     enabled: Cell<bool>,
-    english_mode: Cell<bool>,
+    mode: Rc<Mode>,
     switch_press: Cell<Option<ModeSwitchKey>>,
     punctuation: RefCell<PunctuationState>,
 }
@@ -144,15 +145,21 @@ impl ITfTextLayoutSink_Impl for Layout_Impl {
 }
 
 impl Runtime {
-    pub fn load(manager: ITfThreadMgr, client: u32) -> Option<Rc<Self>> {
+    pub fn load(manager: ITfThreadMgr, client: u32, mode: Rc<Mode>) -> Option<Rc<Self>> {
         let root = dictionary::user_root()?;
         let initial = lingxi_windows_offline_settings::load(&root).ok()?;
         let engine = dictionary::load(&root, &initial)?;
         let offline = Refresh::start(root, initial).ok()?;
-        Some(Self::new(manager, client, engine, offline))
+        Some(Self::new(manager, client, engine, offline, mode))
     }
 
-    fn new(manager: ITfThreadMgr, client: u32, engine: LocalPinyin, offline: Refresh) -> Rc<Self> {
+    fn new(
+        manager: ITfThreadMgr,
+        client: u32,
+        engine: LocalPinyin,
+        offline: Refresh,
+        mode: Rc<Mode>,
+    ) -> Rc<Self> {
         Rc::new(Self {
             manager,
             client,
@@ -166,7 +173,7 @@ impl Runtime {
             layout_busy: Cell::new(false),
             busy: Cell::new(false),
             enabled: Cell::new(true),
-            english_mode: Cell::new(false),
+            mode,
             switch_press: Cell::new(None),
             punctuation: RefCell::default(),
         })
@@ -314,13 +321,21 @@ impl Runtime {
                     .preview_options()
                     .is_some_and(|options| Some(options.mode_switch_key) == key)
             {
-                runtime.english_mode.set(!runtime.english_mode.get());
                 runtime.punctuation.borrow_mut().reset_session();
+                runtime.mode.toggle();
             }
             Ok(())
         });
         // Let Windows receive the modifier release too.
         false
+    }
+
+    /// The taskbar button. Like the switch key, it leaves an unfinished composition alone.
+    pub fn toggle_mode(&self) {
+        if self.enabled.get() && !self.busy.get() && self.current.borrow().is_none() {
+            self.punctuation.borrow_mut().reset_session();
+            self.mode.toggle();
+        }
     }
 
     fn accepts_punctuation(&self, value: u8, options: &OfflineOptions) -> bool {
@@ -336,7 +351,7 @@ impl Runtime {
     }
 
     fn punctuation_mode(&self, options: &OfflineOptions) -> &'static str {
-        if if self.english_mode.get() {
+        if if self.mode.is_english() {
             options.english_punctuation == EnglishPunctuation::Fullwidth
         } else {
             options.chinese_punctuation == ChinesePunctuation::Fullwidth
@@ -405,7 +420,7 @@ impl Runtime {
                 }
                 None => self.accepts_punctuation(value, options),
             },
-            Some(key) if !self.english_mode.get() => key.accepts(draft, view.as_deref(), fallback),
+            Some(key) if !self.mode.is_english() => key.accepts(draft, view.as_deref(), fallback),
             _ => false,
         };
         let accepted = if current.is_some() {
@@ -660,7 +675,7 @@ impl Runtime {
                 }
                 return Ok(());
             }
-            if self.english_mode.get() {
+            if self.mode.is_english() {
                 return Err(E_FAIL.into());
             }
             self.engine.borrow_mut().configure(options);

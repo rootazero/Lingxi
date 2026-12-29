@@ -47,7 +47,16 @@ int main() {
   FakeCategories upgraded{1};
   unsigned added;
   check(synchronize(upgraded, 1, added) == S_OK && added == 6 && upgraded.mask == 7 &&
-        synchronize(upgraded, 7, added) == S_OK && !added && restore(upgraded, 1) == S_OK &&
+        synchronize(upgraded, 7, added) == S_OK && !added && restore(upgraded, 6) == S_OK &&
         upgraded.mask == 1 && upgraded.removed == "21", "sync, repeat, restore");
+  FakeCategories changed{3};
+  check(FAILED(synchronize(changed, 1, added)) && !added && changed.mask == 3 && changed.removed.empty(),
+        "snapshot race leaves foreign additions untouched");
+  FakeCategories partial{3};
+  check(restore(partial, 2) == S_OK && restore(partial, 2) == S_OK && partial.mask == 1 && partial.removed == "1",
+        "restore only recorded additions once");
+  FakeCategories clean{1, 2};
+  check(FAILED(synchronize(clean, 1, added)) && !added && clean.mask == 1, "sync reports clean rollback");
+  check(FAILED(synchronize(rollback, 3, added)) && !added, "failed before adding any bit");
   return failures;
 }

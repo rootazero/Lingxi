@@ -59,6 +59,18 @@ HRESULT undo(const Store &store, unsigned added) {
 }
 
 template<class Store>
+HRESULT restore(const Store &store, unsigned added) {
+  unsigned current;
+  HRESULT hr = store.read(current);
+  if (FAILED(hr)) return hr;
+  hr = undo(store, current & added);
+  if (FAILED(hr)) return hr;
+  hr = store.read(current);
+  if (FAILED(hr)) return hr;
+  return (current & added) ? E_FAIL : S_OK;
+}
+
+template<class Store>
 HRESULT synchronize(const Store &store, unsigned previous, unsigned &added) {
   added = 0;
   HRESULT hr = verify(store, previous);
@@ -70,25 +82,17 @@ HRESULT synchronize(const Store &store, unsigned previous, unsigned &added) {
     added |= 1u << i;
   }
   if (SUCCEEDED(hr)) hr = verify(store, all);
-  if (FAILED(hr)) {
-    const HRESULT rollback = undo(store, added);
+  if (FAILED(hr) && added) {
+    const HRESULT rollback = restore(store, added);
     if (FAILED(rollback)) return rollback;
+    added = 0;
   }
   return hr;
 }
 
 template<class Store>
-HRESULT restore(const Store &store, unsigned previous) {
-  unsigned current;
-  HRESULT hr = store.read(current);
-  if (FAILED(hr)) return hr;
-  hr = undo(store, current & ~previous);
-  return FAILED(hr) ? hr : verify(store, previous);
-}
-
-template<class Store>
 HRESULT unregister_capabilities(const Store &store) {
-  return restore(store, 0);
+  return restore(store, all);
 }
 
 template<class Store, class RegisterProfile>
@@ -116,7 +120,11 @@ int wmain(int argc, wchar_t **argv) {
   if (!add && !remove && !snapshot && !check && !sync && !rollback) return 2;
   if ((sync || rollback) && (wcslen(argv[2]) != 1 || argv[2][0] < L'0' || argv[2][0] > L'7')) return 2;
   const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-  if (FAILED(init)) return 3;
+  if (FAILED(init)) {
+    if (sync) std::puts("clean");
+    return 3;
+  }
+  unsigned added = 0;
   const HRESULT result = [&]() -> HRESULT {
     ComPtr<ITfInputProcessorProfileMgr> profiles;
     ComPtr<ITfCategoryMgr> categories;
@@ -133,9 +141,8 @@ int wmain(int argc, wchar_t **argv) {
     }
     if (check) return verify(store, all);
     if (sync || rollback) {
-      const unsigned previous = argv[2][0] - L'0';
-      unsigned added;
-      return sync ? synchronize(store, previous, added) : restore(store, previous);
+      const unsigned mask = argv[2][0] - L'0';
+      return sync ? synchronize(store, mask, added) : restore(store, mask);
     }
     if (remove) {
       hr = profiles->UnregisterProfile(tip, language, profile, 0);
@@ -154,5 +161,9 @@ int wmain(int argc, wchar_t **argv) {
     });
   }();
   CoUninitialize();
+  if (sync) {
+    if (FAILED(result)) std::puts(added ? "blocked" : "clean");
+    else if (std::printf("%u\n", added) <= 0) return 3;
+  }
   return static_cast<int>(result);
 }

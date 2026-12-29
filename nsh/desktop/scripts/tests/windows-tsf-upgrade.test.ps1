@@ -16,22 +16,28 @@ function Invoke-Phase($Phase, $Expected = 0) {
 function Assert-Categories($Expected) {
     if ((Get-Content $state) -ne "$Expected") { throw "Expected category mask $Expected, got $(Get-Content $state)" }
 }
-function New-Journal {
+$journal = Join-Path $backup 'journal.xml'
+function New-Journal($Mask, $Fault = '') {
+    $env:TEST_FAULT = $Fault
+    Set-Content $state $Mask -Encoding Ascii
     New-Item -ItemType Directory $backup | Out-Null
-    [pscustomobject]@{ NewDll = $dll; Binding = @{ Dll = 'previous' }; Uninstall = @(); Files = @(); NewDirectories = @() } |
-        Export-Clixml -LiteralPath (Join-Path $backup 'journal.xml')
+    [pscustomobject]@{ Categories = @{ Stage = 'idle' }; NewDll = $dll; Binding = @{ Dll = 'previous' }; Uninstall = @(); Files = @(); NewDirectories = @() } |
+        Export-Clixml -LiteralPath $journal
 }
 try {
     New-Item -ItemType Directory (Split-Path $dll) -Force | Out-Null
     $source = Get-Content (Join-Path $PSScriptRoot '..\windows-upgrade-files.ps1') -Raw
     # Avoid both the real Program Files directory and any registry writes.
-    $source.Replace('Restore-UninstallRecord $saved.Uninstall', '$null = $saved.Uninstall').Replace(
+    $source.Replace('Restore-UninstallRecord $saved.Uninstall', 'if ($env:TEST_FAULT -eq "files") { throw "files" }').Replace(
         '$registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, ''Registry64'')',
         '$registry = New-Object IO.MemoryStream') | Set-Content $script
     @'
 $env:ProgramFiles = $PSScriptRoot
 $env:TEST_MASK = Join-Path $PSScriptRoot 'categories'
-function Update-LingxiTsfPointers { }
+function Update-LingxiTsfPointers {
+    param($Registry, $Root, $NewDll, $Prior, [switch]$Restore)
+    if (-not $Restore -and $env:TEST_FAULT -eq 'pointer') { throw 'pointer' }
+}
 function Get-LingxiTsfBinding { @{ Dll = $newDll; Icon = Join-Path $root 'lingxi.exe' } }
 '@ | Set-Content (Join-Path $fixture 'windows-tsf-paths.ps1')
     'exit 0' | Set-Content (Join-Path $fixture 'windows-tsf-retirement.ps1')
@@ -40,12 +46,27 @@ using System; using System.IO;
 class TestCategories {
     static int Main(string[] args) {
         string path = Environment.GetEnvironmentVariable("TEST_MASK");
-        string mask = File.ReadAllText(path).Trim();
+        int mask = int.Parse(File.ReadAllText(path));
+        string fault = Environment.GetEnvironmentVariable("TEST_FAULT");
         switch (args[0]) {
-            case "snapshot": Console.WriteLine(mask); return 0;
-            case "sync": if (args[1] != mask) return 2; File.WriteAllText(path, "7"); return 0;
-            case "verify": return mask == "7" ? 0 : 3;
-            case "restore": File.WriteAllText(path, args[1]); return 0;
+            case "snapshot":
+                Console.WriteLine(mask);
+                if (fault == "race") File.WriteAllText(path, (mask | 2).ToString());
+                return 0;
+            case "sync":
+                if (int.Parse(args[1]) != mask || fault == "before") { Console.WriteLine("clean"); return 2; }
+                if (fault == "interrupted") return 9;
+                int added = 7 & ~mask;
+                File.WriteAllText(path, (mask | added).ToString());
+                if (fault == "crash") return 9;
+                if (fault == "rollback") { Console.WriteLine("blocked"); return 2; }
+                Console.WriteLine(added);
+                return 0;
+            case "verify": return mask == 7 && fault != "verify" ? 0 : 3;
+            case "restore":
+                File.WriteAllText(path, (mask & ~int.Parse(args[1])).ToString());
+                return 0;
+            case "external-add": File.WriteAllText(path, (mask | int.Parse(args[1])).ToString()); return 0;
             default: return 4;
         }
     }
@@ -57,25 +78,76 @@ class TestCategories {
         $path = if ($_ -like '*.dll') { $dll } else { Join-Path $root $_ }
         @{ Path = $_; Hash = (Get-FileHash $path).Hash }
     } | ConvertTo-Json | Set-Content $manifest
-    Set-Content $state '1' -Encoding Ascii
-    New-Journal
+    New-Journal 1 race
+    Invoke-Phase activate-tsf 32
+    Invoke-Phase restore
+    Assert-Categories 3
+    'PASS snapshot race preserves foreign category'
+    New-Journal 1 before
+    Invoke-Phase activate-tsf 32
+    if ((Import-Clixml $journal).Categories.Stage -ne 'idle') { throw 'Unwritten sync not reset' }
+    Invoke-Phase restore
+    Assert-Categories 1
+    'PASS failure before writes'
+    New-Journal 1
     Invoke-Phase activate-tsf
     Assert-Categories 7
     Invoke-Phase commit
     'PASS keyboard-only upgrade'
-    New-Journal
+    New-Journal 7
     Invoke-Phase activate-tsf
     Invoke-Phase commit
     Assert-Categories 7
     'PASS repeated upgrade'
-    Set-Content $state '3' -Encoding Ascii
-    New-Journal
+    New-Journal 3 verify
     Invoke-Phase activate-tsf
     Assert-Categories 7
-    Set-Content $state '3' -Encoding Ascii
     Invoke-Phase commit 32
-    Set-Content $state '7' -Encoding Ascii
     Invoke-Phase restore
     Assert-Categories 3
     'PASS failed readback restores only additions'
+    New-Journal 1 pointer
+    Invoke-Phase activate-tsf 32
+    Assert-Categories 7
+    if ((Import-Clixml $journal).Categories.Added -ne '6') { throw 'Wrong added mask' }
+    $env:TEST_FAULT = 'files'
+    Invoke-Phase restore 32
+    Assert-Categories 1
+    $env:TEST_MASK = $state
+    & (Join-Path $root 'tsf\lingxi-tsf-register.exe') external-add 4
+    $env:TEST_FAULT = ''
+    Invoke-Phase restore
+    Assert-Categories 5
+    'PASS pointer failure and repeated restore preserve later additions'
+    New-Journal 1 interrupted
+    Invoke-Phase activate-tsf 32
+    Invoke-Phase restore
+    Assert-Categories 1
+    'PASS interrupted sync with unchanged mask'
+    foreach ($fault in 'crash','rollback') {
+        New-Journal 1 $fault
+        Invoke-Phase activate-tsf 32
+        Invoke-Phase restore 32
+        if (-not (Test-Path $journal)) { throw 'Recovery journal lost' }
+        Assert-Categories 7
+        Remove-Item $backup -Recurse -Force
+        "PASS $fault blocks recovery"
+    }
+    New-Journal 1
+    Invoke-Phase activate-tsf
+    $saved = Import-Clixml $journal
+    $saved.Categories.Added = '7'
+    $saved | Export-Clixml $journal
+    Invoke-Phase restore 32
+    Assert-Categories 7
+    if (-not (Test-Path $journal)) { throw 'Invalid ownership must block recovery' }
+    Remove-Item $backup -Recurse -Force
+    'PASS conflicting additions block recovery'
+    New-Journal 1
+    $saved = Import-Clixml $journal
+    $saved.PSObject.Properties.Remove('Categories')
+    $saved | Export-Clixml $journal
+    Invoke-Phase restore 32
+    if (-not (Test-Path $journal)) { throw 'Missing ownership must block recovery' }
+    'PASS incomplete journal blocks recovery'
 } finally { Remove-Item -LiteralPath $fixture -Recurse -Force }

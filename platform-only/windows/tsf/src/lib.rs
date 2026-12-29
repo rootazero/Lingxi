@@ -7,6 +7,7 @@ mod candidate_view;
 mod com;
 mod composition;
 mod dictionary;
+mod dpi;
 mod edit_session;
 mod field;
 mod keys;

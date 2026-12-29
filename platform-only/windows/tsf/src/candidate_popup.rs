@@ -3,6 +3,7 @@ use crate::candidate_layout::{
 };
 use crate::candidate_view::{CandidateHit, CandidateView, Selection, SupplementCandidate};
 use crate::com::Object;
+use crate::dpi::ThreadDpi;
 use crate::keys::Draft;
 use std::cell::{Cell, RefCell};
 use std::{ops::Range, rc::Rc};
@@ -74,6 +75,7 @@ struct WindowState {
 
 impl CandidatePopup {
     pub(crate) fn new(owner: HWND, dispatch: impl Fn(PopupCommand) + 'static) -> Result<Self> {
+        let awareness = ThreadDpi::per_monitor();
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
@@ -90,6 +92,7 @@ impl CandidatePopup {
                 None,
             )?
         };
+        drop(awareness);
         let state = Rc::new(WindowState {
             hwnd: Cell::new(hwnd),
             owner,
@@ -599,6 +602,7 @@ unsafe extern "system" fn window_proc(
                 && !state.setting_title.get() =>
         {
             if let Some(command) = state.take_timer_command(wparam.0) {
+                let _awareness = ThreadDpi::of_window(state.owner);
                 (state.dispatch)(command);
                 return LRESULT(0);
             }
@@ -748,6 +752,32 @@ fn measurement_test_draft() -> Draft {
         vertical: false,
         width_dip: 520,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn candidate_popup_is_never_bitmap_scaled_by_a_dpi_unaware_host() {
+    use windows::Win32::UI::HiDpi::{
+        AreDpiAwarenessContextsEqual, GetThreadDpiAwarenessContext, GetWindowDpiAwarenessContext,
+        SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        DPI_AWARENESS_CONTEXT_UNAWARE,
+    };
+
+    let host = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE) };
+    let popup = CandidatePopup::new(HWND::default(), |_| {}).unwrap();
+    let hwnd = popup.state.hwnd.get();
+    let sharp = unsafe {
+        AreDpiAwarenessContextsEqual(
+            GetWindowDpiAwarenessContext(hwnd),
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        )
+    };
+    let restored = unsafe {
+        AreDpiAwarenessContextsEqual(GetThreadDpiAwarenessContext(), DPI_AWARENESS_CONTEXT_UNAWARE)
+    };
+    unsafe { SetThreadDpiAwarenessContext(host) };
+    assert!(sharp.as_bool(), "the popup inherited the host's DPI awareness");
+    assert!(restored.as_bool(), "the host thread's DPI awareness leaked");
 }
 
 #[cfg(test)]

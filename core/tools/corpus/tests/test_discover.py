@@ -398,13 +398,17 @@ def dictionary_make(*args):
     return subprocess.check_output([*command, *args], text=True)
 
 
-def test_approved_vocabulary_is_opt_in_and_isolated():
-    def recipes(approved):
+def test_approved_vocabulary_is_opt_in_and_isolated(monkeypatch):
+    monkeypatch.delenv("APPROVED_VOCAB", raising=False)
+
+    def recipes(*options):
         goals = ["base", "domain", "seed", "category", "base-wx"]
-        output = dictionary_make("-n", "LXB=lx-build", f"APPROVED_VOCAB={approved}", *goals)
+        output = dictionary_make("-n", "LXB=lx-build", *options, *goals)
         return output.replace("\\\n", " ").splitlines()
 
-    default, enabled = recipes(""), recipes("approved/name.tsv")
+    default = recipes()
+    assert default == recipes("APPROVED_VOCAB=")
+    enabled = recipes("APPROVED_VOCAB=approved/name.tsv")
     assert not any("approved" in line for line in default)
     assert any("import-tsv --input data/approved/name.tsv" in line for line in enabled)
     for layer in ("seed", "category", "base-wx"):

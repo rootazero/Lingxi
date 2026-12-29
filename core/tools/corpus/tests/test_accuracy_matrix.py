@@ -1,8 +1,11 @@
 from hashlib import sha256
 import json
+from pathlib import Path
+import subprocess
 
 import pytest
 
+from corpus import accuracy_matrix
 from corpus.accuracy_matrix import freeze
 
 
@@ -97,3 +100,48 @@ def test_freeze_keeps_distinct_examples_from_one_document():
         ("b", 2, "a"),
         ("c", 3, "a"),
     ]
+
+
+def test_ablation_matrix_runs_and_reuses_all_pairs(tmp_path, monkeypatch):
+    calls = []
+
+    def evaluate(args, *, check, stdout, stderr):
+        assert stdout == subprocess.DEVNULL and stderr == subprocess.PIPE
+        assert check and args[:2] == [tmp_path / "lingxi", "eval"]
+
+        def arg(flag):
+            return args[args.index(flag) + 1]
+
+        scheme, source = arg("--scheme"), Path(arg("--set"))
+        assert ("--domain" in args) == arg("--report-json").name.startswith("both-")
+        canonical = scheme not in ("quanpin", "xiaohe")
+        assert ("--canonical-keys" in args) == ("--readings" in args) == canonical
+        if canonical:
+            assert source.name == "hand-200.tsv"
+            assert Path(arg("--readings")).name == "hand-200.readings.json"
+        calls.append(arg("--report-json"))
+        row = dict(data_row=1, physical_line=2, reference="云", hypothesis="云", typed_keys="yun",
+                   status="evaluated", exact=True, matched=1, ref_chars=1, reason=None)
+        totals = dict(evaluated=1, skipped=0, exact=1, matched=1, ref_chars=1)
+        result = dict(schema_version=1, scheme=scheme, set=str(source), set_sha256="b" * 64, learning_mode="none",
+                      engine_config={}, domain=str(arg("--domain")) if "--domain" in args else None,
+                      passes=[dict(kind="eval", cases=[row], totals=totals)])
+        calls[-1].write_text(json.dumps(result))
+
+    monkeypatch.setattr(subprocess, "run", evaluate)
+    results = accuracy_matrix.ablation(tmp_path, lingxi=tmp_path / "lingxi", corpus=tmp_path)
+    assert len(results) == len(set(calls)) == len(calls) == 96
+    assert results == accuracy_matrix.ablation(tmp_path)
+    assert len(calls) == 96
+    with pytest.raises(FileExistsError):
+        accuracy_matrix.ablation(tmp_path, lingxi=tmp_path / "lingxi", corpus=tmp_path)
+    # Mislabel all four reports identically. Pairwise hashes alone cannot catch it.
+    for path in calls[:4]:
+        report = json.loads(path.read_text())
+        report["set"] = "heldout-wiki.tsv"
+        path.write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="dataset"):
+        accuracy_matrix.ablation(tmp_path)
+    calls[0].unlink()
+    with pytest.raises(FileNotFoundError):
+        accuracy_matrix.ablation(tmp_path)

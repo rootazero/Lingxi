@@ -7,6 +7,7 @@ from itertools import product
 import json
 from pathlib import Path
 import re
+import subprocess
 import unicodedata
 
 from corpus import candidate_quality
@@ -118,14 +119,63 @@ def freeze(rows: list[dict], seed: int) -> dict:
     return {**manifest, "sha256": _digest(manifest)}
 
 
+def _eval_report(root, group, config, dataset, scheme, lingxi, corpus):
+    directory = root / group
+    report = directory / "eval" / f"{config}-{dataset}-{scheme}.json"
+    filename = "hand-200.tsv" if dataset == "hand" else f"heldout-{dataset}.tsv"
+    if lingxi is not None:
+        report.parent.mkdir(parents=True, exist_ok=True)
+        if report.exists():
+            raise FileExistsError(report)
+        hand = Path(__file__).resolve().parents[3] / "assets/eval"
+        source = (hand if dataset == "hand" else corpus) / filename
+        args = [lingxi, "eval", "--dict", directory / "out/base.lx", "--set", source,
+                "--scheme", scheme, "--report-json", report]
+        if config == "both":
+            args.extend(["--domain", directory / "out/domain.lx"])
+        if scheme not in SCHEMES[:2]:
+            args.extend(["--canonical-keys", "--readings", source.with_suffix(".readings.json")])
+        subprocess.run(args, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    value = json.loads(report.read_bytes())
+    if Path(value["set"]).name != filename:
+        raise ValueError(f"unexpected dataset in {report.name}")
+    if value["scheme"] != scheme or bool(value["domain"]) != (config == "both"):
+        raise ValueError(f"unexpected scheme or dictionary configuration in {report.name}")
+    return value
+
+
+def ablation(root, *, lingxi=None, corpus=None):
+    """Read four groups of eval JSONs. Run eval first only with explicit local inputs."""
+    if (lingxi is None) != (corpus is None):
+        raise ValueError("supply both --lingxi and --corpus to run eval")
+    results = []
+    for dataset, config in product(("hand", "wiki", "lccc"), ("base", "both")):
+        # Held-out TSVs have keys only for quanpin and xiaohe.
+        for scheme in SCHEMES if dataset == "hand" else SCHEMES[:2]:
+            for group in ("control", "name", "work", "both"):
+                report = _eval_report(root, group, config, dataset, scheme, lingxi, corpus)
+                if group == "control":
+                    baseline = report
+                results.append(dict(group=group, config=config, dataset=dataset, scheme=scheme,
+                                    **candidate_quality.ablation_delta(baseline, report)))
+    return results
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("rows", type=Path, help="JSON array of source-labelled samples")
-    parser.add_argument("--seed", required=True, type=int)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("rows", nargs="?", type=Path, help="JSON array of source-labelled samples")
+    inputs.add_argument("--ablation", type=Path, help="compare control/name/work/both eval directories")
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--lingxi", type=Path, help="run a local eval binary before comparison")
+    parser.add_argument("--corpus", type=Path, help="directory with heldout-wiki.tsv and heldout-lccc.tsv")
     args = parser.parse_args()
-    print(
-        json.dumps(
-            freeze(json.loads(args.rows.read_text(encoding="utf-8")), args.seed),
-            indent=2,
-        )
-    )
+    if args.ablation is not None:
+        if args.seed is not None:
+            parser.error("--seed applies only to freezing rows")
+        result = ablation(args.ablation, lingxi=args.lingxi, corpus=args.corpus)
+    else:
+        if args.seed is None or args.lingxi is not None or args.corpus is not None:
+            parser.error("freezing rows requires --seed and no eval inputs")
+        result = freeze(json.loads(args.rows.read_text(encoding="utf-8")), args.seed)
+    print(json.dumps(result, indent=2))

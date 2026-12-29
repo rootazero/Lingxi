@@ -95,24 +95,77 @@ def _summarize(rows, seed):
     }
 
 
-def compare(baseline, candidate, mapping, *, seed, metric="top1"):
-    scheme = baseline["scheme"]
-    if candidate["scheme"] != scheme:
+def _paired_rows(baseline, candidate, *, mapping=None):
+    if candidate["scheme"] != baseline["scheme"]:
         raise ValueError("reports must use the same scheme")
-    if metric not in ("top1", "auxiliary"):
-        raise ValueError(f"unknown metric {metric}")
     left, right = _cold_rows(baseline), _cold_rows(candidate)
-    if left.keys() != right.keys() or left.keys() != mapping.keys():
+    if left.keys() != right.keys() or (mapping is not None and left.keys() != mapping.keys()):
         raise ValueError("report rows must exactly match one another and the frozen map")
-    groups = defaultdict(list)
-    excluded = 0
-    matched = [0, 0]
-    reference_chars = 0
     identity = ("reference", "typed_keys", "status", "reason", "ref_chars")
     for index in sorted(left):
         before, after = left[index], right[index]
         if any(before[key] != after[key] for key in identity):
             raise ValueError(f"row {index}: input identity differs")
+        yield index, before, after
+
+
+def _check_totals(report):
+    evaluation = report["passes"][0]
+    totals = evaluation["totals"]
+    counts = dict(evaluated=0, skipped=0, exact=0, matched=0, ref_chars=0)
+    for row in evaluation["cases"]:
+        if row["status"] == "skipped":
+            if row["reason"] != "max_keys":
+                raise ValueError("unexpected skip reason")
+            counts["skipped"] += 1
+            continue
+        counts["evaluated"] += 1
+        counts["exact"] += _score(row, None, "top1")
+        counts["matched"] += row["matched"]
+        counts["ref_chars"] += row["ref_chars"]
+    if not counts["evaluated"] or any(totals[key] != value for key, value in counts.items()):
+        raise ValueError("empty evaluation or totals differ from cases")
+    return counts
+
+
+def ablation_delta(baseline, candidate):
+    """Compare cold dictionary variants without exporting input or candidate text."""
+    if not baseline["set_sha256"] or any(baseline[k] != candidate[k] for k in ("set_sha256", "engine_config")):
+        raise ValueError("set digest or engine configuration differs")
+    changes = []
+    for index, before, after in _paired_rows(baseline, candidate):
+        if (before["physical_line"] != after["physical_line"]
+                or before.get("canonical_keys") != after.get("canonical_keys")):
+            raise ValueError(f"row {index}: source line or canonical keys differ")
+        if before["status"] == "skipped":
+            continue
+        if before["hypothesis"] == after["hypothesis"]:
+            if any(before[k] != after[k] for k in ("exact", "matched")):
+                raise ValueError(f"row {index}: same output scored differently")
+            continue
+        changes.append(dict(data_row=index, line=before["physical_line"], chars=before["ref_chars"],
+                            before=before["matched"], after=after["matched"],
+                            delta_top1=int(after["exact"]) - int(before["exact"]),
+                            delta_chars=after["matched"] - before["matched"]))
+    left, right = _check_totals(baseline), _check_totals(candidate)
+    return dict(**right, changed=len(changes), changes=changes,
+                regressions=[r for r in changes if r["delta_top1"] < 0 or r["delta_chars"] < 0],
+                wins=sum(r["delta_top1"] > 0 for r in changes),
+                losses=sum(r["delta_top1"] < 0 for r in changes),
+                positive=sum(max(0, r["delta_chars"]) for r in changes),
+                negative=sum(max(0, -r["delta_chars"]) for r in changes),
+                delta_top1=right["exact"] - left["exact"], delta_chars=right["matched"] - left["matched"])
+
+
+def compare(baseline, candidate, mapping, *, seed, metric="top1"):
+    scheme = baseline["scheme"]
+    if metric not in ("top1", "auxiliary"):
+        raise ValueError(f"unknown metric {metric}")
+    groups = defaultdict(list)
+    excluded = 0
+    matched = [0, 0]
+    reference_chars = 0
+    for index, before, after in _paired_rows(baseline, candidate, mapping=mapping):
         expected = mapping[index]
         if not expected["bucket"] or not expected["cluster_id"]:
             raise ValueError(f"row {index}: expected cluster and bucket")

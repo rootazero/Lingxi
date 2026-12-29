@@ -1,6 +1,8 @@
 //! Dictionary accuracy replay through the public host ABI, with AI disabled.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[path = "dictionary_accuracy/ablation.rs"]
+mod ablation;
 mod ai_host_support;
 
 use std::path::Path;
@@ -15,6 +17,14 @@ use serde_json::json;
 use ai_host_support::*;
 
 const PAGE_SIZE: u32 = 3;
+const PHRASE: &str = "dao shi wo tong zhi ni";
+const ARCHIVE_CASES: [(&str, &str, &str); 5] = [
+    ("name", "fu ni qi shou gao", "伏尼契手稿"),
+    ("time", PHRASE, "到时我通知你"),
+    ("contrast", PHRASE, "倒是我通知你"),
+    ("mentor", "dao shi", "导师"),
+    ("taoist", "dao shi", "道士"),
+];
 
 #[test]
 fn all_pages_include_tail() {
@@ -234,8 +244,6 @@ fn archived_dictionary_replay() {
     for file in ["base.lx", "domain.lx"] {
         assert!(root.join(file).is_file(), "missing {file}");
     }
-    let name = "fu ni qi shou gao";
-    let phrase = "dao shi wo tong zhi ni";
     for domain in [false, true] {
         for scheme in 0..=BuiltinDoublePinyin::ALL.len() {
             let archive = Archive {
@@ -243,13 +251,7 @@ fn archived_dictionary_replay() {
                 domain,
                 scheme,
             };
-            for (case, reading, target) in [
-                ("name", name, "伏尼契手稿"),
-                ("time", phrase, "到时我通知你"),
-                ("contrast", phrase, "倒是我通知你"),
-                ("mentor", "dao shi", "导师"),
-                ("taoist", "dao shi", "道士"),
-            ] {
+            for (case, reading, target) in ARCHIVE_CASES {
                 let cold = observe(
                     &archive,
                     &archive.open(None),
@@ -267,7 +269,7 @@ fn archived_dictionary_replay() {
                     "time" => &[
                         ("you", "ni", "你"),
                         ("notify", "tong zhi", "通知"),
-                        ("same_reading", phrase, "倒是我通知你"),
+                        ("same_reading", PHRASE, "倒是我通知你"),
                     ],
                     _ => &[],
                 };
@@ -299,6 +301,7 @@ fn archived_dictionary_replay() {
 
 fn archive_path() -> std::path::PathBuf {
     std::env::var_os("LINGXI_ACCURACY_DICT")
+        .filter(|value| !value.is_empty())
         .expect("set LINGXI_ACCURACY_DICT to a verified archive")
         .into()
 }

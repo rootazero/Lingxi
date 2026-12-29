@@ -1156,17 +1156,11 @@ public final class InputController: IMKInputController {
             showCloudAIAlert(title: "无法改写", message: "请先选中不超过 4000 字符的完整文本。", style: .warning)
             return
         }
-        let redacted = CloudAIPrivacy.redact(proof.text)
-        // 脱敏标记可能让文本变长：同样受 C 容量约束，超限给出准确提示而不是笼统失败。
-        guard redacted.utf8.count <= UTF16RangeProof.maxUTF8Bytes,
-              redacted.utf16.count <= UTF16RangeProof.maxUTF16Units else {
+        let configRevision = MainActor.assumeIsolated { trackB.configRevision }
+        guard let target = Self.rewriteTarget(proof, configRevision: configRevision) else {
             showCloudAIAlert(title: "无法改写", message: "脱敏后的文本超过长度上限，请缩短选区。", style: .warning)
             return
         }
-        let configRevision = MainActor.assumeIsolated { trackB.configRevision }
-        let target = AICPreviewTarget(original: proof.text, redacted: redacted,
-            selected_range: AIUtf16Span(location: UInt64(proof.location), length: UInt64(proof.length)),
-            proof: nil, config_revision: configRevision, confirm_nonce: 0)
         do {
             let preview = try MainActor.assumeIsolated { () throws -> RewritePreview in
                 guard let stamp = trackB.idleStamp() else { throw TrackCError.disabled }
@@ -1190,6 +1184,16 @@ public final class InputController: IMKInputController {
         } catch {
             showCloudAIAlert(title: "无法改写", message: "选区或状态已变化，请重新选择后再试。", style: .warning)
         }
+    }
+
+    static func rewriteTarget(_ proof: UTF16RangeProof, configRevision: UInt64) -> AICPreviewTarget? {
+        let redacted = CloudAIPrivacy.redact(proof.text)
+        // 脱敏标记可能让文本变长：同样受 C 容量约束，超限给出准确提示而不是笼统失败。
+        guard redacted.utf8.count <= UTF16RangeProof.maxUTF8Bytes,
+              redacted.utf16.count <= UTF16RangeProof.maxUTF16Units else { return nil }
+        return AICPreviewTarget(original: proof.text, redacted: redacted,
+            selected_range: AIUtf16Span(location: UInt64(proof.location), length: UInt64(proof.length)),
+            proof: nil, config_revision: configRevision, confirm_nonce: 0)
     }
 
     /// 选区两侧有界读取的上下文窗口（UTF-16 单元）；足以容纳常见 ZWJ/组合序列。

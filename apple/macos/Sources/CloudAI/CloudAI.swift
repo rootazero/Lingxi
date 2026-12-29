@@ -119,7 +119,7 @@ public struct CloudAISettingsCodec: Sendable {
 
 public final class CloudAISettingsStore: @unchecked Sendable {
     // 适配器：非敏感字段和 API Key 均通过 config.json 的统一配置存储。
-    private let configStore: LingxiConfigurationStore
+    public let configStore: LingxiConfigurationStore
 
     public init(configStore: LingxiConfigurationStore = .shared) {
         self.configStore = configStore

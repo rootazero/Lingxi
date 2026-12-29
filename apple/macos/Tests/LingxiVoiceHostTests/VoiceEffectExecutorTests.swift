@@ -47,6 +47,7 @@ private final class PrivacyExecutorRefiner: VoiceRefining, VoiceRefinementLifecy
     var transports = 0
     var cancels = 0
 
+    func canUseResult(requestID: UUID) -> Bool { true }
     func begin(requestID: UUID, take: VoiceTake, target: VoiceTargetToken) { begins += 1 }
     func cancel(requestID: UUID) { cancels += 1 }
     nonisolated func refine(text: String, locale: Locale, requestID: UUID) async throws -> String {

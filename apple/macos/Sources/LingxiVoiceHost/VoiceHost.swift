@@ -16,6 +16,7 @@ public enum VoiceHostState: Equatable, Sendable {
 public protocol VoiceRefinementLifecycle: AnyObject {
     func begin(requestID: UUID, take: VoiceTake, target: VoiceTargetToken)
     func cancel(requestID: UUID)
+    func canUseResult(requestID: UUID) -> Bool
 }
 
 @MainActor

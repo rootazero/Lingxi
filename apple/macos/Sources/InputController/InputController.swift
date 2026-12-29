@@ -845,6 +845,7 @@ public final class InputController: IMKInputController {
     @MainActor
     func beginCloudSettingsChange() {
         cloudSettingsFault = true
+        VoicePipeline.beginCloudSettingsChange(store: configStore)
         closeCloud()
         trackCCloud?.cancelAll()
         translationExecutor?.cancelAll()
@@ -4588,6 +4589,7 @@ public final class InputController: IMKInputController {
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated { controller.closeCloud() }
         try settings.validate()
+        MainActor.assumeIsolated { VoicePipeline.beginCloudSettingsChange(store: controller.configStore, policy: true) }
         do {
             try l2SettingsStoreInternal.save(settings, consent: consent)
         } catch {
@@ -4595,6 +4597,7 @@ public final class InputController: IMKInputController {
             throw error
         }
         l2SettingsFault = false
+        MainActor.assumeIsolated { VoicePipeline.cloudSettingsSaved(store: controller.configStore, policy: true) }
         // 全部落盘成功后才递增 revision 并推 V2。
         l2ConfigRevision &+= 1
         l2CapabilityRevision &+= 1

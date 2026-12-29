@@ -12,6 +12,20 @@ import os
 @MainActor
 public final class VoicePipeline: NSObject {
     private static let startupLog = Logger(subsystem: "com.lingxi.inputmethod", category: "VoiceStartup")
+    // Each IMK controller owns a pipeline, while preferences only notify the active controller.
+    private static let pipelines = NSHashTable<VoicePipeline>.weakObjects()
+
+    static func beginCloudSettingsChange(store: LingxiConfigurationStore, policy: Bool = false) {
+        if policy { store.voicePolicySuspended = true } else { store.voiceCloudSuspended = true }
+        for pipeline in pipelines.allObjects where pipeline.cloudSettingsStore?.configStore === store {
+            pipeline.refinementRouter?.suspendCloud()
+        }
+    }
+
+    static func cloudSettingsSaved(store: LingxiConfigurationStore, policy: Bool = false) {
+        if policy { store.voicePolicySuspended = false } else { store.voiceCloudSuspended = false }
+    }
+
     public let host: VoiceHost
     public private(set) lazy var overlay = VoiceOverlayController(
         host: host,
@@ -62,6 +76,7 @@ public final class VoicePipeline: NSObject {
         self.openPreferences = openPreferences
         self.hotkeyMonitor = hotkeyMonitor ?? VoiceHotkeyMonitor(hotkey: host.settings.hotkey)
         super.init()
+        Self.pipelines.add(self)
         Self.startupLog.notice("created \(String(describing: ObjectIdentifier(self)), privacy: .public) enabled=\(host.settings.enabled)")
         self.hotkeyMonitor?.onStart = { [weak self] in
             guard let self else { return }
@@ -320,6 +335,8 @@ public final class VoicePipeline: NSObject {
             routeAIEnabled = settings.aiMasterEnabled && settings.l2Enabled
             routeConfigurationRevision = max(routeConfigurationRevision &+ 1, settings.behaviorRevision)
         }
+        let store = cloudSettingsStore?.configStore
+        let saved = try? store?.load()
         let cloudSettings = cloudSettingsStore?.load()
         let cloudConfiguration = cloudSettings.flatMap { try? $0.configuration() }
         let endpoint = cloudConfiguration?.endpoint ?? CloudAIConfiguration.defaultEndpoint
@@ -353,7 +370,21 @@ public final class VoicePipeline: NSObject {
                 secureInputEnabled: targetAdapter.isSecureInputEnabled(),
                 target: targetAdapter.currentTarget(),
                 cloudEndpoint: endpoint,
-                cloudModel: model
+                cloudModel: model,
+                voiceConsent: saved?.voiceCloudConsent,
+                savedGate: { [weak self] in
+                    guard let self, let store, let saved,
+                          !store.voiceCloudSuspended, !store.voicePolicySuspended,
+                          let voice = try? self.settingsStore.load(), voice.enabled, voice.refinementEnabled,
+                          !self.targetAdapter.isSecureInputEnabled(),
+                          self.targetAdapter.currentTarget() == self.refinementRouter?.routeState.target,
+                          let current = try? store.load(), current.aiEnabled, current.l2Enabled,
+                          current.provider == .cloud, current.behaviorRevision == saved.behaviorRevision,
+                          current.cloudEndpoint == endpoint, current.cloudModel == model,
+                          current.cloudApiKey == saved.cloudApiKey, !(current.cloudApiKey ?? "").isEmpty,
+                          current.voiceCloudConsent == saved.voiceCloudConsent else { return false }
+                    return current.voiceCloudConsent?.authorizes(endpoint) == true
+                }
             ),
             cloudTransport: transport
         )

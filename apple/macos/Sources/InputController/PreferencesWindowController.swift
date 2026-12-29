@@ -1674,6 +1674,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         voiceRefinementButton.target = self
         voiceRefinementButton.action = #selector(voiceSettingsChanged(_:))
         voiceRefinementButton.setAccessibilityIdentifier("Preferences.voiceRefinement")
+        let consent = NSButton(title: "授权或撤销云端语音精修…", target: self, action: #selector(changeVoiceConsent))
+        consent.setAccessibilityIdentifier("Preferences.voiceConsent")
         voiceRouteLabel.setAccessibilityIdentifier("Preferences.voiceRoute")
         let privacy = NSTextField(wrappingLabelWithString:
             "语音识别在设备上完成，不保存原始音频。开启云端 AI 精修后，完整转写会发送至上方显示的服务商，按其隐私政策处理；本地模式不上传。AI 关闭或精修失败时保留原始识别结果。")
@@ -1692,7 +1694,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             Self.formRow(label: "完成后胶囊显示时长", field: voiceOverlayDismissDelayPopup),
             Self.formRow(label: "识别语言", field: voiceLocalePopup),
             voiceModelStatusLabel, voiceDownloadButton, voicePermissionsLabel, permissions,
-            voiceRefinementButton, voiceRouteLabel, privacy, cloud
+            voiceRefinementButton, voiceRouteLabel, privacy, consent, cloud
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -1716,7 +1718,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if let item = voiceLocalePopup.itemArray.first(where: { ($0.representedObject as? String) == voiceSettings.selectedLocaleIdentifier }) {
             voiceLocalePopup.select(item)
         }
-        voiceRouteLabel.stringValue = Self.voiceRouteSummary(configuration: (try? configStore.load()) ?? .default)
+        refreshVoiceRouteSummary()
         switch SystemVoicePermissionSource().permissionStatus() {
         case .authorized: voicePermissionsLabel.stringValue = "麦克风权限：已允许（语音在本机识别）"
         case .notDetermined: voicePermissionsLabel.stringValue = "首次开始语音输入时请求麦克风权限。"
@@ -1757,11 +1759,51 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
+    private func refreshVoiceRouteSummary() {
+        let suspended = configStore.voiceCloudSuspended || configStore.voicePolicySuspended
+        let reason = suspended ? "云端设置保存失败，请重新保存。" :
+            (!voiceSettings.refinementEnabled ? "语音精修开关已关闭。" : "")
+        voiceRouteLabel.stringValue = reason + Self.voiceRouteSummary(configuration: (try? configStore.load()) ?? .default)
+    }
+
     static func voiceRouteSummary(configuration: LingxiConfiguration) -> String {
-        let route = configuration.provider == .local
-            ? "本地 · Apple 系统模型（转写不离开设备）"
-            : "云端 · \(URL(string: configuration.cloudEndpoint)?.host ?? "无效目的地") · \(configuration.cloudModel)"
-        return configuration.aiEnabled ? "当前精修路由：\(route)" : "AI 总开关已关闭，使用原始识别结果。已选路由：\(route)"
+        if configuration.provider == .local { return "本地 · Apple 系统模型（转写不离开设备）" }
+        guard let address = try? CloudEndpoint(configuration.cloudEndpoint) else { return "无效目的地址，保留原始转写。" }
+        let route = "云端 · \(address.consentTarget) · \(configuration.cloudModel)"
+        if !configuration.aiEnabled { return "AI 总开关已关闭。" + route }
+        if !configuration.l2Enabled { return "AI 候选开关已关闭，保留原始转写。" + route }
+        if (configuration.cloudApiKey ?? "").isEmpty { return "请先填写密钥。" + route }
+        return (configuration.voiceCloudConsent?.authorizes(configuration.cloudEndpoint) == true
+                ? "已授权语音精修。" : "尚未授权语音精修，保留原始转写。") + route
+    }
+
+    @objc private func changeVoiceConsent() {
+        guard let saved = try? configStore.load(), let address = try? CloudEndpoint(saved.cloudEndpoint) else {
+            voiceRouteLabel.stringValue = "请先保存有效的云端目的地址。"
+            return
+        }
+        let revoke = saved.voiceCloudConsent?.authorizes(saved.cloudEndpoint) == true
+        let alert = NSAlert()
+        alert.messageText = revoke ? "撤销云端语音精修授权" : "确认云端语音精修授权"
+        alert.informativeText = "仅发送完整转写文本用于精修，不发送音频。\n\(address.consentTarget)\n\(VoiceCloudConsent.requiredFieldScope)"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: revoke ? "撤销" : "允许")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        do {
+            var current = try configStore.load()
+            guard try CloudEndpoint(current.cloudEndpoint) == address,
+                  current.voiceCloudConsent == saved.voiceCloudConsent else {
+                voiceRouteLabel.stringValue = "目的地址或授权已变化，请重新确认。"
+                return
+            }
+            let revision = (current.voiceCloudConsent?.policyRevision ?? 0) &+ 1
+            current.voiceCloudConsent = .init(origin: address.origin, target: address.consentTarget,
+                                               policyRevision: max(1, revision), granted: !revoke)
+            VoicePipeline.beginCloudSettingsChange(store: configStore)
+            try configStore.save(current)
+            VoicePipeline.cloudSettingsSaved(store: configStore)
+            refreshVoiceRouteSummary()
+        } catch { voiceRouteLabel.stringValue = "未能保存语音精修授权，请重试。" }
     }
 
     private func reloadVoiceModels() {
@@ -1818,6 +1860,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             try voiceSettings.hotkey.validate()
             try voiceSettingsStore.save(voiceSettings)
             voicePipeline?.update(settings: voiceSettings)
+            refreshVoiceRouteSummary()
             refreshVoiceHotkeyStatus()
         } catch {
             refreshVoiceControls()
@@ -2511,7 +2554,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 try controller.applyCloudSettings(settings, key: key)
             } else {
                 try InputController.validateCloudSettings(settings)
+                VoicePipeline.beginCloudSettingsChange(store: configStore)
                 try settingsStore.save(settings, key: key)
+                VoicePipeline.cloudSettingsSaved(store: configStore)
             }
             apiKeyField.stringValue = ""
             loadedL3Consent = activeStore().loadL3AutoConsent()

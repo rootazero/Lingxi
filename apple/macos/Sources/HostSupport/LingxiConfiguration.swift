@@ -204,6 +204,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var cloudEndpoint: String = "https://api.deepseek.com/v1/chat/completions"
     public var cloudModel: String = "deepseek-chat"
     public var cloudApiKey: String?
+    public var voiceCloudConsent: VoiceCloudConsent?
     public var l2Consent: L2ConsentRecord?
 
     fileprivate enum CodingKeys: String, CodingKey, CaseIterable {
@@ -219,7 +220,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         case page_size, selection_threshold
         case fuzzy_z_zh, fuzzy_c_ch, fuzzy_s_sh, fuzzy_n_l, fuzzy_f_h, fuzzy_r_l
         case fuzzy_an_ang, fuzzy_en_eng, fuzzy_in_ing, fuzzy_ian_iang, fuzzy_uan_uang
-        case cloudEndpoint, cloudModel, cloudApiKey, l2Consent
+        case cloudEndpoint, cloudModel, cloudApiKey, l2Consent, voiceCloudConsent
         case ai_master_enabled, ai_response_speed, l2_enabled, provider
         case l2_replacement_slots
         case l3_auto_sentence_correction, l3_auto_consent, behavior_revision
@@ -315,6 +316,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
             ?? "https://api.deepseek.com/v1/chat/completions"
         cloudModel = try c.decodeIfPresent(String.self, forKey: .cloudModel) ?? "deepseek-chat"
         cloudApiKey = try c.decodeIfPresent(String.self, forKey: .cloudApiKey)
+        voiceCloudConsent = try c.decodeIfPresent(VoiceCloudConsent.self, forKey: .voiceCloudConsent)
         l2Consent = try c.decodeIfPresent(L2ConsentRecord.self, forKey: .l2Consent)
 
         aiEnabled = try c.decodeIfPresent(Bool.self, forKey: .ai_master_enabled)
@@ -414,6 +416,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         try c.encode(cloudEndpoint, forKey: .cloudEndpoint)
         try c.encode(cloudModel, forKey: .cloudModel)
         try c.encodeIfPresent(cloudApiKey, forKey: .cloudApiKey)
+        try c.encodeIfPresent(voiceCloudConsent, forKey: .voiceCloudConsent)
         try c.encodeIfPresent(l2Consent, forKey: .l2Consent)
         try c.encode(aiEnabled, forKey: .ai_master_enabled)
         try c.encode(aiResponseSpeed, forKey: .ai_response_speed)
@@ -555,6 +558,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         let address = try CloudEndpoint(endpoint)
         let changed = (try? CloudEndpoint(cloudEndpoint).consentTarget) != address.consentTarget
         if changed {
+            voiceCloudConsent = nil
             l2Consent = nil
             l3AutoConsent = nil
             translationEndpointApproval = nil
@@ -582,6 +586,30 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var wireL2ReplacementSlots: UInt32 { UInt32(l2ReplacementSlots) }
 }
 
+public struct VoiceCloudConsent: Codable, Equatable, Sendable {
+    public static let requiredFieldScope = "cloud-voice-refine-v1:transcript"
+    public let origin: String
+    public let target: String?
+    public let policyRevision: UInt64
+    public let fieldScope: String
+    public let granted: Bool
+
+    public init(origin: String, target: String, policyRevision: UInt64,
+                fieldScope: String = Self.requiredFieldScope, granted: Bool) {
+        self.origin = origin
+        self.target = target
+        self.policyRevision = policyRevision
+        self.fieldScope = fieldScope
+        self.granted = granted
+    }
+
+    public func authorizes(_ endpoint: String) -> Bool {
+        guard granted, policyRevision > 0, fieldScope == Self.requiredFieldScope,
+              let address = try? CloudEndpoint(endpoint) else { return false }
+        return origin == address.origin && target == address.consentTarget
+    }
+}
+
 public struct L2ConsentRecord: Codable, Equatable, Sendable {
     public var origin: String
     public var target: String?
@@ -600,6 +628,8 @@ public struct L2ConsentRecord: Codable, Equatable, Sendable {
 
 public final class LingxiConfigurationStore: @unchecked Sendable {
     public static let shared = LingxiConfigurationStore()
+    @MainActor public var voiceCloudSuspended = false
+    @MainActor public var voicePolicySuspended = false
     private let fileURL: URL
     public var directoryURL: URL { fileURL.deletingLastPathComponent() }
     private let lock = NSLock()

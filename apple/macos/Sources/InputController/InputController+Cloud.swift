@@ -326,6 +326,7 @@ extension InputController {
         if changed { currentL2Consent = nil }
         currentCloudSettings = resolved
         cloudSettingsFault = false
+        VoicePipeline.cloudSettingsSaved(store: configStore)
         // Persist the independent provider edits, but defer AI publication until
         // a successful settings transaction clears the L2 fault.
         guard !l2SettingsFault else { return }
@@ -352,6 +353,7 @@ extension InputController {
         currentCloudSettings = cloudSettingsPersistence.loadSettings()
         currentL2Consent = l2SettingsStoreInternal.loadConsent()
         cloudSettingsFault = false
+        VoicePipeline.cloudSettingsSaved(store: configStore)
         reloadConfigurationMirrorFromStore()
         guard !l2SettingsFault else { return }
         l2ConfigRevision &+= 1

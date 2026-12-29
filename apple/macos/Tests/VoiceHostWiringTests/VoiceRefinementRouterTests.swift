@@ -5,6 +5,27 @@ import LingxiVoiceHost
 import Testing
 @testable import InputController
 
+private extension VoiceRefinementRouteState {
+    static func cloud(
+        target: VoiceTargetToken,
+        aiEnabled: Bool = true,
+        secureInputEnabled: Bool = false,
+        configurationRevision: UInt64 = 1
+    ) -> Self {
+        Self(
+            voiceEnabled: true,
+            refinementEnabled: true,
+            aiEnabled: aiEnabled,
+            provider: .cloud,
+            configurationRevision: configurationRevision,
+            secureInputEnabled: secureInputEnabled,
+            target: target,
+            voiceConsent: .init(origin: "https://api.deepseek.com", target: "https://api.deepseek.com/v1/chat/completions",
+                                policyRevision: 1, granted: true), savedGate: { true }
+        )
+    }
+}
+
 @Suite
 struct VoiceRefinementRouterTests {
     @Test
@@ -294,7 +315,7 @@ private struct StubRefiner: VoiceRefining {
 }
 
 @MainActor
-private final class FakeCloudTransport: VoiceCloudTransport {
+final class FakeCloudTransport: VoiceCloudTransport {
     let startError: Error?
     var startCount = 0
     var completionCount = 0
@@ -331,7 +352,7 @@ private final class FakeCloudTransport: VoiceCloudTransport {
 }
 
 @MainActor
-private final class FakeCloudTask: VoiceCloudTask {
+final class FakeCloudTask: VoiceCloudTask {
     private(set) var cancelled = false
 
     func cancel() {

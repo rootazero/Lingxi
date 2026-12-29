@@ -141,7 +141,7 @@ private func voicePreferenceViews(_ view: NSView) -> [NSView] {
     [view] + view.subviews.flatMap(voicePreferenceViews)
 }
 
-private final class WiringTextInput: NSObject, IMKTextInput {
+final class WiringTextInput: NSObject, IMKTextInput {
     var lineRect = NSRect.zero
     var firstRectValue = NSRect.zero
 

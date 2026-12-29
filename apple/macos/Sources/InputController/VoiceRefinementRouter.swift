@@ -48,6 +48,8 @@ public struct VoiceRefinementRouteState: Sendable {
     public let target: VoiceTargetToken?
     public let cloudEndpoint: String
     public let cloudModel: String
+    let voiceConsent: VoiceCloudConsent?
+    let savedGate: @MainActor @Sendable () -> Bool
 
     public init(
         voiceEnabled: Bool,
@@ -58,7 +60,9 @@ public struct VoiceRefinementRouteState: Sendable {
         secureInputEnabled: Bool,
         target: VoiceTargetToken?,
         cloudEndpoint: String = CloudAIConfiguration.defaultEndpoint,
-        cloudModel: String = CloudAIConfiguration.defaultModel
+        cloudModel: String = CloudAIConfiguration.defaultModel,
+        voiceConsent: VoiceCloudConsent? = nil,
+        savedGate: @escaping @MainActor @Sendable () -> Bool = { false }
     ) {
         self.voiceEnabled = voiceEnabled
         self.refinementEnabled = refinementEnabled
@@ -69,24 +73,10 @@ public struct VoiceRefinementRouteState: Sendable {
         self.target = target
         self.cloudEndpoint = cloudEndpoint
         self.cloudModel = cloudModel
+        self.voiceConsent = voiceConsent
+        self.savedGate = savedGate
     }
 
-    public static func cloud(
-        target: VoiceTargetToken,
-        aiEnabled: Bool = true,
-        secureInputEnabled: Bool = false,
-        configurationRevision: UInt64 = 1
-    ) -> Self {
-        Self(
-            voiceEnabled: true,
-            refinementEnabled: true,
-            aiEnabled: aiEnabled,
-            provider: .cloud,
-            configurationRevision: configurationRevision,
-            secureInputEnabled: secureInputEnabled,
-            target: target
-        )
-    }
 }
 
 @MainActor
@@ -188,6 +178,7 @@ public final class VoiceRefinementRouter: VoiceRefining, VoiceRefinementLifecycl
             || self.state.configurationRevision != state.configurationRevision
             || self.state.cloudEndpoint != state.cloudEndpoint
             || self.state.cloudModel != state.cloudModel
+            || self.state.voiceConsent != state.voiceConsent
         self.state = state
         if let cloudTransport { self.cloudTransport = cloudTransport }
         timeoutSnapshot.store(state.provider == .cloud ? VoiceRefinementPolicy.cloudTimeout : local.timeout)
@@ -205,6 +196,15 @@ public final class VoiceRefinementRouter: VoiceRefining, VoiceRefinementLifecycl
             target: target,
             configurationRevision: state.configurationRevision
         )
+    }
+
+    func suspendCloud() {
+        if state.provider == .cloud { invalidateActiveRequest() }
+    }
+
+    public func canUseResult(requestID: UUID) -> Bool {
+        guard activeRequest?.requestID == requestID else { return false }
+        return state.provider == .local || isCloudRequestValid(requestID: requestID, snapshot: state)
     }
 
     public func cancel(requestID: UUID) {
@@ -328,6 +328,10 @@ public final class VoiceRefinementRouter: VoiceRefining, VoiceRefinementLifecycl
               pending.requestID == requestID,
               pending.attemptID == attemptID else { return }
         pendingCloud = nil
+        guard canUseResult(requestID: requestID) else {
+            pending.resume(.failure(VoiceRefinementError.requestInvalidated))
+            return
+        }
         let validated: Result<String, Error>
         switch result {
         case .failure(let error):
@@ -387,6 +391,7 @@ public final class VoiceRefinementRouter: VoiceRefining, VoiceRefinementLifecycl
 
     private func isRouteEnabled(_ state: VoiceRefinementRouteState) -> Bool {
         state.voiceEnabled && state.refinementEnabled
-            && (state.provider == .local || state.aiEnabled)
+            && (state.provider == .local || (state.aiEnabled
+                && state.voiceConsent?.authorizes(state.cloudEndpoint) == true && state.savedGate()))
     }
 }

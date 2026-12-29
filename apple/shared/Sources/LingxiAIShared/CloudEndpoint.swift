@@ -34,6 +34,8 @@ public struct CloudEndpoint: Equatable, Sendable {
         if let port = parts.port, port != (scheme == "https" ? 443 : 80) { origin += ":\(port)" }
         self.origin = origin
         let query = parts.percentEncodedQuery ?? ""
+        guard Self.validComponent(query, query: true), Self.validComponent(parts.percentEncodedPath, query: false)
+        else { throw ValidationError.invalidAddress }
         for item in query.split(whereSeparator: { $0 == "&" || $0 == ";" }) {
             let name = String(item.prefix { $0 != "=" })
             guard let decoded = name.removingPercentEncoding else { throw ValidationError.invalidAddress }
@@ -42,6 +44,10 @@ public struct CloudEndpoint: Equatable, Sendable {
         let tail = parts.percentEncodedQuery == nil ? "" : "?" + query
         var path = parts.percentEncodedPath
         while path.last == "/" { path.removeLast() }
+        for segment in path.dropFirst().split(separator: "/", omittingEmptySubsequences: false) where !path.isEmpty {
+            let normalized = segment.lowercased().replacingOccurrences(of: "%2e", with: ".")
+            guard !normalized.isEmpty, normalized != ".", normalized != ".." else { throw ValidationError.invalidAddress }
+        }
         if path.isEmpty { path = "/v1" }
         if !path.hasSuffix("/chat/completions") { path += "/chat/completions" }
         let target = origin + path + tail
@@ -58,6 +64,18 @@ public struct CloudEndpoint: Equatable, Sendable {
         return consentTarget == origin + "/v1/chat/completions" || consentTarget == origin + "/chat/completions"
     }
 
+    private static func validComponent(_ text: String, query: Bool) -> Bool {
+        var chars = text.makeIterator()
+        while let char = chars.next() {
+            if char == "%" {
+                guard chars.next()?.isHexDigit == true, chars.next()?.isHexDigit == true else { return false }
+            } else if !char.isLetter && !char.isNumber && !"-._~!$&'()*+,;=:@/".contains(char) && !(query && char == "?") {
+                return false
+            }
+        }
+        return true
+    }
+
     private static func canonicalHost(_ host: String) -> String? {
         if host.hasPrefix("["), host.hasSuffix("]") {
             var address = in6_addr()
@@ -65,7 +83,8 @@ public struct CloudEndpoint: Equatable, Sendable {
             var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
             guard inet_ntop(AF_INET6, &address, &buffer, socklen_t(buffer.count)) != nil else { return nil }
             let canonical = String(decoding: buffer.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
-            return canonical.hasPrefix("::ffff:") ? nil : "[\(canonical)]"
+            if withUnsafeBytes(of: address, { $0.prefix(10).allSatisfy { $0 == 0 } }) && canonical != "::1" { return nil }
+            return "[\(canonical)]"
         }
         // URLSession cannot pin localhost DNS resolution to loopback.
         guard !host.isEmpty, host.count <= 253, host != "localhost" else { return nil }

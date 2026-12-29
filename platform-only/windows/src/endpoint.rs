@@ -52,9 +52,14 @@ impl LocalEndpoint {
         };
         let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
         let path = if cloud {
-            validate_encoding(path)?;
+            validate_component(path, false)?;
             let full = format!("/{path}");
             let base = full.trim_end_matches('/');
+            if !base.is_empty() && base[1..].split('/').any(|segment| {
+                matches!(segment.to_ascii_lowercase().replace("%2e", ".").as_str(), "" | "." | "..")
+            }) {
+                return Err(EndpointError::InvalidAuthority);
+            }
             match base {
                 "" => format!("/v1/chat/completions{query}"),
                 _ if base.ends_with("/chat/completions") => format!("{base}{query}"),
@@ -73,7 +78,9 @@ impl LocalEndpoint {
             let ip = host
                 .parse::<std::net::Ipv6Addr>()
                 .map_err(|_| EndpointError::InvalidAuthority)?;
-            if ip.to_ipv4_mapped().is_some() {
+            if (cloud && ip.octets()[..10] == [0; 10] && !ip.is_loopback())
+                || (!cloud && ip.to_ipv4_mapped().is_some())
+            {
                 return Err(EndpointError::InvalidAuthority);
             }
             let port = if suffix.is_empty() {
@@ -174,8 +181,14 @@ impl std::fmt::Debug for LocalEndpoint {
     }
 }
 
-fn validate_encoding(text: &str) -> Result<(), EndpointError> {
+fn validate_component(text: &str, query: bool) -> Result<(), EndpointError> {
     for (i, byte) in text.bytes().enumerate() {
+        if !byte.is_ascii_alphanumeric()
+            && !b"-._~!$&'()*+,;=:@/%".contains(&byte)
+            && !(query && byte == b'?')
+        {
+            return Err(EndpointError::InvalidAuthority);
+        }
         if byte == b'%'
             && !text
                 .as_bytes()
@@ -189,7 +202,7 @@ fn validate_encoding(text: &str) -> Result<(), EndpointError> {
 }
 
 fn validate_query(query: &str) -> Result<(), EndpointError> {
-    validate_encoding(query)?;
+    validate_component(query, true)?;
     for field in query.split(['&', ';']) {
         let mut name = Vec::new();
         let mut rest = field.split('=').next().unwrap_or_default();

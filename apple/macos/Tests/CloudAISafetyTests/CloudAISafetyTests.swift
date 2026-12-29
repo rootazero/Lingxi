@@ -131,6 +131,21 @@ final class CloudAISafetyTests: XCTestCase {
         XCTAssertEqual(configuration.timeoutIntervalForResource, 30, "总时长上限，不只是空闲超时")
     }
 
+    func testActualRequestMatchesConfirmedTargetByteForByte() async throws {
+        let settings = makeIsolatedSettingsStore(apiKey: secret)
+        defer { try? FileManager.default.removeItem(at: settings.configStore.configurationDirectoryURL) }
+        let session = CloudRewriteTransport.hardenedConfiguration()
+        session.protocolClasses = [StubProtocol.self]
+        for endpoint in ["https://cloud-ai.invalid/a%2fb//?x=1&x=%2F?", "https://[::ffff:0:1.2.3.4]/team"] {
+            let config = try CloudAIConfiguration(endpoint: endpoint)
+            try settings.save(CloudAISettings(endpoint: endpoint, model: config.model, apiKey: secret), key: .set(secret))
+            let transport = CloudRewriteTransport(configuration: config, settingsStore: settings, sessionConfiguration: session)
+            _ = try await send(transport).get()
+            XCTAssertEqual(StubProtocol.requests.last?.url?.absoluteString, config.completionsURL.absoluteString)
+        }
+        XCTAssertEqual(StubProtocol.requests.count, 2)
+    }
+
     func testAKeyIsNeverSentToAnotherTarget() throws {
         let configuration = CloudRewriteTransport.hardenedConfiguration()
         configuration.protocolClasses = [StubProtocol.self]

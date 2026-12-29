@@ -131,6 +131,22 @@ final class CloudAISafetyTests: XCTestCase {
         XCTAssertEqual(configuration.timeoutIntervalForResource, 30, "总时长上限，不只是空闲超时")
     }
 
+    func testModelWhitespaceIsTrimmedBeforeSavingAndSending() async throws {
+        let settings = makeIsolatedSettingsStore(apiKey: secret)
+        defer { try? FileManager.default.removeItem(at: settings.configStore.configurationDirectoryURL) }
+        let session = CloudRewriteTransport.hardenedConfiguration()
+        session.protocolClasses = [StubProtocol.self]
+        let draft = CloudAISettings(endpoint: "https://cloud-ai.invalid/v1", model: "  test-model  \n", apiKey: secret)
+        try settings.save(draft)
+        XCTAssertEqual(try settings.configStore.load().cloudModel, "test-model")
+        XCTAssertEqual(settings.load().model, "test-model")
+        let transport = CloudRewriteTransport(configuration: try settings.load().configuration(),
+                                               settingsStore: settings, sessionConfiguration: session)
+        _ = try await send(transport).get()
+        let body = try JSONDecoder().decode(CloudAIRequest.self, from: XCTUnwrap(StubProtocol.bodies.first))
+        XCTAssertEqual(body.model, "test-model")
+    }
+
     func testActualRequestMatchesConfirmedTargetByteForByte() async throws {
         let settings = makeIsolatedSettingsStore(apiKey: secret)
         defer { try? FileManager.default.removeItem(at: settings.configStore.configurationDirectoryURL) }

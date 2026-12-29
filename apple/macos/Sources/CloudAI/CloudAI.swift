@@ -92,7 +92,7 @@ public struct CloudAISettings: Codable, Equatable, Sendable {
                 apiKey: String = "",
                 responseSpeed: AIResponseSpeed = .fast) {
         self.endpoint = endpoint
-        self.model = model
+        self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         self.apiKey = apiKey
         self.responseSpeed = responseSpeed
     }

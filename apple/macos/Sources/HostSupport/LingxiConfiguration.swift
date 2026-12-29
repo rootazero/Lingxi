@@ -571,7 +571,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         if case .set = key { cloudKeyTarget = address.consentTarget }
         if cloudApiKey == nil { cloudKeyTarget = nil }
         cloudEndpoint = endpoint
-        cloudModel = model
+        cloudModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// 自动替换的唯一判定：用户开关 **且** 有效独立 consent。

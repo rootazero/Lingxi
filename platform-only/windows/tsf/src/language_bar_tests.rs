@@ -388,3 +388,28 @@ fn settings_empty_snapshot_allows_launch() {
     .unwrap();
     assert!(launched);
 }
+
+#[test]
+fn settings_window_keeps_process_open_through_pid_recheck() {
+    let app = std::env::current_exe().unwrap();
+    let window = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            SETTINGS_TITLE,
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            None,
+            None,
+        )
+    }
+    .unwrap();
+    let result = settings_window(window, &app);
+    unsafe { DestroyWindow(window) }.unwrap();
+    assert!(result.unwrap());
+}

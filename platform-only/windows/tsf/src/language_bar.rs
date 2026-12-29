@@ -26,7 +26,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus};
 use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{
-    implement, w, IUnknown, Interface, Ref, Result, BOOL, BSTR, GUID, PCWSTR, PWSTR,
+    implement, w, IUnknown, Interface, Owned, Ref, Result, BOOL, BSTR, GUID, PCWSTR, PWSTR,
 };
 
 /// Must match the window title in `nsh/desktop/nsh.json`.
@@ -510,25 +510,30 @@ fn settings_window(window: HWND, app: &Path) -> Result<bool> {
     if unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) } == 0 {
         return Err(E_FAIL.into());
     }
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)? };
+    // Keep the process handle alive through the second window PID check.
+    let process =
+        unsafe { Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?) };
     let mut image = vec![0u16; 32_768];
     let mut size = image.len() as u32;
-    let result = unsafe {
+    unsafe {
         QueryFullProcessImageNameW(
-            process,
+            *process,
             PROCESS_NAME_WIN32,
             PWSTR(image.as_mut_ptr()),
             &mut size,
-        )
-    };
-    unsafe { CloseHandle(process)? };
-    result?;
+        )?;
+    }
     let path = PathBuf::from(std::ffi::OsString::from_wide(&image[..size as usize]));
     let matches = same_image(app, &path)?;
     let mut current = 0;
     if unsafe { GetWindowThreadProcessId(window, Some(&mut current)) } == 0 || pid != current {
         return Err(E_FAIL.into());
     }
+    #[cfg(test)]
+    assert_eq!(
+        unsafe { windows::Win32::System::Threading::GetProcessId(*process) },
+        pid
+    );
     Ok(matches)
 }
 

@@ -270,7 +270,8 @@ pub unsafe fn assert_batch_header(
 }
 
 /// Copy the window before the next host event invalidates the borrowed frame.
-#[derive(Debug, PartialEq, Eq)]
+// Avoid Debug so a failing archive assertion cannot print candidate or commit text.
+#[derive(Clone, PartialEq, Eq)]
 pub struct ReplayPage {
     pub start: u32,
     pub texts: Vec<String>,

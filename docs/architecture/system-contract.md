@@ -58,7 +58,7 @@
 6. **模型路由**：L2（A 候选词补充 + B 首选词置换）、L3 自动错别字纠正、L4 剪贴板一键回复都使用统一 `provider` 设置；`provider = local` 时留在设备内，`provider = cloud` 时共同通过安全输入、脱敏、授权、endpoint 与 generation 门禁。L3 另要求独立 `l3_auto_consent`，不得由旧配置迁移；L4 另要求独立的剪贴板读取授权与聊天记忆授权。新配置缺失/未知 provider 按 fail-closed 为 Local，`l2_enabled` 缺失为 false；用户显式开启 L2 后才允许云端请求。快速连续输入仍由 Scheduler 防抖且不阻塞 L1。
 7. **退化**：iOS 关闭 Full Access 或任何平台断网时，至少仍是完整的 L1 输入法；端侧 L2 / L3 可用则照常。
 8. **Intent Bus**：键盘、语音、剪贴板统一为 Intent 的输入源，路由到 Text Entry / Rewrite / Action；AI 功能不做成按钮集合。`/润色` 类快捷指令保留为显式意图入口之一。
-9. **云端授权与发送门**（2026-10-17 修订）：统一 `provider = cloud` 使用既有 consent 文件与结构，以实际 HTTPS origin 和精确 `fieldScope = "cloud-l2-v1:composition.keys,composition.candidates,context"` 区分许可。独立 MainActor `CloudGatekeeper` 守住发送门，共享 Provider/dispatcher 的唯一 cloud slot。Cloud Endpoint/Model/Key 保存前先关闭 admission 并物理取消在途，config.json 与偏好全部成功后才推进配置/能力 revision 并重建运行快照；部分失败保持 gate 关闭与 L1。改变 origin、扩大字段范围需重新授权；不因保存配置自动授权。
+9. **云端授权与发送门**（2026-12-29 修订）：`provider = cloud` 的许可绑定用户明确确认的规范化目的地址（协议、主机、端口、服务路径与查询参数）、用途和精确字段范围。远程须 HTTPS，仅本机回环允许 HTTP。沿用既有 consent 文件，L2 的 `fieldScope = "cloud-l2-v1:composition.keys,composition.candidates,context"` 不授权其他用途。独立 MainActor `CloudGatekeeper` 守住发送门，共享 Provider/dispatcher 的唯一 cloud slot。Cloud Endpoint/Model/Key 保存前先关闭 admission 并物理取消在途请求，`config.json` 与偏好全部成功后才推进配置/能力 revision 并重建运行快照。部分失败保持 gate 关闭与 L1 可用。目的地址变化立即撤销旧授权，禁止自动转发旧密钥。地址、用途或字段范围改变，或升级时无法证明授权仍匹配，须重新授权。保存配置不自动授权。
 
 ## 4. 原生体验
 

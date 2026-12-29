@@ -71,3 +71,29 @@ def test_freeze_counts_each_scheme_and_dictionary_without_backfilling():
 def test_freeze_rejects_ambiguous_metadata(change):
     with pytest.raises(ValueError):
         freeze([sample("a", "development"), sample("b", "development", **change)], 1)
+
+
+@pytest.mark.parametrize("split", ["development", "acceptance"])
+@pytest.mark.parametrize(
+    "change", [{}, {"text": "Ａ"}, {"source_group": "alias", "text": "B"}]
+)
+def test_freeze_rejects_document_duplicates_and_conflicting_sources(split, change):
+    first = sample("a", split, text="A")
+    with pytest.raises(ValueError):
+        freeze([first, dict(first, id="b", **change)], 20261229)
+
+
+def test_freeze_keeps_distinct_examples_from_one_document():
+    first = sample("a", "acceptance", text="行", syllables=["xing"])
+    rows = [
+        first,
+        dict(first, id="b", syllables=["hang"]),
+        dict(first, id="c", text="型"),
+    ]
+    result = freeze(rows[::-1], 20261229)
+    assert result == freeze(rows, 20261229)
+    assert [(r["id"], r["data_row"], r["cluster_id"]) for r in result["samples"]] == [
+        ("a", 1, "a"),
+        ("b", 2, "a"),
+        ("c", 3, "a"),
+    ]

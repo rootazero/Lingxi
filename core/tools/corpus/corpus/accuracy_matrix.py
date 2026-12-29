@@ -37,10 +37,13 @@ def freeze(rows: list[dict], seed: int) -> dict:
 
     Transcriptions share their original source_group. document_sha256 identifies
     the original document even when imported under different source names.
+    Sorted sample IDs define one-based data_row values for candidate_quality.compare.
     The seed is for the paired evaluation, never for reassigning reported cases.
     """
     samples = {}
     owners = {}
+    document_sources = {}
+    examples = set()
     counts = Counter()
     for row in rows:
         for key in ("id", "source_group", "document_sha256", "text"):
@@ -70,13 +73,22 @@ def freeze(rows: list[dict], seed: int) -> dict:
             )
         ):
             raise ValueError("invalid syllables")
-        for key in ("source_group", "document_sha256", "text"):
-            value = unicodedata.normalize("NFKC", row[key])
+        group = unicodedata.normalize("NFKC", row["source_group"])
+        document = row["document_sha256"]
+        text = unicodedata.normalize("NFKC", row["text"])
+        if document_sources.setdefault(document, group) != group:
+            raise ValueError("document belongs to conflicting source groups")
+        example = (document, text, tuple(syllables))
+        if example in examples:
+            raise ValueError("duplicate text and reading in one document")
+        examples.add(example)
+        for key, value in (("source_group", group), ("text", text)):
             if owners.setdefault((key, value), split) != split:
                 raise ValueError(f"{key} overlaps development and acceptance")
         samples[row["id"]] = {
             "id": row["id"],
             "source_group": row["source_group"],
+            "cluster_id": group,
             "split": split,
             "bucket": bucket,
             "sha256": _digest(row),
@@ -89,7 +101,10 @@ def freeze(rows: list[dict], seed: int) -> dict:
         "scripts": {
             path.name: sha256(path.read_bytes()).hexdigest() for path in scripts
         },
-        "samples": [samples[key] for key in sorted(samples)],
+        "samples": [
+            {"data_row": index, **samples[key]}
+            for index, key in enumerate(sorted(samples), start=1)
+        ],
         "matrix": [
             {
                 "scheme": scheme,

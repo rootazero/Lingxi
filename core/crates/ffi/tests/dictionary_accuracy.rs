@@ -34,7 +34,7 @@ fn all_pages_include_tail() {
     assert_eq!(visited, 97);
     let tail = pages.last().unwrap();
     assert!(!tail.more);
-    assert_eq!(host.replay(&noop_refresh()), *tail);
+    assert!(host.replay(&noop_refresh()) == *tail);
     let selected = host.replay(&select_event(visited as u32 - 1));
     assert_eq!(&selected.commit, tail.texts.last().unwrap());
 }
@@ -117,14 +117,18 @@ fn observe(
         }));
         frames.push(page);
     }
+    // The two first windows can match even if a later page has changed.
+    let initial_pages = host.all_pages(frames.last().unwrap().clone());
+    let initial_rank = position(&initial_pages, target).map(|i| i + 1);
     let back = host.replay(&LxEvent {
         kind: LX_EV_BACKSPACE,
         ..noop_refresh()
     });
     let retyped = host.replay(&char_event(*keys.last().unwrap()));
-    let retype_matches = retyped == *frames.last().unwrap();
     let pages = host.all_pages(retyped);
+    let retype_matches = pages == initial_pages;
     let index = position(&pages, target);
+    let retyped_rank = index.map(|i| i + 1);
     // Also record the actual top selection when the requested text is absent.
     let selected = index.or_else(|| (!pages[0].texts.is_empty()).then_some(0));
     let commit = selected.map(|i| host.replay(&select_event(i)).commit);
@@ -145,17 +149,17 @@ fn observe(
             "case": case, "mode": mode, "scheme": scheme, "dictionary": if archive.domain {"base+domain"} else {"base"},
             "keys": trace, "first_difference": first_difference, "backspace_matches": back == frames[frames.len()-2],
             "retype_matches": retype_matches, "page_starts": pages.iter().map(|p| p.start).collect::<Vec<_>>(),
-            "visited": pages.iter().map(|p| p.texts.len()).sum::<usize>(), "rank": index.map(|i| i+1),
+            "initial_rank": initial_rank, "retyped_rank": retyped_rank,
+            "visited": pages.iter().map(|p| p.texts.len()).sum::<usize>(), "rank": retyped_rank,
             "page": index.map(|i| i / PAGE_SIZE + 1), "selected_rank": selected.map(|i| i+1),
             "committed": commit.is_some_and(|text| !text.is_empty()), "commit_match": commit_match,
         })
     );
-    assert_eq!(
-        back,
-        frames[frames.len() - 2],
-        "backspace changed the previous window"
+    check_backspace(&back, &frames[frames.len() - 2], case, mode, keys.len());
+    assert!(
+        retype_matches,
+        "retype case={case} mode={mode} initial={initial_rank:?} retyped={retyped_rank:?}"
     );
-    assert!(retype_matches, "retyping changed the final window");
     assert_ne!(
         commit_match,
         Some(false),
@@ -164,13 +168,44 @@ fn observe(
     frames
 }
 
+fn check_backspace(actual: &ReplayPage, expected: &ReplayPage, case: &str, mode: &str, key: usize) {
+    assert!(
+        actual == expected,
+        "backspace case={case} mode={mode} key={key}"
+    );
+}
+
+fn check_setup_commit(actual: &str, expected: &str, index: u32) {
+    assert!(actual == expected, "setup commit index={index}");
+}
+
+#[test]
+fn archive_failure_messages_exclude_candidate_and_commit_text() {
+    let page = |marker: &str| ReplayPage {
+        start: 0,
+        texts: vec![marker.into()],
+        more: false,
+        commit: marker.into(),
+    };
+    let actual = page("PRIVATE_ACTUAL");
+    let expected = page("PRIVATE_EXPECTED");
+    let failures = [
+        std::panic::catch_unwind(|| check_backspace(&actual, &expected, "fixture", "cold", 2)),
+        std::panic::catch_unwind(|| check_setup_commit(&actual.commit, &expected.commit, 7)),
+    ];
+    for failure in failures {
+        let message = failure.unwrap_err().downcast::<String>().unwrap();
+        assert!(!message.contains("PRIVATE_"), "failure exposed replay text");
+    }
+}
+
 fn prime(host: &HostHandle, keys: &[u8], target: &str) {
     let frame = type_keys(host.0, keys);
     // SAFETY: the frame still belongs to the live host and no event intervened.
     let first = unsafe { ReplayPage::copy_from(frame) };
     let pages = host.all_pages(first);
     let index = position(&pages, target).expect("missing setup candidate");
-    assert_eq!(host.replay(&select_event(index)).commit, target);
+    check_setup_commit(&host.replay(&select_event(index)).commit, target, index);
 }
 
 fn learn_once(host: &HostHandle, keys: &[u8], selection: &str) {

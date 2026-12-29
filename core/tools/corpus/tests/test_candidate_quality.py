@@ -88,3 +88,19 @@ def test_aux_unavailable_and_no_code_control_are_not_scored():
     changed = dict(cases[0], diagnostics=cases[1]["diagnostics"])
     with pytest.raises(ValueError, match="eligibility"):
         quality.compare(report("quanpin", cases), report("quanpin", [changed, *cases[1:]]), rows, seed=42, metric="auxiliary")
+
+
+def test_freeze_mapping_pairs_rows_by_source_group():
+    from corpus.accuracy_matrix import freeze
+
+    samples = [dict(id=key, source_group="shared", split="acceptance", bucket="phrase",
+                    document_sha256=hashlib.sha256(key.encode()).hexdigest(), reported=False,
+                    text=text, syllables=["xing"]) for key, text in [("b", "醒"), ("a", "星")]]
+    frozen = freeze(samples, 42)
+    mapping = {item["data_row"]: item for item in frozen["samples"]}
+    left = [row(1), dict(row(2), reference="醒")]
+    right = [dict(item, exact=True, matched=1) for item in reversed(left)]
+    result = quality.compare(report("quanpin", left), report("quanpin", right), mapping,
+                             seed=frozen["seed"])
+    bucket = result["buckets"]["phrase"]
+    assert (bucket["rows"], bucket["clusters"], bucket["one_sided_p"]) == (2, 1, 0.5)

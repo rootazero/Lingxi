@@ -47,7 +47,8 @@ private final class PrivacyExecutorRefiner: VoiceRefining, VoiceRefinementLifecy
     var transports = 0
     var cancels = 0
 
-    func canUseResult(requestID: UUID) -> Bool { true }
+    var resultStillAuthorized = true
+    func canUseResult(requestID: UUID) -> Bool { resultStillAuthorized }
     func begin(requestID: UUID, take: VoiceTake, target: VoiceTargetToken) { begins += 1 }
     func cancel(requestID: UUID) { cancels += 1 }
     nonisolated func refine(text: String, locale: Locale, requestID: UUID) async throws -> String {
@@ -90,6 +91,22 @@ struct VoiceEffectExecutorTests {
         #expect(refiner.begins == 0 && refiner.refines == 0 && refiner.cancels == 0)
         #expect(refiner.credentialReads == 0 && refiner.transports == 0)
         #expect(executor.pendingRequestCount == 0 && clock.sleeperCount == 0)
+    }
+
+    @Test
+    func finalAdoptionRejectsACompletedButRevokedRefinement() async {
+        let refiner = PrivacyExecutorRefiner()
+        refiner.resultStillAuthorized = false
+        let box = ExecutorResults()
+        let take = makeVoiceTake()
+        let executor = VoiceEffectExecutor(clock: ManualVoiceClock(), refiner: refiner)
+        executor.onResult = { box.results.append($0) }
+        let request = VoiceProviderRequest(requestID: UUID(), generation: take.generation,
+                                           localeIdentifier: "en-US", text: "raw fixture", privacy: .cloudAllowed)
+        executor.execute([.providerRequest(request)], take: take)
+        #expect(await eventually { box.results.count == 1 })
+        #expect(refiner.transports == 1)
+        #expect(box.results.first?.status == .failed(errorCode: "request_invalidated"))
     }
 
     @Test

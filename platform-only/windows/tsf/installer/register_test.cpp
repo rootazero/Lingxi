@@ -11,8 +11,9 @@ struct FakeCategories {
 
   mutable unsigned reads = 0;
   unsigned fail_read = 0;
+  unsigned fail_read_from = 0;
   HRESULT read(unsigned &out) const {
-    if (++reads == fail_read) return E_FAIL;
+    if (++reads == fail_read || (fail_read_from && reads >= fail_read_from)) return E_FAIL;
     out = mask;
     return S_OK;
   }
@@ -62,9 +63,17 @@ int main() {
   FakeCategories third{1, 2};
   check(install(third, [] { return S_OK; }) == E_FAIL && third.mask == 1 && third.removed == "1",
         "third category failure keeps keyboard");
+  FakeCategories unreadable{1};
+  unreadable.fail_read_from = 3;
+  check(install(unreadable, [] { return S_OK; }) == E_FAIL && unreadable.mask == 1 && unreadable.removed == "21",
+        "persistent enumeration failure still undoes install additions");
   FakeCategories registration{1};
   check(install(registration, [] { return E_FAIL; }) == E_FAIL && registration.mask == 1 && registration.removed == "21",
         "profile failure rolls back in reverse order");
+  FakeCategories profile_readback{1};
+  profile_readback.fail_read = 4;
+  check(install(profile_readback, [] { return E_ACCESSDENIED; }) == E_FAIL && profile_readback.mask == 1 &&
+        profile_readback.removed == "21", "profile failure checks rollback readback");
   FakeCategories older{1};
   check(unregister_capabilities(older) == S_OK && older.removed == "0", "absent capabilities skipped");
   FakeCategories denied{7, 3, 2};
@@ -82,6 +91,13 @@ int main() {
   FakeCategories partial{3};
   check(restore(partial, 2) == S_OK && restore(partial, 2) == S_OK && partial.mask == 1 && partial.removed == "1",
         "restore only recorded additions once");
+  FakeCategories unconfirmed{1, 2};
+  unconfirmed.fail_read_from = 2;
+  check(FAILED(synchronize(unconfirmed, 1, added)) && added == 2 && unconfirmed.mask == 1 && unconfirmed.removed == "1",
+        "unconfirmed partial rollback keeps added mask for blocked upgrade");
+  FakeCategories refused{1, 2, 1};
+  check(synchronize(refused, 1, added) == E_ACCESSDENIED && added == 2 && refused.mask == 3,
+        "failed rollback keeps added mask for blocked upgrade");
   FakeCategories clean{1, 2};
   check(FAILED(synchronize(clean, 1, added)) && !added && clean.mask == 1, "sync reports clean rollback");
   check(FAILED(synchronize(rollback, 3, added)) && !added, "failed before adding any bit");

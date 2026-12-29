@@ -60,15 +60,20 @@ HRESULT undo(const Store &store, unsigned added, unsigned *removed = nullptr) {
 }
 
 template<class Store>
-HRESULT restore(const Store &store, unsigned added) {
-  unsigned current;
-  HRESULT hr = store.read(current);
-  if (FAILED(hr)) return hr;
-  hr = undo(store, current & added);
+HRESULT undo_and_verify(const Store &store, unsigned added, unsigned current = all) {
+  HRESULT hr = undo(store, current & added);
   if (FAILED(hr)) return hr;
   hr = store.read(current);
   if (FAILED(hr)) return hr;
   return (current & added) ? E_FAIL : S_OK;
+}
+
+template<class Store>
+HRESULT restore(const Store &store, unsigned added) {
+  unsigned current;
+  const HRESULT hr = store.read(current);
+  if (FAILED(hr)) return hr;
+  return undo_and_verify(store, added, current);
 }
 
 template<class Store>
@@ -84,7 +89,7 @@ HRESULT synchronize(const Store &store, unsigned previous, unsigned &added) {
   }
   if (SUCCEEDED(hr)) hr = verify(store, all);
   if (FAILED(hr) && added) {
-    const HRESULT rollback = restore(store, added);
+    const HRESULT rollback = undo_and_verify(store, added);
     if (FAILED(rollback)) return rollback;
     added = 0;
   }
@@ -116,8 +121,8 @@ HRESULT install(const Store &store, RegisterProfile register_profile) {
   hr = synchronize(store, previous, added);
   if (FAILED(hr)) return hr;
   hr = register_profile();
-  if (FAILED(hr)) {
-    const HRESULT rollback = undo(store, added);
+  if (FAILED(hr) && added) {
+    const HRESULT rollback = undo_and_verify(store, added);
     if (FAILED(rollback)) return rollback;
   }
   return hr;

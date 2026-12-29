@@ -44,6 +44,21 @@ final class CloudL2IntegrationTests: XCTestCase {
         XCTAssertEqual(h.publishedConsentGranted, false)
     }
 
+    func testLegacyKeyWithoutCandidateConsentDoesNotSend() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: nil)
+        let url = h.controller.configStore.directoryURL.appendingPathComponent("config.json")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        json.removeValue(forKey: "cloudKeyTarget")
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        XCTAssertFalse(h.persistence.loadSettings().apiKey.isEmpty)
+        h.activate()
+        h.type("ni")
+        h.wake()
+        await h.quiesce()
+        XCTAssertEqual(h.coordinator.currentL2Config?.cloudReady, false)
+        XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+    }
+
     func testMissingPrerequisitesSendNothing() async throws {
         let scenarios: [(String, L2Settings, L2Consent?, String?)] = [
             ("AI 关闭", CloudL2Fixtures.aiOff, CloudL2Fixtures.consent, CloudL2Fixtures.key),

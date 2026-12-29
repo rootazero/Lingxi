@@ -323,6 +323,13 @@ final class CloudAISafetyTests: XCTestCase {
     func testAnUnarmedSenderRefusesSoTheConfirmedDestinationIsTheOneUsed() throws {
         var results: [AIProviderResult] = []
         let store = makeIsolatedSettingsStore(apiKey: self.secret)
+        let directory = store.configStore.directoryURL
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("config.json")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        json.removeValue(forKey: "cloudKeyTarget")
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        XCTAssertFalse(store.load().apiKey.isEmpty)
         let sender = TrackCCloudSender(makeTransport: { CloudRewriteTransport(configuration: $0,
             settingsStore: store) }, deliver: { results.append($0) })
         XCTAssertFalse(sender.port.start(request(), { true }), "未在确认时冻结目的地不得发送")

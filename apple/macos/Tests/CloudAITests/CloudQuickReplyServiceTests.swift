@@ -9,10 +9,11 @@
 
 import Foundation
 import HostSupport
+import TranslationContracts
 import XCTest
 @testable import CloudAI
 
-final class QuickReplyTransportStub: CloudQuickReplyTransporting, @unchecked Sendable {
+final class QuickReplyTransportStub: CloudQuickReplyTransporting, CloudTranslationTransporting, @unchecked Sendable {
     struct Call {
         let url: URL
         let body: Data
@@ -155,6 +156,36 @@ final class CloudQuickReplyServiceTests: XCTestCase {
         let userContent = try XCTUnwrap(messages[1]["content"] as? String)
         let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(userContent.utf8)) as? [String: Any])
         XCTAssertEqual(payload["user_authorized_memory"] as? String, "项目背景：周五发布")
+    }
+
+    func testLegacyCustomKeyRequiresFullTranslationOrReplyDestination() async throws {
+        let endpoint = "https://custom.example/team?region=east"
+        let target = "https://custom.example/team/chat/completions?region=east"
+        let json = ["cloudEndpoint": endpoint, "cloudApiKey": "fixture", "cloudModel": "test"]
+        try JSONEncoder().encode(json).write(to: tempDir.appendingPathComponent("config.json"))
+        let legacy = settingsStore.load()
+        XCTAssertFalse(legacy.apiKey.isEmpty)
+        let translation = CloudTranslationService(transport: transport)
+        let request = TranslationRequest(requestID: 3, generation: 4, source: "hello", sourceRevision: 1,
+                                         targetToken: 7, targetLanguage: .zh, providerRevision: 2, providerKind: .cloud)
+        let input = CloudQuickReplyInput(clipboardMessage: "下午开会？", userAuthorizedMemory: nil)
+        for stale in ["", "https://custom.example", target + "2"] {
+            do {
+                _ = try await service.generate(input: input, confirmedTarget: stale)
+                XCTFail("未确认快捷回复目的地址")
+            } catch { XCTAssertEqual(error as? CloudQuickReplyError, .invalidConfiguration) }
+            do {
+                _ = try await translation.translate(request, endpoint: legacy.endpoint,
+                    approval: stale.isEmpty ? nil : .init(endpoint: stale), model: legacy.model, apiKey: legacy.apiKey,
+                    enabled: true, secure: false)
+                XCTFail("未确认翻译目的地址")
+            } catch { XCTAssertEqual(error as? CloudTranslationError, .endpointNotApproved) }
+            XCTAssertEqual(transport.callCount, 0)
+        }
+        transport.stub(response: Self.openAIResponse("你好"))
+        _ = try await translation.translate(request, endpoint: legacy.endpoint, approval: .init(endpoint: target),
+                                            model: legacy.model, apiKey: legacy.apiKey, enabled: true, secure: false)
+        XCTAssertEqual(transport.calls.map { $0.url.absoluteString }, [target])
     }
 
     func testMismatchedConfirmedTargetNeverReachesTransport() async {

@@ -6,6 +6,34 @@ import LingxiIOSAI
 
 @MainActor
 struct IOSVoiceCloudRefinerTests {
+    @Test func legacyKeyAndSpacedModelRequireVoiceConsentOnly() async throws {
+        let original = try cloudConfiguration(consent: false)
+        var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any])
+        json.removeValue(forKey: "cloudKeyTarget")
+        json["cloudModel"] = "  legacy  "
+        let legacy = try JSONDecoder().decode(IOSConfiguration.self, from: JSONSerialization.data(withJSONObject: json))
+        try #require(legacy.cloudApiKey != nil)
+        #expect(legacy.cloudModel == "legacy")
+        let transport = ControlledVoiceCloudTransport(response: Data(#"{"choices":[{"message":{"content":"hello world."}}]}"#.utf8))
+        let grant = try cloudConfiguration(consent: true).voiceCloudConsent
+        for config in [legacy, legacy.withVoiceCloudConsent(grant)] {
+            let request = makeRequest()
+            let context = makeContext(request: request, configuration: config, cloudAllowed: true)
+            let refiner = makeRefiner(configuration: config, context: context, transport: transport)
+            refiner.begin(requestID: request.requestID, context: VoiceOutputContext(take: context.take, target: context.target))
+            if config.voiceCloudConsent == nil {
+                await #expect(throws: IOSAIProviderError.self) {
+                    try await refiner.refine(text: request.text, locale: Locale(identifier: "en-US"), requestID: request.requestID)
+                }
+                #expect(transport.operation.starts == 0)
+            } else {
+                let result = try await refiner.refine(text: request.text, locale: Locale(identifier: "en-US"), requestID: request.requestID)
+                #expect(result == "hello world.")
+                #expect(transport.operation.starts == 1)
+            }
+        }
+    }
+
     @Test func selectedCloudUsesIndependentVoiceConsentAndReturnsPlainText() async throws {
         let configuration = try cloudConfiguration(consent: true)
         let request = makeRequest()

@@ -358,7 +358,12 @@ private final class RevisionBox { var value: UInt64? = 1 }
         _ = try await runtime.run(request(privacy: .local, privacyRevision: offline.l2PrivacyRevision))
         #expect(local.calls == 1)
         _ = try store.mutate { try $0.withCloudSettings(endpoint: $0.cloudEndpoint, model: "changed", key: .keep) }
+        #expect(FileManager.default.fileExists(atPath: marker.path))
+        let updated = store.loadForActivation()
+        #expect(updated.liveSignal?.currentCloudRevision() == nil)
+        _ = try store.resumeCloud(confirmed: updated.configuration)
         #expect(!FileManager.default.fileExists(atPath: marker.path))
+        #expect(updated.liveSignal?.currentCloudRevision() == updated.configuration.behaviorRevision)
         #expect(signal.currentRevision() == nil)
     }
 

@@ -1,5 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod ai_host_support;
+
+use ai_host_support as support;
 use core::mem::size_of;
 use core::ptr;
 use std::path::Path;
@@ -410,4 +413,153 @@ fn secure_translation_configuration_cannot_schedule_cloud() {
             .any(|e| e["type"] == "translation_request")
     );
     unsafe { lx_host_destroy(host) };
+}
+
+fn issue_and_deliver_l2(host: &support::HostHandle, now: u64) -> u64 {
+    let frame = support::type_keys(host.0, b"shihaizhe");
+    // SAFETY: type_keys returned the current host-owned frame, before any further host call.
+    let frame_generation = unsafe { (*frame).generation };
+    support::set_view(host.0, frame_generation, 0, 0).unwrap();
+    // SAFETY: the handle is live and the frame belongs to this host.
+    assert_eq!(
+        unsafe { ffi::ai_abi::lx_host_set_first_row_count(host.0, frame_generation, 2) },
+        LxStatus::Ok
+    );
+    let mut id = support::input_identity(frame_generation, frame_generation);
+    id.composition_revision = frame_generation;
+    let (status, effects) = support::ai_process(
+        host.0,
+        id,
+        support::KEY_INPUT_KIND,
+        now,
+        &support::key_input_payload(frame_generation),
+    );
+    assert_eq!(status, LxStatus::Ok);
+    let wake = support::only(&effects, support::RANK_WAKE_KIND);
+    let request = support::only(
+        &support::fire(host, &wake),
+        ffi::ai_wire::l2_codec::L2_REQUEST_KIND,
+    );
+    assert_eq!(request.identity.generation, frame_generation);
+    let envelope = ffi::ai_wire::l2_codec::decode_l2_request(&request.payload).unwrap();
+    let payload = support::exact_l2_result(&envelope, "施害者", "shi hai zhe");
+    let (status, effects) = support::deliver(
+        host.0,
+        &request,
+        ffi::ai_wire::l2_codec::L2_RESULT_KIND,
+        support::STATUS_SUCCESS,
+        0,
+        &payload,
+        now + 370,
+    );
+    assert_eq!(status, LxStatus::Ok);
+    support::only(&effects, ffi::ai_wire::l2_overlay::L2_OVERLAY_KIND);
+    support::track_a(host.0, &support::space_event());
+    frame_generation
+}
+
+fn translation_after_l2() -> (support::HostHandle, u64) {
+    let host = support::HostHandle::with_dict(
+        "诗\tshi\t90\n海\thai\t80\n折\tzhe\t70\n施\tshi\t1\n害\thai\t1\n者\tzhe\t1\n",
+    );
+    support::activate_ai(host.0);
+    support::configure_cloud_l2_v2(&host);
+    // Repeated commits advance the engine revision used by L2 faster than the host frame counter.
+    for _ in 0..16 {
+        support::type_keys(host.0, b"shi");
+        support::track_a(host.0, &support::space_event());
+    }
+    let l2_generation = issue_and_deliver_l2(&host, 30);
+    let entered = send(host.0, "translation_enter", 500, 7, json!({}));
+    let revision = &entered["translation"]["source_revision"];
+    let draft = send(
+        host.0,
+        "translation_edit",
+        500,
+        7,
+        json!({"expected_source_revision":revision,"start_scalar":0,"end_scalar":0,"replacement":"你好"}),
+    );
+    assert_eq!(draft["translation"]["draft"], "你好");
+    let configured = send(
+        host.0,
+        "translation_configure",
+        500,
+        7,
+        json!({"enabled":true,"configured":true,"provider_kind":"cloud","provider_revision":2,"full_access":true}),
+    );
+    assert_eq!(configured["translation"]["status"], "waiting");
+    let wake = configured["translation_effects"][0]["generation"]
+        .as_u64()
+        .unwrap();
+    assert!(wake > l2_generation);
+    (host, wake)
+}
+
+fn wake_requests(host: *mut LxHost, generation: u64) -> Vec<Value> {
+    let frame = send(
+        host,
+        "translation_wake",
+        1_000,
+        7,
+        json!({"generation":generation}),
+    );
+    frame["translation_effects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|effect| effect["type"] == "translation_request")
+        .map(|effect| effect["request"].clone())
+        .collect()
+}
+
+#[test]
+fn translation_after_high_l2_generation_and_following_l2_both_deliver() {
+    let (host, wake) = translation_after_l2();
+    let requests = wake_requests(host.0, wake);
+    assert_eq!(requests.len(), 1);
+    let ready = send(
+        host.0,
+        "translation_result",
+        1_001,
+        7,
+        json!({"request":requests[0],"text":"hello"}),
+    );
+    assert_eq!(ready["translation"]["status"], "ready");
+    send(host.0, "translation_discard", 1_002, 7, json!({}));
+    issue_and_deliver_l2(&host, 1_100);
+}
+
+#[test]
+fn translation_after_high_l2_generation_revokes_pending_and_issued_work() {
+    for issued in [false, true] {
+        let (host, wake) = translation_after_l2();
+        let requests = issued.then(|| wake_requests(host.0, wake));
+        let (status, frame) = command(
+            host.0,
+            json!({"version":1,"command":"translation_wake","now_ms":if issued {1_001} else {750},"target_token":7,"secure":true,"payload":{"generation":wake}}),
+        );
+        assert_eq!(status, LxStatus::Ok);
+        let revoked = payload(frame);
+        if let Some(requests) = requests {
+            assert_eq!(requests.len(), 1);
+            assert!(
+                revoked["translation_effects"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|effect| effect["type"] == "cancel"
+                        && effect["request_id"] == requests[0]["request_id"])
+            );
+            let late = send(
+                host.0,
+                "translation_result",
+                1_002,
+                7,
+                json!({"request":requests[0],"text":"late"}),
+            );
+            assert!(late["translation"]["result"].is_null());
+        } else {
+            assert!(wake_requests(host.0, wake).is_empty());
+        }
+    }
 }

@@ -5,6 +5,11 @@ use crate::{
     TranslationProviderPhase, TranslationRequest,
 };
 impl AiRuntime {
+    /// Ready L2 dispatch can advance the shared scheduler independently of the runtime.
+    pub fn translation_generation_floor(&self) -> Generation {
+        self.generation.max(self.scheduler.current_generation())
+    }
+
     /// Trusted host readiness for the exact saved translation endpoint and purpose.
     /// Full access is translation-specific; neither flag grants ordinary cloud permission.
     /// Revocation clears pending and issued translation work through the existing registry.

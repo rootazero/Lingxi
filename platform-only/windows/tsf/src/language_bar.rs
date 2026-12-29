@@ -163,10 +163,11 @@ fn choose(id: usize, before: MenuState, after: Option<MenuState>) -> Option<Comm
         0 => "Menu returned=cancel",
         _ => "Menu returned=unknown",
     });
-    let Some(after) = after else {
-        diagnostic!("Menu rejected reason=inactive");
-        return None;
-    };
+    #[cfg(feature = "local-diagnostic")]
+    if after.is_none() {
+        crate::trace("Menu rejected reason=inactive");
+    }
+    let after = after?;
     if before.activation != after.activation {
         diagnostic!("Menu rejected reason=activation");
         return None;

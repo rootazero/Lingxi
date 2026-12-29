@@ -47,6 +47,9 @@ fn window_rect(hwnd: HWND) -> Result<RECT> {
 }
 
 pub(crate) fn map_rect(rect: RECT, from: RECT, to: RECT) -> Option<RECT> {
+    if rect.right < rect.left || rect.bottom <= rect.top {
+        return None;
+    }
     let map = |value: i32, from: (i32, i32), to: (i32, i32)| {
         let size = i64::from(from.1) - i64::from(from.0);
         let scaled = i64::from(to.1) - i64::from(to.0);
@@ -54,15 +57,18 @@ pub(crate) fn map_rect(rect: RECT, from: RECT, to: RECT) -> Option<RECT> {
             return None;
         }
         let offset = (i64::from(value) - i64::from(from.0)).checked_mul(scaled)?;
-        i32::try_from(i64::from(to.0) + (offset + size / 2).div_euclid(size)).ok()
+        let delta = offset.checked_add(size / 2)?.div_euclid(size);
+        i32::try_from(i64::from(to.0).checked_add(delta)?).ok()
     };
     let x = |value| map(value, (from.left, from.right), (to.left, to.right));
     let y = |value| map(value, (from.top, from.bottom), (to.top, to.bottom));
+    let left = x(rect.left)?;
+    let top = y(rect.top)?;
     Some(RECT {
-        left: x(rect.left)?,
-        top: y(rect.top)?,
-        right: x(rect.right)?,
-        bottom: y(rect.bottom)?,
+        left,
+        top,
+        right: x(rect.right)?.max(left.checked_add(1)?),
+        bottom: y(rect.bottom)?.max(top.checked_add(1)?),
     })
 }
 
@@ -127,5 +133,26 @@ mod tests {
         assert_eq!(map_rect(caret, host, doubled), Some(rect(0, 480, 2, 520)));
         assert_eq!(map_rect(caret, host, host), Some(caret));
         assert_eq!(map_rect(caret, rect(5, 5, 5, 5), doubled), None);
+    }
+
+    #[test]
+    fn shrinking_from_150_to_100_preserves_one_pixel_across_monitor_edges() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let host = rect(-150, -150, 150, 150);
+        let physical = rect(-100, -100, 100, 100);
+        for (caret, expected) in [
+            (rect(-149, -149, -148, -148), rect(-99, -99, -98, -98)),
+            (rect(-1, -1, 1, 1), rect(-1, -1, 1, 1)),
+            (rect(151, 151, 152, 152), rect(101, 101, 102, 102)),
+            (rect(-152, 149, -151, 152), rect(-101, 99, -100, 101)),
+        ] {
+            assert_eq!(map_rect(caret, host, physical), Some(expected));
+        }
+        assert_eq!(map_rect(rect(10, 20, 9, 21), host, physical), None);
     }
 }

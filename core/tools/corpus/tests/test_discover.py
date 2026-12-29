@@ -1,0 +1,273 @@
+import gzip
+import hashlib
+import json
+from collections import Counter
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
+from corpus.accuracy_matrix import freeze
+from corpus.cli import main
+from corpus.lexicon import discover as module
+from corpus.lexicon.discover import Exclusions, Vocabulary, approved, discover, eligible
+
+
+def test_overlapping_mentions_are_not_independent():
+    docs = [("doc", "《青松云画集》，《青松云画集》。")]
+    rows = {row["text"]: row for row in discover(docs, source="wikipedia", purpose="discovery")}
+    row = rows["青松云"]
+    assert row["documents"] == 1
+    assert row["raw_count"] == 2
+    assert row["nested_count"] == 2
+    assert row["standalone_count"] == 0
+    assert rows["青松云画集"]["raw_count"] == 2
+
+
+def test_unapproved_purpose_fails_closed():
+    def forbidden():
+        raise AssertionError("read before approval")
+        yield
+
+    rejected = discover(forbidden(), source="wikipedia", purpose="weights")
+    assert list(rejected) == []
+
+
+@pytest.fixture
+def vocabulary():
+    readings = dict(zip("青松云画集", "qing song yun hua ji".split()))
+    table = {ch: {value} for ch, value in readings.items()}
+    return Vocabulary(table, table.copy(), set())
+
+
+DOCS = [("a", "白·青松云，读《青松云画集》。"), ("b", "红·青松云，借来青松云画集。")]
+
+
+def wiki(docs, vocabulary, **options):
+    return {
+        row["text"]: row
+        for row in discover(
+            iter(docs), source="wikipedia", purpose="discovery", vocabulary=vocabulary, **options
+        )
+    }
+
+
+def test_verified_new_word_and_work(vocabulary):
+    rows = wiki(DOCS, vocabulary)
+    assert rows["青松云"]["reading"] == "qing song yun"
+    assert rows["青松云"]["related"] == ["青松云画集"]
+    assert rows["青松云"]["raw_count"] == 4
+    assert rows["青松云"]["standalone_documents"] == 2
+    assert rows["青松云画集"]["reading"] == "qing song yun hua ji"
+    assert all(r["approved"] and r["source_count"] == 1 and r["documents"] == 2 for r in rows.values())
+    assert not any(r["approved"] for r in wiki(DOCS, vocabulary, min_documents=3).values())
+
+
+def test_same_id_and_retranscription_do_not_count(vocabulary):
+    docs = [DOCS[0], ("a", DOCS[1][1]), ("copy", DOCS[0][1].replace("，", "！"))]
+    row = wiki(docs, vocabulary)["青松云"]
+    assert row["documents"] == row["standalone_documents"] == 1
+    assert row["raw_count"] == 2
+    assert row["reason"] == "insufficient_documents"
+
+
+def test_nested_only_does_not_establish_name(vocabulary):
+    rows = wiki([("a", "读青松云画集"), ("b", "《青松云画集》之外")], vocabulary)
+    assert not any(r["approved"] for r in rows.values())
+
+
+@pytest.mark.parametrize("reason", ["unknown", "ambiguous", "unverified", "existing"])
+def test_reading_review(vocabulary, reason):
+    if reason == "unknown":
+        del vocabulary.basic["松"]
+    elif reason == "ambiguous":
+        vocabulary.basic["云"] = {"yun", "yin"}
+    elif reason == "unverified":
+        vocabulary.characters["青"] = {"qin"}
+    else:
+        vocabulary.existing.add("青松云")
+    row = wiki(DOCS, vocabulary)["青松云"]
+    assert row["reason"] == reason and not row["approved"]
+    if reason != "existing":
+        assert row["reading"] is None
+
+
+def test_empty_and_large_document(vocabulary):
+    assert not wiki([], vocabulary)
+    row = wiki([("d", "《青松云画集》" * 100000)], vocabulary)["青松云"]
+    assert row["documents"] == 1 and row["nested_count"] == 100000
+    assert not row["approved"]
+
+
+def test_concrete_work_without_independent_person_is_held(vocabulary):
+    docs = [("1", "青松云画集，甲"), ("2", "青松云画集，乙")]
+    row = wiki(docs, vocabulary)["青松云画集"]
+    assert row["documents"] == 2 and row["name_documents"] == 0
+    assert not row["approved"]
+
+
+def test_purposes_do_not_imply_each_other(monkeypatch):
+    assert approved("wikipedia", "discovery") and approved("wikipedia", "training")
+    assert not approved("wikipedia", "weights")
+    assert not any(approved("lccc", p) for p in ("discovery", "training", "weights"))
+    assert not approved("lccc", "unknown") and not approved("fineweb-2", "discovery")
+    assert not list(discover(DOCS, source="lccc", purpose="training"))
+    monkeypatch.setitem(module.SOURCES["wikipedia"], "revision", "other")
+    assert not approved("wikipedia", "training")
+
+
+def test_frozen_documents_groups_and_embedded_acceptance_are_reserved():
+    raw = "松云绘制图册"
+    rows = [
+        dict(
+            id="reserved",
+            document_sha256=hashlib.sha256(raw.encode()).hexdigest(),
+            source_group="wikipedia:2",
+            text="松云",
+            syllables=["song", "yun"],
+            reported=False,
+            bucket="name",
+            split="acceptance",
+        )
+    ]
+    manifest = freeze(rows, 42)
+    blocked = Exclusions(rows, manifest)
+    docs = [("1", raw), ("2", "可读图册"), ("3", "边看松云边读")]
+    stats = Counter()
+    assert not list(eligible(docs, str, blocked, stats))
+    assert stats["frozen"] == 3 and stats["overlap"] == 0
+    rows[0]["text"] = "被替换"
+    with pytest.raises(ValueError, match="frozen"):
+        Exclusions(rows, manifest)
+
+
+def test_reserve_whole_documents_before_sentence_deduplication(monkeypatch):
+    blocked = Exclusions([], freeze([], 4))
+    blocked.add("雨后绘画")
+    monkeypatch.setattr(module, "is_heldout", lambda text: text == "指定留出")
+    docs = [
+        ("a", "雨后绘画\n可读图册"),
+        ("b", "可读图册\n指定留出"),
+        ("c", "可读图册\n可读，图册"),
+        ("d", "可读图册"),
+    ]
+    stats = Counter()
+    assert list(eligible(docs, str, blocked, stats)) == [("c", "可读图册")]
+    assert stats["overlap"] == 2 and stats["duplicate_sentences"] == 2
+
+
+def test_real_cli_checks_pins_and_exports_only_approved_layers(tmp_path, monkeypatch, vocabulary):
+    root = tmp_path / "data"
+    for folder in ("raw/lccc", "raw/wikipedia", "generated", "corpus"):
+        (root / folder).mkdir(parents=True)
+    wiki_entry = module.SOURCES["wikipedia"]
+    monkeypatch.setitem(wiki_entry, "files", ["train-1.parquet"])
+    pq.write_table(
+        pa.table(
+            {
+                "id": list("abcdefg"),
+                "text": [text for _, text in DOCS]
+                + ["黄昏看画。明日看书", "云开日暖", "一同赏月", "青山碧水", "云开晴朗"],
+            }
+        ),
+        root / "raw/wikipedia/train-1.parquet",
+    )
+    for name, rows in [
+        (module.EXCLUDED[0], [["黄昏看画"]]),
+        (module.EXCLUDED[1], [["青山碧水"]]),
+    ]:
+        with gzip.open(root / "raw/lccc" / name, "wt", encoding="utf-8") as stream:
+            for row in rows:
+                print(json.dumps(row), file=stream)
+    for source in ("lccc", "wikipedia"):
+        entry = module.SOURCES[source]
+        monkeypatch.setitem(
+            entry,
+            "sha256",
+            {
+                name: module.digest(root / "raw" / source / name)
+                for name in (module.EXCLUDED if source == "lccc" else entry["files"])
+            },
+        )
+    pins = module.SOURCES["pinyin-data"]["accuracy_inputs"]
+    for source in ("wiki", "lccc"):
+        for ext in ("txt", "tsv"):
+            file = root / f"corpus/heldout-{source}.{ext}"
+            file.write_text("一同赏月\n", encoding="utf-8")
+            monkeypatch.setitem(pins, file.name, module.digest(file))
+    for kind in ("basic", "base"):
+        file = root / f"generated/vocab-{kind}.tsv"
+        file.write_text(
+            "".join(f"{ch}\t{next(iter(opt))}\t99999\t0.7\t0\n" for ch, opt in vocabulary.basic.items()),
+            encoding="utf-8",
+        )
+        monkeypatch.setitem(pins, "vocab_" + kind, module.digest(file))
+    samples, manifest, out = tmp_path / "samples", tmp_path / "frozen", tmp_path / "output"
+    samples.write_text("[]")
+    manifest.write_text(json.dumps(freeze([], 42)))
+    args = [
+        "lexicon",
+        "discover",
+        "--data",
+        str(root),
+        "--samples",
+        str(samples),
+        "--manifest",
+        str(manifest),
+        "--out",
+        str(out),
+    ]
+    assert main(args) == 0
+    summary = json.loads((out / "manifest.json").read_text())
+    assert not (out / "train-lccc.tsv").exists() and not (out / "lccc.jsonl").exists()
+    assert not (out / "wikipedia.tmp").exists() and not (out / "phrase.tsv").read_bytes()
+    assert summary["sources"]["wikipedia"]["weights"] is False
+    training = (out / "train-wikipedia.tsv").read_text().splitlines()
+    assert "d\t云开日暖" in training and all(line[0] in "abd" for line in training)
+    assert (out / "name.tsv").read_text() == "青松云\tqing song yun\t1\n"
+    assert (out / "work.tsv").read_text() == "青松云画集\tqing song yun hua ji\t1\n"
+    assert all(module.digest(out / name) == sha for name, sha in summary["outputs"].items())
+    assert main(args) == 1
+    monkeypatch.setitem(wiki_entry["accuracy"], "training", False)
+    local = tmp_path / "discovery-only"
+    assert main([*args[:-1], str(local)]) == 0
+    assert not (local / "train-wikipedia.tsv").exists() and not (local / "wikipedia.tmp").exists()
+    (root / "raw/lccc" / module.EXCLUDED[0]).write_bytes(b"bad pin")
+    invalid = tmp_path / "invalid"
+    assert main([*args[:-1], str(invalid)]) == 1
+    assert not invalid.exists()
+
+
+def test_bullet_and_trailing_predicate_are_not_person_boundaries(vocabulary):
+    docs = [
+        ("1", "·青松云，甲·青松云在，青松云画集，青松云在画集"),
+        ("2", "·青松云，乙·青松云在，青松云画集，青松云在画集"),
+    ]
+    rows = wiki(docs, vocabulary)
+    assert rows["青松云"]["standalone_count"] == rows["青松云在"]["standalone_count"] == 0
+
+
+def test_embedded_and_short_reserved_pieces_not_exported(monkeypatch):
+    monkeypatch.setattr(module, "is_heldout", lambda text: False)
+    blocked = Exclusions([], freeze([], 4))
+    blocked.add("云朵")
+    blocked.add("雨后绘画")
+    docs = [("d", "云朵。今天雨后绘画呢。青山碧水")]
+    assert list(eligible(docs, str, blocked, Counter())) == [("d", "青山碧水")]
+
+
+def test_generic_categories_and_short_fragments_do_not_prove_a_work(vocabulary):
+    docs = [
+        ("1", "白·青松云，青松云作品，白·青松，青松画集"),
+        ("2", "红·青松云，青松云作品，红·青松，青松画集"),
+    ]
+    assert not any(row["approved"] for row in wiki(docs, vocabulary).values())
+
+
+def test_lccc_rejected_even_for_discovery():
+    def forbidden():
+        raise AssertionError("LCCC train must never be read")
+        yield
+
+    assert not any(approved("lccc", purpose) for purpose in module.PURPOSES)
+    assert not list(discover(forbidden(), source="lccc", purpose="discovery"))

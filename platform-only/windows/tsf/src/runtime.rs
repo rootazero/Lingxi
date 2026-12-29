@@ -565,7 +565,7 @@ impl Runtime {
             {
                 return Err(E_FAIL.into());
             }
-            let bounds = anchor(&view, cookie, &caret)?;
+            let bounds = anchor(&view, owner, cookie, &caret)?;
             if focused(&self.manager, context).is_none() || !inline.is_live() || !current() {
                 return Err(E_FAIL.into());
             }
@@ -725,7 +725,7 @@ impl Runtime {
             }
         };
         let bounds = needs_anchor
-            .then(|| anchor(&view, cookie, &caret).ok())
+            .then(|| anchor(&view, owner, cookie, &caret).ok())
             .flatten();
         // Authorization and ownership probes can call back into the TIP. Read
         // the published version only after the last COM focus/ownership probe.
@@ -889,7 +889,7 @@ impl Runtime {
                     None
                 } else {
                     // Resolve UI permissions and geometry before taking the first key.
-                    anchor(&view, cookie, &caret)?;
+                    anchor(&view, owner, cookie, &caret)?;
                     #[cfg(feature = "local-diagnostic")]
                     crate::trace("Anchor obtained");
                     let id = self.next_id();
@@ -1047,18 +1047,29 @@ impl Runtime {
 
 fn anchor(
     view: &ITfContextView,
+    owner: HWND,
     cookie: u32,
     range: &windows::Win32::UI::TextServices::ITfRange,
 ) -> Result<RECT> {
     let mut bounds = RECT::default();
     let mut clipped = BOOL(0);
     unsafe { view.GetTextExt(cookie, range, &mut bounds, &mut clipped)? };
-    if clipped.as_bool() || bounds.bottom <= bounds.top || bounds.right < bounds.left {
+    caret_anchor(bounds, clipped.as_bool(), |rect| {
+        crate::dpi::physical_rect(owner, rect)
+    })
+}
+
+fn caret_anchor(
+    mut bounds: RECT,
+    clipped: bool,
+    convert: impl FnOnce(RECT) -> Result<RECT>,
+) -> Result<RECT> {
+    if clipped || bounds.bottom <= bounds.top || bounds.right < bounds.left {
         return Err(E_FAIL.into());
     }
     // MonitorFromRect needs nonempty geometry even for a zero-width caret.
     bounds.right = bounds.right.max(bounds.left.saturating_add(1));
-    Ok(bounds)
+    convert(bounds)
 }
 
 fn switch_key(input: WPARAM) -> Option<ModeSwitchKey> {

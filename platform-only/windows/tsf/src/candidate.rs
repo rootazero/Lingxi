@@ -1,7 +1,7 @@
 use crate::candidate_popup::{CandidatePopup, PopupCommand};
 use crate::candidate_view::{CandidateView, Selection};
 use crate::com::Object;
-use crate::dpi::{physical_rect, ThreadDpi};
+use crate::dpi::ThreadDpi;
 use crate::keys::Draft;
 use std::{cell::Cell, rc::Rc};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, HWND, RECT};
@@ -236,7 +236,6 @@ impl Candidates {
         if bounds.right < bounds.left || bounds.bottom <= bounds.top {
             return Err(E_INVALIDARG.into());
         }
-        let bounds = physical_rect(self.owner, bounds)?;
         let awareness = ThreadDpi::per_monitor();
         let monitor = unsafe { MonitorFromRect(&bounds, MONITOR_DEFAULTTONULL) };
         let mut info = MONITORINFO {

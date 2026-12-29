@@ -46,7 +46,7 @@ fn window_rect(hwnd: HWND) -> Result<RECT> {
     Ok(rect)
 }
 
-fn map_rect(rect: RECT, from: RECT, to: RECT) -> Option<RECT> {
+pub(crate) fn map_rect(rect: RECT, from: RECT, to: RECT) -> Option<RECT> {
     let map = |value: i32, from: (i32, i32), to: (i32, i32)| {
         let size = i64::from(from.1) - i64::from(from.0);
         let scaled = i64::from(to.1) - i64::from(to.0);

@@ -305,3 +305,78 @@ fn punctuation_inside_a_segment_replaces_it_with_the_unfiltered_word() {
         });
     }
 }
+
+#[test]
+fn scaled_caret_authorizes_numbers_clicks_and_paging_only_at_the_published_position() {
+    use crate::candidate_layout::{pack_l1_rows, CellMeasure, Presentation};
+    use crate::candidate_view::CandidateView;
+    let rect = |left, top, right, bottom| RECT {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    let host = rect(0, 0, 800, 600);
+    let draft = Rc::new(candidate_draft());
+    for (dpi, work, physical) in [
+        (144, rect(0, 0, 1200, 900), rect(150, 150, 152, 180)),
+        (192, rect(0, 0, 1600, 1200), rect(200, 200, 202, 240)),
+    ] {
+        let read = |x| {
+            caret_anchor(rect(x, 100, x, 120), false, |caret| {
+                crate::dpi::map_rect(caret, host, work).ok_or_else(|| E_FAIL.into())
+            })
+            .unwrap()
+        };
+        let rows = pack_l1_rows(
+            &[0; 6].map(|_| CellMeasure {
+                word_width: 40,
+                ordinal_width: 10,
+                height: 20,
+            }),
+            work.right,
+            dpi,
+            Presentation {
+                vertical: false,
+                max_width_dip: Some(398),
+                header_height: 0,
+            },
+            2,
+            10,
+        )
+        .unwrap();
+        let published = read(100);
+        assert_eq!(published, physical);
+        let view = CandidateView::new(
+            7,
+            draft.clone(),
+            Rc::new(rows),
+            Selection::default(),
+            published,
+            work,
+        )
+        .unwrap();
+        let cell = view.layout.popup.cells[1].bounds;
+        let hit = view.hit_test(cell.left, cell.top).unwrap();
+        let select = |x| view.at_anchor(read(x)).then_some(&view);
+        assert_eq!(
+            Key::Number(2).candidate_target(select(100), Selection::default()),
+            Some(1)
+        );
+        assert_eq!(
+            select(100).and_then(|v| v.validate_hit(hit)),
+            Some(CandidateHitAction::Select(1))
+        );
+        assert_eq!(
+            select(100)
+                .and_then(|v| v.navigate(Key::PageForward))
+                .unwrap()
+                .index,
+            2
+        );
+        assert!(view
+            .validate_hit(CandidateHit { view_id: 6, ..hit })
+            .is_none());
+        assert!(select(101).is_none());
+    }
+}

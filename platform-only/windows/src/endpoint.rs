@@ -55,9 +55,14 @@ impl LocalEndpoint {
             validate_component(path, false)?;
             let full = format!("/{path}");
             let base = full.trim_end_matches('/');
-            if !base.is_empty() && base[1..].split('/').any(|segment| {
-                matches!(segment.to_ascii_lowercase().replace("%2e", ".").as_str(), "" | "." | "..")
-            }) {
+            if !base.is_empty()
+                && base[1..].split('/').any(|segment| {
+                    matches!(
+                        segment.to_ascii_lowercase().replace("%2e", ".").as_str(),
+                        "" | "." | ".."
+                    )
+                })
+            {
                 return Err(EndpointError::InvalidAuthority);
             }
             match base {

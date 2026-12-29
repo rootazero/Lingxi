@@ -787,9 +787,15 @@ mod tests {
     #[test]
     fn cloud_key_migration_requires_the_same_request_target() {
         for (suffix, valid) in [
-            ("", true), ("/", true), ("/v1/", true), ("/team/v1", true),
-            ("/team/chat/completions", true), ("/team", false), ("/team/", false),
-            ("/team/chat/completions/", false), ("/team?v=1", false),
+            ("", true),
+            ("/", true),
+            ("/v1/", true),
+            ("/team/v1", true),
+            ("/team/chat/completions", true),
+            ("/team", false),
+            ("/team/", false),
+            ("/team/chat/completions/", false),
+            ("/team?v=1", false),
         ] {
             let input = format!("https://example.org{suffix}");
             let mut source = serde_json::json!({"cloudEndpoint":input, "cloudApiKey":"fixture"});
@@ -799,9 +805,14 @@ mod tests {
             let mut saved = source.as_object().unwrap().clone();
             preferences.merge_into_json(&mut saved);
             assert_eq!(saved["cloudApiKey"].is_string(), valid);
-            assert_eq!(saved.get("cloudKeyTarget").and_then(Value::as_str),
-                       cloud_completion_endpoint(&input).as_deref().filter(|_| valid));
-            source["cloudKeyTarget"] = Value::String("https://example.org/other/chat/completions".into());
+            assert_eq!(
+                saved.get("cloudKeyTarget").and_then(Value::as_str),
+                cloud_completion_endpoint(&input)
+                    .as_deref()
+                    .filter(|_| valid)
+            );
+            source["cloudKeyTarget"] =
+                Value::String("https://example.org/other/chat/completions".into());
             assert!(!AiPreferences::from_json(&source).unwrap().has_cloud_key());
             source["cloudKeyTarget"] = Value::Null;
             assert!(!AiPreferences::from_json(&source).unwrap().has_cloud_key());
@@ -813,21 +824,35 @@ mod tests {
         let endpoint = "https://example.org/private-route?q=private-query";
         let mut prefs = AiPreferences::default();
         let update = AiSettingsUpdate {
-            master_enabled: true, l2_enabled: true, l3_auto_consent: false,
-            provider: ProviderPreference::Cloud, replacement_slots: prefs.replacement_slots,
-            local_endpoint: prefs.local_endpoint.clone(), local_model: prefs.local_model.clone(),
-            cloud_endpoint: endpoint.into(), cloud_model: "test".into(),
-            response_speed: AiResponseSpeed::Fast, cloud_consent: None,
+            master_enabled: true,
+            l2_enabled: true,
+            l3_auto_consent: false,
+            provider: ProviderPreference::Cloud,
+            replacement_slots: prefs.replacement_slots,
+            local_endpoint: prefs.local_endpoint.clone(),
+            local_model: prefs.local_model.clone(),
+            cloud_endpoint: endpoint.into(),
+            cloud_model: "test".into(),
+            response_speed: AiResponseSpeed::Fast,
+            cloud_consent: None,
             cloud_key: SecretUpdate::Replace("private-secret".into()),
         };
         let diagnostic = format!("{update:?}");
         update.apply(&mut prefs).unwrap();
         let consent = CloudConsentRecord {
-            origin: "https://example.org".into(), target: cloud_completion_endpoint(endpoint),
-            policy_revision: 1, field_scope: "scope".into(), granted: true,
+            origin: "https://example.org".into(),
+            target: cloud_completion_endpoint(endpoint),
+            policy_revision: 1,
+            field_scope: "scope".into(),
+            granted: true,
         };
         prefs.cloud_consent = Some(consent.clone());
-        for text in [diagnostic, format!("{prefs:?}"), format!("{:?}", prefs.view()), format!("{consent:?}")] {
+        for text in [
+            diagnostic,
+            format!("{prefs:?}"),
+            format!("{:?}", prefs.view()),
+            format!("{consent:?}"),
+        ] {
             assert!(!text.contains("private-"));
         }
     }
@@ -862,7 +887,10 @@ mod tests {
             assert_eq!(preferences.cloud_endpoint, input.trim());
             let mut saved = Map::new();
             preferences.merge_into_json(&mut saved);
-            assert_eq!(saved["cloudKeyTarget"].as_str(), cloud_completion_endpoint(input).as_deref());
+            assert_eq!(
+                saved["cloudKeyTarget"].as_str(),
+                cloud_completion_endpoint(input).as_deref()
+            );
             let reloaded = AiPreferences::from_json(&Value::Object(saved)).unwrap();
             assert!(reloaded.has_cloud_key());
             assert_eq!(reloaded.cloud_endpoint, input.trim());

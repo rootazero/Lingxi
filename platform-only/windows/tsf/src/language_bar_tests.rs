@@ -95,7 +95,6 @@ fn mode_icons_have_visible_ink_in_both_taskbar_themes() {
 fn menu() -> MenuState {
     MenuState {
         activation: 9,
-        foreground: HWND::default(),
         epoch: Some(4),
         owner: HWND(1usize as _),
         english: false,
@@ -130,6 +129,27 @@ fn missing_owner_cancellation_and_unknown_commands_never_start_settings() {
 }
 
 #[test]
+fn settings_survive_lost_focus_without_dictionary_only_until_deactivation() {
+    let mode = Rc::new(Mode::default());
+    let button = ModeButton::new(mode.clone(), Weak::new());
+    mode.activate();
+    let mut before = button.menu_state().unwrap();
+    before.owner = HWND(1usize as _);
+    let mut after = button.menu_state().unwrap();
+    after.owner = HWND::default();
+    assert_eq!(
+        choose(COMMAND_SETTINGS, before, Some(after)),
+        Some(Command::Settings)
+    );
+    assert_eq!(choose(COMMAND_SWITCH, before, Some(after)), None);
+    mode.active.set(false);
+    assert_eq!(
+        choose(COMMAND_SETTINGS, before, button.menu_state().ok()),
+        None
+    );
+}
+
+#[test]
 fn dismissed_activation_changed_focus_and_pending_composition_reject_stale_commands() {
     let state = menu();
     for current in [
@@ -138,17 +158,36 @@ fn dismissed_activation_changed_focus_and_pending_composition_reject_stale_comma
             activation: 10,
             ..state
         }),
-        Some(MenuState {
-            epoch: Some(5),
-            ..state
-        }),
-        Some(MenuState {
-            owner: HWND(2usize as _),
-            ..state
-        }),
     ] {
         assert_eq!(choose(COMMAND_SETTINGS, state, current), None);
         assert_eq!(choose(COMMAND_SWITCH, state, current), None);
+    }
+    for current in [
+        MenuState {
+            epoch: Some(5),
+            ..state
+        },
+        MenuState {
+            owner: HWND(2usize as _),
+            ..state
+        },
+        MenuState {
+            owner: HWND::default(),
+            ..state
+        },
+    ] {
+        assert_eq!(choose(COMMAND_SWITCH, state, Some(current)), None);
+        let opened = Cell::new(false);
+        execute(
+            choose(COMMAND_SETTINGS, state, Some(current)),
+            || panic!(),
+            || {
+                opened.set(true);
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(opened.get());
     }
     let busy = MenuState {
         can_switch: false,
@@ -239,4 +278,40 @@ fn incorrect_ink_alpha_and_dirty_transparent_pixels_are_rejected() {
     assert!(!theme_matches(&[0x00ff0000, 0xff000000], true));
     assert!(theme_matches(&[0, 0x80808080, 0xffffffff], false));
     assert!(theme_matches(&[0, 0x80000000, 0xff000000], true));
+}
+
+#[cfg(feature = "local-diagnostic")]
+#[test]
+fn menu_diagnostic_records_actions_and_refusals_without_window_identity() {
+    crate::EVENTS.with_borrow_mut(Vec::clear);
+    let state = menu();
+    choose(COMMAND_SETTINGS, state, None);
+    choose(
+        COMMAND_SWITCH,
+        state,
+        Some(MenuState {
+            epoch: Some(5),
+            ..state
+        }),
+    );
+    execute(
+        choose(COMMAND_SETTINGS, state, Some(state)),
+        || panic!(),
+        || Ok(()),
+    )
+    .unwrap();
+    crate::EVENTS.with_borrow(|events| {
+        assert_eq!(
+            events,
+            &[
+                "Menu returned=settings",
+                "Menu rejected reason=inactive",
+                "Menu returned=switch",
+                "Menu rejected reason=epoch",
+                "Menu returned=settings",
+                "Menu action=settings",
+                "Settings opened",
+            ]
+        );
+    });
 }

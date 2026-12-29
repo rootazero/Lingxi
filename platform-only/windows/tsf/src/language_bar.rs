@@ -123,7 +123,6 @@ impl Drop for Installed {
 struct MenuState {
     activation: usize,
     owner: HWND,
-    foreground: HWND,
     epoch: Option<u64>,
     english: bool,
     can_switch: bool,
@@ -143,24 +142,52 @@ fn menu_owner(focus: HWND, active: HWND) -> Result<HWND> {
     Ok(owner)
 }
 
+#[cfg(feature = "local-diagnostic")]
+fn trace_foreground(owner: HWND) {
+    let foreground = unsafe { GetForegroundWindow() };
+    let root = unsafe { GetAncestor(owner, GA_ROOT) };
+    crate::trace(if foreground.is_invalid() {
+        "Menu foreground=none"
+    } else if !root.is_invalid() && root == unsafe { GetAncestor(foreground, GA_ROOT) } {
+        "Menu foreground=same-root"
+    } else {
+        "Menu foreground=other"
+    });
+}
+
 fn choose(id: usize, before: MenuState, after: Option<MenuState>) -> Option<Command> {
-    let after = after?;
-    if before.activation != after.activation
-        || before.owner != after.owner
-        || before.foreground != after.foreground
-        || before.epoch != after.epoch
-    {
+    #[cfg(feature = "local-diagnostic")]
+    crate::trace(match id {
+        COMMAND_SETTINGS => "Menu returned=settings",
+        COMMAND_SWITCH => "Menu returned=switch",
+        0 => "Menu returned=cancel",
+        _ => "Menu returned=unknown",
+    });
+    let Some(after) = after else {
+        diagnostic!("Menu rejected reason=inactive");
+        return None;
+    };
+    if before.activation != after.activation {
+        diagnostic!("Menu rejected reason=activation");
         return None;
     }
-    match id {
-        COMMAND_SWITCH
-            if before.can_switch && after.can_switch && before.english == after.english =>
-        {
-            Some(Command::Switch)
-        }
-        COMMAND_SETTINGS => Some(Command::Settings),
-        _ => None,
+    if id == COMMAND_SETTINGS {
+        return Some(Command::Settings);
     }
+    if id != COMMAND_SWITCH {
+        diagnostic!("Menu rejected reason=no-command");
+    } else if before.owner.is_invalid() || before.owner != after.owner {
+        diagnostic!("Menu rejected reason=owner");
+    } else if before.epoch != after.epoch {
+        diagnostic!("Menu rejected reason=epoch");
+    } else if before.english != after.english {
+        diagnostic!("Menu rejected reason=mode");
+    } else if !before.can_switch || !after.can_switch {
+        diagnostic!("Menu rejected reason=unavailable");
+    } else {
+        return Some(Command::Switch);
+    }
+    None
 }
 
 fn execute(
@@ -169,8 +196,15 @@ fn execute(
     settings: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     match command {
-        Some(Command::Switch) => switch(),
-        Some(Command::Settings) => settings()?,
+        Some(Command::Switch) => {
+            diagnostic!("Menu action=switch");
+            switch();
+        }
+        Some(Command::Settings) => {
+            diagnostic!("Menu action=settings");
+            diagnosed!("Settings failed", settings())?;
+            diagnostic!("Settings opened");
+        }
         None => (),
     }
     Ok(())
@@ -208,8 +242,7 @@ impl ModeButton {
         let runtime = self.runtime.upgrade();
         Ok(MenuState {
             activation: Rc::as_ptr(&self.mode) as usize,
-            owner: unsafe { menu_owner(GetFocus(), GetActiveWindow())? },
-            foreground: unsafe { GetForegroundWindow() },
+            owner: unsafe { menu_owner(GetFocus(), GetActiveWindow()) }.unwrap_or_default(),
             epoch: runtime.as_ref().map(|r| r.menu_epoch()),
             english: self.mode.is_english(),
             can_switch: runtime.is_some_and(|r| r.can_toggle_mode()),
@@ -217,8 +250,15 @@ impl ModeButton {
     }
 
     fn show_menu(&self, at: &POINT) -> Result<()> {
-        let before = self.menu_state()?;
+        let before = diagnosed!("Menu rejected reason=inactive", self.menu_state())?;
         let owner = before.owner;
+        if owner.is_invalid() {
+            diagnostic!("Menu rejected reason=no-owner");
+            return Err(E_FAIL.into());
+        }
+        diagnostic!("Menu owner=present");
+        #[cfg(feature = "local-diagnostic")]
+        trace_foreground(owner);
         let menu = Menu(unsafe { CreatePopupMenu()? });
         let switch = if before.english {
             w!("切换到中文")
@@ -238,6 +278,8 @@ impl ModeButton {
         let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
         // With TPM_RETURNCMD the result is the command, or zero when dismissed.
         let command = unsafe { TrackPopupMenuEx(menu.0, flags.0, at.x, at.y, owner, None) };
+        #[cfg(feature = "local-diagnostic")]
+        trace_foreground(owner);
         let command = choose(command.0 as usize, before, self.menu_state().ok());
         execute(
             command,
@@ -292,7 +334,8 @@ impl ITfLangBarItem_Impl for ModeButton_Impl {
 impl ITfLangBarItemButton_Impl for ModeButton_Impl {
     fn OnClick(&self, click: TfLBIClick, at: &POINT, _: *const RECT) -> Result<()> {
         if click == TF_LBI_CLK_RIGHT {
-            return self.show_menu(at);
+            diagnostic!("Menu right-click");
+            return diagnosed!("Menu failed", self.show_menu(at));
         }
         if click == TF_LBI_CLK_LEFT {
             self.switch();

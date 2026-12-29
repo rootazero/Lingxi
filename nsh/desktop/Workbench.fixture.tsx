@@ -244,7 +244,14 @@ const outputProof = (): OutputProofStatus => ({
 });
 
 let previewRevision = -1;
-let fixtureAi: AiState = { availability: "fixture AI 未联网", cloudTarget: "https://api.example.com/v1/chat/completions", l2Status: "", l3Status: "", rewriteStatus: "", promoted: false, words: host.params.aiWords ? [{ text: "妮你", token: "42", generation: frame.generation }, ...(host.params.twoAiWords ? [{ text: "你妮", token: "43", generation: frame.generation }] : [])] : [], preview: null };
+function fixtureCloudTarget(endpoint: string) {
+  const [address, ...query] = endpoint.trim().split("?");
+  let base = address.replace(/\/+$/, "");
+  if (/^https?:\/\/[^/]+$/.test(base)) base += "/v1";
+  if (!base.endsWith("/chat/completions")) base += "/chat/completions";
+  return base + (query.length ? "?" + query.join("?") : "");
+}
+let fixtureAi: AiState = { availability: "fixture AI 未联网", cloudTarget: fixtureCloudTarget(aiPreferencesState.cloudEndpoint), l2Status: "", l3Status: "", rewriteStatus: "", promoted: false, words: host.params.aiWords ? [{ text: "妮你", token: "42", generation: frame.generation }, ...(host.params.twoAiWords ? [{ text: "你妮", token: "43", generation: frame.generation }] : [])] : [], preview: null };
 const fixtureAiState = () => {
   if (fixtureAi.preview && previewRevision !== outputRevision) fixtureAi = { ...fixtureAi, preview: null, rewriteStatus: "预览已失效；请重新请求" };
   return { ...fixtureAi };
@@ -347,9 +354,13 @@ const fakeHost: WorkbenchHost = {
   aiState: fixtureAiState,
   setAiFirstRow: () => {},
   advanceAi: async () => fixtureAiState(),
-  setCloudConsent: (scope, granted) => {
-    host.post("setCloudConsent", { scope, granted });
-    aiPreferencesState = { ...aiPreferencesState, cloudConsent: { origin: "https://api.example.com", policyRevision: 1, fieldScope: scope, granted } };
+  setCloudConsent: (scope, granted, target) => {
+    host.post("setCloudConsent", { scope, granted, target });
+    if (!target || target !== fixtureAi.cloudTarget) {
+      return { preferences: { ...aiPreferencesState }, saved: false, error: "目的地址已变化" };
+    }
+    const origin = target.split("/").slice(0, 3).join("/");
+    aiPreferencesState = { ...aiPreferencesState, cloudConsent: { origin, target, policyRevision: 1, fieldScope: scope, granted } };
     return { preferences: { ...aiPreferencesState }, saved: true, error: "" };
   },
   selectAi: (token, generation) => {
@@ -392,8 +403,12 @@ const fakeHost: WorkbenchHost = {
     });
     const error = typeof host.params.aiSaveError === "string" ? host.params.aiSaveError : "";
     if (error) return { preferences: { ...aiPreferencesState }, saved: false, error };
+    const cloudTarget = fixtureCloudTarget(update.cloudEndpoint);
+    const changed = cloudTarget !== fixtureAi.cloudTarget;
+    fixtureAi = { ...fixtureAi, cloudTarget };
     aiPreferencesState = {
       ...aiPreferencesState,
+      cloudConsent: changed ? null : aiPreferencesState.cloudConsent,
       masterEnabled: update.masterEnabled,
       l2Enabled: update.l2Enabled,
       l3AutoConsent: update.l3AutoConsent,
@@ -404,7 +419,7 @@ const fakeHost: WorkbenchHost = {
       cloudEndpoint: update.cloudEndpoint,
       cloudModel: update.cloudModel,
       responseSpeed: update.responseSpeed,
-      hasCloudKey: update.cloudKeyAction === "replace" ? Boolean(update.cloudKey) : update.cloudKeyAction === "clear" ? false : aiPreferencesState.hasCloudKey,
+      hasCloudKey: update.cloudKeyAction === "replace" ? Boolean(update.cloudKey) : update.cloudKeyAction === "clear" || changed ? false : aiPreferencesState.hasCloudKey,
     };
     return { preferences: { ...aiPreferencesState }, saved: true, error: "" };
   },

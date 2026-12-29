@@ -14,6 +14,7 @@ async function openPreferences(params: Record<string, unknown> = {}) {
         clearLearningStatistics: null,
         clearPersonalExpressions: null,
         configureAi: null,
+        setCloudConsent: null,
       },
     },
   });
@@ -206,6 +207,17 @@ test("scheme choice commits once and displays the host returned scheme", async (
     expect(calls(app, "applySettings")[before].data).toMatchObject({ settings: { inputScheme: code } });
     expect(app.texts()).toContain("输入方案：ziranma");
   }
+  app.dispose();
+});
+
+test("fixture binds rewrite consent to the displayed target", async () => {
+  const app = await openPreferences();
+  await app.press("设置分类：云服务");
+  await app.press("AI 模式：云端");
+  await app.press("授权云端显式改写");
+  await app.press("确认授权当前地址和字段范围");
+  expect(JSON.stringify(calls(app, "setCloudConsent"))).toContain("https://api.example.com/v1/chat/completions");
+  expect(app.texts()).toContain("云端授权已保存。");
   app.dispose();
 });
 

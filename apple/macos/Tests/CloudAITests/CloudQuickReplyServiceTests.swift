@@ -17,7 +17,6 @@ final class QuickReplyTransportStub: CloudQuickReplyTransporting, @unchecked Sen
         let url: URL
         let body: Data
         let apiKey: String
-        let rejectRedirects: Bool
         let timeoutInterval: TimeInterval?
     }
 
@@ -37,10 +36,9 @@ final class QuickReplyTransportStub: CloudQuickReplyTransporting, @unchecked Sen
     }
 
     func send(url: URL, body: Data, apiKey: String,
-              rejectRedirects: Bool, timeoutInterval: TimeInterval?) async throws -> Data {
+              timeoutInterval: TimeInterval?) async throws -> Data {
         let response = lock.withLock { () -> Result<Data, Error> in
             callsStorage.append(Call(url: url, body: body, apiKey: apiKey,
-                                     rejectRedirects: rejectRedirects,
                                      timeoutInterval: timeoutInterval))
             return responseStorage
         }
@@ -105,7 +103,7 @@ final class CloudQuickReplyServiceTests: XCTestCase {
     func testSensitiveClipboardNeverReachesTransport() async {
         let input = CloudQuickReplyInput(clipboardMessage: "验证码 123456", userAuthorizedMemory: nil)
         do {
-            _ = try await service.generate(input: input)
+            _ = try await service.generate(input: input, confirmedTarget: "https://api.deepseek.com/v1/chat/completions")
             XCTFail("敏感内容必须被拒绝")
         } catch {
             XCTAssertEqual(error as? CloudQuickReplyError, .sensitiveClipboard)
@@ -117,7 +115,7 @@ final class CloudQuickReplyServiceTests: XCTestCase {
         try settingsStore.save(CloudAISettings(apiKey: ""))
         let input = CloudQuickReplyInput(clipboardMessage: "在吗", userAuthorizedMemory: nil)
         do {
-            _ = try await service.generate(input: input)
+            _ = try await service.generate(input: input, confirmedTarget: "https://api.deepseek.com/v1/chat/completions")
             XCTFail("缺少 key 必须被拒绝")
         } catch {
             XCTAssertEqual(error as? CloudQuickReplyError, .missingAPIKey)
@@ -159,16 +157,24 @@ final class CloudQuickReplyServiceTests: XCTestCase {
         XCTAssertEqual(payload["user_authorized_memory"] as? String, "项目背景：周五发布")
     }
 
+    func testMismatchedConfirmedTargetNeverReachesTransport() async {
+        let input = CloudQuickReplyInput(clipboardMessage: "下午三点开会？", userAuthorizedMemory: nil)
+        do {
+            _ = try await service.generate(input: input, confirmedTarget: "https://api.deepseek.com/other/chat/completions")
+            XCTFail("目的地址已更改")
+        } catch { XCTAssertEqual(error as? CloudQuickReplyError, .invalidConfiguration) }
+        XCTAssertEqual(transport.callCount, 0)
+    }
+
     func testGenerateSendsOnceWithInjectedTransport() async throws {
         transport.stub(response: Self.openAIResponse("好的，我下午到。"))
         let input = CloudQuickReplyInput(clipboardMessage: "下午三点开会？", userAuthorizedMemory: nil)
-        let reply = try await service.generate(input: input)
+        let reply = try await service.generate(input: input, confirmedTarget: "https://api.deepseek.com/v1/chat/completions")
         XCTAssertEqual(reply, "好的，我下午到。")
         XCTAssertEqual(transport.callCount, 1)
         let call = try XCTUnwrap(transport.calls.first)
         XCTAssertEqual(call.apiKey, "test-quick-reply-key")
         XCTAssertEqual(call.url.absoluteString, "https://api.deepseek.com/v1/chat/completions")
-        XCTAssertTrue(call.rejectRedirects)
         XCTAssertEqual(call.timeoutInterval, CloudQuickReplyService.timeoutInterval)
     }
 

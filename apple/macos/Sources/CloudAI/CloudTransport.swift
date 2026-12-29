@@ -49,7 +49,6 @@ public final class CloudL2Transport: Sendable {
     /// - 非 HTTP 响应 → `.invalidResponse`；
     /// - 冷却期内 → `.coolingDown`（**零网络请求**）。
     public func send(url: URL, body: Data, apiKey: String,
-                     rejectRedirects: Bool = true,
                      timeoutInterval: TimeInterval? = nil) async throws -> Data {
         // 取消优先于冷却：被取消的请求必须报「取消」而不是「冷却中」，
         // 否则上层会把本地取消误当成网络故障并触发 L1 回退噪音。

@@ -71,7 +71,7 @@ private final class StubProtocol: URLProtocol, @unchecked Sendable {
 
 @MainActor
 final class CloudTransportTests: XCTestCase {
-    func testRedirectTargetReceivesNoPostEvenWithLegacyFlagOff() async throws {
+    func testRedirectTargetReceivesNoPost() async throws {
         StubProtocol.requests = []
         StubProtocol.status = 302
         defer { StubProtocol.status = 200 }
@@ -80,7 +80,7 @@ final class CloudTransportTests: XCTestCase {
         let transport = CloudL2Transport(configuration: configuration)
         let url = try XCTUnwrap(URL(string: "https://cloud-ai.invalid/team/chat/completions"))
         do {
-            _ = try await transport.send(url: url, body: Data(), apiKey: "synthetic", rejectRedirects: false)
+            _ = try await transport.send(url: url, body: Data(), apiKey: "synthetic")
             XCTFail("unexpected redirect success")
         } catch is CloudTransportFailure {}
         XCTAssertEqual(StubProtocol.requests.count, 1)
@@ -129,6 +129,23 @@ final class CloudAISafetyTests: XCTestCase {
         XCTAssertNil(configuration.httpCookieStorage)
         XCTAssertEqual(configuration.requestCachePolicy, .reloadIgnoringLocalCacheData)
         XCTAssertEqual(configuration.timeoutIntervalForResource, 30, "总时长上限，不只是空闲超时")
+    }
+
+    func testQuickReplyRedirectNeverReachesAnotherTarget() async throws {
+        let store = makeIsolatedSettingsStore(apiKey: secret)
+        defer { try? FileManager.default.removeItem(at: store.configStore.configurationDirectoryURL) }
+        StubProtocol.status = 302
+        defer { StubProtocol.status = 200 }
+        let session = URLSessionConfiguration.ephemeral
+        session.protocolClasses = [StubProtocol.self]
+        let service = CloudQuickReplyService(transport: CloudL2Transport(configuration: session), settingsStore: store)
+        do {
+            _ = try await service.generate(input: .init(clipboardMessage: "开会吗？", userAuthorizedMemory: nil),
+                                           confirmedTarget: "https://cloud-ai.invalid/v1/chat/completions")
+            XCTFail("redirected reply must fail")
+        } catch is CloudQuickReplyError {}
+        XCTAssertEqual(StubProtocol.requests.count, 1)
+        XCTAssertEqual(StubProtocol.requests.first?.url?.host, "cloud-ai.invalid")
     }
 
     func testModelWhitespaceIsTrimmedBeforeSavingAndSending() async throws {

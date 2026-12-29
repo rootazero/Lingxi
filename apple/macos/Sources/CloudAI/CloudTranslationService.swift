@@ -2,7 +2,7 @@ import Foundation
 import TranslationContracts
 
 public protocol CloudTranslationTransporting: Sendable {
-    func send(url: URL, body: Data, apiKey: String, rejectRedirects: Bool, timeoutInterval: TimeInterval?) async throws -> Data
+    func send(url: URL, body: Data, apiKey: String, timeoutInterval: TimeInterval?) async throws -> Data
 }
 extension CloudL2Transport: CloudTranslationTransporting {}
 
@@ -30,7 +30,7 @@ public struct CloudTranslationService: Sendable {
             Message(role: "user", content: request.source)
         ])
         let data = try await transport.send(url: url, body: JSONEncoder().encode(body), apiKey: apiKey ?? "",
-                                            rejectRedirects: true, timeoutInterval: 20)
+                                            timeoutInterval: 20)
         try Task.checkCancellation()
         return TranslationResult(request: request, text: try Self.decode(data))
     }

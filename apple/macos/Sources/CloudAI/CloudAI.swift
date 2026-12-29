@@ -4,7 +4,6 @@ import Security
 import HostSupport
 
 public enum CloudAIPrivacy {
-    public static let maximumTextLength = 4_000
 
     private static let emailPattern = #"[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}"#
     private static let urlPattern = #"https?://[^\s<>\"']+"#
@@ -180,13 +179,6 @@ public struct CloudAIRequest: Codable, Equatable, Sendable {
         ]
     }
 
-    public init(model: String, redactedText: String) {
-        self.model = model
-        self.messages = [
-            Message(role: "system", content: "只返回调整后的文本，不要解释；输入内容已在本地脱敏"),
-            Message(role: "user", content: redactedText)
-        ]
-    }
 }
 
 public struct CloudAIResponse: Codable, Equatable, Sendable {
@@ -203,8 +195,6 @@ public struct CloudAIResponse: Codable, Equatable, Sendable {
 
 public enum CloudAIServiceError: Error, Equatable, Sendable, LocalizedError {
     case invalidConfiguration(CloudAIConfigurationError)
-    case invalidRequest
-    case missingAPIKey
     case transport(String)
     case httpStatus(Int)
     case invalidResponse
@@ -213,101 +203,10 @@ public enum CloudAIServiceError: Error, Equatable, Sendable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .invalidConfiguration(let error): return error.localizedDescription
-        case .invalidRequest: return "请求无法构造。"
-        case .missingAPIKey: return "请先保存 API key。"
         case .transport(let detail): return "网络请求失败：\(detail)"
         case .httpStatus(let status): return "服务返回 HTTP \(status)。"
         case .invalidResponse: return "服务返回了无法解析的 JSON。"
         case .emptyResponse: return "服务返回了空文本。"
-        }
-    }
-}
-
-public struct CloudAIService: Sendable {
-    public let session: URLSession
-    public let timeout: TimeInterval
-
-    public init(session: URLSession? = nil, timeout: TimeInterval = 30) {
-        if let session {
-            self.session = session
-        } else {
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.httpCookieAcceptPolicy = .never
-            configuration.httpShouldSetCookies = false
-            configuration.urlCache = nil
-            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-            self.session = URLSession(configuration: configuration, delegate: RedirectBlockingDelegate(), delegateQueue: nil)
-        }
-        self.timeout = timeout
-    }
-
-    internal final class RedirectBlockingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-        func urlSession(
-            _ session: URLSession,
-            task: URLSessionTask,
-            willPerformHTTPRedirection response: HTTPURLResponse,
-            newRequest request: URLRequest,
-            completionHandler: @escaping (URLRequest?) -> Void
-        ) {
-            completionHandler(nil)
-        }
-    }
-
-    public func makeRequest(configuration: CloudAIConfiguration, apiKey: String, redactedText: String) throws -> URLRequest {
-        guard !apiKey.isEmpty else { throw CloudAIServiceError.missingAPIKey }
-        guard redactedText.count <= CloudAIPrivacy.maximumTextLength else {
-            throw CloudAIServiceError.invalidRequest
-        }
-        let safeText = CloudAIPrivacy.redact(redactedText)
-        guard !safeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw CloudAIServiceError.invalidRequest
-        }
-        var request = URLRequest(url: configuration.completionsURL)
-        request.httpMethod = "POST"
-        request.timeoutInterval = timeout
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONEncoder().encode(CloudAIRequest(model: configuration.model, redactedText: safeText))
-        return request
-    }
-
-    public func adjust(configuration: CloudAIConfiguration, apiKey: String, redactedText: String) async throws -> String {
-        let request: URLRequest
-        do {
-            request = try makeRequest(configuration: configuration, apiKey: apiKey, redactedText: redactedText)
-        } catch let error as CloudAIServiceError {
-            throw error
-        } catch {
-            throw CloudAIServiceError.invalidRequest
-        }
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request, delegate: RedirectBlockingDelegate())
-        } catch {
-            throw CloudAIServiceError.transport(String((error as NSError).code))
-        }
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw CloudAIServiceError.invalidResponse
-        }
-        guard (200..<300).contains(httpResponse.statusCode) else {
-            throw CloudAIServiceError.httpStatus(httpResponse.statusCode)
-        }
-        do {
-            let decoded = try JSONDecoder().decode(CloudAIResponse.self, from: data)
-            guard let content = decoded.choices.first?.message.content else {
-                throw CloudAIServiceError.emptyResponse
-            }
-            guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw CloudAIServiceError.emptyResponse
-            }
-            return content
-        } catch let error as CloudAIServiceError {
-            throw error
-        } catch {
-            throw CloudAIServiceError.invalidResponse
         }
     }
 }
@@ -412,7 +311,7 @@ public final class CloudRewriteTransport {
         return CloudRewriteTask(task: task)
     }
 
-    private final class CloudRewriteDelegate: NSObject, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+    final class CloudRewriteDelegate: NSObject, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable {
         private struct Pending {
             var data = Data()
             var response: URLResponse?

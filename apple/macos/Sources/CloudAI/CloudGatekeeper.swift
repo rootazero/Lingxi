@@ -300,7 +300,7 @@ public final class CloudGatekeeper {
             // 沿用 Rust 已冻结的绝对时限；不得按物理发送时刻重新起算。
             let remaining = TimeInterval(request.deadline_ms - now) / 1_000
             return try await transport.send(url: requested.completionsURL, body: body,
-                                            apiKey: apiKey, rejectRedirects: true,
+                                            apiKey: apiKey,
                                             timeoutInterval: remaining)
         }
         cloudTasks[id] = task
@@ -346,7 +346,7 @@ public final class CloudGatekeeper {
             }
             try Task.checkCancellation()
             return try await transport.send(url: requested.completionsURL, body: body,
-                                            apiKey: apiKey, rejectRedirects: true)
+                                            apiKey: apiKey)
         }
         cloudTasks[id] = task
         return (id, task)

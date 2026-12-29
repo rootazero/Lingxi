@@ -8,7 +8,7 @@
 //    system prompt 里没有任何用户内容（提示词注入无法逃出数据字段）；
 // 3. 经注入的 `CloudQuickReplyTransporting` 发送并解析回复。
 //
-// 复用 `CloudL2Transport`（`send(url:body:apiKey:rejectRedirects:timeoutInterval:)`），
+// 复用 `CloudL2Transport`（`send(url:body:apiKey:timeoutInterval:)`），
 // 但不经过 `CloudRewriteTransport`——L4 与 L3 rewrite 的 scope/consent/预算完全独立。
 // 本服务不持有 key，不在初始化或构造请求之外的时机读取 config.json。
 
@@ -173,10 +173,10 @@ public enum CloudQuickReplyPrompt {
 /// L4 传输缝：与 `CloudL2Transport.send` 的签名一一对应，便于注入 fake。
 public protocol CloudQuickReplyTransporting: Sendable {
     func send(url: URL, body: Data, apiKey: String,
-              rejectRedirects: Bool, timeoutInterval: TimeInterval?) async throws -> Data
+              timeoutInterval: TimeInterval?) async throws -> Data
 }
 
-/// `CloudL2Transport` 已有的 `send(url:body:apiKey:rejectRedirects:timeoutInterval:)`
+/// `CloudL2Transport` 已有的 `send(url:body:apiKey:timeoutInterval:)`
 /// 精确满足该协议要求，直接作为 witness，避免重复实现。
 extension CloudL2Transport: CloudQuickReplyTransporting {}
 
@@ -271,17 +271,17 @@ public final class CloudQuickReplyService: Sendable {
     }
 
     /// 发送并解析。任何取消都抛 `CloudQuickReplyError.cancelled`，不吞掉。
-    public func generate(input: CloudQuickReplyInput, confirmedTarget: String? = nil) async throws -> String {
+    public func generate(input: CloudQuickReplyInput, confirmedTarget: String) async throws -> String {
         try Task.checkCancellation()
         let prepared = try makeRequest(input: input)
-        if let confirmedTarget, prepared.url.absoluteString != confirmedTarget {
+        if prepared.url.absoluteString != confirmedTarget {
             throw CloudQuickReplyError.invalidConfiguration
         }
         try Task.checkCancellation()
         let data: Data
         do {
             data = try await transport.send(url: prepared.url, body: prepared.body,
-                                            apiKey: prepared.apiKey, rejectRedirects: true,
+                                            apiKey: prepared.apiKey,
                                             timeoutInterval: Self.timeoutInterval)
         } catch is CancellationError {
             throw CloudQuickReplyError.cancelled

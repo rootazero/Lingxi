@@ -39,7 +39,7 @@ final class FailingQuickReplyTransport: CloudQuickReplyTransporting, @unchecked 
     }
 
     func send(url: URL, body: Data, apiKey: String,
-              rejectRedirects: Bool, timeoutInterval: TimeInterval?) async throws -> Data {
+              timeoutInterval: TimeInterval?) async throws -> Data {
         throw Failure()
     }
 }
@@ -53,7 +53,7 @@ final class SucceedThenFailQuickReplyTransport: CloudQuickReplyTransporting, @un
     init(successes: Int) { remainingSuccesses = successes }
 
     func send(url: URL, body: Data, apiKey: String,
-              rejectRedirects: Bool, timeoutInterval: TimeInterval?) async throws -> Data {
+              timeoutInterval: TimeInterval?) async throws -> Data {
         let succeed: Bool = lock.withLock {
             if remainingSuccesses > 0 {
                 remainingSuccesses -= 1
@@ -85,7 +85,7 @@ final class RecordingQuickReplyTransport: CloudQuickReplyTransporting, @unchecke
     func setReply(_ reply: String) { lock.withLock { replyStorage = reply } }
 
     func send(url: URL, body: Data, apiKey: String,
-              rejectRedirects: Bool, timeoutInterval: TimeInterval?) async throws -> Data {
+              timeoutInterval: TimeInterval?) async throws -> Data {
         let reply = lock.withLock { () -> String in
             callsStorage.append(Call(url: url, body: body, apiKey: apiKey))
             return replyStorage
@@ -105,7 +105,7 @@ final class BlockingQuickReplyTransport: CloudQuickReplyTransporting, @unchecked
     var callCount: Int { lock.withLock { callsStorage } }
 
     func send(url: URL, body: Data, apiKey: String,
-              rejectRedirects: Bool, timeoutInterval: TimeInterval?) async throws -> Data {
+              timeoutInterval: TimeInterval?) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             lock.withLock {
                 callsStorage += 1

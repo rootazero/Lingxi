@@ -1,4 +1,5 @@
 import Foundation
+import HostSupport
 import Testing
 @testable import CloudAI
 
@@ -50,19 +51,33 @@ private final class MockURLProtocol: URLProtocol {
     override func stopLoading() {}
 }
 
+@MainActor
 @Suite(.serialized)
 struct CloudAITests {
     private static func configuration() throws -> CloudAIConfiguration {
         try CloudAIConfiguration(endpoint: fixtureEndpoint, model: "fixture-model")
     }
 
-    private static func session() -> URLSession {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [MockURLProtocol.self]
-        return URLSession(configuration: configuration)
+    private static func send(_ text: String = "测试") async throws -> String {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = CloudAISettingsStore(configStore: LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json")))
+        try store.save(CloudAISettings(endpoint: fixtureEndpoint, model: "fixture-model", apiKey: "fixture-key"))
+        let session = CloudRewriteTransport.hardenedConfiguration()
+        session.protocolClasses = [MockURLProtocol.self]
+        let transport = CloudRewriteTransport(configuration: try configuration(), settingsStore: store, sessionConfiguration: session)
+        defer { withExtendedLifetime(transport) {} }
+        return try await withCheckedThrowingContinuation { continuation in
+            do {
+                try transport.start(system: "只返回调整后的文本，不要解释；输入内容已在本地脱敏",
+                                    redacted: CloudAIPrivacy.redact(text), gate: { true }) {
+                    continuation.resume(with: $0)
+                }
+            } catch { continuation.resume(throwing: error) }
+        }
     }
 
-    private static func response(statusCode: Int, body: String = "") -> (HTTPURLResponse, Data) {
+    nonisolated private static func response(statusCode: Int, body: String = "") -> (HTTPURLResponse, Data) {
         let response = HTTPURLResponse(
             url: URL(string: "\(fixtureEndpoint)/chat/completions")!,
             statusCode: statusCode,
@@ -99,32 +114,37 @@ struct CloudAITests {
         #expect(CloudAIPrivacy.redact(" \n\t").isEmpty == false)
     }
 
-    @Test func requestRedactsContentAndRejectsOverLimit() throws {
-        let service = CloudAIService()
-        let configuration = try Self.configuration()
+    @Test func requestRedactsContentAndRejectsOverLimit() async throws {
         let rawText = "请处理 alice@example.com 和 https://example.com/private，电话 13800138000"
-        let request = try service.makeRequest(configuration: configuration, apiKey: "fixture-key", redactedText: rawText)
-        #expect(request.httpMethod == "POST")
-        #expect(request.url?.absoluteString == "\(fixtureEndpoint)/chat/completions")
-        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-key")
-        #expect(request.cachePolicy == URLRequest.CachePolicy.reloadIgnoringLocalCacheData)
-        let body = try #require(request.httpBody)
-        let decoded = try JSONDecoder().decode(CloudAIRequest.self, from: body)
-        #expect(decoded.model == "fixture-model")
-        #expect(decoded.messages[0].role == "system")
-        #expect(decoded.messages[0].content == "只返回调整后的文本，不要解释；输入内容已在本地脱敏")
-        #expect(decoded.messages[1].role == "user")
-        #expect(decoded.messages[1].content == CloudAIPrivacy.redact(rawText))
-        #expect(!decoded.messages[1].content.contains("alice@example.com"))
-        #expect(!decoded.messages[1].content.contains("https://example.com/private"))
-        #expect(!decoded.messages[1].content.contains("13800138000"))
-
-        #expect(throws: CloudAIServiceError.invalidRequest) {
-            try service.makeRequest(
-                configuration: configuration,
-                apiKey: "fixture-key",
-                redactedText: String(repeating: "a", count: CloudAIPrivacy.maximumTextLength + 1)
-            )
+        MockURLProtocol.install { request in
+            #expect(request.httpMethod == "POST")
+            #expect(request.url?.absoluteString == "\(fixtureEndpoint)/chat/completions")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture-key")
+            #expect(request.cachePolicy == URLRequest.CachePolicy.reloadIgnoringLocalCacheData)
+            let body: Data
+            if let data = request.httpBody { body = data }
+            else {
+                let stream = try #require(request.httpBodyStream)
+                stream.open()
+                defer { stream.close() }
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                body = Data(buffer.prefix(max(0, count)))
+            }
+            let decoded = try JSONDecoder().decode(CloudAIRequest.self, from: body)
+            #expect(decoded.model == "fixture-model")
+            #expect(decoded.messages[0].role == "system")
+            #expect(decoded.messages[0].content == "只返回调整后的文本，不要解释；输入内容已在本地脱敏")
+            #expect(decoded.messages[1].role == "user")
+            #expect(decoded.messages[1].content == CloudAIPrivacy.redact(rawText))
+            #expect(!decoded.messages[1].content.contains("alice@example.com"))
+            #expect(!decoded.messages[1].content.contains("https://example.com/private"))
+            #expect(!decoded.messages[1].content.contains("13800138000"))
+            return Self.response(statusCode: 200, body: #"{"choices":[{"message":{"content":"ok"}}]}"#)
+        }
+        #expect(try await Self.send(rawText) == "ok")
+        await #expect(throws: CloudRewriteStartFailure.invalidText) {
+            try await Self.send(String(repeating: "a", count: 4_001))
         }
     }
 
@@ -140,12 +160,12 @@ struct CloudAITests {
     }
 
     @Test func sessionIsEphemeralWithNoCookiesAndNoCache() throws {
-        let service = CloudAIService()
-        #expect(service.session.configuration.httpCookieAcceptPolicy == .never)
-        #expect(service.session.configuration.httpShouldSetCookies == false)
-        #expect(service.session.configuration.urlCache == nil)
-        #expect(service.session.configuration.requestCachePolicy == .reloadIgnoringLocalCacheData)
-        #expect(service.session.delegate is CloudAIService.RedirectBlockingDelegate)
+        let configuration = CloudRewriteTransport.hardenedConfiguration()
+        #expect(configuration.httpCookieAcceptPolicy == .never)
+        #expect(configuration.httpShouldSetCookies == false)
+        #expect(configuration.urlCache == nil)
+        #expect(configuration.requestCachePolicy == .reloadIgnoringLocalCacheData)
+        #expect(configuration.httpCookieStorage == nil)
     }
 
     @Test func serviceAcceptsValidResponse() async throws {
@@ -153,17 +173,14 @@ struct CloudAITests {
             #expect(request.url?.absoluteString == "\(fixtureEndpoint)/chat/completions")
             return Self.response(statusCode: 200, body: #"{"choices":[{"message":{"content":"调整后的文本"}}]}"#)
         }
-        let service = CloudAIService(session: Self.session())
-        let result = try await service.adjust(configuration: try Self.configuration(), apiKey: "fixture-key", redactedText: "测试")
+        let result = try await Self.send()
         #expect(result == "调整后的文本")
     }
 
     @Test func serviceRejects401() async throws {
         MockURLProtocol.install { _ in Self.response(statusCode: 401) }
         do {
-            _ = try await CloudAIService(session: Self.session()).adjust(
-                configuration: try Self.configuration(), apiKey: "fixture-key", redactedText: "测试"
-            )
+            _ = try await Self.send()
             Issue.record("Expected httpStatus error")
         } catch let error as CloudAIServiceError {
             #expect(error == .httpStatus(401))
@@ -173,9 +190,7 @@ struct CloudAITests {
     @Test func serviceRejectsMalformedJSON() async throws {
         MockURLProtocol.install { _ in Self.response(statusCode: 200, body: "not json") }
         do {
-            _ = try await CloudAIService(session: Self.session()).adjust(
-                configuration: try Self.configuration(), apiKey: "fixture-key", redactedText: "测试"
-            )
+            _ = try await Self.send()
             Issue.record("Expected invalidResponse error")
         } catch let error as CloudAIServiceError {
             #expect(error == .invalidResponse)
@@ -189,9 +204,7 @@ struct CloudAITests {
         ] {
             MockURLProtocol.install { _ in Self.response(statusCode: 200, body: body) }
             do {
-                _ = try await CloudAIService(session: Self.session()).adjust(
-                    configuration: try Self.configuration(), apiKey: "fixture-key", redactedText: "测试"
-                )
+                _ = try await Self.send()
                 Issue.record("Expected emptyResponse error")
             } catch let error as CloudAIServiceError {
                 #expect(error == .emptyResponse)
@@ -200,7 +213,7 @@ struct CloudAITests {
     }
 
     @Test func redirectDelegateRejectsProductionCallbackAnd302IsNotDecoded() async throws {
-        let delegate = CloudAIService.RedirectBlockingDelegate()
+        let delegate = CloudRewriteTransport.CloudRewriteDelegate(maxBytes: CloudRewriteTransport.maxResponseBytes)
         let response = HTTPURLResponse(
             url: URL(string: "\(fixtureEndpoint)/chat/completions")!,
             statusCode: 302,
@@ -223,9 +236,7 @@ struct CloudAITests {
             Self.response(statusCode: 302, body: #"{"choices":[{"message":{"content":"must not decode"}}]}"#)
         }
         do {
-            _ = try await CloudAIService(session: Self.session()).adjust(
-                configuration: try Self.configuration(), apiKey: "fixture-key", redactedText: "测试"
-            )
+            _ = try await Self.send()
             Issue.record("Expected httpStatus error")
         } catch let error as CloudAIServiceError {
             #expect(error == .httpStatus(302))

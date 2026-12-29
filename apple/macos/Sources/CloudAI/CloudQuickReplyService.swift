@@ -271,12 +271,15 @@ public final class CloudQuickReplyService: Sendable {
     }
 
     /// 发送并解析。任何取消都抛 `CloudQuickReplyError.cancelled`，不吞掉。
-    public func generate(input: CloudQuickReplyInput, confirmedTarget: String) async throws -> String {
+    public func generate(input: CloudQuickReplyInput, confirmedTarget: String,
+                         savedGate: @MainActor @Sendable () -> Bool = { true }) async throws -> String {
         try Task.checkCancellation()
+        let saved = settingsStore.load()
         let prepared = try makeRequest(input: input)
         if prepared.url.absoluteString != confirmedTarget {
             throw CloudQuickReplyError.invalidConfiguration
         }
+        guard await savedGate(), settingsStore.load() == saved else { throw CloudQuickReplyError.invalidConfiguration }
         try Task.checkCancellation()
         let data: Data
         do {

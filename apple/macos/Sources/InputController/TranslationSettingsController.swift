@@ -34,7 +34,7 @@ final class TranslationSettingsController: ObservableObject {
         approved = Self.isApproved(configuration)
     }
 
-    private static func isApproved(_ value: LingxiConfiguration) -> Bool {
+    static func isApproved(_ value: LingxiConfiguration) -> Bool {
         (try? TranslationEndpointPolicy.validate(endpoint: value.cloudEndpoint, approval: value.translationEndpointApproval)) != nil
     }
 
@@ -116,13 +116,10 @@ final class TranslationSettingsController: ObservableObject {
             }
             let changingCloud = editingCloud || fresh.aiEnabled != displayed.aiEnabled || fresh.provider != displayed.provider
             if changingCloud {
-                InputController.beginCloudSettingsChange(.translation, store: store)
-            }
-            try store.save(fresh)
-            if changingCloud {
-                InputController.cloudSettingsSaved(.translation, store: store)
-            } else if InputController.active?.configStore === store {
-                InputController.active?.reloadConfigurationMirrorFromStore()
+                try InputController.saveCloudChange(store: store) { try store.save(fresh) }
+            } else {
+                try store.save(fresh)
+                if InputController.active?.configStore === store { InputController.active?.reloadConfigurationMirrorFromStore() }
             }
             try reload()
             status = store.cloudPauseReason ?? "已保存。切回目标应用后，从输入法菜单打开翻译模式。"

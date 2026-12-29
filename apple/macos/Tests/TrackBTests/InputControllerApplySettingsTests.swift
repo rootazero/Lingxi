@@ -125,7 +125,7 @@ final class InputControllerApplySettingsTests: XCTestCase {
         XCTAssertEqual(try store.load().inputScheme, "xiaohe")
         XCTAssertFalse(try store.load().jianpinEnabled)
         XCTAssertEqual(backend.calls.suffix(2), [.scheme(HostConfig.schemeXiaohe), .jianpin(false)])
-        XCTAssertTrue(controller.l2SettingsFault)
+        XCTAssertTrue(controller.cloudSettingsFault)
         XCTAssertEqual(controller.currentL2Configuration, accepted)
         XCTAssertEqual(controller.l2ConfigRevision, accepted.configRevision)
         XCTAssertEqual(controller.l2CapabilityRevision, accepted.capabilityRevision)

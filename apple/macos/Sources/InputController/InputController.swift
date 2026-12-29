@@ -141,6 +141,7 @@ public final class InputController: IMKInputController {
     @MainActor var utilityRefreshTimer: Timer?
     @MainActor var translationPanel: TranslationPanelController?
     @MainActor var translationExecutor: TranslationExecutor?
+    @MainActor var cloudTranslationService = CloudTranslationService()
     @MainActor var translationTarget: UInt64?
     @MainActor var translationProviderRevision: UInt64 = 0
     @MainActor var translationLastEffects: [TranslationEffect] = []
@@ -846,40 +847,37 @@ public final class InputController: IMKInputController {
         return MainActor.assumeIsolated { store.cloudSuspended }
     }
 
-    // Preserve the accepted local snapshot only for failed AI policy transactions.
-    var l2SettingsFault: Bool {
-        let store = configStore
-        return MainActor.assumeIsolated {
-            !store.pendingCloudChanges.isDisjoint(with: [.ai, .candidateConsent, .l3Consent])
+    @MainActor
+    static func saveCloudChange(store: LingxiConfigurationStore, _ write: () throws -> Void) throws {
+        try store.withCloudWrite {
+            VoicePipeline.suspendCloud(store: store)
+            for controller in cloudControllers.allObjects where controller.configStore === store {
+                if controller.currentProviderPolicy == .cloud { controller.closeCloud() }
+                controller.trackCCloud?.cancelAll()
+                if controller.config.provider == .cloud {
+                    controller.translationExecutor?.cancelAll()
+                    controller.cancelQuickReply()
+                }
+            }
+            try write()
+            refreshCloudMirrors(store: store, saved: try store.load())
         }
+        if !store.cloudSuspended { reopenCloud(store: store) }
     }
 
     @MainActor
-    static func beginCloudSettingsChange(_ change: LingxiConfigurationStore.CloudChange, store: LingxiConfigurationStore) {
-        store.beginCloudChange(change)
-        VoicePipeline.suspendCloud(store: store)
+    static func refreshCloudMirrors(store: LingxiConfigurationStore, saved: LingxiConfiguration) {
         for controller in cloudControllers.allObjects where controller.configStore === store {
-            controller.closeCloud()
-            controller.trackCCloud?.cancelAll()
-            if controller.config.provider == .cloud {
-                controller.translationExecutor?.cancelAll()
-                controller.translationExecutor = nil
-            }
-            controller.cancelQuickReply()
+            controller.refreshSavedCloudSettings(saved)
         }
     }
 
     @MainActor
-    static func cloudSettingsSaved(_ change: LingxiConfigurationStore.CloudChange, store: LingxiConfigurationStore,
-                                   publisher: InputController? = nil) {
-        store.finishCloudChange(change)
-        for controller in cloudControllers.allObjects where controller.configStore === store && controller !== publisher {
-            switch change {
-            case .voiceConsent, .voiceEnabled, .voiceRefinement:
-                if !store.cloudSuspended { controller.refreshCloudPolicy() }
-            case .connection, .translation, .ai, .candidateConsent, .l3Consent:
-                controller.refreshSavedCloudSettings()
-            }
+    static func reopenCloud(store: LingxiConfigurationStore) {
+        for controller in cloudControllers.allObjects where controller.configStore === store {
+            guard controller.config.provider == .cloud || controller.currentProviderPolicy == .cloud else { continue }
+            controller.refreshCloudPolicy()
+            controller.refreshTranslationSettings()
         }
     }
 
@@ -957,7 +955,8 @@ public final class InputController: IMKInputController {
         self.bridgeError = nil
         self.navigation = CandidateNavigationCoordinator(bridge: bridge)
         self.continuationPanel = MainActor.assumeIsolated { ContinuationPanelController() }
-        self.l2SettingsStoreInternal = L2SettingsStore()
+        self.l2SettingsStoreInternal = L2SettingsStore(configStore: configStore)
+        self.cloudSettingsPersistence = SystemCloudSettingsPersistence(configStore: configStore)
         self.configStore = configStore
         self.secureInputProvider = secureInputProvider
         super.init(server: nil, delegate: nil, client: nil)
@@ -1051,7 +1050,7 @@ public final class InputController: IMKInputController {
             let localAdapter = LocalProviderAdapter(
                 inner: AppleFoundationModelsProvider(backend: SystemFoundationModelBackend())
             )
-            let settingsStore = CloudAISettingsStore()
+            let settingsStore = CloudAISettingsStore(configStore: controller.configStore)
             let stack = Self.makePredictionStack(
                 ai: ai, handleEpoch: epoch, local: localAdapter, settingsStore: settingsStore,
                 sessionConfiguration: .ephemeral, timers: TrackBDispatchTimers(),
@@ -1068,8 +1067,11 @@ public final class InputController: IMKInputController {
                 })
             controller.trackBPublisher = publisher
             let cBox = MainActorWeakBox<TrackCCoordinator>()
-            let cloud = TrackCCloudSender(makeTransport: { frozen in
-                CloudRewriteTransport(configuration: frozen, settingsStore: settingsStore)
+            let cloud = TrackCCloudSender(makeTransport: { [weak controller] frozen in
+                guard let controller, !controller.cloudSettingsFault, !controller.secureInputProvider(),
+                      let saved = try? controller.configStore.load(), saved.aiEnabled, saved.provider == .cloud,
+                      !saved.privacyMode else { throw CloudRewriteStartFailure.gateClosed }
+                return CloudRewriteTransport(configuration: frozen, settingsStore: settingsStore)
             }, deliver: { cBox.value?.deliver($0) })
             let trackC = TrackCCoordinator(bridge: ai, trackB: coordinator, handleEpoch: epoch,
                 sender: TrackCPolicyRouter.port(policy: { Self.trackCPolicy() }, mock: Self.mockSender(cBox),
@@ -2146,17 +2148,11 @@ public final class InputController: IMKInputController {
             l2VerifiedFeedbackReceipt = nil
         }
         l2FeedbackOwner = feedbackOwner
-        if l2SettingsFault {
-            // A new activation resets the coordinator. Replay only the accepted
-            // snapshot (if any), without reading disk or advancing AI revisions.
-            // The bridge handle survives host reset. A legacy config would overwrite
-            // Rust's retained settings before an identical V2 replay (a no-op).
-            let accepted = currentL2Config
+        if cloudSettingsFault, currentL2Config == nil {
+            // A failed first save has no accepted local snapshot to replay.
             lastSecureForTrackB = secure
             coordinator.activate(session: session, activation: activation, client: clientToken,
-                                 legacyConfig: accepted == nil ? TrackBConfig.disabled : nil,
-                                 secure: secure)
-            if let accepted { coordinator.updateL2Config(accepted, now_ms: coordinator.clock()) }
+                                 legacyConfig: TrackBConfig.disabled, secure: secure)
             refreshCloudPolicy()
             return
         }
@@ -4619,35 +4615,12 @@ public final class InputController: IMKInputController {
     }
 
     public func applyL2Settings(_ settings: L2Settings, consent: L2Consent?) throws {
-        try applyL2Settings(settings, consent: consent, change: consent == nil ? .ai : .candidateConsent)
-    }
-
-    func applyL2Settings(_ settings: L2Settings, consent: L2Consent?, change: LingxiConfigurationStore.CloudChange) throws {
-        nonisolated(unsafe) let controller = self
         try settings.validate()
-        MainActor.assumeIsolated { Self.beginCloudSettingsChange(change, store: controller.configStore) }
-        try l2SettingsStoreInternal.save(settings, consent: consent)
-        MainActor.assumeIsolated { Self.cloudSettingsSaved(change, store: controller.configStore, publisher: controller) }
-        guard !l2SettingsFault else { return }
-        // 全部落盘成功后才递增 revision 并推 V2。
-        l2ConfigRevision &+= 1
-        l2CapabilityRevision &+= 1
-        let cloud = currentCloudSettings ?? cloudSettingsPersistence.loadSettings()
-        let config = Self.makeL2ConfigV2(
-            settings: settings,
-            consent: consent ?? l2SettingsStoreInternal.loadConsent(),
-            configRevision: l2ConfigRevision,
-            capabilityRevision: l2CapabilityRevision,
-            endpoint: cloud.endpoint, hasCloudKey: !cloud.apiKey.isEmpty
-        )
-        currentL2Config = config
-        currentProviderPolicy = settings.provider
-        currentL2Consent = consent ?? l2SettingsStoreInternal.loadConsent()
-        let coordinator = trackB
-        let snapshot = config
-        MainActor.assumeIsolated {
-            if let coordinator { coordinator.updateL2Config(snapshot, now_ms: coordinator.clock()) }
-            controller.refreshCloudPolicy()
+        nonisolated(unsafe) let controller = self
+        try MainActor.assumeIsolated {
+            try Self.saveCloudChange(store: controller.configStore) {
+                try controller.l2SettingsStoreInternal.save(settings, consent: consent)
+            }
         }
     }
 

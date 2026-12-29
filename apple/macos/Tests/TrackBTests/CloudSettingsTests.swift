@@ -4,9 +4,13 @@
 // 真实控制器 / 协调器 / Rust 桥接；ConfigChangedV2 由转发桥接计数。
 
 import AIHostBridge
+import AppKit
+import LingxiVoiceHost
+import TranslationContracts
 import CloudAI
+import CandidatePanelController
 import Foundation
-import HostSupport
+@testable import HostSupport
 @testable import InputController
 import XCTest
 
@@ -52,8 +56,314 @@ final class CloudL2SettingsTests: XCTestCase {
         XCTAssertTrue(h.controller.cloudSettingsFault)
         XCTAssertNil(h.coordinator.cloudPolicy)
         try h.controller.applyCloudSettings(h.persistence.settings)
+        XCTAssertTrue(h.controller.cloudSettingsFault)
+        XCTAssertFalse(h.gate.isAdmissible())
+        let preferences = PreferencesWindowController(configStore: h.controller.configStore, presentsWindows: false,
+                                                       activeController: { h.controller })
+        preferences.confirmCloudRecovery { _ in true }
         XCTAssertFalse(h.controller.cloudSettingsFault)
         XCTAssertTrue(h.gate.isAdmissible())
+    }
+
+    func testSwitchToLocalDuringPauseUsesSavedConfigurationImmediately() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        h.persistence.failSettingsWrite = true
+        XCTAssertThrowsError(try h.controller.applyCloudSettings(h.persistence.settings))
+        try h.controller.applyL2Settings(CloudL2Fixtures.local, consent: nil)
+        XCTAssertTrue(h.controller.cloudSettingsFault)
+        XCTAssertEqual(h.controller.currentL2Configuration?.mode, .local)
+        XCTAssertFalse(h.gate.isAdmissible())
+        h.type("ni")
+        h.wake()
+        await h.quiesce()
+        XCTAssertEqual(h.localL2.requests.count, 1)
+        XCTAssertEqual(h.bridge.l2Deliveries, 1)
+        XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+    }
+
+    func testOutsideRevocationBeforeCandidateTransportDoesNotSend() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        h.type("ni")
+        var saved = try h.controller.configStore.load()
+        saved.l2Consent?.policyRevision = 0
+        try h.controller.configStore.save(saved)
+        h.wake()
+        await h.quiesce()
+        XCTAssertTrue(h.bridge.batches.flatMap(\.effects).contains { if case .l2Request = $0 { return true }; return false })
+        XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+    }
+
+    func testVoiceControlsPreserveLocalRequestCandidateAndContext() async throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("local-voice-controls")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let dictionary = directory.appendingPathComponent("fixture.tsv")
+        try Data("你\tni\t100\n诗\tshi\t90\n海\thai\t80\n折\tzhe\t70\n施\tshi\t1\n害\thai\t1\n者\tzhe\t1\n".utf8).write(to: dictionary)
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: nil, dictionaryPath: dictionary.path)
+        let store = h.controller.configStore
+        let voice = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice.json"))
+        try voice.save(.init(selectedLocaleIdentifier: "en-US", refinementEnabled: true))
+        let preferences = PreferencesWindowController(configStore: store, activeController: { h.controller },
+                                                      presentation: .headless, voiceSettingsStore: voice)
+        defer { preferences.close() }
+        preferences.show(category: .voice)
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let root = try XCTUnwrap(preferences.window?.contentView)
+        func toggleVoice() throws {
+            preferences.saveVoiceConsent(confirmed: try store.load())
+            for id in ["Preferences.voiceEnabled", "Preferences.voiceRefinement"] {
+                let button = try XCTUnwrap(views(root).first { $0.accessibilityIdentifier() == id } as? NSButton)
+                button.state = button.state == .on ? .off : .on
+                XCTAssertTrue(NSApplication.shared.sendAction(try XCTUnwrap(button.action), to: button.target, from: button))
+            }
+        }
+        let accepted = try XCTUnwrap(h.controller.currentL2Configuration)
+        h.localL2.holdExactCandidate()
+        defer { h.localL2.releaseCandidate() }
+        h.type("shihaizhe")
+        h.wake()
+        await h.settle { h.localL2.requests.count == 1 }
+        XCTAssertEqual(h.localL2.requests.first?.payload.context?.segments.map(\.text), ["你"])
+        let frame = try XCTUnwrap(h.panel.currentFrame)
+        try toggleVoice()
+        XCTAssertFalse(try voice.load().enabled)
+        XCTAssertFalse(try voice.load().refinementEnabled)
+        h.localL2.releaseCandidate()
+        await h.settle { h.bridge.l2Deliveries > 0 }
+        XCTAssertEqual(h.bridge.l2Deliveries, 1)
+        XCTAssertEqual(h.panel.l2Supplements.first?.text, "施害者")
+        try toggleVoice()
+        XCTAssertTrue(try voice.load().enabled)
+        XCTAssertTrue(try voice.load().refinementEnabled)
+        XCTAssertEqual(h.panel.l2Supplements.first?.text, "施害者")
+        XCTAssertEqual(h.coordinator.currentL2Config, accepted)
+        XCTAssertEqual(h.panel.currentFrame?.candidates, frame.candidates)
+        XCTAssertEqual(h.localL2.requests.count, 1)
+        XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+    }
+
+    private func enterTranslation(_ h: CloudL2HostHarness, transport: TranslationProbe) throws {
+        h.controller.cloudTranslationService = CloudTranslationService(transport: transport)
+        h.controller.setUtilityInputMode(.translation)
+        let revision = try XCTUnwrap(h.controller.utilityFrameSnapshot?.translation?.sourceRevision)
+        h.controller.runTranslationCommand(.translationEdit(revision: revision, start: 0, end: 0, replacement: "保留"), client: h.client)
+        XCTAssertEqual(h.controller.utilityFrameSnapshot?.translation?.draft, "保留")
+    }
+
+    func testVoiceChangesPreserveTranslationDraftAndExecutor() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        let store = h.controller.configStore
+        let editor = TranslationSettingsController(store: store)
+        try editor.reload()
+        editor.approved = true
+        editor.save()
+        h.type("ni")
+        h.wake()
+        await h.settle { !cloudHostStubProtocol.recorded.isEmpty }
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1)
+        h.type(" ")
+        let probe = TranslationProbe()
+        try enterTranslation(h, transport: probe)
+        let voice = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { h.controller })
+        voice.saveVoiceConsent(confirmed: try store.load())
+        XCTAssertFalse(store.cloudSuspended)
+        XCTAssertNotNil(h.controller.translationExecutor)
+        XCTAssertEqual(h.controller.utilityFrameSnapshot?.translation?.draft, "保留")
+        await h.settle { h.controller.utilityFrameSnapshot?.translation?.result != nil }
+        XCTAssertEqual(h.controller.utilityFrameSnapshot?.translation?.result, "retained")
+        XCTAssertEqual(probe.urls.count, 1)
+    }
+
+    func testFailedL2ThenChangeEndpointRefreshesPublisher() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        let store = h.controller.configStore
+        h.controller.reloadConfigurationMirrorFromStore()
+        let sibling = InputController(bridge: h.host, panel: CandidatePanelController(presentation: .offscreen),
+                                      client: cloudClient(), configStore: store)
+        let failing = LingxiConfigurationStore(fileURL: store.directoryURL.appendingPathComponent("config.json"),
+                                             beforeWrite: { _ in throw CocoaError(.fileWriteNoPermission) })
+        h.controller.replaceL2SettingsStore(L2SettingsStore(configStore: failing))
+        XCTAssertThrowsError(try h.controller.applyL2Settings(CloudL2Fixtures.local, consent: nil))
+        let endpoint = "https://new.example/v1/chat/completions"
+        try h.controller.applyCloudSettings(.init(endpoint: endpoint, model: "new", apiKey: "fixture"))
+        XCTAssertEqual(h.controller.config.cloudEndpoint, endpoint)
+        XCTAssertEqual(sibling.config.cloudEndpoint, endpoint)
+        XCTAssertEqual(sibling.currentCloudSettings?.endpoint, endpoint)
+        XCTAssertNil(sibling.currentL2Consent)
+        XCTAssertEqual(sibling.currentL2Configuration?.cloudReady, false)
+        XCTAssertNil(h.controller.currentL2Consent)
+        XCTAssertFalse(try XCTUnwrap(h.controller.currentL2Configuration).cloudReady)
+        XCTAssertTrue(store.cloudSuspended)
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { h.controller })
+        preferences.confirmCloudRecovery { _ in true }
+        XCTAssertFalse(store.cloudSuspended)
+        let probe = TranslationProbe()
+        try enterTranslation(h, transport: probe)
+        await h.quiesce()
+        XCTAssertTrue(probe.urls.isEmpty)
+    }
+
+    func testTranslationWindowFailureBlocksCandidatesAndTranslationUntilConfirmed() async throws {
+        for change in ["ai", "provider", "key"] {
+            let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent,
+                beforeWrite: { saved in
+                    if saved.translationEndpointApproval != nil && (!saved.aiEnabled || saved.provider == .local || saved.cloudApiKey == nil) {
+                        throw CocoaError(.fileWriteNoPermission)
+                    }
+                })
+            let store = h.controller.configStore
+            let first = TranslationSettingsController(store: store)
+            try first.reload()
+            first.approved = true
+            first.save()
+            XCTAssertFalse(store.cloudSuspended)
+            switch change {
+            case "ai": first.configuration.aiEnabled = false
+            case "provider": first.configuration.provider = .local
+            default: first.clearKey = true
+            }
+            first.save()
+            XCTAssertTrue(store.cloudSuspended)
+            let next = TranslationSettingsController(store: store)
+            try next.reload()
+            next.configuration.cloudModel = "replacement"
+            next.save()
+            XCTAssertEqual(try store.load().cloudModel, "replacement")
+            XCTAssertTrue(store.cloudSuspended)
+            XCTAssertNil(h.coordinator.cloudPolicy)
+            h.type("ni")
+            h.wake()
+            await h.quiesce()
+            XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+            h.type(" ")
+            let probe = TranslationProbe()
+            try enterTranslation(h, transport: probe)
+            await h.quiesce()
+            XCTAssertTrue(probe.urls.isEmpty)
+            let preferences = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { h.controller })
+            preferences.confirmCloudRecovery { _ in true }
+            XCTAssertFalse(store.cloudSuspended)
+            XCTAssertTrue(h.gate.isAdmissible())
+            await h.settle { h.controller.utilityFrameSnapshot?.translation?.result != nil }
+            XCTAssertEqual(h.controller.utilityFrameSnapshot?.translation?.result, "retained")
+            XCTAssertEqual(probe.urls.count, 1)
+        }
+    }
+
+    func testTranslationRechecksSavedSettingsBeforeSendingAndAccepting() async throws {
+        for time in ["before", "after"] {
+            let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+            let store = h.controller.configStore
+            let editor = TranslationSettingsController(store: store)
+            try editor.reload()
+            editor.approved = true
+            editor.save()
+            let probe = TranslationProbe {
+                var changed = try store.load()
+                changed.translationEndpointApproval = nil
+                try store.save(changed)
+            }
+            try enterTranslation(h, transport: probe)
+            if time == "before" {
+                var changed = try store.load()
+                changed.cloudModel = "outside-editor"
+                try store.save(changed)
+            }
+            try await Task.sleep(for: .seconds(1))
+            XCTAssertEqual(probe.urls.count, time == "before" ? 0 : 1)
+            XCTAssertNil(h.controller.utilityFrameSnapshot?.translation?.result)
+            XCTAssertEqual(h.controller.utilityFrameSnapshot?.translation?.canCommit, false)
+        }
+    }
+
+    func testFailedRevocationThenNewEndpointRestoresOnlyApprovedTranslation() async throws {
+        for purpose in ["voice", "candidate"] {
+            let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent,
+                beforeWrite: { config in
+                    if config.voiceCloudConsent?.granted == false || config.l2Consent?.granted == false {
+                        throw CocoaError(.fileWriteNoPermission)
+                    }
+                })
+            let store = h.controller.configStore
+            let preferences = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { h.controller })
+            if purpose == "voice" {
+                preferences.saveVoiceConsent(confirmed: try store.load())
+                XCTAssertEqual(try store.load().voiceCloudConsent?.granted, true)
+                preferences.saveVoiceConsent(confirmed: try store.load())
+            } else {
+                var consent = CloudL2Fixtures.consent
+                consent.granted = false
+                XCTAssertThrowsError(try h.controller.applyL2Settings(h.store.load(), consent: consent))
+            }
+            XCTAssertTrue(store.cloudSuspended)
+            let editor = TranslationSettingsController(store: store)
+            try editor.reload()
+            editor.configuration.cloudEndpoint = "https://other.example/team?lang=en"
+            editor.key = "fixture"
+            editor.approved = true
+            editor.save()
+            XCTAssertTrue(store.cloudSuspended)
+            preferences.confirmCloudRecovery { message in
+                XCTAssertTrue(message.contains("https://other.example/team/chat/completions?lang=en"))
+                XCTAssertTrue(message.contains("翻译：随 AI 总开关（开），已授权"))
+                XCTAssertTrue(message.contains("候选：开，未授权"))
+                XCTAssertFalse(message.contains("fixture"))
+                return true
+            }
+            XCTAssertFalse(store.cloudSuspended)
+            XCTAssertNil(try store.load().voiceCloudConsent)
+            XCTAssertNil(try store.load().l2Consent)
+            h.type("ni")
+            h.wake()
+            await h.quiesce()
+            XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+            h.type(" ")
+            let probe = TranslationProbe()
+            try enterTranslation(h, transport: probe)
+            await h.settle { h.controller.utilityFrameSnapshot?.translation?.result != nil }
+            XCTAssertEqual(probe.urls.map(\.absoluteString), ["https://other.example/team/chat/completions?lang=en"])
+        }
+    }
+
+    func testNestedFailureAndDiskChangesDuringConfirmationWithoutActiveController() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("nested-cloud")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let voice = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice.json"))
+        try store.save(.default)
+        try voice.save(.init(selectedLocaleIdentifier: "en-US", refinementEnabled: true))
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { nil },
+                                                      voiceSettingsStore: voice)
+        try InputController.saveCloudChange(store: store) {
+            XCTAssertThrowsError(try InputController.saveCloudChange(store: store) { throw CocoaError(.fileWriteNoPermission) })
+            try InputController.saveCloudChange(store: store) { try store.save(.default) }
+            preferences.confirmCloudRecovery { _ in true }
+            XCTAssertTrue(store.cloudSuspended)
+        }
+        XCTAssertTrue(store.cloudSuspended)
+        preferences.confirmCloudRecovery { _ in false }
+        XCTAssertTrue(store.cloudSuspended)
+        preferences.confirmCloudRecovery { _ in
+            var config = LingxiConfiguration.default
+            config.privacyMode = true
+            do { try store.save(config) } catch { XCTFail("配置写入失败") }
+            return true
+        }
+        XCTAssertTrue(store.cloudSuspended)
+        preferences.confirmCloudRecovery { message in
+            XCTAssertTrue(message.contains("隐私模式：开"))
+            do { try voice.save(.init(selectedLocaleIdentifier: "en-US", refinementEnabled: false)) } catch { XCTFail("语音写入失败") }
+            return true
+        }
+        XCTAssertTrue(store.cloudSuspended)
+        try Data("{".utf8).write(to: voice.fileURL)
+        preferences.confirmCloudRecovery { _ in XCTFail("损坏的语音配置不能进入确认"); return true }
+        XCTAssertTrue(store.cloudSuspended)
+        try voice.save(.init(selectedLocaleIdentifier: "en-US", refinementEnabled: false))
+        preferences.confirmCloudRecovery { message in
+            XCTAssertTrue(message.contains("精修：关"))
+            return true
+        }
+        XCTAssertFalse(store.cloudSuspended)
     }
 
     func testMissingKeyAndInvalidEndpointFailWithCategory() throws {
@@ -70,6 +380,12 @@ final class CloudL2SettingsTests: XCTestCase {
                                                                                  apiKey: "sk-x"))) {
             XCTAssertEqual($0 as? CloudSettingsApplyError, .invalidConfiguration)
         }
+        XCTAssertFalse(h.controller.configStore.cloudSuspended)
+        h.controller.l2ConfigRevision = .max
+        XCTAssertThrowsError(try h.controller.applyCloudSettings(.init(endpoint: "https://model.example", model: "fixture", apiKey: "fixture"))) {
+            XCTAssertEqual($0 as? CloudSettingsApplyError, .revisionOverflow)
+        }
+        XCTAssertFalse(h.controller.configStore.cloudSuspended)
         XCTAssertEqual(h.bridge.configChangedV2Count, before)
     }
 
@@ -234,5 +550,18 @@ final class CloudL2SettingsTests: XCTestCase {
                                                       configRevision: 1, capabilityRevision: 1,
                                                       endpoint: "https://other.example.com/v1").cloudPolicy,
                        .mockOnly)
+    }
+}
+
+private final class TranslationProbe: CloudTranslationTransporting, @unchecked Sendable {
+    private let lock = NSLock()
+    private var sent: [URL] = []
+    var urls: [URL] { lock.withLock { sent } }
+    let onSend: @Sendable () throws -> Void
+    init(onSend: @escaping @Sendable () throws -> Void = {}) { self.onSend = onSend }
+    func send(url: URL, body: Data, apiKey: String, timeoutInterval: TimeInterval?) async throws -> Data {
+        lock.withLock { sent.append(url) }
+        try onSend()
+        return Data(#"{"choices":[{"message":{"content":"retained"}}]}"#.utf8)
     }
 }

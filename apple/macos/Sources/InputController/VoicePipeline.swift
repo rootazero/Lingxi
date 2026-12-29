@@ -378,7 +378,7 @@ public final class VoicePipeline: NSObject {
                           !self.targetAdapter.isSecureInputEnabled(),
                           self.targetAdapter.currentTarget() == self.refinementRouter?.routeState.target,
                           let current = try? store.load(), current.aiEnabled, current.l2Enabled,
-                          current.provider == .cloud, current.behaviorRevision == saved.behaviorRevision,
+                          current.provider == .cloud, !current.privacyMode, current.behaviorRevision == saved.behaviorRevision,
                           current.cloudEndpoint == endpoint, current.cloudModel == model,
                           current.cloudApiKey == saved.cloudApiKey, !(current.cloudApiKey ?? "").isEmpty,
                           current.voiceCloudConsent == saved.voiceCloudConsent else { return false }

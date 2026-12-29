@@ -28,9 +28,8 @@ public enum CloudL2ConsentPolicy {
     }
 
     public static func authorizes(_ consent: L2Consent?, endpoint: String? = nil) -> Bool {
-        guard let consent, consent.granted, consent.policyRevision != 0, consent.fieldScope == fieldScope,
-              let endpoint, let address = try? CloudEndpoint(endpoint) else { return false }
-        return address.matches(origin: consent.origin, target: consent.target)
+        guard let endpoint, let address = try? CloudEndpoint(endpoint) else { return false }
+        return CloudGatekeeper.authorizesCandidate(consent, address: address)
     }
 
     public static func grantedConsent(previous: L2Consent?, endpoint: String) -> L2Consent? {
@@ -72,9 +71,9 @@ public protocol CloudSettingsPersisting: AnyObject {
 }
 
 public final class SystemCloudSettingsPersistence: CloudSettingsPersisting {
-    private let store = CloudAISettingsStore()
+    private let store: CloudAISettingsStore
 
-    public init() {}
+    public init(configStore: LingxiConfigurationStore = .shared) { store = CloudAISettingsStore(configStore: configStore) }
 
     public func loadSettings() -> CloudAISettings { store.load() }
     public func saveSettings(_ settings: CloudAISettings) throws { try store.save(settings) }
@@ -102,9 +101,7 @@ extension InputController {
 
     /// Current owning-boundary facts only; no disk/model I/O on readiness/key handling.
     var currentLocalAIAllowed: Bool {
-        let store = configStore
-        let connectionFault = MainActor.assumeIsolated { store.pendingCloudChanges.contains(.connection) }
-        return !isWubiActive && !connectionFault && currentClientToken != 0 && currentL2Config?.aiEnabled == true
+        return !isWubiActive && currentClientToken != 0 && currentL2Config?.aiEnabled == true
             && lastPrivacyDecision?.aiAllowed == true && !lastSecureForTrackB && !secureInputProvider()
     }
 
@@ -117,8 +114,7 @@ extension InputController {
                                        timers: any TrackBTimerScheduling,
                                        clock: @escaping TrackBCoordinator.Clock,
                                        localL2: (any AIL2LanguageModelProvider)? = nil) -> PredictionStack {
-        // 极简版本：移除复杂的 facts/configuration，只保留基本检查
-        let gate = CloudGatekeeper()
+        let gate = CloudGatekeeper(configStore: settingsStore.configStore)
         let transport = CloudL2Transport(configuration: sessionConfiguration)
         let cloud = CloudLanguageModelProvider(settings: settingsStore, gate: gate, transport: transport,
                                                clock: clock)
@@ -162,9 +158,10 @@ extension InputController {
         CloudFacts(aiEnabled: false, secureInputActive: true, mode: .local)
     }
 
-    /// 当前 MainActor 策略镜像；任何必要事实缺失或设置处于失败态 → `nil`（gate 关闭）。
+    /// Local scoring also uses the policy revision to validate dispatched results.
     func currentCloudPolicy() -> CloudPolicy? {
-        guard !cloudSettingsFault, let config = currentL2Config, currentClientToken != 0 else { return nil }
+        guard let config = currentL2Config, currentClientToken != 0,
+              config.mode == .local || !cloudSettingsFault else { return nil }
         let consent = currentL2Consent
         let cloud = currentCloudSettings ?? cloudSettingsPersistence.loadSettings()
         let normalizedEndpoint = cloud.endpoint
@@ -281,7 +278,7 @@ extension InputController {
 
         config = updated
         reconcileWubiScheme(updated, client: nil)
-        guard !l2SettingsFault else { return }
+        guard !cloudSettingsFault else { return }
         l2ConfigRevision = configRevision
         l2CapabilityRevision = capabilityRevision
         if let coordinator = trackB {
@@ -317,25 +314,15 @@ extension InputController {
         let previousEndpoint = previous.endpoint
         let settings = draft
         let changed = (try? CloudEndpoint(previousEndpoint).consentTarget) != (try? CloudEndpoint(settings.endpoint).consentTarget)
-        Self.beginCloudSettingsChange(.connection, store: configStore)
         let resolvedKey = key.map { $0.resolve(previous: previous.apiKey, targetChanged: changed) ?? "" } ?? settings.apiKey
         if key == nil && resolvedKey.isEmpty { throw CloudSettingsApplyError.missingAPIKey }
         let resolved = CloudAISettings(endpoint: settings.endpoint, model: settings.model,
                                        apiKey: resolvedKey, responseSpeed: settings.responseSpeed)
-        let (configRevision, configOverflow) = l2ConfigRevision.addingReportingOverflow(1)
-        let (capabilityRevision, capabilityOverflow) = l2CapabilityRevision.addingReportingOverflow(1)
-        guard !configOverflow, !capabilityOverflow else { throw CloudSettingsApplyError.revisionOverflow }
-        try persistCloudSettings(resolved)
-        if changed { currentL2Consent = nil }
-        currentCloudSettings = resolved
-        Self.cloudSettingsSaved(.connection, store: configStore, publisher: self)
-        // Persist the independent provider edits, but defer AI publication until
-        // a successful settings transaction clears the L2 fault.
-        guard !l2SettingsFault else { return }
-        l2ConfigRevision = configRevision
-        l2CapabilityRevision = capabilityRevision
-        publishCloudSettingsChange()
-        if cloudSettingsPersistence is SystemCloudSettingsPersistence { reloadConfigurationMirrorFromStore() }
+        guard l2ConfigRevision < .max, l2CapabilityRevision < .max else { throw CloudSettingsApplyError.revisionOverflow }
+        try Self.saveCloudChange(store: configStore) {
+            do { try cloudSettingsPersistence.saveSettings(resolved) }
+            catch { throw CloudSettingsApplyError.preferencesWriteFailed }
+        }
     }
 
     static func validateCloudSettings(_ settings: CloudAISettings) throws {
@@ -344,34 +331,26 @@ extension InputController {
         }
     }
     @MainActor
-    private func persistCloudSettings(_ settings: CloudAISettings) throws {
-        do { try cloudSettingsPersistence.saveSettings(settings) } catch {
-            throw CloudSettingsApplyError.preferencesWriteFailed
-        }
-    }
-
-    @MainActor
-    func refreshSavedCloudSettings() {
-        currentCloudSettings = cloudSettingsPersistence.loadSettings()
+    func refreshSavedCloudSettings(_ saved: LingxiConfiguration) {
+        let refreshLocalTranslation = saved.provider == .local && (config.provider != .local || config.aiEnabled != saved.aiEnabled)
+        config = saved
+        let cloud = cloudSettingsPersistence.loadSettings()
+        currentCloudSettings = cloud
+        let settings = l2SettingsStoreInternal.load()
         currentL2Consent = l2SettingsStoreInternal.loadConsent()
-        if inputMode == .translation || self === InputController.active { reloadConfigurationMirrorFromStore() }
-        guard !l2SettingsFault else { return }
+        currentProviderPolicy = settings.provider
+        if refreshLocalTranslation { refreshTranslationSettings() }
+        func snapshot() -> L2ConfigV2 {
+            Self.makeL2ConfigV2(settings: settings, consent: currentL2Consent, configRevision: l2ConfigRevision,
+                                capabilityRevision: l2CapabilityRevision, endpoint: cloud.endpoint, hasCloudKey: !cloud.apiKey.isEmpty)
+        }
+        // Publishing an identical local config resets scoring, candidates and context.
+        if settings.provider == .local, currentL2Config == snapshot() { return }
         l2ConfigRevision &+= 1
         l2CapabilityRevision &+= 1
-        publishCloudSettingsChange()
-    }
-
-    /// 成功保存后：以新 revision 重建 V2 配置（同 settings/consent），恰好一次 ConfigChangedV2，再刷新镜像。
-    @MainActor
-    private func publishCloudSettingsChange() {
-        guard let coordinator = trackB, currentL2Config != nil else { return }
-        let cloud = currentCloudSettings ?? cloudSettingsPersistence.loadSettings()
-        let config = Self.makeL2ConfigV2(settings: l2SettingsStoreInternal.load(), consent: currentL2Consent,
-                                         configRevision: l2ConfigRevision,
-                                         capabilityRevision: l2CapabilityRevision,
-                                         endpoint: cloud.endpoint, hasCloudKey: !cloud.apiKey.isEmpty)
-        currentL2Config = config
-        coordinator.updateL2Config(config, now_ms: coordinator.clock())
-        refreshCloudPolicy()
+        let updated = snapshot()
+        currentL2Config = updated
+        if let coordinator = trackB { coordinator.updateL2Config(updated, now_ms: coordinator.clock()) }
+        if settings.provider == .local { refreshCloudPolicy() }
     }
 }

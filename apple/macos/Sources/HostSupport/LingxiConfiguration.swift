@@ -641,28 +641,28 @@ public struct L2ConsentRecord: Codable, Equatable, Sendable {
 
 public final class LingxiConfigurationStore: @unchecked Sendable {
     public static let shared = LingxiConfigurationStore()
-    public enum CloudChange: String, CaseIterable, Sendable {
-        case connection = "云端地址、模型和密钥"
-        case translation = "翻译设置"
-        case ai = "AI 开关与提供方"
-        case candidateConsent = "候选授权"
-        case l3Consent = "L3 授权"
-        case voiceConsent = "语音授权"
-        case voiceEnabled = "语音总开关"
-        case voiceRefinement = "语音精修开关"
-    }
-
-    // Process-local only. Restarting the input method restores the last saved policy.
-    @MainActor public private(set) var pendingCloudChanges: Set<CloudChange> = []
-    @MainActor public var cloudSuspended: Bool { !pendingCloudChanges.isEmpty }
+    // A successful nested write must neither reopen an outer write nor erase a failure.
+    @MainActor private var cloudWrites = 0
+    @MainActor private var needsCloudConfirmation = false
+    @MainActor public var cloudSuspended: Bool { cloudWrites > 0 || needsCloudConfirmation }
     @MainActor public var cloudPauseReason: String? {
-        guard cloudSuspended else { return nil }
-        let names = CloudChange.allCases.filter(pendingCloudChanges.contains).map(\.rawValue)
-        return "云端运行已暂停，请重新保存" + names.joined(separator: "、") + "。"
+        cloudSuspended ? "云端运行已暂停，请到偏好设置的云端页核对并选择「恢复云端」。" : nil
     }
 
-    @MainActor public func beginCloudChange(_ change: CloudChange) { pendingCloudChanges.insert(change) }
-    @MainActor public func finishCloudChange(_ change: CloudChange) { pendingCloudChanges.remove(change) }
+    @MainActor public func withCloudWrite(_ write: () throws -> Void) rethrows {
+        cloudWrites += 1
+        defer { cloudWrites -= 1 }
+        do { try write() } catch {
+            needsCloudConfirmation = true
+            throw error
+        }
+    }
+
+    @MainActor public func resumeConfirmedCloud() -> Bool {
+        guard cloudWrites == 0, needsCloudConfirmation else { return false }
+        needsCloudConfirmation = false
+        return true
+    }
 
     private let fileURL: URL
     public var directoryURL: URL { fileURL.deletingLastPathComponent() }

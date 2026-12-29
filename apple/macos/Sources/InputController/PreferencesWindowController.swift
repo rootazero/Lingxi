@@ -1215,6 +1215,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             apiKeyHint,
             saveCloudButton,
             consentButton,
+            NSButton(title: "恢复云端", target: self, action: #selector(resumeCloud)),
             cloudStatusLabel
         ])
         let aiStack = NSStackView(views: [aiMasterSection, l2Section, l3Section, cloudSection])
@@ -1814,9 +1815,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let revision = (current.voiceCloudConsent?.policyRevision ?? 0) &+ 1
             current.voiceCloudConsent = .init(origin: address.origin, target: address.consentTarget,
                                                policyRevision: max(1, revision), granted: !revoke)
-            InputController.beginCloudSettingsChange(.voiceConsent, store: configStore)
-            try configStore.save(current)
-            InputController.cloudSettingsSaved(.voiceConsent, store: configStore)
+            try InputController.saveCloudChange(store: configStore) { try configStore.save(current) }
             refreshVoiceRouteSummary()
         } catch { voiceRouteLabel.stringValue = cloudPauseReason ?? "未能保存语音精修授权，请重试。" }
     }
@@ -1870,13 +1869,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    private func saveVoiceSettings(change: LingxiConfigurationStore.CloudChange? = nil) {
+    private func saveVoiceSettings(changesRoute: Bool = false) {
         do {
             try voiceSettings.hotkey.validate()
-            if let change { InputController.beginCloudSettingsChange(change, store: configStore) }
-            try voiceSettingsStore.save(voiceSettings)
-            if let change { InputController.cloudSettingsSaved(change, store: configStore) }
-            voicePipeline?.applySavedSettings(voiceSettings, refreshRoute: change != nil)
+            if changesRoute {
+                try InputController.saveCloudChange(store: configStore) { try voiceSettingsStore.save(voiceSettings) }
+            } else {
+                try voiceSettingsStore.save(voiceSettings)
+            }
+            voicePipeline?.applySavedSettings(voiceSettings, refreshRoute: changesRoute)
             refreshVoiceRouteSummary()
             refreshVoiceHotkeyStatus()
         } catch {
@@ -1887,20 +1888,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     @objc private func voiceSettingsChanged(_ sender: Any?) {
-        let change: LingxiConfigurationStore.CloudChange?
+        var changesRoute = true
         if sender as? NSButton === voiceEnabledButton, voiceSettings.enabled != (voiceEnabledButton.state == .on) {
             voiceSettings.enabled = voiceEnabledButton.state == .on
-            change = .voiceEnabled
         } else if sender as? NSButton === voiceRefinementButton, voiceSettings.refinementEnabled != (voiceRefinementButton.state == .on) {
             voiceSettings.refinementEnabled = voiceRefinementButton.state == .on
-            change = .voiceRefinement
         } else {
-            change = nil
+            changesRoute = false
         }
         if let dismissDelay = voiceOverlayDismissDelayPopup.selectedItem?.representedObject as? Int {
             voiceSettings.overlayDismissDelaySeconds = VoiceSettings.normalizedOverlayDismissDelaySeconds(dismissDelay)
         }
-        saveVoiceSettings(change: change)
+        saveVoiceSettings(changesRoute: changesRoute)
     }
 
     @objc private func voiceLocaleChanged(_ sender: Any?) {
@@ -2561,14 +2560,59 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             if let controller = activeController() {
                 try controller.applyL2Settings(store.load(), consent: record)
             } else {
-                InputController.beginCloudSettingsChange(.candidateConsent, store: configStore)
-                try store.saveConsent(record)
-                InputController.cloudSettingsSaved(.candidateConsent, store: configStore)
+                try InputController.saveCloudChange(store: configStore) { try store.saveConsent(record) }
             }
             updateL2Status(settings: store.load(), cloud: saved)
             let status = revoke ? "已撤销云端候选授权。" : "已授权云端候选。"
             showCloudStatus(status + (saved.apiKey.isEmpty ? "请先填写密钥。" : ""), error: false)
         } catch { showCloudStatus("未能保存授权。", error: true) }
+    }
+
+    @objc private func resumeCloud() {
+        confirmCloudRecovery { message in
+            let alert = NSAlert()
+            alert.messageText = "按已保存的设置恢复云端？"
+            alert.informativeText = message
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "恢复云端")
+            return alert.runModal() == .alertSecondButtonReturn
+        }
+    }
+
+    func confirmCloudRecovery(_ confirm: (String) -> Bool) {
+        let store = activeController()?.configStore ?? configStore
+        guard store.cloudSuspended else { showCloudStatus("云端未暂停。", error: false); return }
+        do {
+            let saved = try store.load()
+            let voice = try voiceSettingsStore.load()
+            let endpoint = saved.cloudEndpoint
+            let address = try CloudEndpoint(endpoint)
+            func state(_ enabled: Bool) -> String { enabled ? "开" : "关" }
+            func grant(_ valid: Bool) -> String { valid ? "已授权" : "未授权" }
+            guard confirm("""
+            目的地址：\(address.consentTarget)
+            模型：\(saved.cloudModel)　密钥：\((saved.cloudApiKey ?? "").isEmpty ? "未设置" : "已设置")
+            AI：\(state(saved.aiEnabled))　提供方：\(saved.provider == .cloud ? "云端" : "本地")　隐私模式：\(state(saved.privacyMode))
+            候选：\(state(saved.l2Enabled))，\(grant(CloudGatekeeper.authorizesCandidate(saved.candidateConsent, address: address)))
+            L3：\(state(saved.l3AutoSentenceCorrection))，\(grant(saved.l3AutoConsentIsValid))
+            翻译：随 AI 总开关（\(state(saved.aiEnabled))），\(grant(TranslationSettingsController.isApproved(saved)))
+            语音：\(state(voice.enabled))，精修：\(state(voice.refinementEnabled))，\(grant(saved.voiceCloudConsent?.authorizes(endpoint) == true))
+            """) else { return }
+            guard try store.load() == saved, try voiceSettingsStore.load() == voice else {
+                readStoredValue()
+                refreshVoiceControls()
+                showCloudStatus("设置已变化，请重新核对后确认。", error: true)
+                return
+            }
+            InputController.refreshCloudMirrors(store: store, saved: saved)
+            guard store.resumeConfirmedCloud() else { showCloudStatus("请等待保存完成。", error: true); return }
+            InputController.reopenCloud(store: store)
+            readStoredValue()
+            refreshVoiceControls()
+            showCloudStatus("云端暂停已解除，各用途仍须有效授权。", error: false)
+        } catch {
+            showCloudStatus("无法核对已保存的云端或语音设置，请修复后重试。", error: true)
+        }
     }
 
     @objc private func saveCloudSettings(_ sender: NSButton) {
@@ -2588,9 +2632,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 try controller.applyCloudSettings(settings, key: key)
             } else {
                 try InputController.validateCloudSettings(settings)
-                InputController.beginCloudSettingsChange(.connection, store: configStore)
-                try settingsStore.save(settings, key: key)
-                InputController.cloudSettingsSaved(.connection, store: configStore)
+                try InputController.saveCloudChange(store: configStore) { try settingsStore.save(settings, key: key) }
             }
             let saved = settingsStore.load()
             displayedCloud = saved
@@ -3131,11 +3173,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let controller = activeController()
         do {
             if let controller {
-                try controller.applyL2Settings(updated, consent: nil, change: .l3Consent)
+                try controller.applyL2Settings(updated, consent: nil)
             } else {
-                InputController.beginCloudSettingsChange(.l3Consent, store: configStore)
-                try activeStore().save(updated)
-                InputController.cloudSettingsSaved(.l3Consent, store: configStore)
+                try InputController.saveCloudChange(store: configStore) { try activeStore().save(updated) }
             }
             loadedL2.l3AutoSentenceCorrection = enable
             loadedL2.l3AutoConsent = consent
@@ -3202,9 +3242,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 try controller.applyL2Settings(updated, consent: nil)
                 showAIStatus("AI 设置已保存，活动控制器已更新。", error: false)
             } else {
-                InputController.beginCloudSettingsChange(.ai, store: configStore)
-                try activeStore().save(updated)
-                InputController.cloudSettingsSaved(.ai, store: configStore)
+                try InputController.saveCloudChange(store: configStore) { try activeStore().save(updated) }
                 showAIStatus("AI 设置已保存。控制器未激活。", error: false)
             }
             displayedL2 = updated

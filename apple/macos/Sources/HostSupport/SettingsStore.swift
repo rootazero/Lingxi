@@ -114,6 +114,13 @@ public struct L2Consent: Equatable, Sendable {
     }
 }
 
+extension LingxiConfiguration {
+    public var candidateConsent: L2Consent? {
+        l2Consent.map { L2Consent(origin: $0.origin, target: $0.target, policyRevision: $0.policyRevision,
+                                  fieldScope: $0.fieldScope, granted: $0.granted) }
+    }
+}
+
 public final class L2SettingsStore: @unchecked Sendable {
     private let configStore: LingxiConfigurationStore
     private let logger = Logger(subsystem: "com.lingxi.inputmethod", category: "L2SettingsStore")
@@ -173,9 +180,7 @@ public final class L2SettingsStore: @unchecked Sendable {
     }
 
     public func loadConsent() -> L2Consent? {
-        guard let record = try? configStore.load(), let value = record.l2Consent else { return nil }
-        return L2Consent(origin: value.origin, target: value.target, policyRevision: value.policyRevision,
-                         fieldScope: value.fieldScope, granted: value.granted)
+        try? configStore.load().candidateConsent
     }
 
     public func saveConsent(_ consent: L2Consent) throws {

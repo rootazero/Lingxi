@@ -233,7 +233,11 @@ final class QuickReplyCoordinator {
         task = Task { [weak self] in
             let result: Result<String, Error>
             do {
-                result = .success(try await service.generate(input: input, confirmedTarget: confirmedTarget))
+                result = .success(try await service.generate(input: input, confirmedTarget: confirmedTarget) { [weak self] in
+                    guard let self else { return false }
+                    return self.readiness() == .ready && !self.secureProvider() && self.privacyAllowed()
+                        && self.pinnedTarget == self.targetProvider()
+                })
             } catch {
                 result = .failure(error)
             }
@@ -357,7 +361,7 @@ extension InputController {
     /// 生命周期入口：停用 / 会话结束 / 窗口关闭时由 controller 调用，取消在途请求并关闭窗口。
     @MainActor
     func cancelQuickReply() {
-        QuickReplyRuntime.shared?.cancel()
+        QuickReplyRuntime.cancelIfBound(to: self)
     }
 
     /// 生成时读取云端就绪状态：AI 总开关、provider、config.json 中的 key。
@@ -398,6 +402,10 @@ enum QuickReplyRuntime {
 
     static var shared: QuickReplyCoordinator? { coordinatorStorage }
 
+    static func cancelIfBound(to controller: InputController) {
+        if boundController === controller { coordinatorStorage?.cancel() }
+    }
+
     static func coordinator(for controller: InputController) -> QuickReplyCoordinator {
         if let cached = coordinatorStorage, boundController === controller { return cached }
         // controller 变了（或上一个 owner 已释放）：先取消旧协调器的在途请求、作废旧预览，
@@ -410,7 +418,7 @@ enum QuickReplyRuntime {
         boundController = nil
         weak let weakController = controller
         let coordinator = QuickReplyCoordinator(
-            service: CloudQuickReplyService(),
+            service: CloudQuickReplyService(settingsStore: CloudAISettingsStore(configStore: controller.configStore)),
             clipboardProvider: {
                 // 仅在此处（菜单点击路径）读取一次；无 timer / 无轮询。
                 NSPasteboard.general.string(forType: .string)

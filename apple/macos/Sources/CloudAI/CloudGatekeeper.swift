@@ -1,6 +1,7 @@
 import AIHostBridge
 import Foundation
 import HostSupport
+import LingxiAIShared
 import os
 
 // MARK: - CloudFacts
@@ -109,7 +110,10 @@ public final class CloudGatekeeper {
     private var cloudTasks: [UUID: Task<Data, Error>] = [:]
     private let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "CloudGate")
 
-    public init() {
+    private let configStore: LingxiConfigurationStore?
+
+    public init(configStore: LingxiConfigurationStore? = nil) {
+        self.configStore = configStore
         os_log(.info, log: logger, "[Gate] Initialized")
     }
 
@@ -145,12 +149,28 @@ public final class CloudGatekeeper {
             || old.l3AutoConsent != new.l3AutoConsent
     }
 
+    public nonisolated static func authorizesCandidate(_ consent: L2Consent?, address: CloudEndpoint) -> Bool {
+        guard let consent, consent.granted, consent.policyRevision > 0,
+              consent.fieldScope == cloudL2Scope else { return false }
+        return address.matches(origin: consent.origin, target: consent.target)
+    }
+
+    private func savedPolicyAllows(_ requested: CloudL2Configuration, key: String, scope: String) -> Bool {
+        guard let configStore else { return true }
+        guard !configStore.cloudSuspended, let saved = try? configStore.load(),
+              saved.aiEnabled, saved.provider == .cloud, !saved.privacyMode,
+              saved.cloudApiKey == key, saved.cloudModel == requested.model,
+              (try? CloudEndpoint(saved.cloudEndpoint)) == requested.address
+        else { return false }
+        if scope == Self.cloudL3Scope { return saved.l3AutoCorrectionEffective && saved.l3AutoConsent == facts.l3AutoConsent }
+        return saved.l2Enabled && Self.authorizesCandidate(saved.candidateConsent, address: requested.address)
+    }
+
     private func permitsL2(_ requested: CloudL2Configuration) -> Bool {
-        guard let consent = facts.l2Consent, consent.granted, consent.policyRevision > 0,
-              consent.fieldScope == Self.cloudL2Scope, facts.targetConfigured,
+        guard facts.targetConfigured,
               configuration?.address == requested.address, configuration?.model == requested.model,
               l2Admissible(providerOverride: .cloud) else { return false }
-        return requested.address.matches(origin: consent.origin, target: consent.target)
+        return Self.authorizesCandidate(facts.l2Consent, address: requested.address)
     }
 
     /// L2 上行是否允许：旧接口（仅看 ai/secure/mode 三件套）。
@@ -245,6 +265,7 @@ public final class CloudGatekeeper {
         let epoch = cloudEpoch
         let task = Task<Data, Error> { @MainActor in
             guard epoch == self.cloudEpoch, self.permitsL2(configuration), currentSettings() == settings,
+                  self.savedPolicyAllows(configuration, key: settings.apiKey, scope: Self.cloudL2Scope),
                   (try? settings.configuration().completionsURL.absoluteString) == configuration.address.consentTarget,
                   !settings.apiKey.isEmpty else { throw CancellationError() }
             try Task.checkCancellation()
@@ -291,6 +312,7 @@ public final class CloudGatekeeper {
         let task = Task<Data, Error> { @MainActor in
             guard epoch == self.cloudEpoch,
                   self.permitsL2(requested),
+                  self.savedPolicyAllows(requested, key: apiKey, scope: Self.cloudL2Scope),
                   self.l2Admissible(providerOverride: .cloud, requireAssociation: associations) else {
                 throw CancellationError()
             }
@@ -341,7 +363,8 @@ public final class CloudGatekeeper {
         let id = UUID()
         let epoch = cloudEpoch
         let task = Task<Data, Error> { @MainActor in
-            guard epoch == self.cloudEpoch, self.permitsL3(requested, request: request) else {
+            guard epoch == self.cloudEpoch, self.permitsL3(requested, request: request),
+                  self.savedPolicyAllows(requested, key: apiKey, scope: Self.cloudL3Scope) else {
                 throw CancellationError()
             }
             try Task.checkCancellation()

@@ -24,6 +24,11 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         guard let controller = InputController(server: nil, delegate: nil, client: nil) else {
             XCTFail("InputController init returned nil"); fatalError()
         }
+        // The IMK initializer uses the process-wide store. Isolate its failure latch across tests.
+        addTeardownBlock { @MainActor in
+            let preferences = PreferencesWindowController(configStore: .shared, presentsWindows: false, activeController: { nil })
+            preferences.confirmCloudRecovery { _ in true }
+        }
         // 1) 注入隔离 store。
         controller.replaceL2SettingsStore(store)
         // 2) 注入真实协调器（RecordingBridge 是协议替身，process 只记录事件）。
@@ -165,7 +170,8 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
             fault.enabled = false
             try controller.applyL2Settings(settings, consent: nil)
             let reaccepted = try XCTUnwrap(controller.currentL2Configuration)
-            XCTAssertGreaterThan(reaccepted.configRevision, accepted.configRevision)
+            XCTAssertEqual(reaccepted, accepted)
+            XCTAssertTrue(controller.cloudSettingsFault)
             try store.save(L2Settings(aiMasterEnabled: true, l2Enabled: !enabled, provider: .local))
             reactivate()
             let changed = try XCTUnwrap(controller.currentL2Configuration)
@@ -195,8 +201,8 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         })
     }
 
-    func testFailedConsentOnlyRecoversOnMatchingRetry() async throws {
-        for change in [LingxiConfigurationStore.CloudChange.candidateConsent, .l3Consent] {
+    func testFailedConsentRequiresConfirmationAfterMatchingRetry() async throws {
+        for candidate in [true, false] {
             let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
             let fault = ConsentWriteSwitch()
             let shared = h.controller.configStore
@@ -207,7 +213,7 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
                                                            activeController: { h.controller })
             preferences.showWindow()
             func save() throws {
-                if change == .candidateConsent {
+                if candidate {
                     var consent = CloudL2Fixtures.consent
                     consent.granted = false
                     try h.controller.applyL2Settings(h.store.load(), consent: consent)
@@ -216,19 +222,22 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
                 }
             }
             fault.enabled = true
-            if change == .candidateConsent { XCTAssertThrowsError(try save()) } else { try save() }
+            if candidate { XCTAssertThrowsError(try save()) } else { try save() }
             fault.enabled = false
             try h.controller.applyL2Settings(h.store.load(), consent: nil)
-            XCTAssertEqual(shared.pendingCloudChanges, [change])
+            XCTAssertTrue(shared.cloudSuspended)
             XCTAssertNil(h.coordinator.cloudPolicy)
             preferences.showWindow()
-            XCTAssertTrue(preferences.cloudStatusText.contains(change.rawValue))
-            XCTAssertTrue(preferences.l2StatusText.contains(change.rawValue))
-            XCTAssertTrue(preferences.l3AutoStatusText.contains(change.rawValue))
+            XCTAssertTrue(preferences.cloudStatusText.contains("恢复云端"))
+            XCTAssertTrue(preferences.l2StatusText.contains("恢复云端"))
+            XCTAssertTrue(preferences.l3AutoStatusText.contains("恢复云端"))
             try save()
-            XCTAssertTrue(shared.pendingCloudChanges.isEmpty)
+            XCTAssertTrue(shared.cloudSuspended)
+            XCTAssertNil(h.coordinator.cloudPolicy)
+            preferences.confirmCloudRecovery { _ in true }
+            XCTAssertFalse(shared.cloudSuspended)
             XCTAssertNotNil(h.coordinator.cloudPolicy)
-            if change == .candidateConsent {
+            if candidate {
                 XCTAssertEqual(h.store.loadConsent()?.granted, false)
                 XCTAssertEqual(h.coordinator.cloudPolicy?.consentGranted, false)
                 XCTAssertEqual(h.coordinator.currentL2Config?.cloudReady, false)
@@ -258,14 +267,18 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         fault.enabled = false
         preferences.grantL3Auto(origin: "https://api.deepseek.com/v1/chat/completions")
         XCTAssertTrue(h.store.load().l3AutoSentenceCorrection)
-        XCTAssertTrue(h.controller.l2SettingsFault)
+        XCTAssertTrue(h.controller.cloudSettingsFault)
         XCTAssertNil(h.coordinator.cloudPolicy)
         h.type("ni")
         h.wake()
         await h.quiesce()
         XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
         try h.controller.applyL2Settings(disabled, consent: nil)
-        XCTAssertFalse(h.controller.l2SettingsFault)
+        XCTAssertTrue(h.controller.cloudSettingsFault)
+        XCTAssertFalse(h.controller.config.aiEnabled)
+        XCTAssertEqual(h.controller.currentL2Configuration?.aiEnabled, false)
+        preferences.confirmCloudRecovery { _ in true }
+        XCTAssertFalse(h.controller.cloudSettingsFault)
     }
 
     func testMissingKeyNotReadyAfterConsentOrReopening() throws {
@@ -282,7 +295,7 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         }
     }
 
-    func testEndpointSaveAndReloadShowRuntimePausedUntilValidAIRetry() throws {
+    func testEndpointSaveAndReloadShowRuntimePausedUntilConfirmation() throws {
         let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-endpoint-fault")
         defer { try? FileManager.default.removeItem(at: directory) }
         let fault = ConsentWriteSwitch()
@@ -311,18 +324,20 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         _ = preferences.perform(NSSelectorFromString("saveCloudSettings:"), with: NSButton())
         XCTAssertEqual(persistence.loadSettings().endpoint, editedEndpoint)
         XCTAssertTrue(preferences.cloudStatusText.contains("已保存"))
-        XCTAssertTrue(controller.l2SettingsFault)
+        XCTAssertTrue(controller.cloudSettingsFault)
         XCTAssertTrue(preferences.l2StatusText.contains("运行已暂停"))
         preferences.showWindow()
         XCTAssertTrue(preferences.l2StatusText.contains("运行已暂停"))
         fault.enabled = false
         _ = preferences.perform(NSSelectorFromString("saveL2:"), with: NSButton())
-        XCTAssertFalse(controller.l2SettingsFault)
+        XCTAssertTrue(controller.cloudSettingsFault)
+        preferences.confirmCloudRecovery { _ in true }
+        XCTAssertFalse(controller.cloudSettingsFault)
         preferences.showWindow()
         XCTAssertTrue(preferences.l2StatusText.contains("请先授权"))
     }
 
-    func testAtomicSettingsFailurePreservesAcceptedStateAndRecoversWithOneWrite() throws {
+    func testAtomicSettingsFailureRefreshesMirrorWhilePausedAndRecoversAfterConfirmation() throws {
         let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-atomic-settings")
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("config.json")
@@ -379,16 +394,16 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         XCTAssertNil(coordinator.cloudPolicy)
         XCTAssertFalse(gate.isAdmissible())
 
-        XCTAssertEqual(controller.currentL2Configuration, published)
-        XCTAssertEqual(controller.l2ConfigRevision, revision)
-        XCTAssertEqual(controller.l2CapabilityRevision, published.capabilityRevision)
-        XCTAssertEqual(bridge.v2Configs.count, eventCount)
+        let refreshed = try XCTUnwrap(controller.currentL2Configuration)
+        XCTAssertEqual(refreshed.configRevision, revision + 1)
+        XCTAssertEqual(refreshed.capabilityRevision, published.capabilityRevision + 1)
+        XCTAssertEqual(bridge.v2Configs.count, eventCount + 1)
         let preActivationEvents = bridge.events.count
         controller.activatePrediction(session: 2, activation: 2, clientToken: 2, secure: false)
-        XCTAssertEqual(controller.currentL2Configuration, published)
-        XCTAssertEqual(controller.l2ConfigRevision, revision)
-        XCTAssertEqual(controller.l2CapabilityRevision, published.capabilityRevision)
-        XCTAssertEqual(Array(bridge.v2Configs.dropFirst(eventCount)), [published])
+        XCTAssertEqual(controller.currentL2Configuration, refreshed)
+        XCTAssertEqual(controller.l2ConfigRevision, refreshed.configRevision)
+        XCTAssertEqual(controller.l2CapabilityRevision, refreshed.capabilityRevision)
+        XCTAssertEqual(Array(bridge.v2Configs.dropFirst(eventCount)), [refreshed, refreshed])
         let legacyEvents = bridge.events.dropFirst(preActivationEvents).filter {
             if case .configChanged = $0.event { return true }
             return false
@@ -401,6 +416,10 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         XCTAssertEqual(failSwitch.writes, 3)
         XCTAssertEqual(try regularStore.load().l2Consent?.policyRevision, consent.policyRevision)
         XCTAssertEqual(try regularStore.load().l3AutoConsent, second.l3AutoConsent)
+        XCTAssertTrue(controller.cloudSettingsFault)
+        XCTAssertFalse(gate.isAdmissible())
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { controller })
+        preferences.confirmCloudRecovery { _ in true }
         XCTAssertEqual(coordinator.cloudPolicy?.origin, "https://api.minimaxi.com")
         XCTAssertTrue(gate.isAdmissible())
     }
@@ -438,7 +457,7 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         fault.enabled = true
         _ = preferences.perform(NSSelectorFromString("saveL2:"), with: NSButton())
         XCTAssertEqual(fault.writes, 2)
-        XCTAssertTrue(controller.l2SettingsFault)
+        XCTAssertTrue(controller.cloudSettingsFault)
         XCTAssertNil(coordinator.cloudPolicy)
         XCTAssertFalse(gate.isAdmissible())
         XCTAssertEqual(controller.currentL2Configuration, config)
@@ -450,7 +469,7 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         XCTAssertEqual(fault.writes, 3)
         XCTAssertEqual(try Data(contentsOf: file), bytes)
         XCTAssertTrue(preferences.l3AutoStatusText.contains("保存失败"))
-        XCTAssertTrue(controller.l2SettingsFault)
+        XCTAssertTrue(controller.cloudSettingsFault)
 
         fault.enabled = false
         _ = preferences.perform(NSSelectorFromString("l3AutoChanged:"), with: disable)
@@ -458,11 +477,13 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         XCTAssertNil(try store.load().l3AutoConsent)
         XCTAssertFalse(try store.load().l3AutoSentenceCorrection)
         XCTAssertTrue(preferences.l3AutoStatusText.contains("授权已撤销"))
-        XCTAssertTrue(controller.l2SettingsFault)
+        XCTAssertTrue(controller.cloudSettingsFault)
         XCTAssertFalse(gate.isAdmissible())
         _ = preferences.perform(NSSelectorFromString("saveL2:"), with: NSButton())
         XCTAssertEqual(fault.writes, 5)
-        XCTAssertFalse(controller.l2SettingsFault)
+        XCTAssertTrue(controller.cloudSettingsFault)
+        preferences.confirmCloudRecovery { _ in true }
+        XCTAssertFalse(controller.cloudSettingsFault)
         XCTAssertTrue(gate.isAdmissible())
     }
 

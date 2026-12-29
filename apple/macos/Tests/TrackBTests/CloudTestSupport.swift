@@ -10,7 +10,7 @@ import AppKit
 import CandidatePanelController
 import CloudAI
 import Foundation
-import HostSupport
+@testable import HostSupport
 @testable import InputController
 import InputMethodKit
 import RustHostBridge
@@ -298,9 +298,22 @@ enum CloudL2Fixtures {
 final class cloudLocalL2Spy: AIL2LanguageModelProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [AIL2Request] = []
+    private var pending: CheckedContinuation<Void, Never>?
+    private var hold = false
+    func holdExactCandidate() { lock.withLock { hold = true } }
+    func releaseCandidate() {
+        lock.withLock { hold = false; pending?.resume(); pending = nil }
+    }
     var requests: [AIL2Request] { lock.withLock { recorded } }
     func run(_ request: AIL2Request) async throws -> AIL2ProviderRawResult {
-        lock.withLock { recorded.append(request) }
+        let delayed = lock.withLock { recorded.append(request); return hold }
+        if delayed {
+            await withCheckedContinuation { continuation in
+                lock.withLock { if hold { pending = continuation } else { continuation.resume() } }
+            }
+            try Task.checkCancellation()
+            return .init(stamp: request.stamp, words: [.init(text: "施害者", normalized_syllables: ["shi", "hai", "zhe"])], associations: [])
+        }
         return .init(stamp: request.stamp, words: [], associations: [])
     }
     func cancel(request_id: UInt64) async {}
@@ -332,6 +345,7 @@ final class CloudL2HostHarness {
          personalExpressions: String? = nil, sessionConfiguration: URLSessionConfiguration? = nil,
          selectionThreshold: Int = LingxiConfiguration.defaultSelectionThreshold,
          scheme: UInt32 = HostConfig.schemeQuanpin,
+         beforeWrite: (@Sendable (LingxiConfiguration) throws -> Void)? = nil,
          secureInputProvider: @escaping @Sendable () -> Bool = { false }) throws {
         cloudHostStubProtocol.reset(behavior)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -350,7 +364,7 @@ final class CloudL2HostHarness {
                               backend: try RustFFIBackend(config: config,
                                 englishPath: temp.appendingPathComponent("none-en").path,
                                 emojiPath: temp.appendingPathComponent("none-emoji").path))
-        let configStore = ConfigTestSupport.makeStore(in: temp)
+        let configStore = LingxiConfigurationStore(fileURL: temp.appendingPathComponent("config.json"), beforeWrite: beforeWrite)
         var configuration = LingxiConfiguration.default
         configuration.selectionThreshold = selectionThreshold
         try configStore.save(configuration)
@@ -362,7 +376,7 @@ final class CloudL2HostHarness {
         let clock = self.clock
         bridge = RecordingRealBridge(RustAIHostBridge(host: host, handleEpoch: epoch, clock: { clock.now }))
         // 隔离 config.json + 隔离凭据存储（不读写生产配置 / 生产 credential store）。
-        let settingsStore = CloudAISettingsStore(configStore: ConfigTestSupport.makeStore(in: temp))
+        let settingsStore = CloudAISettingsStore(configStore: configStore)
         let initialSettings = liveSettings ?? CloudAISettings(
             endpoint: "https://api.deepseek.com",
             model: "test-model",
@@ -375,7 +389,7 @@ final class CloudL2HostHarness {
             sessionConfiguration: sessionConfiguration ?? (liveSettings == nil ? cloudHostStubProtocol.sessionConfiguration() : .ephemeral),
             timers: timers,
             clock: { clock.now }, localL2: localL2)
-        store = L2SettingsStore(configStore: ConfigTestSupport.makeStore(in: temp))
+        store = L2SettingsStore(configStore: configStore)
         try store.save(settings)
         if let consent { try store.saveConsent(consent) }
         controller.replaceL2SettingsStore(store)

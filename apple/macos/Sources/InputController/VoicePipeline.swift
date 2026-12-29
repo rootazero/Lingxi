@@ -15,15 +15,10 @@ public final class VoicePipeline: NSObject {
     // Each IMK controller owns a pipeline, while preferences only notify the active controller.
     private static let pipelines = NSHashTable<VoicePipeline>.weakObjects()
 
-    static func beginCloudSettingsChange(store: LingxiConfigurationStore, policy: Bool = false) {
-        if policy { store.voicePolicySuspended = true } else { store.voiceCloudSuspended = true }
+    static func suspendCloud(store: LingxiConfigurationStore) {
         for pipeline in pipelines.allObjects where pipeline.cloudSettingsStore?.configStore === store {
             pipeline.refinementRouter?.suspendCloud()
         }
-    }
-
-    static func cloudSettingsSaved(store: LingxiConfigurationStore, policy: Bool = false) {
-        if policy { store.voicePolicySuspended = false } else { store.voiceCloudSuspended = false }
     }
 
     public let host: VoiceHost
@@ -200,11 +195,15 @@ public final class VoicePipeline: NSObject {
         canonical.overlayPlacement = .bottomCenter
         canonical.selectedLocaleIdentifier = VoiceSettingsStore.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier)
         canonical.overlayDismissDelaySeconds = VoiceSettings.normalizedOverlayDismissDelaySeconds(settings.overlayDismissDelaySeconds)
-        host.settings = canonical
         try? settingsStore.save(canonical)
-        _ = hotkeyMonitor?.update(hotkey: canonical.hotkey)
+        applySavedSettings(canonical, refreshRoute: true)
+    }
+
+    func applySavedSettings(_ settings: VoiceSettings, refreshRoute: Bool) {
+        host.settings = settings
+        _ = hotkeyMonitor?.update(hotkey: settings.hotkey)
         syncHotkeyMonitor()
-        refreshRefinementRoute()
+        if refreshRoute { refreshRefinementRoute() }
     }
 
     public func updateRoute(
@@ -374,7 +373,7 @@ public final class VoicePipeline: NSObject {
                 voiceConsent: saved?.voiceCloudConsent,
                 savedGate: { [weak self] in
                     guard let self, let store, let saved,
-                          !store.voiceCloudSuspended, !store.voicePolicySuspended,
+                          !store.cloudSuspended,
                           let voice = try? self.settingsStore.load(), voice.enabled, voice.refinementEnabled,
                           !self.targetAdapter.isSecureInputEnabled(),
                           self.targetAdapter.currentTarget() == self.refinementRouter?.routeState.target,

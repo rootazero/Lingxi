@@ -1626,6 +1626,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if category == .voice {
             refreshVoiceControls()
             reloadVoiceModels()
+        } else if category == .cloud {
+            showCloudStatus("", error: cloudPauseReason != nil)
+            updateL2Status(settings: activeStore().load(), cloud: settingsStore.load())
+            refreshL3Status()
         }
     }
 
@@ -1761,9 +1765,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
+    private var cloudPauseReason: String? {
+        (activeController()?.configStore ?? configStore).cloudPauseReason
+    }
+
     private func refreshVoiceRouteSummary() {
-        let suspended = configStore.voiceCloudSuspended || configStore.voicePolicySuspended
-        let reason = suspended ? "云端设置保存失败，请重新保存。" :
+        let reason = cloudPauseReason ??
             (!voiceSettings.refinementEnabled ? "语音精修开关已关闭。" : "")
         voiceRouteLabel.stringValue = reason + Self.voiceRouteSummary(configuration: (try? configStore.load()) ?? .default)
     }
@@ -1791,7 +1798,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         alert.addButton(withTitle: "取消")
         alert.addButton(withTitle: revoke ? "撤销" : "允许")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
+        saveVoiceConsent(confirmed: saved)
+    }
+
+    func saveVoiceConsent(confirmed saved: LingxiConfiguration) {
         do {
+            let address = try CloudEndpoint(saved.cloudEndpoint)
+            let revoke = saved.voiceCloudConsent?.authorizes(saved.cloudEndpoint) == true
             var current = try configStore.load()
             guard try CloudEndpoint(current.cloudEndpoint) == address,
                   current.voiceCloudConsent == saved.voiceCloudConsent else {
@@ -1801,11 +1814,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let revision = (current.voiceCloudConsent?.policyRevision ?? 0) &+ 1
             current.voiceCloudConsent = .init(origin: address.origin, target: address.consentTarget,
                                                policyRevision: max(1, revision), granted: !revoke)
-            VoicePipeline.beginCloudSettingsChange(store: configStore)
+            InputController.beginCloudSettingsChange(.voiceConsent, store: configStore)
             try configStore.save(current)
-            VoicePipeline.cloudSettingsSaved(store: configStore)
+            InputController.cloudSettingsSaved(.voiceConsent, store: configStore)
             refreshVoiceRouteSummary()
-        } catch { voiceRouteLabel.stringValue = "未能保存语音精修授权，请重试。" }
+        } catch { voiceRouteLabel.stringValue = cloudPauseReason ?? "未能保存语音精修授权，请重试。" }
     }
 
     private func reloadVoiceModels() {
@@ -1857,26 +1870,37 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    private func saveVoiceSettings() {
+    private func saveVoiceSettings(change: LingxiConfigurationStore.CloudChange? = nil) {
         do {
             try voiceSettings.hotkey.validate()
+            if let change { InputController.beginCloudSettingsChange(change, store: configStore) }
             try voiceSettingsStore.save(voiceSettings)
-            voicePipeline?.update(settings: voiceSettings)
+            if let change { InputController.cloudSettingsSaved(change, store: configStore) }
+            voicePipeline?.applySavedSettings(voiceSettings, refreshRoute: change != nil)
             refreshVoiceRouteSummary()
             refreshVoiceHotkeyStatus()
         } catch {
             refreshVoiceControls()
+            refreshVoiceRouteSummary()
             voiceModelStatusLabel.stringValue = "保存语音设置失败：\(error.localizedDescription)"
         }
     }
 
     @objc private func voiceSettingsChanged(_ sender: Any?) {
-        voiceSettings.enabled = voiceEnabledButton.state == .on
-        voiceSettings.refinementEnabled = voiceRefinementButton.state == .on
+        let change: LingxiConfigurationStore.CloudChange?
+        if sender as? NSButton === voiceEnabledButton, voiceSettings.enabled != (voiceEnabledButton.state == .on) {
+            voiceSettings.enabled = voiceEnabledButton.state == .on
+            change = .voiceEnabled
+        } else if sender as? NSButton === voiceRefinementButton, voiceSettings.refinementEnabled != (voiceRefinementButton.state == .on) {
+            voiceSettings.refinementEnabled = voiceRefinementButton.state == .on
+            change = .voiceRefinement
+        } else {
+            change = nil
+        }
         if let dismissDelay = voiceOverlayDismissDelayPopup.selectedItem?.representedObject as? Int {
             voiceSettings.overlayDismissDelaySeconds = VoiceSettings.normalizedOverlayDismissDelaySeconds(dismissDelay)
         }
-        saveVoiceSettings()
+        saveVoiceSettings(change: change)
     }
 
     @objc private func voiceLocaleChanged(_ sender: Any?) {
@@ -2537,7 +2561,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             if let controller = activeController() {
                 try controller.applyL2Settings(store.load(), consent: record)
             } else {
+                InputController.beginCloudSettingsChange(.candidateConsent, store: configStore)
                 try store.saveConsent(record)
+                InputController.cloudSettingsSaved(.candidateConsent, store: configStore)
             }
             updateL2Status(settings: store.load(), cloud: saved)
             let status = revoke ? "已撤销云端候选授权。" : "已授权云端候选。"
@@ -2562,9 +2588,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 try controller.applyCloudSettings(settings, key: key)
             } else {
                 try InputController.validateCloudSettings(settings)
-                VoicePipeline.beginCloudSettingsChange(store: configStore)
+                InputController.beginCloudSettingsChange(.connection, store: configStore)
                 try settingsStore.save(settings, key: key)
-                VoicePipeline.cloudSettingsSaved(store: configStore)
+                InputController.cloudSettingsSaved(.connection, store: configStore)
             }
             let saved = settingsStore.load()
             displayedCloud = saved
@@ -2627,6 +2653,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         loadedL3Consent = store.loadL3AutoConsent()
         refreshL3Status()
         updateL2Status(settings: loaded, cloud: settings)
+        showCloudStatus("", error: cloudPauseReason != nil)
+        refreshVoiceRouteSummary()
         refreshPrivacyControls()
         refreshHistoryControls()
         refreshGeneralControls()
@@ -2932,8 +2960,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 根据当前加载的 L2 设置 + endpoint 推导「当前不可用原因」。
     /// 映射与 `InputController.cloudPolicy(for:consent:endpoint:)` 一致：仅在主线程读写控件。
     private func updateL2Status(settings: L2Settings, cloud: CloudAISettings) {
-        if activeController()?.l2SettingsFault == true {
-            showAIStatus("AI 运行已暂停：请重新保存 AI 设置。", error: true)
+        if cloudPauseReason != nil {
+            showAIStatus("", error: true)
             return
         }
         let reason = Self.l2UnavailableReason(settings: settings, cloud: cloud, consent: activeStore().loadConsent())
@@ -2978,7 +3006,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func showCloudStatus(_ text: String, error: Bool) {
-        cloudStatusLabel.stringValue = text
+        cloudStatusLabel.stringValue = text + (cloudPauseReason ?? "")
         cloudStatusLabel.textColor = error ? .systemRed : .secondaryLabelColor
     }
 
@@ -3103,9 +3131,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let controller = activeController()
         do {
             if let controller {
-                try controller.applyL2Settings(updated, consent: nil)
+                try controller.applyL2Settings(updated, consent: nil, change: .l3Consent)
             } else {
+                InputController.beginCloudSettingsChange(.l3Consent, store: configStore)
                 try activeStore().save(updated)
+                InputController.cloudSettingsSaved(.l3Consent, store: configStore)
             }
             loadedL2.l3AutoSentenceCorrection = enable
             loadedL2.l3AutoConsent = consent
@@ -3138,19 +3168,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             origin: origin,
             hostAvailability: hostAvailability)
         // 展示态使用与运行时相同的完整门槛；未证实宿主和关闭总开关都不能显示已生效。
-        let effective = activeController()?.l2SettingsFault != true && L3AutoConsentPolicy.isEffective(
+        let effective = cloudPauseReason == nil && L3AutoConsentPolicy.isEffective(
             aiMasterEnabled: loadedL2.aiMasterEnabled,
             enabled: loadedL2.l3AutoSentenceCorrection,
             provider: loadedL2.provider,
             consent: loadedL3Consent,
             origin: origin,
             hostAvailability: hostAvailability)
-        l3AutoStatusLabel.stringValue = status + "\n当前生效：" + (effective ? "是" : "否")
+        l3AutoStatusLabel.stringValue = status + "\n当前生效：" + (effective ? "是" : "否") + (cloudPauseReason ?? "")
         l3AutoStatusLabel.textColor = .secondaryLabelColor
     }
 
     private func showL3StatusText(_ text: String, error: Bool) {
-        l3AutoStatusLabel.stringValue = text
+        l3AutoStatusLabel.stringValue = text + (cloudPauseReason ?? "")
         l3AutoStatusLabel.textColor = error ? .systemRed : .secondaryLabelColor
     }
 
@@ -3172,9 +3202,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 try controller.applyL2Settings(updated, consent: nil)
                 showAIStatus("AI 设置已保存，活动控制器已更新。", error: false)
             } else {
-                VoicePipeline.beginCloudSettingsChange(store: configStore, policy: true)
+                InputController.beginCloudSettingsChange(.ai, store: configStore)
                 try activeStore().save(updated)
-                VoicePipeline.cloudSettingsSaved(store: configStore, policy: true)
+                InputController.cloudSettingsSaved(.ai, store: configStore)
                 showAIStatus("AI 设置已保存。控制器未激活。", error: false)
             }
             displayedL2 = updated
@@ -3196,7 +3226,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     var cloudStatusText: String { cloudStatusLabel.stringValue }
 
     private func showAIStatus(_ text: String, error: Bool) {
-        l2StatusLabel.stringValue = text
+        l2StatusLabel.stringValue = text + (cloudPauseReason ?? "")
         l2StatusLabel.textColor = error ? .systemRed : .secondaryLabelColor
     }
 

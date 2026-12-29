@@ -102,7 +102,9 @@ extension InputController {
 
     /// Current owning-boundary facts only; no disk/model I/O on readiness/key handling.
     var currentLocalAIAllowed: Bool {
-        !isWubiActive && !cloudSettingsFault && currentClientToken != 0 && currentL2Config?.aiEnabled == true
+        let store = configStore
+        let connectionFault = MainActor.assumeIsolated { store.pendingCloudChanges.contains(.connection) }
+        return !isWubiActive && !connectionFault && currentClientToken != 0 && currentL2Config?.aiEnabled == true
             && lastPrivacyDecision?.aiAllowed == true && !lastSecureForTrackB && !secureInputProvider()
     }
 
@@ -162,7 +164,7 @@ extension InputController {
 
     /// 当前 MainActor 策略镜像；任何必要事实缺失或设置处于失败态 → `nil`（gate 关闭）。
     func currentCloudPolicy() -> CloudPolicy? {
-        guard !cloudSettingsFault, !l2SettingsFault, let config = currentL2Config, currentClientToken != 0 else { return nil }
+        guard !cloudSettingsFault, let config = currentL2Config, currentClientToken != 0 else { return nil }
         let consent = currentL2Consent
         let cloud = currentCloudSettings ?? cloudSettingsPersistence.loadSettings()
         let normalizedEndpoint = cloud.endpoint
@@ -315,7 +317,7 @@ extension InputController {
         let previousEndpoint = previous.endpoint
         let settings = draft
         let changed = (try? CloudEndpoint(previousEndpoint).consentTarget) != (try? CloudEndpoint(settings.endpoint).consentTarget)
-        beginCloudSettingsChange()
+        Self.beginCloudSettingsChange(.connection, store: configStore)
         let resolvedKey = key.map { $0.resolve(previous: previous.apiKey, targetChanged: changed) ?? "" } ?? settings.apiKey
         if key == nil && resolvedKey.isEmpty { throw CloudSettingsApplyError.missingAPIKey }
         let resolved = CloudAISettings(endpoint: settings.endpoint, model: settings.model,
@@ -326,8 +328,7 @@ extension InputController {
         try persistCloudSettings(resolved)
         if changed { currentL2Consent = nil }
         currentCloudSettings = resolved
-        cloudSettingsFault = false
-        VoicePipeline.cloudSettingsSaved(store: configStore)
+        Self.cloudSettingsSaved(.connection, store: configStore, publisher: self)
         // Persist the independent provider edits, but defer AI publication until
         // a successful settings transaction clears the L2 fault.
         guard !l2SettingsFault else { return }
@@ -350,12 +351,10 @@ extension InputController {
     }
 
     @MainActor
-    func translationSettingsSaved() {
+    func refreshSavedCloudSettings() {
         currentCloudSettings = cloudSettingsPersistence.loadSettings()
         currentL2Consent = l2SettingsStoreInternal.loadConsent()
-        cloudSettingsFault = false
-        VoicePipeline.cloudSettingsSaved(store: configStore)
-        reloadConfigurationMirrorFromStore()
+        if inputMode == .translation || self === InputController.active { reloadConfigurationMirrorFromStore() }
         guard !l2SettingsFault else { return }
         l2ConfigRevision &+= 1
         l2CapabilityRevision &+= 1

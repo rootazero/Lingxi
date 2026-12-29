@@ -47,6 +47,13 @@ final class CloudL2SettingsTests: XCTestCase {
         XCTAssertEqual(cloudHostStubProtocol.recorded.count, 0)
         XCTAssertEqual(h.local.rankCalls, 0, "失败不切 Local")
         XCTAssertNotNil(h.panel.currentFrame, "L1 候选照常")
+        h.persistence.failSettingsWrite = false
+        try h.controller.applyL2Settings(CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        XCTAssertTrue(h.controller.cloudSettingsFault)
+        XCTAssertNil(h.coordinator.cloudPolicy)
+        try h.controller.applyCloudSettings(h.persistence.settings)
+        XCTAssertFalse(h.controller.cloudSettingsFault)
+        XCTAssertTrue(h.gate.isAdmissible())
     }
 
     func testMissingKeyAndInvalidEndpointFailWithCategory() throws {

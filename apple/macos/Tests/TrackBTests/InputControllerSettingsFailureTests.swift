@@ -195,6 +195,79 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         })
     }
 
+    func testFailedConsentOnlyRecoversOnMatchingRetry() async throws {
+        for change in [LingxiConfigurationStore.CloudChange.candidateConsent, .l3Consent] {
+            let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+            let fault = ConsentWriteSwitch()
+            let shared = h.controller.configStore
+            let injected = LingxiConfigurationStore(fileURL: shared.directoryURL.appendingPathComponent("config.json"),
+                beforeWrite: { _ in if fault.enabled { throw InjectedFailure.write } })
+            h.controller.replaceL2SettingsStore(L2SettingsStore(configStore: injected))
+            let preferences = PreferencesWindowController(configStore: shared, presentsWindows: false,
+                                                           activeController: { h.controller })
+            preferences.showWindow()
+            func save() throws {
+                if change == .candidateConsent {
+                    var consent = CloudL2Fixtures.consent
+                    consent.granted = false
+                    try h.controller.applyL2Settings(h.store.load(), consent: consent)
+                } else {
+                    preferences.grantL3Auto(origin: "https://api.deepseek.com/v1/chat/completions")
+                }
+            }
+            fault.enabled = true
+            if change == .candidateConsent { XCTAssertThrowsError(try save()) } else { try save() }
+            fault.enabled = false
+            try h.controller.applyL2Settings(h.store.load(), consent: nil)
+            XCTAssertEqual(shared.pendingCloudChanges, [change])
+            XCTAssertNil(h.coordinator.cloudPolicy)
+            preferences.showWindow()
+            XCTAssertTrue(preferences.cloudStatusText.contains(change.rawValue))
+            XCTAssertTrue(preferences.l2StatusText.contains(change.rawValue))
+            XCTAssertTrue(preferences.l3AutoStatusText.contains(change.rawValue))
+            try save()
+            XCTAssertTrue(shared.pendingCloudChanges.isEmpty)
+            XCTAssertNotNil(h.coordinator.cloudPolicy)
+            if change == .candidateConsent {
+                XCTAssertEqual(h.store.loadConsent()?.granted, false)
+                XCTAssertEqual(h.coordinator.cloudPolicy?.consentGranted, false)
+                XCTAssertEqual(h.coordinator.currentL2Config?.cloudReady, false)
+                h.type("ni")
+                h.wake()
+                await h.quiesce()
+                XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+            } else {
+                XCTAssertTrue(h.store.load().l3AutoSentenceCorrection)
+            }
+        }
+    }
+
+    func testFailedMasterOffSurvivesSuccessfulL3Save() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        let fault = ConsentWriteSwitch()
+        let injected = LingxiConfigurationStore(fileURL: h.controller.configStore.directoryURL.appendingPathComponent("config.json"),
+            beforeWrite: { _ in if fault.enabled { throw InjectedFailure.write } })
+        h.controller.replaceL2SettingsStore(L2SettingsStore(configStore: injected))
+        let preferences = PreferencesWindowController(configStore: h.controller.configStore, presentsWindows: false,
+                                                       activeController: { h.controller })
+        preferences.showWindow()
+        var disabled = CloudL2Fixtures.cloud
+        disabled.aiMasterEnabled = false
+        fault.enabled = true
+        XCTAssertThrowsError(try h.controller.applyL2Settings(disabled, consent: nil))
+        fault.enabled = false
+        preferences.grantL3Auto(origin: "https://api.deepseek.com/v1/chat/completions")
+        XCTAssertTrue(h.store.load().l3AutoSentenceCorrection)
+        XCTAssertTrue(h.controller.l2SettingsFault)
+        XCTAssertNil(h.coordinator.cloudPolicy)
+        h.type("ni")
+        h.wake()
+        await h.quiesce()
+        XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+        try h.controller.applyL2Settings(disabled, consent: nil)
+        XCTAssertFalse(h.controller.l2SettingsFault)
+    }
+
     func testMissingKeyNotReadyAfterConsentOrReopening() throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: nil, key: nil)
         try h.controller.applyL2Settings(CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
@@ -385,6 +458,10 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         XCTAssertNil(try store.load().l3AutoConsent)
         XCTAssertFalse(try store.load().l3AutoSentenceCorrection)
         XCTAssertTrue(preferences.l3AutoStatusText.contains("授权已撤销"))
+        XCTAssertTrue(controller.l2SettingsFault)
+        XCTAssertFalse(gate.isAdmissible())
+        _ = preferences.perform(NSSelectorFromString("saveL2:"), with: NSButton())
+        XCTAssertEqual(fault.writes, 5)
         XCTAssertFalse(controller.l2SettingsFault)
         XCTAssertTrue(gate.isAdmissible())
     }

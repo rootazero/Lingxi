@@ -839,21 +839,50 @@ public final class InputController: IMKInputController {
     var cloudSettingsPersistence: any CloudSettingsPersisting = SystemCloudSettingsPersistence()
     /// 最近一次成功保存的 Cloud 设置；`nil` 时按持久化读取。
     var currentCloudSettings: CloudAISettings?
-    /// Cloud 设置保存失败后置真：镜像不完整 → gate 保持关闭，直到下一次成功保存。
-    var cloudSettingsFault = false
+    @MainActor private static let cloudControllers = NSHashTable<InputController>.weakObjects()
+
+    var cloudSettingsFault: Bool {
+        let store = configStore
+        return MainActor.assumeIsolated { store.cloudSuspended }
+    }
+
+    // Preserve the accepted local snapshot only for failed AI policy transactions.
+    var l2SettingsFault: Bool {
+        let store = configStore
+        return MainActor.assumeIsolated {
+            !store.pendingCloudChanges.isDisjoint(with: [.ai, .candidateConsent, .l3Consent])
+        }
+    }
 
     @MainActor
-    func beginCloudSettingsChange() {
-        cloudSettingsFault = true
-        VoicePipeline.beginCloudSettingsChange(store: configStore)
-        closeCloud()
-        trackCCloud?.cancelAll()
-        translationExecutor?.cancelAll()
-        translationExecutor = nil
-        cancelQuickReply()
+    static func beginCloudSettingsChange(_ change: LingxiConfigurationStore.CloudChange, store: LingxiConfigurationStore) {
+        store.beginCloudChange(change)
+        VoicePipeline.suspendCloud(store: store)
+        for controller in cloudControllers.allObjects where controller.configStore === store {
+            controller.closeCloud()
+            controller.trackCCloud?.cancelAll()
+            if controller.config.provider == .cloud {
+                controller.translationExecutor?.cancelAll()
+                controller.translationExecutor = nil
+            }
+            controller.cancelQuickReply()
+        }
     }
-    /// L2/L3 设置的任一组成写入失败后保持 fail-closed；不能被生命周期刷新或 endpoint 保存绕过。
-    var l2SettingsFault = false
+
+    @MainActor
+    static func cloudSettingsSaved(_ change: LingxiConfigurationStore.CloudChange, store: LingxiConfigurationStore,
+                                   publisher: InputController? = nil) {
+        store.finishCloudChange(change)
+        for controller in cloudControllers.allObjects where controller.configStore === store && controller !== publisher {
+            switch change {
+            case .voiceConsent, .voiceEnabled, .voiceRefinement:
+                if !store.cloudSuspended { controller.refreshCloudPolicy() }
+            case .connection, .translation, .ai, .candidateConsent, .l3Consent:
+                controller.refreshSavedCloudSettings()
+            }
+        }
+    }
+
     /// 组成中收到的落盘提示（宿主队列上访问）；组成结束或停用时落盘。
     private var persistPending = false
     /// AI 默认关闭：真实端侧模型运行需用户单独授权后以 `defaults write` 开启。
@@ -950,6 +979,7 @@ public final class InputController: IMKInputController {
         // 避免在非隔离上下文里 capture self 触发 sending 诊断。
         let controllerBox = WeakControllerBox(self)
         MainActor.assumeIsolated {
+            if let controller = controllerBox.value { Self.cloudControllers.add(controller) }
             panel.installSelectNotificationBridge()
             panel.installToggleNotificationBridge()
             // 唯一布局回调入口：面板在 show/update 真正应用布局后报一次真实首行 L1 条数。
@@ -1144,7 +1174,7 @@ public final class InputController: IMKInputController {
     @objc private func adjustSelectedText(_ sender: Any?) {
         let atomicClient = hostContext.sync { session?.client }
         guard IMKL3AtomicCapabilityProbe.probe(client: atomicClient) != .unavailable else { return }
-        guard !cloudSettingsFault, let trackC, let trackB else { return }
+        guard Self.trackCPolicy() != .cloud || !cloudSettingsFault, let trackC, let trackB else { return }
         guard !secureInputProvider() else {
             showCloudAIAlert(title: "无法改写", message: "安全输入场景禁止使用 AI 改写。", style: .warning)
             return
@@ -1263,7 +1293,7 @@ public final class InputController: IMKInputController {
         let configRevision = MainActor.assumeIsolated { trackB?.configRevision ?? 0 }
         return TrackCGateState(secure: secureInputProvider(), activation: max(activation, 1),
                                client: client == nil ? 0 : currentClientToken, selection: selection,
-                               selectedText: text, configRevision: configRevision, policy: policy)
+                               selectedText: text, configRevision: configRevision, policy: policy == .cloud && cloudSettingsFault ? .disabled : policy)
     }
 
     /// 只在用户点击「复制」后写剪贴板；不读剪贴板。
@@ -4589,19 +4619,16 @@ public final class InputController: IMKInputController {
     }
 
     public func applyL2Settings(_ settings: L2Settings, consent: L2Consent?) throws {
-        // 云端 L2：先同步失效旧登记并关闭 gate；失败时保持关闭（fail-closed），成功后按新快照重开。
+        try applyL2Settings(settings, consent: consent, change: consent == nil ? .ai : .candidateConsent)
+    }
+
+    func applyL2Settings(_ settings: L2Settings, consent: L2Consent?, change: LingxiConfigurationStore.CloudChange) throws {
         nonisolated(unsafe) let controller = self
-        MainActor.assumeIsolated { controller.closeCloud() }
         try settings.validate()
-        MainActor.assumeIsolated { VoicePipeline.beginCloudSettingsChange(store: controller.configStore, policy: true) }
-        do {
-            try l2SettingsStoreInternal.save(settings, consent: consent)
-        } catch {
-            l2SettingsFault = true
-            throw error
-        }
-        l2SettingsFault = false
-        MainActor.assumeIsolated { VoicePipeline.cloudSettingsSaved(store: controller.configStore, policy: true) }
+        MainActor.assumeIsolated { Self.beginCloudSettingsChange(change, store: controller.configStore) }
+        try l2SettingsStoreInternal.save(settings, consent: consent)
+        MainActor.assumeIsolated { Self.cloudSettingsSaved(change, store: controller.configStore, publisher: controller) }
+        guard !l2SettingsFault else { return }
         // 全部落盘成功后才递增 revision 并推 V2。
         l2ConfigRevision &+= 1
         l2CapabilityRevision &+= 1
@@ -4644,7 +4671,7 @@ public final class InputController: IMKInputController {
         max(configRevision, 1)
     }
 
-    /// 构造 V2 配置：上云需同时满足开关、完整目的地址及独立字段授权。
+    /// 构造 V2 配置：上云需同时满足开关、完整目的地址、密钥及独立字段授权。
     /// Task 5：把 L2Settings 新字段映射到 wire V2 旧字段；新字段（l3_* / behaviorRevision /
     /// aiResponseSpeed）由 gatekeeper/projection 层处理，不通过 V2 wire。
     public static func makeL2ConfigV2(

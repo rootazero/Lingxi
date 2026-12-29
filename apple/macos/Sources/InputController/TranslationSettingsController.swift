@@ -41,7 +41,7 @@ final class TranslationSettingsController: ObservableObject {
     func show() {
         do {
             try reload()
-            status = ""
+            status = store.cloudPauseReason ?? ""
             modelStatus = FileManager.default.fileExists(atPath: HYMTModelCatalog.installedURL.path)
                 ? "模型已下载；首次使用前会验证完整性。" : "尚未下载离线模型。"
         } catch { status = "无法读取设置：\(error.localizedDescription)" }
@@ -116,19 +116,17 @@ final class TranslationSettingsController: ObservableObject {
             }
             let changingCloud = editingCloud || fresh.aiEnabled != displayed.aiEnabled || fresh.provider != displayed.provider
             if changingCloud {
-                VoicePipeline.beginCloudSettingsChange(store: store)
-                InputController.active?.beginCloudSettingsChange()
+                InputController.beginCloudSettingsChange(.translation, store: store)
             }
             try store.save(fresh)
             if changingCloud {
-                VoicePipeline.cloudSettingsSaved(store: store)
-                InputController.active?.translationSettingsSaved()
-            } else {
+                InputController.cloudSettingsSaved(.translation, store: store)
+            } else if InputController.active?.configStore === store {
                 InputController.active?.reloadConfigurationMirrorFromStore()
             }
             try reload()
-            status = "已保存。切回目标应用后，从输入法菜单打开翻译模式。"
-        } catch { status = "保存失败，请检查地址和配置文件，密钥请填入 Key 栏。" }
+            status = store.cloudPauseReason ?? "已保存。切回目标应用后，从输入法菜单打开翻译模式。"
+        } catch { status = "保存失败，请检查地址和配置文件，密钥请填入 Key 栏。" + (store.cloudPauseReason ?? "") }
     }
 }
 

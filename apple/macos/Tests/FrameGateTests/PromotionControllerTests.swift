@@ -238,7 +238,7 @@ final class PromotionControllerTests: XCTestCase {
                     tailSlots: 2, cloudPolicy: .disabled, consentRevision: 0, cloudReady: false,
                     localModelIdentity: nil)
                 case "secure": h.controller.lastSecureForTrackB = true
-                default: h.controller.cloudSettingsFault = true
+                default: h.controller.configStore.beginCloudChange(.connection)
                 }
                 let applied = h.controller.applyPendingL2Promotion(generation: 10) != nil
                 #expect(!applied)

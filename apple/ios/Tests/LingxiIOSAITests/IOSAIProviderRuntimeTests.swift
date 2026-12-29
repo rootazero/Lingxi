@@ -329,6 +329,39 @@ private final class RevisionBox { var value: UInt64? = 1 }
         #expect(runtime.availability.local == .unavailable("deviceNotEligible"))
     }
 
+    @Test func interruptedAppSaveRejectsCloudResultAndNewWorkButAllowsLocal() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(configuration())
+        let activation = store.loadForActivation()
+        let signal = try #require(activation.liveSignal)
+        let transport = OfflineTransport(response: try wrapped())
+        transport.operation.suspended = true
+        let local = OfflineLocal()
+        let runtime = IOSAIProviderRuntime(clock: { 100 }, transport: transport, localBackend: local,
+            liveContext: { context() }, configurationRevision: { signal.currentCloudRevision() })
+        runtime.update(configuration: activation.configuration, context: context())
+        let task = Task { try await runtime.run(request()) }
+        await settle { transport.operation.wait != nil }
+        #expect(transport.operation.starts == 1)
+        let marker = directory.appendingPathComponent(".lingxi-cloud-changing")
+        try Data().write(to: marker)
+        transport.operation.release()
+        await #expect(throws: IOSAIProviderError.admissionDenied) { try await task.value }
+        transport.operation.suspended = false
+        runtime.update(configuration: activation.configuration, context: context())
+        await #expect(throws: IOSAIProviderError.admissionDenied) { try await runtime.run(request()) }
+        #expect(transport.operation.starts == 1)
+        let offline = try configuration(["provider": "local"])
+        runtime.update(configuration: offline, context: context())
+        _ = try await runtime.run(request(privacy: .local, privacyRevision: offline.l2PrivacyRevision))
+        #expect(local.calls == 1)
+        _ = try store.mutate { try $0.withCloudSettings(endpoint: $0.cloudEndpoint, model: "changed", key: .keep) }
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+        #expect(signal.currentRevision() == nil)
+    }
+
     @Test func externalCloudConfigurationRevisionCancelsStaleAdmission() async throws {
         let revision = RevisionBox()
         let transport = OfflineTransport(response: try wrapped())

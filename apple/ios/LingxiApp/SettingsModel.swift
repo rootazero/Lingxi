@@ -242,7 +242,7 @@ final class SettingsModel {
                 }
                 configuration = runtimeOwner.configuration
             } else {
-                configuration = try store.mutate(mutation)
+                configuration = try store.mutate(retryCloudChange: true, mutation)
             }
             configurationDiagnostic = successMessage
             rebuildDiagnostic()
@@ -570,7 +570,8 @@ final class SettingsModel {
     }
 
     private func rebuildDiagnostic() {
-        diagnostic = [configurationDiagnostic, resourceDiagnostic, learningDiagnostic, dictionaryDiagnostic,
+        let cloudStatus = store.cloudChangePending ? "云端设置未完成保存，云端发送已暂停。请检查并重新保存。" : ""
+        diagnostic = [cloudStatus, configurationDiagnostic, resourceDiagnostic, learningDiagnostic, dictionaryDiagnostic,
                       advancedDiagnostic, auxiliarySelectionDiagnostic, noticeDiagnostic]
             .filter { !$0.isEmpty }
             .joined(separator: "\n")

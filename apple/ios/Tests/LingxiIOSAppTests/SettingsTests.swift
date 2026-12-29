@@ -1198,6 +1198,20 @@ struct SettingsTests {
         #expect(final.behaviorRevision > external.behaviorRevision)
     }
 
+    @Test func interruptedCloudSaveExplainsPauseAndAppRetryRecovers() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration())
+        let marker = directory.appendingPathComponent(".lingxi-cloud-changing")
+        try Data().write(to: marker)
+        let model = SettingsModel(store: store)
+        #expect(model.diagnostic.contains("云端发送已暂停"))
+        #expect(model.updateCloudModel(model.configuration.cloudModel))
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+        #expect(!model.diagnostic.contains("云端发送已暂停"))
+    }
+
     @Test func staleCloudKeyDraftIsDiscardedAndReloadsTheDisplayedTarget() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

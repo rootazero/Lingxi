@@ -118,7 +118,7 @@ class LingxiKeyboardViewController: UIInputViewController {
             session = KeyboardSession(
                 proxy: TextDocumentProxyAdapter { [unowned self] in self.textDocumentProxy },
                 makeEngine: engineFactory,
-                configurationRevisionReader: { [weak self] in self?.configurationSignal?.currentRevision() }
+                configurationRevisionReader: { [weak self] in self?.configurationSignal?.currentCloudRevision() }
             )
             session?.onPresentationChange = { [weak self] in self?.refreshKeyboard() }
         }

@@ -18,6 +18,37 @@ struct AppGroupStoreTests {
 
     init() throws { try files.createDirectory(at: directory, withIntermediateDirectories: true) }
 
+    @Test func failedCloudMutationLeavesMarkerAndUnchangedConfig() throws {
+        defer { try? files.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("config.json")
+        let original = try JSONEncoder().encode(IOSConfiguration().withBehaviorRevision(.max))
+        try original.write(to: url)
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let signal = try #require(store.loadForActivation().liveSignal)
+        #expect(throws: IOSConfigurationStoreError.revisionExhausted) {
+            _ = try store.mutate { try $0.withCloudSettings(endpoint: "https://example.org/team", model: "test", apiKey: "fixture") }
+        }
+        #expect(try Data(contentsOf: url) == original)
+        #expect(signal.currentRevision() == UInt64.max)
+        #expect(signal.currentCloudRevision() == nil)
+        #expect(files.fileExists(atPath: directory.appendingPathComponent(".lingxi-cloud-changing").path))
+    }
+
+    @Test func markerWriteFailureRefusesCloudChangeAndSchemeRemainsUsable() throws {
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration())
+        let marker = directory.appendingPathComponent(".lingxi-cloud-changing")
+        try files.createDirectory(at: marker, withIntermediateDirectories: false)
+        #expect(throws: IOSConfigurationStoreError.writeFailed) {
+            _ = try store.mutate { try $0.withCloudSettings(endpoint: "https://example.org/team", model: "test", apiKey: "fixture") }
+        }
+        #expect(try store.load().cloudApiKey == nil)
+        _ = try store.mutate { $0.withScheme(.xiaohe) }
+        #expect(try store.load().scheme == .xiaohe)
+        #expect(files.fileExists(atPath: marker.path))
+    }
+
     @Test(arguments: ["replace", "corrupt", "missing", "inplace", "unreadable", "directory"])
     func liveSignalRejectsChangedFilesWithoutReadingTheirBodies(_ change: String) throws {
         defer { try? files.removeItem(at: directory) }

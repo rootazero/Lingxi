@@ -870,6 +870,7 @@ private extension MainAppVoiceCoordinator {
         case .voiceDisabled: "语音未启用"
         case .refinementDisabled: "终稿精炼未启用，原始听写保留"
         case .aiMasterDisabled: "AI 总开关关闭，原始听写保留"
+        case .changePending: "云端设置未完成保存，请重新保存。"
         case .privacyModeEnabled: "隐私模式已启用，语音云端精炼已禁用，原始听写保留"
         case .missingConsent: "缺少独立语音云端授权，原始听写保留"
         case .staleOrigin: "授权主机已过期，原始听写保留"

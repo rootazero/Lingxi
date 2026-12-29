@@ -10,6 +10,7 @@ enum MainAppVoiceCloudAdmission: Equatable {
     case voiceDisabled
     case refinementDisabled
     case aiMasterDisabled
+    case changePending
     case privacyModeEnabled
     case missingConsent
     case staleOrigin
@@ -110,6 +111,7 @@ final class MainAppVoiceCoordinator {
 
     var voiceCloudAdmission: MainAppVoiceCloudAdmission {
         guard configuration.provider == .cloud else { return .notSelected }
+        guard !store.cloudChangePending else { return .changePending }
         guard !configuration.privacyMode else { return .privacyModeEnabled }
         guard configuration.voiceSettings.enabled else { return .voiceDisabled }
         guard configuration.voiceSettings.refinementEnabled else { return .refinementDisabled }
@@ -212,7 +214,7 @@ final class MainAppVoiceCoordinator {
         host?.suspendAdmission()
         cloudRefiner?.invalidate()
         do {
-            let saved = try store.mutate(mutation)
+            let saved = try store.mutate(retryCloudChange: true, mutation)
             configuration = saved
             diagnostic = "语音设置已保存。"
             rebuildHost()

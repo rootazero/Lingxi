@@ -311,6 +311,8 @@ final class VoiceSettingsViewController: UIViewController, UITextViewDelegate {
             details.append("语音终稿精炼未启用，原始听写将保留")
         case .aiMasterDisabled:
             details.append("AI 总开关未启用，语音终稿精炼未准入，原始听写将保留")
+        case .changePending:
+            details.append("云端设置未完成保存，请重新保存。")
         case .privacyModeEnabled:
             details.append("隐私模式已启用，语音云端精炼已禁用，原始听写将保留")
         case .missingConsent:

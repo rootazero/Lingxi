@@ -356,11 +356,24 @@ final class SettingsModel {
         }
     }
 
+    var displayedCloudTarget: String? {
+        try? IOSCloudSettings(endpoint: configuration.cloudEndpoint, model: configuration.cloudModel).consentTarget
+    }
+
     @discardableResult
-    func updateCloudAPIKey(_ apiKey: String?) -> Bool {
-        saveCloudSettings { current in
-            try current.withCloudSettings(endpoint: current.cloudEndpoint, model: current.cloudModel, apiKey: apiKey)
+    func updateCloudAPIKey(_ apiKey: String?, displayedTarget: String?) -> Bool {
+        var stale = false
+        let saved = saveCloudSettings { current in
+            guard let displayedTarget,
+                  let settings = try? IOSCloudSettings(endpoint: current.cloudEndpoint, model: current.cloudModel),
+                  settings.consentTarget == displayedTarget else {
+                stale = true
+                throw SettingsMutationError.invalidCloudSettings
+            }
+            return try current.withCloudSettings(endpoint: current.cloudEndpoint, model: current.cloudModel, apiKey: apiKey)
         }
+        if stale { reload(successMessage: "目的地址已变化，已丢弃密钥草稿，请核对地址后重新填写。") }
+        return saved
     }
 
     private func saveCloudSettings(

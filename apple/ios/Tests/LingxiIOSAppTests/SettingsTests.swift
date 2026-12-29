@@ -1198,6 +1198,25 @@ struct SettingsTests {
         #expect(final.behaviorRevision > external.behaviorRevision)
     }
 
+    @Test func staleCloudKeyDraftIsDiscardedAndReloadsTheDisplayedTarget() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration())
+        let model = SettingsModel(store: store)
+        let displayedTarget = model.displayedCloudTarget
+        let other = try store.mutate { current in
+            try current.withCloudSettings(endpoint: "https://example.org/other?q=2", model: "test", apiKey: "saved")
+        }
+        #expect(!model.updateCloudAPIKey("draft", displayedTarget: displayedTarget))
+        #expect(try store.load().cloudApiKey == "saved")
+        #expect(model.configuration.cloudEndpoint == other.cloudEndpoint)
+        #expect(model.diagnostic.contains("重新填写"))
+        #expect(model.updateCloudAPIKey("fresh", displayedTarget: model.displayedCloudTarget))
+        #expect(try store.load().cloudApiKey == "fresh")
+    }
+
     @Test func cloudGrantUsesCurrentOriginAndSavingKeyDoesNotGrant() throws {
         let files = FileManager.default
         let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -1214,6 +1233,9 @@ struct SettingsTests {
             try current.withCloudSettings(endpoint: "https://api.minimaxi.com/v1/chat/completions",
                                           model: "MiniMax-Text-01", apiKey: nil)
         }
+        #expect(!model.grantL2Consent())
+        #expect(try store.load().l2Consent == nil)
+        model.reload()
         #expect(model.grantL2Consent())
         #expect(try store.load().l2Consent?.origin == "https://api.minimaxi.com")
 

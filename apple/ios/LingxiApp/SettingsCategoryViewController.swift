@@ -248,7 +248,20 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         case "cloudAPIKey":
             let field = textField(id: descriptor.id, text: "", placeholder: model.configuration.cloudApiKey == nil ? "输入 API key（明文写入 config.json）" : "已保存；输入新 key 替换")
             field.isSecureTextEntry = true
-            let clear = actionButton("清除 key", id: "cloudAPIKey.clear", action: #selector(clearCloudKey))
+            // Keep the target shown with this field even if another editor refreshes the model.
+            let target = model.displayedCloudTarget
+            field.addAction(UIAction { [weak self, weak field] _ in
+                guard let self, let key = field?.text, !key.isEmpty else { return }
+                field?.text = ""
+                self.refreshAfterSave(self.model.updateCloudAPIKey(key, displayedTarget: target))
+            }, for: .editingDidEnd)
+            let clear = UIButton(type: .system)
+            clear.setTitle("清除 key", for: .normal)
+            clear.accessibilityIdentifier = "cloudAPIKey.clear"
+            clear.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                self.refreshAfterSave(self.model.updateCloudAPIKey(nil, displayedTarget: target))
+            }, for: .touchUpInside)
             return row(title: descriptor.title, detail: "API key 只保存到 config.json；不会使用系统凭据服务、不会记录或回显完整 key。", controls: [field, clear])
         case "voiceEnabled", "voiceOverlayDismissDelay", "voiceLocale", "voiceRefinement", "voiceRoute", "voicePrivacy", "voiceCloudSettings":
             return voiceProjectionRow(for: descriptor)
@@ -354,7 +367,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         field.accessibilityIdentifier = id
         field.accessibilityLabel = SettingsItemDispositionRegistry.descriptor(for: id)?.title ?? id
         field.adjustsFontForContentSizeCategory = true
-        field.addTarget(self, action: #selector(textFieldChanged(_:)), for: .editingDidEnd)
+        if id != "cloudAPIKey" { field.addTarget(self, action: #selector(textFieldChanged(_:)), for: .editingDidEnd) }
         return field
     }
 
@@ -449,16 +462,9 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         switch sender.accessibilityIdentifier {
         case "cloudEndpoint": saved = model.updateCloudEndpoint(sender.text ?? "")
         case "cloudModel": saved = model.updateCloudModel(sender.text ?? "")
-        case "cloudAPIKey":
-            guard let key = sender.text, !key.isEmpty else { return }
-            saved = model.updateCloudAPIKey(key)
         default: return
         }
         refreshAfterSave(saved)
-    }
-
-    @objc private func clearCloudKey() {
-        refreshAfterSave(model.updateCloudAPIKey(nil))
     }
 
     @objc private func toggleL2Consent(_ sender: UIButton) {

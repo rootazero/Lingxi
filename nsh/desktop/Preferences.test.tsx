@@ -492,7 +492,7 @@ test("editing the cloud endpoint clears a pending replacement before save", asyn
   await app.press("设置分类：云服务");
   await app.type("API key", "fixture-cloud-draft");
   await app.type("Cloud Endpoint", "/other");
-  expect(app.value("API key").length).toBe(0);
+  expect(app.value("API key")).toBe("");
   await app.press("保存 AI 设置");
   expect(calls(app, "configureAi").at(-1)?.data).toMatchObject({ cloudKeyAction: "keep", cloudKeyProvided: false });
 });

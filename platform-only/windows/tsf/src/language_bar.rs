@@ -7,8 +7,8 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, SetLastError, COLORREF, ERROR_SUCCESS, E_ACCESSDENIED, E_FAIL,
-    E_INVALIDARG, E_NOTIMPL, HANDLE, HMODULE, HWND, LPARAM, POINT, RECT,
+    CloseHandle, COLORREF, E_ACCESSDENIED, E_FAIL, E_INVALIDARG, E_NOTIMPL, HANDLE, HMODULE, HWND,
+    LPARAM, POINT, RECT,
 };
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Security::{
@@ -497,15 +497,24 @@ fn top_level_windows() -> Result<Vec<HWND>> {
 }
 
 fn settings_window(window: HWND, app: &Path) -> Result<bool> {
+    check_settings_window(window, || matches_settings_image(window, app))
+}
+
+fn check_settings_window(window: HWND, verify: impl FnOnce() -> Result<bool>) -> Result<bool> {
     let mut title = [0u16; 64];
-    unsafe { SetLastError(ERROR_SUCCESS) };
-    let len = unsafe { GetWindowTextW(window, &mut title) };
-    if len == 0 && unsafe { GetLastError() } != ERROR_SUCCESS {
-        return Err(E_FAIL.into());
-    }
+    // Read the stored caption directly. GetWindowTextW sends synchronous WM_GETTEXT
+    // to same-process windows and can stall the host on an unresponsive thread.
+    let len = unsafe { InternalGetWindowText(window, &mut title) };
     if &title[..len as usize] != unsafe { SETTINGS_TITLE.as_wide() } {
         return Ok(false);
     }
+    match verify() {
+        Err(_) if !unsafe { IsWindow(Some(window)) }.as_bool() => Ok(false),
+        result => result,
+    }
+}
+
+fn matches_settings_image(window: HWND, app: &Path) -> Result<bool> {
     let mut pid = 0;
     if unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) } == 0 {
         return Err(E_FAIL.into());

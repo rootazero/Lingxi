@@ -389,26 +389,93 @@ fn settings_empty_snapshot_allows_launch() {
     assert!(launched);
 }
 
-#[test]
-fn settings_window_keeps_process_open_through_pid_recheck() {
-    let app = std::env::current_exe().unwrap();
-    let window = unsafe {
+fn test_window(title: PCWSTR, parent: Option<HWND>) -> HWND {
+    unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             w!("STATIC"),
-            SETTINGS_TITLE,
+            title,
             WS_POPUP,
             0,
             0,
             0,
             0,
-            Some(HWND_MESSAGE),
+            parent,
             None,
             None,
             None,
         )
     }
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn settings_window_does_not_wait_for_an_unresponsive_host_thread() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let (ready, handle) = mpsc::channel();
+    let (release, wait) = mpsc::channel();
+    let owner = std::thread::spawn(move || {
+        let window = test_window(w!("unrelated"), None);
+        ready.send(window.0 as usize).unwrap();
+        // Do not pump messages. Always exit to release a blocked WM_GETTEXT on timeout.
+        let completed = wait.recv_timeout(Duration::from_secs(2));
+        unsafe { DestroyWindow(window) }.unwrap();
+        completed
+    });
+    let window = HWND(handle.recv().unwrap() as _);
+    let result = settings_window(window, Path::new("lingxi.exe"));
+    let _ = release.send(());
+    owner
+        .join()
+        .unwrap()
+        .expect("title lookup waited for the window thread");
+    assert!(!result.unwrap());
+}
+
+#[test]
+fn settings_snapshot_with_a_destroyed_window_launches_once() {
+    let window = test_window(w!("unrelated"), None);
+    let snapshot = vec![window];
+    unsafe { DestroyWindow(window) }.unwrap();
+    let mut launches = 0;
+    let result = show_or_launch_settings(Path::new("lingxi.exe"), Ok(snapshot), || {
+        launches += 1;
+        Ok(())
+    });
+    assert_eq!(launches, 1);
+    result.unwrap();
+}
+
+#[test]
+fn settings_window_disappearing_after_title_match_is_ignored() {
+    let window = test_window(SETTINGS_TITLE, None);
+    let result = check_settings_window(window, || {
+        unsafe { DestroyWindow(window) }.unwrap();
+        matches_settings_image(window, Path::new("lingxi.exe"))
+    });
+    assert!(!unsafe { IsWindow(Some(window)) }.as_bool());
+    assert!(!result.unwrap());
+}
+
+#[test]
+fn settings_live_window_with_unverifiable_image_prevents_launch() {
+    let window = test_window(SETTINGS_TITLE, None);
+    let mut launched = false;
+    let result = show_or_launch_settings(Path::new(""), Ok(vec![window]), || {
+        launched = true;
+        Ok(())
+    });
+    unsafe { DestroyWindow(window) }.unwrap();
+    assert!(result.is_err());
+    assert!(!launched);
+}
+
+#[test]
+fn settings_window_keeps_process_open_through_pid_recheck() {
+    let app = std::env::current_exe().unwrap();
+    let window = test_window(SETTINGS_TITLE, Some(HWND_MESSAGE));
     let result = settings_window(window, &app);
     unsafe { DestroyWindow(window) }.unwrap();
     assert!(result.unwrap());

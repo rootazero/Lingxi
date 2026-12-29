@@ -3,23 +3,30 @@ use crate::candidate_popup::{light_theme_disabled, GdiObject, SelectedObject};
 use crate::com::{Object, SERVICE_CLASS};
 use crate::runtime::Runtime;
 use std::cell::{Cell, RefCell};
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use windows::Win32::Foundation::{
-    COLORREF, E_FAIL, E_INVALIDARG, E_NOTIMPL, HMODULE, HWND, POINT, RECT,
+    CloseHandle, COLORREF, E_ACCESSDENIED, E_FAIL, E_INVALIDARG, E_NOTIMPL, HANDLE, HMODULE, HWND,
+    POINT, RECT,
 };
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Security::{
+    GetTokenInformation, TokenElevation, TokenIsAppContainer, TokenIsRestricted, TOKEN_QUERY,
+};
 use windows::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
     GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
 };
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus};
-use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::TextServices::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{
-    implement, w, IUnknown, Interface, Ref, Result, BOOL, BSTR, GUID, HSTRING, PCWSTR,
+    implement, w, IUnknown, Interface, Ref, Result, BOOL, BSTR, GUID, PCWSTR, PWSTR,
 };
 
 /// Must match the window title in `nsh/desktop/nsh.json`.
@@ -30,12 +37,17 @@ const COMMAND_SETTINGS: usize = 2;
 /// The Chinese/English mode of one activation, shared by the keyboard and the taskbar button.
 #[derive(Default)]
 pub(crate) struct Mode {
+    active: Cell<bool>,
     english: Cell<bool>,
     sinks: RefCell<Vec<(u32, ITfLangBarItemSink)>>,
     next_cookie: Cell<u32>,
 }
 
 impl Mode {
+    pub(crate) fn activate(&self) {
+        self.active.set(true);
+    }
+
     pub(crate) fn is_english(&self) -> bool {
         self.english.get()
     }
@@ -43,13 +55,20 @@ impl Mode {
     pub(crate) fn toggle(&self) {
         self.english.set(!self.english.get());
         // A sink may call straight back into the button, so release the borrow first.
-        let sinks: Vec<_> = self
+        let cookies: Vec<_> = self
             .sinks
             .borrow()
             .iter()
-            .map(|(_, sink)| sink.clone())
+            .map(|(cookie, _)| *cookie)
             .collect();
-        for sink in sinks {
+        for cookie in cookies {
+            let sink = self
+                .sinks
+                .borrow()
+                .iter()
+                .find(|(id, _)| *id == cookie)
+                .map(|(_, sink)| sink.clone());
+            let Some(sink) = sink else { continue };
             let _ = unsafe { sink.OnUpdate(TF_LBI_ICON | TF_LBI_TEXT | TF_LBI_TOOLTIP) };
         }
     }
@@ -65,11 +84,16 @@ impl Mode {
 
 /// Removes the button from the language bar on drop.
 pub(crate) struct Installed {
+    mode: Rc<Mode>,
     manager: ITfLangBarItemMgr,
     item: ITfLangBarItem,
 }
 
 impl Installed {
+    pub(crate) fn invalidate(&self) {
+        self.mode.active.set(false);
+    }
+
     /// `runtime` is dangling while no dictionary is loaded; the settings entry still works then.
     pub(crate) fn new(
         manager: &ITfThreadMgr,
@@ -77,17 +101,79 @@ impl Installed {
         runtime: Weak<Runtime>,
     ) -> Result<Self> {
         let manager: ITfLangBarItemMgr = manager.cast()?;
-        let button: ITfLangBarItemButton = ModeButton::new(mode, runtime).into();
+        let button: ITfLangBarItemButton = ModeButton::new(mode.clone(), runtime).into();
         let item: ITfLangBarItem = button.cast()?;
         unsafe { manager.AddItem(&item)? };
-        Ok(Self { manager, item })
+        Ok(Self {
+            manager,
+            item,
+            mode,
+        })
     }
 }
 
 impl Drop for Installed {
     fn drop(&mut self) {
+        self.invalidate();
         let _ = unsafe { self.manager.RemoveItem(&self.item) };
     }
+}
+
+#[derive(Clone, Copy)]
+struct MenuState {
+    activation: usize,
+    owner: HWND,
+    foreground: HWND,
+    epoch: Option<u64>,
+    english: bool,
+    can_switch: bool,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum Command {
+    Switch,
+    Settings,
+}
+
+fn menu_owner(focus: HWND, active: HWND) -> Result<HWND> {
+    let owner = if focus.is_invalid() { active } else { focus };
+    if owner.is_invalid() {
+        return Err(E_FAIL.into());
+    }
+    Ok(owner)
+}
+
+fn choose(id: usize, before: MenuState, after: Option<MenuState>) -> Option<Command> {
+    let after = after?;
+    if before.activation != after.activation
+        || before.owner != after.owner
+        || before.foreground != after.foreground
+        || before.epoch != after.epoch
+    {
+        return None;
+    }
+    match id {
+        COMMAND_SWITCH
+            if before.can_switch && after.can_switch && before.english == after.english =>
+        {
+            Some(Command::Switch)
+        }
+        COMMAND_SETTINGS => Some(Command::Settings),
+        _ => None,
+    }
+}
+
+fn execute(
+    command: Option<Command>,
+    switch: impl FnOnce(),
+    settings: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    match command {
+        Some(Command::Switch) => switch(),
+        Some(Command::Settings) => settings()?,
+        None => (),
+    }
+    Ok(())
 }
 
 #[implement(ITfLangBarItemButton, ITfSource)]
@@ -107,27 +193,39 @@ impl ModeButton {
     }
 
     fn switch(&self) {
+        if !self.mode.active.get() {
+            return;
+        }
         if let Some(runtime) = self.runtime.upgrade() {
             runtime.toggle_mode();
         }
     }
 
+    fn menu_state(&self) -> Result<MenuState> {
+        if !self.mode.active.get() {
+            return Err(E_FAIL.into());
+        }
+        let runtime = self.runtime.upgrade();
+        Ok(MenuState {
+            activation: Rc::as_ptr(&self.mode) as usize,
+            owner: unsafe { menu_owner(GetFocus(), GetActiveWindow())? },
+            foreground: unsafe { GetForegroundWindow() },
+            epoch: runtime.as_ref().map(|r| r.menu_epoch()),
+            english: self.mode.is_english(),
+            can_switch: runtime.is_some_and(|r| r.can_toggle_mode()),
+        })
+    }
+
     fn show_menu(&self, at: &POINT) -> Result<()> {
-        let mut owner = unsafe { GetFocus() };
-        if owner.is_invalid() {
-            owner = unsafe { GetActiveWindow() };
-        }
-        if owner.is_invalid() {
-            // A menu needs a window of this thread. Settings must stay reachable without one.
-            return open_settings();
-        }
+        let before = self.menu_state()?;
+        let owner = before.owner;
         let menu = Menu(unsafe { CreatePopupMenu()? });
-        let switch = if self.mode.is_english() {
+        let switch = if before.english {
             w!("切换到中文")
         } else {
             w!("切换到英文")
         };
-        let switch_state = if self.runtime.strong_count() == 0 {
+        let switch_state = if !before.can_switch {
             MF_GRAYED
         } else {
             MF_ENABLED
@@ -140,12 +238,21 @@ impl ModeButton {
         let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
         // With TPM_RETURNCMD the result is the command, or zero when dismissed.
         let command = unsafe { TrackPopupMenuEx(menu.0, flags.0, at.x, at.y, owner, None) };
-        match command.0 as usize {
-            COMMAND_SWITCH => self.switch(),
-            COMMAND_SETTINGS => open_settings()?,
-            _ => {}
-        }
-        Ok(())
+        let command = choose(command.0 as usize, before, self.menu_state().ok());
+        execute(
+            command,
+            || self.switch(),
+            || {
+                open_settings().inspect_err(|_| unsafe {
+                    let _ = MessageBoxW(
+                        Some(owner),
+                        w!("无法安全打开或前置灵犀偏好设置。请从普通权限的桌面启动灵犀。"),
+                        w!("灵犀"),
+                        MB_OK | MB_ICONERROR,
+                    );
+                })
+            },
+        )
     }
 }
 
@@ -256,36 +363,96 @@ fn module_path() -> Option<PathBuf> {
         .then(|| PathBuf::from(std::ffi::OsString::from_wide(&buffer[..length])))
 }
 
-/// Runs only on an explicit menu choice. The settings app has no single-instance guard of its own.
-fn open_settings() -> Result<()> {
-    if let Ok(window) = unsafe { FindWindowW(PCWSTR::null(), SETTINGS_TITLE) } {
-        unsafe {
-            if IsIconic(window).as_bool() {
-                let _ = ShowWindow(window, SW_RESTORE);
-            }
-            let _ = SetForegroundWindow(window);
-        }
-        return Ok(());
+fn check_privileges(flags: [u32; 3]) -> Result<()> {
+    if flags != [0; 3] {
+        return Err(E_ACCESSDENIED.into());
     }
+    Ok(())
+}
+
+fn check_host() -> Result<()> {
+    let mut token = HANDLE::default();
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)? };
+    let read = |class| -> Result<u32> {
+        let mut flag = 0u32;
+        let mut size = 0;
+        unsafe {
+            GetTokenInformation(
+                token,
+                class,
+                Some((&mut flag as *mut u32).cast()),
+                4,
+                &mut size,
+            )?
+        };
+        if size != 4 {
+            return Err(E_FAIL.into());
+        }
+        Ok(flag)
+    };
+    let flags = [TokenElevation, TokenIsRestricted, TokenIsAppContainer].map(read);
+    unsafe { CloseHandle(token)? };
+    let [elevated, restricted, container] = flags;
+    check_privileges([elevated?, restricted?, container?])
+}
+
+fn same_image(app: &Path, process: &Path) -> bool {
+    app == process
+}
+
+fn settings_window(window: HWND, app: &Path) -> Result<bool> {
+    let mut pid = 0;
+    if unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) } == 0 {
+        return Err(E_FAIL.into());
+    }
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)? };
+    let mut image = vec![0u16; 32_768];
+    let mut size = image.len() as u32;
+    let result = unsafe {
+        QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_WIN32,
+            PWSTR(image.as_mut_ptr()),
+            &mut size,
+        )
+    };
+    unsafe { CloseHandle(process)? };
+    result?;
+    let path = PathBuf::from(std::ffi::OsString::from_wide(&image[..size as usize]));
+    let mut current = 0;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut current)) };
+    Ok(pid == current && same_image(app, &path))
+}
+
+/// Runs only on an explicit menu choice. Never inherit an elevated or restricted host token.
+fn open_settings() -> Result<()> {
+    check_host()?;
     let app = module_path()
         .as_deref()
         .and_then(settings_app)
+        .filter(|app| app.is_absolute() && app.is_file())
         .ok_or(E_FAIL)?;
-    let app = HSTRING::from_wide(&app.as_os_str().encode_wide().collect::<Vec<_>>());
-    let result = unsafe {
-        ShellExecuteW(
-            None::<HWND>,
-            w!("open"),
-            &app,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    // Documented contract: values up to 32 are errors.
-    if result.0 as usize <= 32 {
-        return Err(E_FAIL.into());
+    if let Ok(window) = unsafe { FindWindowW(PCWSTR::null(), SETTINGS_TITLE) } {
+        if settings_window(window, &app)? {
+            unsafe {
+                if IsIconic(window).as_bool() {
+                    let _ = ShowWindow(window, SW_RESTORE);
+                }
+                if !SetForegroundWindow(window).as_bool() {
+                    return Err(E_FAIL.into());
+                }
+            }
+            return Ok(());
+        }
     }
+    use std::process::Stdio;
+    std::process::Command::new(&app)
+        .current_dir(app.parent().ok_or(E_FAIL)?)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| E_FAIL)?;
     Ok(())
 }
 

@@ -93,3 +93,134 @@ fn mode_icons_have_visible_ink_in_both_taskbar_themes() {
         }
     }
 }
+
+fn menu() -> MenuState {
+    MenuState {
+        activation: 9,
+        foreground: HWND::default(),
+        epoch: Some(4),
+        owner: HWND(1usize as _),
+        english: false,
+        can_switch: true,
+    }
+}
+
+#[test]
+fn missing_owner_cancellation_and_unknown_commands_never_start_settings() {
+    let state = menu();
+    assert!(menu_owner(HWND::default(), HWND::default()).is_err());
+    for id in [0, 99] {
+        assert_eq!(choose(id, state, Some(state)), None);
+    }
+    assert_eq!(
+        choose(COMMAND_SETTINGS, state, Some(state)),
+        Some(Command::Settings)
+    );
+    let no_dictionary = MenuState {
+        epoch: None,
+        can_switch: false,
+        ..state
+    };
+    assert_eq!(
+        choose(COMMAND_SETTINGS, no_dictionary, Some(no_dictionary)),
+        Some(Command::Settings)
+    );
+    assert_eq!(
+        choose(COMMAND_SWITCH, no_dictionary, Some(no_dictionary)),
+        None
+    );
+}
+
+#[test]
+fn dismissed_activation_changed_focus_and_pending_composition_reject_stale_commands() {
+    let state = menu();
+    for current in [
+        None,
+        Some(MenuState {
+            activation: 10,
+            ..state
+        }),
+        Some(MenuState {
+            epoch: Some(5),
+            ..state
+        }),
+        Some(MenuState {
+            owner: HWND(2usize as _),
+            ..state
+        }),
+    ] {
+        assert_eq!(choose(COMMAND_SETTINGS, state, current), None);
+        assert_eq!(choose(COMMAND_SWITCH, state, current), None);
+    }
+    let busy = MenuState {
+        can_switch: false,
+        ..state
+    };
+    assert_eq!(choose(COMMAND_SWITCH, busy, Some(state)), None);
+    assert_eq!(choose(COMMAND_SWITCH, state, Some(busy)), None);
+    assert_eq!(
+        choose(
+            COMMAND_SWITCH,
+            state,
+            Some(MenuState {
+                english: true,
+                ..state
+            })
+        ),
+        None
+    );
+    assert_eq!(
+        choose(COMMAND_SWITCH, state, Some(state)),
+        Some(Command::Switch)
+    );
+}
+
+#[test]
+fn settings_launch_requires_normal_privileges_and_the_installed_image() {
+    for flags in [[1, 0, 0], [0, 1, 0], [0, 0, 1]] {
+        assert!(check_privileges(flags).is_err());
+    }
+    assert!(check_privileges([0; 3]).is_ok());
+    let installed = Path::new(r"C:\Program Files\lingxi\lingxi.exe");
+    assert!(!same_image(installed, Path::new(r"C:\Other\lingxi.exe")));
+    assert!(same_image(installed, installed));
+    assert!(execute(Some(Command::Settings), || panic!(), || Err(E_FAIL.into())).is_err());
+    execute(Some(Command::Switch), || (), || panic!()).unwrap();
+    execute(None, || panic!(), || panic!()).unwrap();
+}
+
+#[implement(ITfLangBarItemSink)]
+struct Unsubscribe(ITfSource, Rc<Cell<u32>>);
+impl ITfLangBarItemSink_Impl for Unsubscribe_Impl {
+    fn OnUpdate(&self, _: u32) -> Result<()> {
+        unsafe { self.0.UnadviseSink(self.1.get()) }
+    }
+}
+#[test]
+fn reentrant_unsubscribe_skips_the_removed_sink() {
+    let mode = Rc::new(Mode::default());
+    let button: ITfLangBarItemButton = ModeButton::new(mode.clone(), Weak::new()).into();
+    let source: ITfSource = button.cast().unwrap();
+    let cookie = Rc::new(Cell::new(0));
+    let first: ITfLangBarItemSink = Unsubscribe(source.clone(), cookie.clone()).into();
+    let calls = Rc::new(Cell::new(0));
+    let second: ITfLangBarItemSink = Updates(calls.clone()).into();
+    unsafe {
+        let id = source.AdviseSink(&ITfLangBarItemSink::IID, &first).unwrap();
+        cookie.set(
+            source
+                .AdviseSink(&ITfLangBarItemSink::IID, &second)
+                .unwrap(),
+        );
+        mode.toggle();
+        source.UnadviseSink(id).unwrap();
+    }
+    assert_eq!(calls.get(), 0);
+}
+
+#[test]
+fn process_token_flags_are_readable_without_a_desktop() {
+    if let Err(error) = check_host() {
+        assert_eq!(error.code(), E_ACCESSDENIED);
+    }
+}

@@ -70,13 +70,17 @@ impl ITfTextInputProcessor_Impl for Processor_Impl {
     }
 
     fn Deactivate(&self) -> Result<()> {
+        let button = self.button.replace(None);
+        if let Some(button) = &button {
+            button.invalidate();
+        }
         self.active.set(false);
         self.foreground.set(false);
         if let Some(runtime) = self.runtime.replace(None) {
             runtime.stop();
         }
         drop(self.sinks.replace(None));
-        drop(self.button.replace(None));
+        drop(button);
         Ok(())
     }
 }
@@ -100,12 +104,13 @@ impl ITfTextInputProcessorEx_Impl for Processor_Impl {
         let runtime = Runtime::load(manager.clone(), client, mode.clone());
         // Optional: typing must work without it, and without a dictionary it still opens settings.
         let target = runtime.as_ref().map_or_else(Weak::new, Rc::downgrade);
-        let button = Installed::new(manager, mode, target).ok();
+        let button = Installed::new(manager, mode.clone(), target).ok();
         #[cfg(feature = "local-diagnostic")]
         crate::trace(&format!("Mode button installed={}", button.is_some()));
         let Some(runtime) = runtime else {
             #[cfg(feature = "local-diagnostic")]
             crate::trace("No dictionary");
+            mode.activate();
             self.button.replace(button);
             self.active.set(true);
             return Ok(());
@@ -131,6 +136,7 @@ impl ITfTextInputProcessorEx_Impl for Processor_Impl {
         }));
         self.active.set(true);
         self.foreground.set(true);
+        mode.activate();
         Ok(())
     }
 }

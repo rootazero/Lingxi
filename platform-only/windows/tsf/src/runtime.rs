@@ -331,8 +331,16 @@ impl Runtime {
     }
 
     /// The taskbar button. Like the switch key, it leaves an unfinished composition alone.
+    pub(crate) fn menu_epoch(&self) -> u64 {
+        self.epoch.get()
+    }
+
+    pub(crate) fn can_toggle_mode(&self) -> bool {
+        self.enabled.get() && !self.busy.get() && self.current.borrow().is_none()
+    }
+
     pub fn toggle_mode(&self) {
-        if self.enabled.get() && !self.busy.get() && self.current.borrow().is_none() {
+        if self.can_toggle_mode() {
             self.punctuation.borrow_mut().reset_session();
             self.mode.toggle();
         }

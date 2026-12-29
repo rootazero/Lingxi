@@ -389,6 +389,12 @@ mod tests {
             assert_eq!(traces.iter().filter(|trace| trace.protected).count(), 1);
             let protected = traces.iter().find(|trace| trace.protected).unwrap();
             assert_eq!(texts(&base, protected, keys), ["陆", "地"]);
+            let plain = Scorer::for_base(&base, &cfg);
+            let mut without_join = Lattice::new(ctx);
+            without_join.rebuild(&plain, &cfg, keys, ctx);
+            let ordinary = &without_join.best_traces(1)[0];
+            assert_eq!(protected.score, ordinary.score);
+            assert_eq!(protected.arcs, ordinary.arcs);
             let expected = if cfg!(feature = "limit-prefix-join") {
                 "陆"
             } else {

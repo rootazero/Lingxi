@@ -341,10 +341,19 @@ fn long_sentence_survives_prefix_join() {
                     contrast.is_some(),
                     "missing contrast domain={domain} scheme={scheme} prefix={prefix}"
                 );
+                for target in ["到时我通知你", "倒是我通知你"] {
+                    let count = pages
+                        .iter()
+                        .flat_map(|page| &page.texts)
+                        .filter(|text| *text == target)
+                        .count();
+                    assert_eq!(count, 1, "domain={domain} scheme={scheme} prefix={prefix}");
+                }
                 if prefix.is_empty() || cfg!(feature = "limit-prefix-join") {
-                    assert_eq!(time, Some(0));
+                    assert_eq!((time, contrast), (Some(0), Some(1)));
                 } else if selection == "你" {
                     assert_eq!(contrast, Some(0));
+                    assert!(time.is_some_and(|index| index <= 3));
                 }
             }
         }

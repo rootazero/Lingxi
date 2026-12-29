@@ -81,3 +81,5 @@ https://[::ffff:1.2.3.4]	-
 https://[::ffff:ffff:ffff]	-
 https://[::ffff:0:1.2.3.4]	https://[::ffff:0:102:304]/v1/chat/completions
 https://host/a:!$&'()*+,;=@~%2F?x=/a?b	https://host/a:!$&'()*+,;=@~%2F/chat/completions?x=/a?b
+https://host?%E2%84%AAey=a	https://host/v1/chat/completions?%E2%84%AAey=a
+https://host?%4BEY=a	-

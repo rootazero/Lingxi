@@ -39,7 +39,7 @@ public struct CloudEndpoint: Equatable, Sendable {
         for item in query.split(whereSeparator: { $0 == "&" || $0 == ";" }) {
             let name = String(item.prefix { $0 != "=" })
             guard let decoded = name.removingPercentEncoding else { throw ValidationError.invalidAddress }
-            if Self.credentialNames.contains(decoded.lowercased()) { throw ValidationError.credentialInQuery }
+            if decoded.utf8.allSatisfy({ $0 < 128 }), Self.credentialNames.contains(decoded.lowercased()) { throw ValidationError.credentialInQuery }
         }
         let tail = parts.percentEncodedQuery == nil ? "" : "?" + query
         var path = parts.percentEncodedPath

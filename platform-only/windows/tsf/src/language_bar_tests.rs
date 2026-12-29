@@ -470,6 +470,24 @@ fn settings_restore_does_not_wait_for_an_unresponsive_window() {
 }
 
 #[test]
+fn settings_restore_leaves_the_minimized_state() {
+    let window = test_window(w!("unrelated"), None);
+    let _ = unsafe { ShowWindow(window, SW_SHOWMINNOACTIVE) };
+    let minimized = unsafe { IsIconic(window) }.as_bool();
+    let result = restore_settings_window(window);
+    // Retrieving messages also delivers the posted show request.
+    let mut message = MSG::default();
+    while unsafe { PeekMessageW(&mut message, Some(window), 0, 0, PM_REMOVE) }.as_bool() {
+        unsafe { DispatchMessageW(&message) };
+    }
+    let restored = !unsafe { IsIconic(window) }.as_bool();
+    unsafe { DestroyWindow(window) }.unwrap();
+    assert!(minimized);
+    result.unwrap();
+    assert!(restored);
+}
+
+#[test]
 fn settings_snapshot_with_a_destroyed_window_launches_once() {
     let window = test_window(w!("unrelated"), None);
     let snapshot = vec![window];

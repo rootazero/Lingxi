@@ -142,7 +142,7 @@ def raw_documents(data: Path) -> Iterator[tuple[str, str]]:
             yield from zip(batch.column("id").to_pylist(), batch.column("text").to_pylist())
 
 
-def eligible(documents, simplify, blocked, stats):
+def eligible(documents, simplify, blocked, stats, *, titles=None):
     source = "wikipedia"
     seen = set()
     if {source, SOURCES[source]["repo"]} & blocked.groups:
@@ -160,9 +160,15 @@ def eligible(documents, simplify, blocked, stats):
         if blocked.acceptance and any(word in normalized(simplified) for word in blocked.acceptance):
             stats["frozen"] += 1
             continue
-        pieces = [s.strip() for s in SPLIT.split(simplified) if s.strip()]
+        spans = title_spans(simplified)
+        offset = 0
         lines = []
-        for piece in pieces:
+        for raw in SPLIT.split(simplified):
+            start = offset + len(raw) - len(raw.lstrip())
+            offset += len(raw) + 1
+            piece = raw.strip()
+            if not piece:
+                continue
             key = normalized(piece)
             good = is_good(piece)
             if (
@@ -177,19 +183,23 @@ def eligible(documents, simplify, blocked, stats):
                 if key in blocked.exact or blocked.overlaps(key) or (not good and is_heldout(piece)):
                     stats["embedded"] += 1
                     continue
-                lines.append((hashlib.blake2b(key.encode(), digest_size=16).digest(), piece))
+                lines.append((hashlib.blake2b(key.encode(), digest_size=16).digest(), start, piece))
         else:
             kept = []
-            for key, piece in lines:
+            for key, start, piece in lines:
                 if key in seen:
                     stats["duplicate_sentences"] += 1
                 else:
                     seen.add(key)
-                    kept.append(piece)
+                    kept.append((start, piece))
             if kept:
                 stats["retained"] += 1
                 stats["sentences"] += len(kept)
-                yield id_, "\n".join(kept)
+                if titles is not None and spans:
+                    projected = list(project_titles(spans, kept))
+                    if projected:
+                        titles[id_] = projected
+                yield id_, "\n".join(piece for _, piece in kept)
 
 
 def prepare(data, samples, manifest, directory):
@@ -225,12 +235,13 @@ def prepare(data, samples, manifest, directory):
         "training_file": name if training else None,
         "stats": stats,
     }
+    titles = {}
     with (directory / name).open("w", encoding="utf-8") as stream:
-        for id_, text in eligible(raw_documents(data), simplify, blocked, stats):
+        for id_, text in eligible(raw_documents(data), simplify, blocked, stats, titles=titles):
             for sentence in text.split("\n"):
                 stream.write(f"{id_}\t{sentence}\n")
     print("wikipedia", dict(stats), flush=True)
-    return audit
+    return audit, titles
 
 
 # Use concrete forms only. Generic categories and short surname fragments
@@ -239,7 +250,7 @@ WORK = re.compile(
     "手稿|文稿|书稿|遗稿|文集|全集|诗集|画集|选集|书信|日记|传记|自传|回忆录|协奏曲|奏鸣曲|交响曲"
 )
 TITLE_CLOSE = {"《": "》", "〈": "〉"}
-TITLE_MARK = re.compile(r"[《》〈〉\n]")
+TITLE_MARK = re.compile(r"[《》〈〉]")
 # In prose, require a break or a grammatical link (attributive 的, conjunctive 而).
 # Other continuations may extend the type into a compound or numbered title.
 WORK_END = re.compile(r"[\s，,、。；;：:！？!?（()）“”‘’的而]|$")
@@ -277,26 +288,61 @@ def unique_documents(documents):
             yield doc, text
 
 
-def title_contexts(text, pattern):
-    # Keep the outer title even when a subtitle contains punctuation or 〈…〉.
-    marks = TITLE_MARK.finditer(text)
-    mark = next(marks, None)
-    titles = []
+def title_spans(text):
+    # Pair on the original document, before sentence filtering can remove
+    # either delimiter. Only unmatched openers expire at a sentence break.
+    stack = []
+    spans = []
+    for mark in TITLE_MARK.finditer(text):
+        if mark[0] in TITLE_CLOSE:
+            stack.append((len(spans), TITLE_CLOSE[mark[0]]))
+            spans.append((mark.start(), len(text), False))
+        elif stack and stack[-1][1] == mark[0]:
+            index, _ = stack.pop()
+            spans[index] = (spans[index][0], mark.end(), True)
+    stop = 0
+    for index, _ in stack:
+        start = spans[index][0]
+        if start >= stop:
+            boundary = SPLIT.search(text, start)
+            stop = boundary.start() if boundary else len(text)
+        spans[index] = (start, stop, False)
+    return spans
+
+
+def project_titles(spans, kept):
+    # Map original offsets into the newline-joined export. A clipped title
+    # still contains nested mentions, but can never prove a complete work.
+    titles = iter(spans)
+    span = next(titles, None)
+    position = 0
+    for start, piece in kept:
+        stop = start + len(piece)
+        while span and span[0] < stop:
+            left, right, whole = span
+            if right > start:
+                yield (
+                    position + max(left, start) - start,
+                    position + min(right, stop) - start,
+                    whole and start <= left and right <= stop,
+                )
+            if right > stop:
+                break
+            span = next(titles, None)
+        position += len(piece) + 1
+
+
+def title_contexts(text, pattern, spans):
+    titles = iter(spans)
+    title = next(titles, None)
     for match in pattern.finditer(text):
-        while mark and mark.start() < match.start():
-            # Exported sentences need not be contiguous after filtering.
-            if mark[0] == "\n":
-                titles.clear()
-            elif mark[0] in TITLE_CLOSE:
-                titles.append((mark.end(), TITLE_CLOSE[mark[0]]))
-            elif titles and titles[-1][1] == mark[0]:
-                titles.pop()
-            mark = next(marks, None)
-        yield match, titles[0] if titles else None
+        while title and title[1] <= match.start():
+            title = next(titles, None)
+        yield match, title if title and title[0] <= match.start() else None
 
 
-def work_mentions(text):
-    for match, title in title_contexts(text, WORK):
+def work_mentions(text, spans):
+    for match, title in title_contexts(text, WORK, spans):
         kind = match[0]
         left = text[max(0, match.start() - MAX_SYLLABLES) : match.start()]
         stem = NON_CJK.split(left)[-1]
@@ -305,25 +351,26 @@ def work_mentions(text):
         # A marked title must match in full, even across punctuation. Keep
         # its left boundary until the independently attested name is known.
         if title:
-            start, close = title
-            complete = text.startswith(close, match.end())
-            title_prefix = match.start() - start
+            start, stop, whole = title
+            complete = whole and match.end() + 1 == stop
+            title_prefix = match.start() - start - 1
         else:
             complete = bool(WORK_END.match(text, match.end()))
             title_prefix = None
         yield stem, kind, complete, title_prefix
 
 
-def wiki_counts(documents):
+def wiki_counts(documents, titles):
     names = defaultdict(Mentions)
     works = defaultdict(Mentions)
     contexts = []
     for doc, text in documents:
-        for match, title in title_contexts(text, NAME):
+        spans = title_spans(text) if titles is None else titles.get(doc, ())
+        for match, title in title_contexts(text, NAME, spans):
             name = match[1]
             if not WORK.search(name) and not TRAILING.search(name):
                 names[name].record(doc, nested=title is not None)
-        mentions = Counter(work_mentions(text))
+        mentions = Counter(work_mentions(text, spans))
         contexts.extend((doc, mention, count) for mention, count in mentions.items())
     # Resolve the longest independently attested surname immediately before a
     # work type. With no name evidence, only retain a bounded fragment for review.
@@ -401,6 +448,7 @@ def discover(
     purpose: str,
     vocabulary: Vocabulary | None = None,
     min_documents: int = 2,
+    titles: dict[str, list[tuple[int, int, bool]]] | None = None,
 ) -> Iterator[dict]:
     if purpose != "discovery" or source != "wikipedia" or not approved(source, purpose):
         return
@@ -416,7 +464,7 @@ def discover(
         attribution=entry["accuracy"]["attribution"],
         purpose=purpose,
     )
-    for text, layer, hits, names in wiki_counts(docs):
+    for text, layer, hits, names in wiki_counts(docs, titles):
         row = dict(
             **info,
             text=text,
@@ -455,7 +503,7 @@ def read_documents(path):
             yield doc, "\n".join(text for _, text in group)
 
 
-def export(data, audit, directory, min_documents):
+def export(data, audit, directory, min_documents, titles):
     vocab = Vocabulary.load(data)
     layers = {"name": [], "work": [], "phrase": []}
     for source, record in audit["sources"].items():
@@ -467,6 +515,7 @@ def export(data, audit, directory, min_documents):
             source=source,
             purpose="discovery",
             vocabulary=vocab,
+            titles=titles,
             min_documents=min_documents,
         )
         reasons = Counter()
@@ -497,6 +546,6 @@ def run(data: Path, samples: Path, manifest: Path, out: Path, min_documents: int
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent) as tmp:
         directory = Path(tmp)
-        audit = prepare(data, samples, manifest, directory)
-        export(data, audit, directory, min_documents)
+        audit, titles = prepare(data, samples, manifest, directory)
+        export(data, audit, directory, min_documents, titles)
         directory.rename(out)

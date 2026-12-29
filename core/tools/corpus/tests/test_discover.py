@@ -128,6 +128,39 @@ def test_unclosed_title_does_not_swallow_later_exported_sentences(vocabulary):
     assert work["nested_count"] == 1
 
 
+@pytest.mark.parametrize("separator", list("。！？；\n"))
+@pytest.mark.parametrize(
+    "title",
+    [
+        "《春天来了{sep}青松云画集：上册》",
+        "《青松云画集{sep}春天来了》",
+        "《春天来了{sep}〈青松云画集〉》",
+        "《春天来了{sep}青松云画集》",
+    ],
+)
+def test_split_title_does_not_prove_an_inner_work(vocabulary, separator, title):
+    docs = [
+        ("a", "白·青松云，读" + title.format(sep=separator)),
+        ("b", "红·青松云，读" + title.replace("春天来了", "秋天到了").replace("上册", "下册").format(sep=separator)),
+    ]
+    rows = wiki(docs, vocabulary)
+    assert rows["青松云"]["standalone_documents"] == 2
+    work = rows["青松云画集"]
+    assert work["nested_count"] == work["raw_count"] == 2
+    assert work["standalone_documents"] == 0 and work["evidence_ids"] == []
+    assert not work["approved"] and work["reason"] == "insufficient_documents"
+
+
+@pytest.mark.parametrize("separator", list("。！？；\n"))
+def test_unclosed_title_ends_before_next_intact_title(vocabulary, separator):
+    docs = [("a", f"《青松云画集{separator}白·青松云，读《青松云画集》"), DOCS[1]]
+    rows = wiki(docs, vocabulary)
+    assert rows["青松云"]["standalone_documents"] == 2
+    work = rows["青松云画集"]
+    assert work["approved"] and work["evidence_ids"] == ["a", "b"]
+    assert work["nested_count"] == 1
+
+
 def test_same_id_and_retranscription_do_not_count(vocabulary):
     docs = [DOCS[0], ("a", DOCS[1][1]), ("copy", DOCS[0][1].replace("，", "！"))]
     row = wiki(docs, vocabulary)["青松云"]
@@ -230,9 +263,15 @@ def test_real_cli_checks_pins_and_exports_only_approved_layers(tmp_path, monkeyp
     pq.write_table(
         pa.table(
             {
-                "id": list("abcdefg"),
+                "id": list("abcdefghijk"),
                 "text": [text for _, text in DOCS]
-                + ["黄昏看画。明日看书", "云开日暖", "一同赏月", "青山碧水", "云开晴朗"],
+                + ["黄昏看画。明日看书", "云开日暖", "一同赏月", "青山碧水", "云开晴朗"]
+                + [
+                    "白·青松云，读《春天来了！青松云画集：上册》",
+                    "红·青松云，读《秋天到了！青松云画集：下册》",
+                    "《春！青松云画集：中册》",
+                    "《春天来了！黑·青松云，青松云画集；秋天到了》",
+                ],
             }
         ),
         root / "raw/wikipedia/train-1.parquet",
@@ -288,7 +327,16 @@ def test_real_cli_checks_pins_and_exports_only_approved_layers(tmp_path, monkeyp
     assert not (out / "wikipedia.tmp").exists() and not (out / "phrase.tsv").read_bytes()
     assert summary["sources"]["wikipedia"]["weights"] is False
     training = (out / "train-wikipedia.tsv").read_text().splitlines()
-    assert "d\t云开日暖" in training and all(line[0] in "abd" for line in training)
+    assert "d\t云开日暖" in training and all(line[0] in "abdhijk" for line in training)
+    assert training[3:] == [
+        "h\t白·青松云，读《春天来了", "h\t青松云画集：上册》",
+        "i\t红·青松云，读《秋天到了", "i\t青松云画集：下册》",
+        "j\t青松云画集：中册》", "k\t《春天来了", "k\t黑·青松云，青松云画集", "k\t秋天到了》",
+    ]
+    audit = {r["text"]: r for r in map(json.loads, (out / "wikipedia.jsonl").read_text().splitlines())}
+    assert audit["青松云画集"]["standalone_documents"] == 2
+    assert audit["青松云画集"]["nested_count"] == 4
+    assert audit["青松云"]["standalone_documents"] == 4
     assert (out / "name.tsv").read_text() == "青松云\tqing song yun\t1\n"
     assert (out / "work.tsv").read_text() == "青松云画集\tqing song yun hua ji\t1\n"
     assert all(module.digest(out / name) == sha for name, sha in summary["outputs"].items())

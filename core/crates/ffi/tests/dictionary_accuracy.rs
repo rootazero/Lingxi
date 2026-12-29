@@ -449,6 +449,7 @@ fn explicit_full_reading_survives_reopen_across_schemes() {
     use learning::preferences::PreferenceRole;
     let root = archive_path();
     let reading = "dao shi wo tong zhi ni";
+    let syllables = reading_ids(reading);
     let choice = "倒是我通知你";
     for domain in [false, true] {
         let mut archive = Archive {
@@ -465,13 +466,20 @@ fn explicit_full_reading_survives_reopen_across_schemes() {
             assert_eq!(rows.preferences.len(), 1);
             let vote = &rows.preferences[0];
             assert_eq!(vote.role, role);
-            assert!(vote.text == choice && vote.syllables == reading_ids(reading));
+            assert!(vote.text == choice && vote.syllables == syllables);
         }
         // A later local choice sharing a prefix must not overwrite the whole preference.
         let host = archive.open(Some(dir.path()));
         explicit_pick(&host, &archive.keys("dao shi"), "到时");
         save_learning(&host);
         drop(host);
+        let rows = learning_rows(dir.path());
+        let established = rows.preferences.iter().any(|vote| {
+            vote.syllables == syllables
+                && vote.text == choice
+                && vote.role == PreferenceRole::Established
+        });
+        assert!(established, "full preference lost, domain={domain}");
         for scheme in 0..=BuiltinDoublePinyin::ALL.len() {
             archive.scheme = scheme;
             let host = archive.open(Some(dir.path()));

@@ -238,6 +238,11 @@ def prepare(data, samples, manifest, directory):
 WORK = re.compile(
     "手稿|文稿|书稿|遗稿|文集|全集|诗集|画集|选集|书信|日记|传记|自传|回忆录|协奏曲|奏鸣曲|交响曲"
 )
+TITLE_CLOSE = {"《": "》", "〈": "〉"}
+TITLE_MARK = re.compile(r"[《》〈〉\n]")
+# In prose, require a break or a grammatical link (attributive 的, conjunctive 而).
+# Other continuations may extend the type into a compound or numbered title.
+WORK_END = re.compile(r"[\s，,、。；;：:！？!?（()）“”‘’的而]|$")
 NAME = re.compile(r"(?<=[㐀-䶿一-鿿])·([㐀-䶿一-鿿]{3,6})(?=[（(，,、。；：）)\s]|$)")
 # A following predicate or function word is evidence of a broken name boundary.
 TRAILING = re.compile(r"(?:[在的于其与是由将曾和为后]|导演|执导|主演|电影)$")
@@ -272,26 +277,57 @@ def unique_documents(documents):
             yield doc, text
 
 
+def title_contexts(text, pattern):
+    # Keep the outer title even when a subtitle contains punctuation or 〈…〉.
+    marks = TITLE_MARK.finditer(text)
+    mark = next(marks, None)
+    titles = []
+    for match in pattern.finditer(text):
+        while mark and mark.start() < match.start():
+            # Exported sentences need not be contiguous after filtering.
+            if mark[0] == "\n":
+                titles.clear()
+            elif mark[0] in TITLE_CLOSE:
+                titles.append((mark.end(), TITLE_CLOSE[mark[0]]))
+            elif titles and titles[-1][1] == mark[0]:
+                titles.pop()
+            mark = next(marks, None)
+        yield match, titles[0] if titles else None
+
+
+def work_mentions(text):
+    for match, title in title_contexts(text, WORK):
+        kind = match[0]
+        left = text[max(0, match.start() - MAX_SYLLABLES) : match.start()]
+        stem = NON_CJK.split(left)[-1]
+        if len(stem) < 2:
+            continue
+        # A marked title must match in full, even across punctuation. Keep
+        # its left boundary until the independently attested name is known.
+        if title:
+            start, close = title
+            complete = text.startswith(close, match.end())
+            title_prefix = match.start() - start
+        else:
+            complete = bool(WORK_END.match(text, match.end()))
+            title_prefix = None
+        yield stem, kind, complete, title_prefix
+
+
 def wiki_counts(documents):
     names = defaultdict(Mentions)
     works = defaultdict(Mentions)
     contexts = []
     for doc, text in documents:
-        for match in NAME.finditer(text):
+        for match, title in title_contexts(text, NAME):
             name = match[1]
             if not WORK.search(name) and not TRAILING.search(name):
-                names[name].record(doc)
-        mentions = Counter()
-        for match in WORK.finditer(text):
-            kind = match[0]
-            left = text[max(0, match.start() - MAX_SYLLABLES) : match.start()]
-            stem = NON_CJK.split(left)[-1]
-            if len(stem) >= 2:
-                mentions[stem, kind] += 1
-        contexts.extend((doc, stem, kind, count) for (stem, kind), count in mentions.items())
+                names[name].record(doc, nested=title is not None)
+        mentions = Counter(work_mentions(text))
+        contexts.extend((doc, mention, count) for mention, count in mentions.items())
     # Resolve the longest independently attested surname immediately before a
     # work type. With no name evidence, only retain a bounded fragment for review.
-    for doc, stem, kind, count in contexts:
+    for doc, (stem, kind, complete, title_prefix), count in contexts:
         start = max(0, len(stem) + len(kind) - MAX_SYLLABLES)
         name = next(
             (
@@ -308,7 +344,8 @@ def wiki_counts(documents):
         full = name + kind
         names[name].record(doc, nested=True, count=count)
         names[name].related.add(full)
-        works[full].record(doc, count=count)
+        nested = not complete or (title_prefix is not None and title_prefix != len(name))
+        works[full].record(doc, nested=nested, count=count)
         works[full].related.add(name)
     for name, hits in names.items():
         if hits.related:

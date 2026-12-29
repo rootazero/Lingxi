@@ -35,7 +35,7 @@ def test_unapproved_purpose_fails_closed():
 
 @pytest.fixture
 def vocabulary():
-    readings = dict(zip("青松云画集", "qing song yun hua ji".split()))
+    readings = dict(zip("青松云画集全书信", "qing song yun hua ji quan shu xin".split()))
     table = {ch: {value} for ch, value in readings.items()}
     return Vocabulary(table, table.copy(), set())
 
@@ -61,6 +61,71 @@ def test_verified_new_word_and_work(vocabulary):
     assert rows["青松云画集"]["reading"] == "qing song yun hua ji"
     assert all(r["approved"] and r["source_count"] == 1 and r["documents"] == 2 for r in rows.values())
     assert not any(r["approved"] for r in wiki(DOCS, vocabulary, min_documents=3).values())
+
+
+@pytest.mark.parametrize(
+    ("mentions", "work"),
+    [
+        (("青松云全集合", "青松云全集合"), "青松云全集"),
+        (("青松云书信集", "青松云书信集"), "青松云书信"),
+        (("青松云画集2", "青松云画集续编"), "青松云画集"),
+        (("《春青松云画集》", "《秋青松云画集》"), "青松云画集"),
+        (("《青松云画集的故事》", "《青松云画集：下册》"), "青松云画集"),
+        (("《春·青松云画集，续》", "〈秋青松云画集外传〉"), "青松云画集"),
+    ],
+)
+def test_incomplete_work_mentions_are_nested(vocabulary, mentions, work):
+    docs = [("a", f"白·青松云，读{mentions[0]}。"), ("b", f"红·青松云，借{mentions[1]}。")]
+    rows = wiki(docs, vocabulary)
+    assert rows["青松云"]["standalone_documents"] == 2
+    row = rows[work]
+    assert row["documents"] == row["nested_count"] == 2
+    assert row["standalone_documents"] == row["standalone_count"] == 0
+    assert row["evidence_ids"] == []
+    assert not row["approved"] and row["reason"] == "insufficient_documents"
+
+
+@pytest.mark.parametrize(
+    "mentions",
+    [
+        ("《青松云画集》下册", "〈青松云画集〉的插图"),
+        ("青松云画集（初版）", "青松云画集"),
+        ("青松云画集的作者", "青松云画集而获奖"),
+    ],
+)
+def test_complete_work_mentions_are_independent(vocabulary, mentions):
+    docs = [("a", f"白·青松云，读{mentions[0]}"), ("b", f"红·青松云，因{mentions[1]}")]
+    row = wiki(docs, vocabulary)["青松云画集"]
+    assert row["standalone_documents"] == 2 and row["nested_count"] == 0
+    assert row["approved"] and row["reason"] == "independent_and_verified"
+
+
+def test_same_stem_with_different_boundaries_in_one_document(vocabulary):
+    docs = [("a", "白·青松云，《青松云画集》《青松云画集：续》"), ("b", "红·青松云，《青松云画集外传》")]
+    row = wiki(docs, vocabulary)["青松云画集"]
+    assert row["standalone_documents"] == 1 and row["nested_count"] == 2
+    assert row["evidence_ids"] == ["a"]
+    assert not row["approved"] and row["reason"] == "insufficient_documents"
+
+
+def test_name_inside_a_marked_title_is_not_independent(vocabulary):
+    docs = [("a", "《白·青松云：山水》，青松云画集"), ("b", "红·青松云，青松云画集")]
+    rows = wiki(docs, vocabulary)
+    name = rows["青松云"]
+    assert name["standalone_documents"] == 1 and name["nested_count"] == 3
+    assert name["evidence_ids"] == ["b"]
+    assert not name["approved"] and name["reason"] == "insufficient_documents"
+    assert rows["青松云画集"]["standalone_documents"] == 2
+    assert not rows["青松云画集"]["approved"]
+
+
+def test_unclosed_title_does_not_swallow_later_exported_sentences(vocabulary):
+    docs = [("a", "《青松云画集\n白·青松云，青松云画集"), ("b", "红·青松云，青松云画集")]
+    rows = wiki(docs, vocabulary)
+    assert rows["青松云"]["standalone_documents"] == 2
+    work = rows["青松云画集"]
+    assert work["approved"] and work["standalone_documents"] == 2
+    assert work["nested_count"] == 1
 
 
 def test_same_id_and_retranscription_do_not_count(vocabulary):

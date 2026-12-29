@@ -195,7 +195,7 @@ begin
   if not LingxiOwnsRegistration() or not RegQueryStringValue(HKLM64, LingxiClsid + '\InprocServer32', '', DllPath) then
     RaiseException('Could not prove ownership of the Lingxi keyboard.');
   Args := '-NoProfile -NonInteractive -File ' + AddQuotes(ExpandConstant('{app}\tsf\windows-tsf-retirement.ps1')) +
-    ' -Operation retire -AppId "{#LingxiAppId}" -InstallRoot ' + AddQuotes(ExpandConstant('{app}')) +
+    ' -Operation retire -Uninstall -AppId "{#LingxiAppId}" -InstallRoot ' + AddQuotes(ExpandConstant('{app}')) +
     ' -Clsid {#LingxiClsidId} -Profile {#LingxiProfileId} -Dll ' + AddQuotes(DllPath);
   if not ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args, '', SW_HIDE,
     ewWaitUntilTerminated, ExitCode, nil) or (ExitCode <> 0) then

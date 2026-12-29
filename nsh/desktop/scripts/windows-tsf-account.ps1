@@ -36,18 +36,15 @@ try {
         exit 0
     }
     if ((Get-ItemPropertyValue -LiteralPath $com -Name LingxiOwnerSid) -cne $sid) { throw 'Only the interactive account that installed Lingxi can change its keyboard entry.' }
-    if ($Operation -eq 'owns-registration') {
+    if ($Operation -in 'owns-registration','can-remove','remove') {
         . (Join-Path $PSScriptRoot 'windows-tsf-paths.ps1')
         Assert-LingxiMachinePath $PSCommandPath
         $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry64')
         try {
-            $binding = Get-LingxiTsfBinding $machine ([IO.Path]::GetDirectoryName($PSScriptRoot)) `
-                '{E5E8DD65-01DD-4282-8054-986A076CDDA8}' '{94168A91-3530-456B-B04C-5A3E0267AA8F}'
-            Assert-LingxiMachinePath $binding.Dll
-            Assert-LingxiMachinePath $binding.Icon
-            if ($binding.Owner -cne $sid) { throw 'The registered keyboard has a different owner.' }
+            $null = Get-LingxiTsfBinding $machine ([IO.Path]::GetDirectoryName($PSScriptRoot)) `
+                '{E5E8DD65-01DD-4282-8054-986A076CDDA8}' '{94168A91-3530-456B-B04C-5A3E0267AA8F}' -ForRemoval
         } finally { $machine.Dispose() }
-        exit 0
+        if ($Operation -eq 'owns-registration') { exit 0 }
     }
     $list = Get-WinUserLanguageList
     $target = @($list | Where-Object LanguageTag -eq 'zh-Hans-CN')

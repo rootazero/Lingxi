@@ -48,11 +48,12 @@ HRESULT verify(const Store &store, unsigned expected) {
 }
 
 template<class Store>
-HRESULT undo(const Store &store, unsigned added) {
+HRESULT undo(const Store &store, unsigned added, unsigned *removed = nullptr) {
   HRESULT result = S_OK;
   for (unsigned i = ARRAYSIZE(capabilities); i-- > 0;) {
     if (!(added & (1u << i))) continue;
     const HRESULT hr = store.remove(i);
+    if (SUCCEEDED(hr) && removed) *removed |= 1u << i;
     if (FAILED(hr) && SUCCEEDED(result)) result = hr;
   }
   return result;
@@ -92,7 +93,19 @@ HRESULT synchronize(const Store &store, unsigned previous, unsigned &added) {
 
 template<class Store>
 HRESULT unregister_capabilities(const Store &store) {
-  return restore(store, all);
+  unsigned previous, removed = 0;
+  HRESULT hr = store.read(previous);
+  if (FAILED(hr)) return hr;
+  hr = undo(store, previous, &removed);
+  if (SUCCEEDED(hr)) hr = verify(store, 0);
+  if (FAILED(hr)) {
+    for (unsigned i = 0; i < ARRAYSIZE(capabilities); ++i) {
+      if (!(removed & (1u << i))) continue;
+      const HRESULT rollback = store.add(i);
+      if (FAILED(rollback)) hr = rollback;
+    }
+  }
+  return hr;
 }
 
 template<class Store, class RegisterProfile>
@@ -108,6 +121,52 @@ HRESULT install(const Store &store, RegisterProfile register_profile) {
     if (FAILED(rollback)) return rollback;
   }
   return hr;
+}
+
+struct Registrations {
+  ITfInputProcessorProfileMgr *profiles;
+  ITfInputProcessorProfiles *services;
+
+  // Only a completed enumeration proves absence on a retry.
+  HRESULT find_profile() const {
+    ComPtr<IEnumTfLanguageProfiles> entries;
+    HRESULT hr = services->EnumLanguageProfiles(language, &entries);
+    if (hr != S_OK || !entries) return FAILED(hr) ? hr : E_FAIL;
+    TF_LANGUAGEPROFILE entry;
+    ULONG fetched;
+    while ((hr = entries->Next(1, &entry, &fetched)) == S_OK) {
+      if (entry.clsid == tip && entry.langid == language && entry.guidProfile == profile) return S_OK;
+    }
+    return hr;
+  }
+
+  HRESULT find_service() const {
+    ComPtr<IEnumGUID> ids;
+    HRESULT hr = services->EnumInputProcessorInfo(&ids);
+    if (hr != S_OK || !ids) return FAILED(hr) ? hr : E_FAIL;
+    GUID id;
+    while ((hr = ids->Next(1, &id, nullptr)) == S_OK) {
+      if (id == tip) return S_OK;
+    }
+    return hr;
+  }
+
+  HRESULT remove_profile() const { return profiles->UnregisterProfile(tip, language, profile, 0); }
+  HRESULT remove_service() const { return services->Unregister(tip); }
+};
+
+template<class Store, class Registry>
+HRESULT uninstall(const Store &store, const Registry &registry) {
+  HRESULT hr = unregister_capabilities(store);
+  if (FAILED(hr)) return hr;
+  hr = registry.find_profile();
+  if (hr == S_OK) {
+    hr = registry.remove_profile();
+    if (hr != S_OK) return FAILED(hr) ? hr : E_FAIL;
+  } else if (hr != S_FALSE) return hr;
+  hr = registry.find_service();
+  if (hr == S_FALSE) return S_OK;
+  return hr == S_OK ? registry.remove_service() : hr;
 }
 
 int wmain(int argc, wchar_t **argv) {
@@ -145,15 +204,10 @@ int wmain(int argc, wchar_t **argv) {
       return sync ? synchronize(store, mask, added) : restore(store, mask);
     }
     if (remove) {
-      hr = profiles->UnregisterProfile(tip, language, profile, 0);
-      if (FAILED(hr)) return hr;
-      hr = unregister_capabilities(store);
-      if (FAILED(hr)) return hr;
       ComPtr<ITfInputProcessorProfiles> services;
       hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&services));
       if (FAILED(hr)) return hr;
-      // UnregisterProfile removes the language profile but can leave service/category containers.
-      return services->Unregister(tip);
+      return uninstall(store, Registrations{profiles.Get(), services.Get()});
     }
     return install(store, [&]() {
       return profiles->RegisterProfile(tip, language, profile, description, ARRAYSIZE(description)-1,

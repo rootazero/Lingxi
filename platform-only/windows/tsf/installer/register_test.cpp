@@ -9,7 +9,13 @@ struct FakeCategories {
   unsigned fail_remove = 3;
   mutable std::string removed{};
 
-  HRESULT read(unsigned &out) const { out = mask; return S_OK; }
+  mutable unsigned reads = 0;
+  unsigned fail_read = 0;
+  HRESULT read(unsigned &out) const {
+    if (++reads == fail_read) return E_FAIL;
+    out = mask;
+    return S_OK;
+  }
   HRESULT add(unsigned i) const {
     if (i == fail_add) return E_FAIL;
     mask |= 1u << i;
@@ -19,6 +25,27 @@ struct FakeCategories {
     removed += static_cast<char>('0' + i);
     if (i == fail_remove) return E_ACCESSDENIED;
     mask &= ~(1u << i);
+    return S_OK;
+  }
+};
+
+struct FakeRegistrations {
+  mutable bool has_profile = true;
+  mutable bool has_service = true;
+  bool deny_profile = false;
+  bool deny_service = false;
+  bool deny_query = false;
+
+  HRESULT find_profile() const { return deny_query ? E_FAIL : (has_profile ? S_OK : S_FALSE); }
+  HRESULT find_service() const { return has_service ? S_OK : S_FALSE; }
+  HRESULT remove_profile() const {
+    if (!has_profile || deny_profile) return E_ACCESSDENIED;
+    has_profile = false;
+    return S_OK;
+  }
+  HRESULT remove_service() const {
+    if (!has_service || has_profile || deny_service) return E_ACCESSDENIED;
+    has_service = false;
     return S_OK;
   }
 };
@@ -58,5 +85,39 @@ int main() {
   FakeCategories clean{1, 2};
   check(FAILED(synchronize(clean, 1, added)) && !added && clean.mask == 1, "sync reports clean rollback");
   check(FAILED(synchronize(rollback, 3, added)) && !added, "failed before adding any bit");
+  for (unsigned fault = 0; fault < 4; ++fault) {
+    FakeCategories store{7};
+    if (fault < 2) store.fail_read = fault + 1;
+    else store.fail_remove = fault - 1;
+    FakeRegistrations registry;
+    const bool failed = FAILED(uninstall(store, registry)) && store.mask == 7 && registry.has_profile && registry.has_service;
+    store.fail_remove = 3;
+    const char *names[] = {"enumeration retry", "final read retry", "immersive removal retry", "systray removal retry"};
+    check(failed && uninstall(store, registry) == S_OK && !store.mask && !registry.has_profile && !registry.has_service, names[fault]);
+  }
+  FakeCategories store{7};
+  FakeRegistrations registry;
+  registry.deny_query = true;
+  check(uninstall(store, registry) == E_FAIL && registry.has_profile && registry.has_service, "profile query failure blocks removal");
+  registry.deny_query = false;
+  registry.deny_profile = true;
+  check(uninstall(store, registry) == E_ACCESSDENIED && registry.has_profile && registry.has_service, "profile failure propagated");
+  registry.deny_profile = false;
+  registry.deny_service = true;
+  check(uninstall(store, registry) == E_ACCESSDENIED && !registry.has_profile && registry.has_service,
+        "service failure after profile removal");
+  registry.deny_service = false;
+  check(uninstall(store, registry) == S_OK && !registry.has_service && !registry.has_profile && !store.mask,
+        "retry service after profile removal");
+  FakeCategories com_store{7};
+  FakeRegistrations com_registry;
+  bool server = true;
+  auto remove_keyboard = [&](bool fail_delete) {
+    if (!server || FAILED(uninstall(com_store, com_registry)) || fail_delete) return false;
+    server = false;
+    return true;
+  };
+  check(!remove_keyboard(true) && server && !com_registry.has_service && !com_registry.has_profile && !com_store.mask &&
+        remove_keyboard(false) && !server, "retry after COM key deletion failed");
   return failures;
 }

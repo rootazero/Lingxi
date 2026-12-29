@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$InstallRoot,
     [Parameter(Mandatory)][guid]$Clsid,
     [Parameter(Mandatory)][guid]$Profile,
-    [string]$Dll
+    [string]$Dll,
+    [switch]$Uninstall
 )
 
 $ErrorActionPreference = 'Stop'
@@ -63,6 +64,10 @@ try {
         if ($Operation -eq 'retire') {
             # Setup/uninstall already holds the lifecycle lock when recording a retirement.
             if (-not (Test-LingxiTsfPath $root $Dll)) { throw 'Invalid retirement path.' }
+            if ($Uninstall) {
+                $binding = Get-LingxiTsfBinding $registry $root $Clsid $Profile -ForRemoval
+                if ($binding.Dll -ine $Dll) { throw 'The registered DLL changed during uninstall.' }
+            }
             Assert-LingxiMachinePath $Dll
             if (-not [IO.File]::Exists($Dll)) { exit 0 }
             if (-not [IO.Directory]::Exists($store)) {

@@ -42,23 +42,33 @@ function Assert-LingxiMachinePath([string]$Path) {
     }
 }
 
-function Get-LingxiTsfBinding($Registry, [string]$Root, [guid]$Clsid, [guid]$Profile) {
+function Get-LingxiTsfBinding($Registry, [string]$Root, [guid]$Clsid, [guid]$Profile, [switch]$ForRemoval) {
     $serverKey = 'Software\Classes\CLSID\' + $Clsid.ToString('B') + '\InprocServer32'
     $profileKey = 'Software\Microsoft\CTF\TIP\' + $Clsid.ToString('B') + '\LanguageProfile\0x00000804\' + $Profile.ToString('B')
     $server = $Registry.OpenSubKey($serverKey)
     $entry = $Registry.OpenSubKey($profileKey)
     try {
-        if (-not ($server -and $entry)) { throw 'Incomplete Lingxi TSF registration.' }
+        if (-not $server -or (-not $entry -and -not $ForRemoval)) { throw 'Incomplete Lingxi TSF registration.' }
+        if ($server.GetValueKind('') -ne 'String' -or $server.GetValueKind('LingxiOwnerSid') -ne 'String' -or
+            $server.GetValueKind('ThreadingModel') -ne 'String') { throw 'Unexpected Lingxi TSF server value type.' }
         $dll = $server.GetValue('', $null, 'DoNotExpandEnvironmentNames')
-        $icon = $entry.GetValue('IconFile', $null, 'DoNotExpandEnvironmentNames')
         $owner = $server.GetValue('LingxiOwnerSid')
-        if ($server.GetValueKind('') -ne 'String' -or $entry.GetValueKind('IconFile') -ne 'String' -or
-            $server.GetValue('ThreadingModel') -ine 'Apartment' -or $owner -notmatch '^S-1-[0-9-]+$' -or
-            -not (Test-LingxiTsfPath $Root $dll) -or
-            ($icon -ine $dll -and $icon -ine (Join-Path $Root 'lingxi.exe'))) { throw 'Unexpected Lingxi TSF binding.' }
+        if ($server.GetValue('ThreadingModel') -ine 'Apartment' -or $owner -notmatch '^S-1-[0-9-]+$' -or
+            -not (Test-LingxiTsfPath $Root $dll)) { throw 'Unexpected Lingxi TSF binding.' }
         Assert-LingxiNoReparse $dll
-        Assert-LingxiNoReparse $icon
         if (-not [IO.File]::Exists($dll)) { throw 'The registered DLL is missing.' }
+        $icon = $null
+        if ($entry) {
+            $icon = $entry.GetValue('IconFile', $null, 'DoNotExpandEnvironmentNames')
+            if ($entry.GetValueKind('IconFile') -ne 'String' -or
+                ($icon -ine $dll -and $icon -ine (Join-Path $Root 'lingxi.exe'))) { throw 'Unexpected Lingxi TSF icon.' }
+            Assert-LingxiNoReparse $icon
+        }
+        if ($ForRemoval) {
+            if ($owner -cne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { throw 'The registered keyboard has a different owner.' }
+            Assert-LingxiMachinePath $dll
+            if ($entry) { Assert-LingxiMachinePath $icon }
+        }
         [pscustomobject]@{ Dll = $dll; Icon = $icon; Owner = $owner; ServerKey = $serverKey; ProfileKey = $profileKey }
     } finally {
         if ($entry) { $entry.Dispose() }

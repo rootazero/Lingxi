@@ -563,10 +563,8 @@ fn show_or_launch_settings(
     launch: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     if let Some(window) = find_settings(windows?, |window| settings_window(window, app))? {
+        restore_settings_window(window)?;
         unsafe {
-            if IsIconic(window).as_bool() {
-                let _ = ShowWindow(window, SW_RESTORE);
-            }
             if !SetForegroundWindow(window).as_bool() {
                 return Err(E_FAIL.into());
             }
@@ -574,6 +572,15 @@ fn show_or_launch_settings(
         return Ok(());
     }
     launch()
+}
+
+fn restore_settings_window(window: HWND) -> Result<()> {
+    unsafe {
+        if IsIconic(window).as_bool() && !ShowWindowAsync(window, SW_RESTORE).as_bool() {
+            return Err(E_FAIL.into());
+        }
+    }
+    Ok(())
 }
 
 fn launch_settings(app: &Path) -> Result<()> {

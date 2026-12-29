@@ -409,8 +409,7 @@ fn test_window(title: PCWSTR, parent: Option<HWND>) -> HWND {
     .unwrap()
 }
 
-#[test]
-fn settings_window_does_not_wait_for_an_unresponsive_host_thread() {
+fn with_unresponsive_window<T>(minimized: bool, check: impl FnOnce(HWND) -> T) -> T {
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -418,20 +417,43 @@ fn settings_window_does_not_wait_for_an_unresponsive_host_thread() {
     let (release, wait) = mpsc::channel();
     let owner = std::thread::spawn(move || {
         let window = test_window(w!("unrelated"), None);
+        if minimized {
+            let _ = unsafe { ShowWindow(window, SW_SHOWMINNOACTIVE) };
+        }
         ready.send(window.0 as usize).unwrap();
-        // Do not pump messages. Always exit to release a blocked WM_GETTEXT on timeout.
+        // Do not pump messages. Always exit to release a blocked caller on timeout.
         let completed = wait.recv_timeout(Duration::from_secs(2));
         unsafe { DestroyWindow(window) }.unwrap();
         completed
     });
     let window = HWND(handle.recv().unwrap() as _);
-    let result = settings_window(window, Path::new("lingxi.exe"));
+    let result = check(window);
     let _ = release.send(());
     owner
         .join()
         .unwrap()
-        .expect("title lookup waited for the window thread");
+        .expect("caller waited for the window thread");
+    result
+}
+
+#[test]
+fn settings_window_does_not_wait_for_an_unresponsive_host_thread() {
+    let result = with_unresponsive_window(false, |window| {
+        settings_window(window, Path::new("lingxi.exe"))
+    });
     assert!(!result.unwrap());
+}
+
+#[test]
+fn settings_restore_does_not_wait_for_an_unresponsive_window() {
+    let (minimized, result) = with_unresponsive_window(true, |window| {
+        (
+            unsafe { IsIconic(window) }.as_bool(),
+            restore_settings_window(window),
+        )
+    });
+    assert!(minimized);
+    result.unwrap();
 }
 
 #[test]

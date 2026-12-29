@@ -81,10 +81,8 @@ fn mode_icons_have_visible_ink_in_both_taskbar_themes() {
             let read = unsafe { GetBitmapBits(parts.hbmColor, bytes, pixels.as_mut_ptr().cast()) };
             assert_eq!(read, bytes);
             let ink = pixels.iter().filter(|pixel| **pixel >> 24 > 0x80);
-            let expected = if light { 0 } else { 0xff };
             assert!(ink.clone().count() > 16, "{label} is almost invisible");
-            assert!(ink.clone().any(|pixel| pixel & 0xff >= expected));
-            assert!(pixels.iter().any(|pixel| pixel >> 24 == 0));
+            assert!(theme_matches(&pixels, light));
             unsafe {
                 let _ = DeleteObject(parts.hbmColor.into());
                 let _ = DeleteObject(parts.hbmMask.into());
@@ -223,4 +221,22 @@ fn process_token_flags_are_readable_without_a_desktop() {
     if let Err(error) = check_host() {
         assert_eq!(error.code(), E_ACCESSDENIED);
     }
+}
+
+fn theme_matches(pixels: &[u32], light: bool) -> bool {
+    pixels.contains(&0)
+        && pixels.iter().all(|pixel| {
+            let [blue, green, red, alpha] = pixel.to_le_bytes();
+            let expected = if light { 0 } else { alpha };
+            [blue, green, red] == [expected; 3]
+        })
+}
+
+#[test]
+fn incorrect_ink_alpha_and_dirty_transparent_pixels_are_rejected() {
+    assert!(!theme_matches(&[0, 0xffffffff], true));
+    assert!(!theme_matches(&[0, 0xffffffff, 0x80ffffff], false));
+    assert!(!theme_matches(&[0x00ff0000, 0xff000000], true));
+    assert!(theme_matches(&[0, 0x80808080, 0xffffffff], false));
+    assert!(theme_matches(&[0, 0x80000000, 0xff000000], true));
 }

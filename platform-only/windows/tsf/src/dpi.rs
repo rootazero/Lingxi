@@ -1,10 +1,10 @@
 //! The popup draws in physical pixels whatever the host's DPI awareness is.
-use windows::Win32::Foundation::{E_FAIL, HWND, POINT, RECT};
+use windows::Win32::Foundation::{E_FAIL, HWND, RECT};
 use windows::Win32::UI::HiDpi::{
-    GetWindowDpiAwarenessContext, LogicalToPhysicalPointForPerMonitorDPI,
-    SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT,
+    GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
+use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
 use windows_core::Result;
 
 /// Restores the host thread's awareness on drop. Never hold it across a call into the host.
@@ -31,20 +31,101 @@ impl Drop for ThreadDpi {
 }
 
 /// Converts a rectangle reported by the host of `hwnd` into physical screen pixels.
+///
+/// `LogicalToPhysicalPointForPerMonitorDPI` rejects points outside the window, but a caret may
+/// stick out of it, so scale by the window's own rectangle in both coordinate spaces instead.
 pub(crate) fn physical_rect(hwnd: HWND, rect: RECT) -> Result<RECT> {
-    let point = |x, y| {
-        let mut point = POINT { x, y };
-        unsafe { LogicalToPhysicalPointForPerMonitorDPI(Some(hwnd), &mut point) }
-            .as_bool()
-            .then_some(point)
-            .ok_or(E_FAIL)
+    let logical = window_rect(hwnd)?;
+    let _awareness = ThreadDpi::per_monitor();
+    map_rect(rect, logical, window_rect(hwnd)?).ok_or_else(|| E_FAIL.into())
+}
+
+fn window_rect(hwnd: HWND) -> Result<RECT> {
+    let mut rect = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut rect)? };
+    Ok(rect)
+}
+
+fn map_rect(rect: RECT, from: RECT, to: RECT) -> Option<RECT> {
+    let map = |value: i32, from: (i32, i32), to: (i32, i32)| {
+        let size = i64::from(from.1) - i64::from(from.0);
+        let scaled = i64::from(to.1) - i64::from(to.0);
+        if size <= 0 || scaled <= 0 {
+            return None;
+        }
+        let offset = (i64::from(value) - i64::from(from.0)).checked_mul(scaled)?;
+        i32::try_from(i64::from(to.0) + (offset + size / 2).div_euclid(size)).ok()
     };
-    let start = point(rect.left, rect.top)?;
-    let end = point(rect.right, rect.bottom)?;
-    Ok(RECT {
-        left: start.x,
-        top: start.y,
-        right: end.x,
-        bottom: end.y,
+    let x = |value| map(value, (from.left, from.right), (to.left, to.right));
+    let y = |value| map(value, (from.top, from.bottom), (to.top, to.bottom));
+    Some(RECT {
+        left: x(rect.left)?,
+        top: y(rect.top)?,
+        right: x(rect.right)?,
+        bottom: y(rect.bottom)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_UNAWARE;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
+    };
+    use windows_core::w;
+
+    #[test]
+    fn caret_outside_the_host_window_still_has_a_position() {
+        for awareness in [
+            DPI_AWARENESS_CONTEXT_UNAWARE,
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        ] {
+            let host = ThreadDpi(unsafe { SetThreadDpiAwarenessContext(awareness) });
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    w!(""),
+                    WS_POPUP,
+                    200,
+                    200,
+                    300,
+                    200,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .unwrap();
+            let caret = RECT {
+                left: 300,
+                top: 390,
+                right: 301,
+                bottom: 410,
+            };
+            let converted = physical_rect(hwnd, caret);
+            unsafe { DestroyWindow(hwnd) }.unwrap();
+            drop(host);
+            assert!(converted.is_ok(), "the candidate window would be hidden");
+        }
+    }
+
+    #[test]
+    fn caret_scales_with_the_host_window_and_is_unchanged_for_aware_hosts() {
+        let rect = |left, top, right, bottom| RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        let host = rect(-100, 50, 300, 250);
+        // 100% bitmap host on a 200% monitor; the caret hangs below the window.
+        let doubled = rect(-200, 100, 600, 500);
+        let caret = rect(0, 240, 1, 260);
+        assert_eq!(map_rect(caret, host, doubled), Some(rect(0, 480, 2, 520)));
+        assert_eq!(map_rect(caret, host, host), Some(caret));
+        assert_eq!(map_rect(caret, rect(5, 5, 5, 5), doubled), None);
+    }
 }

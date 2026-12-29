@@ -19,13 +19,13 @@ function Assert-Categories($Expected) {
 $journal = Join-Path $backup 'journal.xml'
 $pointers = Join-Path $fixture 'pointers'
 $payload = Join-Path $root 'new-file'
-function Assert-Blocked($Phase, $Mask) {
+function Assert-Blocked($Phase, $Mask, $ExpectedEntries = 1) {
     $before = (Get-FileHash $journal).Hash
     $writes = (Get-FileHash $pointers).Hash
     Invoke-Phase $Phase 32
     if ((Get-FileHash $pointers).Hash -ne $writes) { throw 'Pointers were updated' }
     if ((Get-Content $payload) -ne 'new') { throw 'Payload was restored' }
-    if ((Get-FileHash $journal).Hash -ne $before -or @(Get-ChildItem $backup -Force).Count -ne 1) { throw 'Recovery directory changed' }
+    if ((Get-FileHash $journal).Hash -ne $before -or @(Get-ChildItem $backup -Force).Count -ne $ExpectedEntries) { throw 'Recovery directory changed' }
     Assert-Categories $Mask
 }
 function New-Journal($Mask, $Fault = '') {
@@ -98,6 +98,47 @@ class TestCategories {
         $path = if ($_ -like '*.dll') { $dll } else { Join-Path $root $_ }
         @{ Path = $_; Hash = (Get-FileHash $path).Hash }
     } | ConvertTo-Json | Set-Content $manifest
+    # Fail before activation, while the new helper is absent or only partly copied.
+    $relative = 'tsf\lingxi-tsf-register.exe'
+    $helper = Join-Path $root $relative
+    $incoming = Join-Path $fixture 'incoming.exe'
+    Move-Item $helper $incoming
+    New-Journal 1
+    $saved = Import-Clixml $journal
+    $saved.Files += @{ Path = $relative; Hash = $null }
+    $saved | Export-Clixml $journal -Depth 6
+    Invoke-Phase restore
+    Assert-Categories 1
+    if ((Test-Path $helper) -or (Test-Path $payload) -or (Test-Path $backup) -or
+        (Get-Content $pointers -Last 1) -ne 'True') { throw 'Incomplete recovery without a helper' }
+    'PASS idle recovery needs no helper when neither version has been copied'
+
+    foreach ($corrupt in @($false, $true)) {
+        New-Journal 1
+        $copy = Join-Path $backup "files\$relative"
+        New-Item -ItemType Directory (Split-Path $copy) -Force | Out-Null
+        Set-Content $copy 'previous helper'
+        $hash = (Get-FileHash $copy).Hash
+        $saved = Import-Clixml $journal
+        $saved.Files += @{ Path = $relative; Hash = $hash }
+        $saved | Export-Clixml $journal -Depth 6
+        Set-Content $helper 'partial'
+        if ($corrupt) {
+            Set-Content $copy 'corrupt'
+            Assert-Blocked restore 1 -ExpectedEntries 2
+            if ((Get-Content $helper) -ne 'partial' -or (Get-Content $copy) -ne 'corrupt') { throw 'Helper files changed' }
+            Remove-Item $backup -Recurse -Force
+            'PASS damaged recovery copy blocks restore before pointer changes'
+        } else {
+            Invoke-Phase restore
+            Assert-Categories 1
+            if ((Get-FileHash $helper).Hash -ne $hash -or (Test-Path $payload) -or (Test-Path $backup) -or
+                (Get-Content $pointers -Last 1) -ne 'True') { throw 'Incomplete recovery of previous helper' }
+            'PASS idle recovery replaces a partial helper with the previous helper'
+        }
+    }
+    Move-Item $incoming $helper -Force
+
     New-Journal 1 race
     Invoke-Phase activate-tsf 32
     Invoke-Phase restore

@@ -286,10 +286,12 @@ impl ModeButton {
             command,
             || self.switch(),
             || {
-                open_settings().inspect_err(|_| unsafe {
+                let flags = host_flags();
+                let known_flags = flags.as_ref().ok().copied();
+                flags.and_then(open_settings).inspect_err(|_| unsafe {
                     let _ = MessageBoxW(
                         Some(owner),
-                        w!("无法安全打开或前置灵犀偏好设置。请从普通权限的桌面启动灵犀。"),
+                        settings_error_message(known_flags),
                         w!("灵犀"),
                         MB_OK | MB_ICONERROR,
                     );
@@ -414,7 +416,15 @@ fn check_privileges(flags: [u32; 3]) -> Result<()> {
     Ok(())
 }
 
-fn check_host() -> Result<()> {
+fn settings_error_message(flags: Option<[u32; 3]>) -> PCWSTR {
+    if flags.is_some_and(|flags| check_privileges(flags).is_err()) {
+        w!("无法安全打开或前置灵犀偏好设置。请从普通权限的桌面启动灵犀。")
+    } else {
+        w!("无法打开或前置灵犀偏好设置。请从开始菜单打开灵犀（lingxi）。")
+    }
+}
+
+fn host_flags() -> Result<[u32; 3]> {
     let mut token = HANDLE::default();
     unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)? };
     let read = |class| -> Result<u32> {
@@ -437,7 +447,7 @@ fn check_host() -> Result<()> {
     let flags = [TokenElevation, TokenIsRestricted, TokenIsAppContainer].map(read);
     unsafe { CloseHandle(token)? };
     let [elevated, restricted, container] = flags;
-    check_privileges([elevated?, restricted?, container?])
+    Ok([elevated?, restricted?, container?])
 }
 
 fn same_image(app: &Path, process: &Path) -> Result<bool> {
@@ -547,8 +557,8 @@ fn matches_settings_image(window: HWND, app: &Path) -> Result<bool> {
 }
 
 /// Runs only on an explicit menu choice. Never inherit an elevated or restricted host token.
-fn open_settings() -> Result<()> {
-    check_host()?;
+fn open_settings(flags: [u32; 3]) -> Result<()> {
+    check_privileges(flags)?;
     let app = module_path()
         .as_deref()
         .and_then(settings_app)

@@ -259,8 +259,21 @@ fn reentrant_unsubscribe_skips_the_removed_sink() {
 }
 
 #[test]
+fn settings_error_only_suggests_normal_privileges_for_restricted_hosts() {
+    for flags in [[1, 0, 0], [0, 1, 0], [0, 0, 1]] {
+        let message = unsafe { settings_error_message(Some(flags)).to_string() }.unwrap();
+        assert!(message.contains("请从普通权限的桌面启动灵犀"));
+    }
+    for flags in [Some([0; 3]), None] {
+        let message = unsafe { settings_error_message(flags).to_string() }.unwrap();
+        assert!(message.contains("开始菜单"));
+        assert!(!message.contains("权限"));
+    }
+}
+
+#[test]
 fn process_token_flags_are_readable_without_a_desktop() {
-    if let Err(error) = check_host() {
+    if let Err(error) = host_flags().and_then(check_privileges) {
         assert_eq!(error.code(), E_ACCESSDENIED);
     }
 }

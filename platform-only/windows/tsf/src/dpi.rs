@@ -10,8 +10,20 @@ use windows_core::Result;
 /// Restores the host thread's awareness on drop. Never hold it across a call into the host.
 pub(crate) struct ThreadDpi(DPI_AWARENESS_CONTEXT);
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static REJECT_NEXT_SWITCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl ThreadDpi {
     fn switch(context: DPI_AWARENESS_CONTEXT) -> Result<Self> {
+        // Exercise the real API's null-return path without changing the caller's DPI context.
+        #[cfg(test)]
+        let context = if REJECT_NEXT_SWITCH.replace(false) {
+            DPI_AWARENESS_CONTEXT::default()
+        } else {
+            context
+        };
         let previous = unsafe { SetThreadDpiAwarenessContext(context) };
         if previous.0.is_null() {
             return Err(E_FAIL.into());

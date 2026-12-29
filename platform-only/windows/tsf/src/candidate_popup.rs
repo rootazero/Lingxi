@@ -73,9 +73,16 @@ struct WindowState {
     _object: Object,
 }
 
+#[cfg(test)]
+thread_local! {
+    static CREATE_ATTEMPTS: Cell<usize> = const { Cell::new(0) };
+}
+
 impl CandidatePopup {
     pub(crate) fn new(owner: HWND, dispatch: impl Fn(PopupCommand) + 'static) -> Result<Self> {
         let awareness = ThreadDpi::per_monitor()?;
+        #[cfg(test)]
+        CREATE_ATTEMPTS.with(|count| count.set(count.get() + 1));
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
@@ -1872,4 +1879,37 @@ fn candidate_popup_says_when_a_code_matches_nothing_without_offering_a_choice() 
     assert_eq!(publish(4, nothing).1, "无匹配候选");
     assert_eq!(publish(5, found), (true, "1 你".to_owned()));
     assert!(popup.view().is_some());
+}
+
+#[test]
+fn rejected_popup_dpi_switch_prevents_window_creation() {
+    let before = CREATE_ATTEMPTS.get();
+    crate::dpi::REJECT_NEXT_SWITCH.set(true);
+    let popup = CandidatePopup::new(unsafe { GetDesktopWindow() }, |_| panic!());
+    assert_eq!(CREATE_ATTEMPTS.get(), before);
+    assert!(matches!(popup, Err(error) if error.code() == E_FAIL));
+}
+
+#[test]
+fn rejected_owner_dpi_switch_discards_timer_without_dispatch() {
+    let calls = Rc::new(Cell::new(0));
+    let count = calls.clone();
+    let popup = CandidatePopup::new(unsafe { GetDesktopWindow() }, move |_| {
+        count.set(count.get() + 1)
+    })
+    .unwrap();
+    popup.revoke_layout();
+    let timer = popup.state.reflow_timer.get();
+    assert_ne!(timer, 0);
+    crate::dpi::REJECT_NEXT_SWITCH.set(true);
+    unsafe {
+        SendMessageW(
+            popup.state.hwnd.get(),
+            WM_TIMER,
+            Some(WPARAM(timer)),
+            Some(LPARAM(0)),
+        )
+    };
+    assert_eq!(popup.state.reflow_timer.get(), 0);
+    assert_eq!(calls.get(), 0);
 }

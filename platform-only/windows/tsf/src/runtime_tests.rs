@@ -319,6 +319,7 @@ fn scaled_caret_authorizes_numbers_clicks_and_paging_only_at_the_published_posit
     let host = rect(0, 0, 800, 600);
     let draft = Rc::new(candidate_draft());
     for (dpi, work, physical) in [
+        (96, rect(0, 0, 600, 450), rect(75, 75, 76, 90)),
         (144, rect(0, 0, 1200, 900), rect(150, 150, 152, 180)),
         (192, rect(0, 0, 1600, 1200), rect(200, 200, 202, 240)),
     ] {
@@ -345,12 +346,13 @@ fn scaled_caret_authorizes_numbers_clicks_and_paging_only_at_the_published_posit
             10,
         )
         .unwrap();
+        let rows = Rc::new(rows);
         let published = read(100);
         assert_eq!(published, physical);
         let view = CandidateView::new(
             7,
             draft.clone(),
-            Rc::new(rows),
+            rows.clone(),
             Selection::default(),
             published,
             work,
@@ -378,6 +380,27 @@ fn scaled_caret_authorizes_numbers_clicks_and_paging_only_at_the_published_posit
             .validate_hit(CandidateHit { view_id: 6, ..hit })
             .is_none());
         assert!(select(101).is_none());
+        let expanded = Selection {
+            expanded: true,
+            ..Selection::default()
+        };
+        let expanded_view =
+            CandidateView::new(8, draft.clone(), rows, expanded, published, work).unwrap();
+        for (current, key, expected) in [
+            (&view, Key::Expand, expanded),
+            (&expanded_view, Key::Collapse, Selection::default()),
+        ] {
+            let chevron = current.chevron().unwrap();
+            let hit = current.hit_test(chevron.left, chevron.top).unwrap();
+            let authorize = |x| current.at_anchor(read(x)).then_some(current);
+            assert_eq!(authorize(100).and_then(|v| v.navigate(key)), Some(expected));
+            assert_eq!(
+                authorize(100).and_then(|v| v.validate_hit(hit)),
+                Some(CandidateHitAction::ToggleExpanded)
+            );
+            assert_eq!(authorize(101).and_then(|v| v.navigate(key)), None);
+            assert_eq!(authorize(101).and_then(|v| v.validate_hit(hit)), None);
+        }
     }
 }
 

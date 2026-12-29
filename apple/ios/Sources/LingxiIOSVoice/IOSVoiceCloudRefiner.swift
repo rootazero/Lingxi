@@ -157,7 +157,7 @@ import LingxiVoiceContracts
         let settings = try cloudSettings(current)
         guard let consent = current.voiceCloudConsent,
               consent.isValid,
-              consent.origin == settings.origin else { throw .admissionDenied }
+              settings.address.matches(origin: consent.origin, target: consent.target) else { throw .admissionDenied }
         return value
     }
 }

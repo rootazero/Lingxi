@@ -279,7 +279,7 @@ final class VoiceSettingsViewController: UIViewController, UITextViewDelegate {
         voiceStatusLabel.isHidden = false
         let consented = configuration.voiceCloudConsent?.isValid == true
         if let cloud = try? IOSCloudSettings(endpoint: configuration.cloudEndpoint, model: configuration.cloudModel) {
-            cloudConsentDetailsLabel.text = "云端语音授权：目的主机 \(cloud.origin)；字段范围 \(IOSVoiceCloudConsent.requiredFieldScope)。仅用于语音终稿文字精炼，只发送听写文字，不发送音频、文档或剪贴板；会关联第三方账户并受其保留政策影响。"
+            cloudConsentDetailsLabel.text = "云端语音授权：目的地址 \(cloud.consentTarget)；字段范围 \(IOSVoiceCloudConsent.requiredFieldScope)。仅用于语音终稿文字精炼，只发送听写文字，不发送音频、文档或剪贴板；会关联第三方账户并受其保留政策影响。"
         } else {
             cloudConsentDetailsLabel.text = "云端语音授权不可用：当前主机配置无效。"
         }

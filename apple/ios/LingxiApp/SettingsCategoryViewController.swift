@@ -243,7 +243,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
                        control: segmented(id: descriptor.id, items: ["本机", "云端"], selected: model.configuration.provider == .cloud ? 1 : 0))
         case "l3AutoCorrectionStatus":
             return row(title: descriptor.title, detail: "iOS 键盘扩展 v1 不执行 macOS 的 probe/readback 句界自动纠错；此限制不是已启用的持久化声明。")
-        case "cloudEndpoint": return row(title: descriptor.title, control: textField(id: descriptor.id, text: model.configuration.cloudEndpoint, placeholder: "https://..."))
+        case "cloudEndpoint": return row(title: descriptor.title, control: textField(id: descriptor.id, text: model.configuration.cloudEndpoint, placeholder: "HTTPS 地址，密钥请填入 Key 栏"))
         case "cloudModel": return row(title: descriptor.title, control: textField(id: descriptor.id, text: model.configuration.cloudModel, placeholder: "模型名称"))
         case "cloudAPIKey":
             let field = textField(id: descriptor.id, text: "", placeholder: model.configuration.cloudApiKey == nil ? "输入 API key（明文写入 config.json）" : "已保存；输入新 key 替换")
@@ -302,7 +302,9 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         case "voiceRefinement": detail = config.voiceSettings.refinementEnabled ? "已启用终稿精炼" : "未启用"
         case "voiceRoute": detail = config.provider == .cloud ? "云端（仍需独立语音授权）" : "本机"
         case "voicePrivacy": detail = voiceCoordinator.voiceCloudAdmissionText
-        case "voiceCloudSettings": detail = "主机 \(config.cloudEndpoint)；字段范围 cloud-voice-refine-v1:transcript；独立授权不由保存 key 推断。"
+        case "voiceCloudSettings":
+            let destination = try? IOSCloudSettings(endpoint: config.cloudEndpoint, model: config.cloudModel).consentTarget
+            detail = "目的地址 \(destination ?? "无效地址")；字段范围 cloud-voice-refine-v1:transcript；独立授权不由保存 key 推断。"
         case "voiceModelStatus": detail = modelStatusText(voiceCoordinator.modelStatus)
         case "voiceModelDownload": detail = "必须由用户主动点击下载；开始听写不会自动下载。"
         case "voicePermissions": detail = permissionText(voiceCoordinator.microphoneStatus)
@@ -756,10 +758,12 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         guard model.configuration.provider == .cloud else {
             return "先选择云端提供方；保存 API key 不会自动产生授权。"
         }
-        guard model.configuration.l2Consent?.granted == true else {
-            return "未授权。授权范围为 \(IOSL2Consent.requiredFieldScope)，实际发送还需安全输入、隐私、Full Access、generation 与 endpoint gate。"
+        let config = model.configuration
+        guard let settings = try? IOSCloudSettings(endpoint: config.cloudEndpoint, model: config.cloudModel) else {
+            return "云端地址无效，请将密钥填入 Key 栏。"
         }
-        return "已保存明确授权；若主机、范围或配置变化，准入会关闭并需重新确认。"
+        return "目的地址 \(settings.consentTarget)，字段范围 \(IOSL2Consent.requiredFieldScope)。仅用于拼音候选，数据将关联第三方账户并受其保留政策影响。更改目的地址后需要重新授权。"
+
     }
 
     private func speedTitle(_ speed: IOSAIResponseSpeed) -> String {

@@ -162,4 +162,14 @@ final class CloudGatekeeperTests: XCTestCase {
         gate.update(facts: CloudFacts(aiEnabled: false, secureInputActive: false, mode: .local), configuration: nil)
         XCTAssertFalse(gate.isAdmissible())
     }
+    func testCloudEndpointVectors() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../testdata/cloud-endpoints.tsv")
+        for (index, row) in try String(contentsOf: file, encoding: .utf8).split(separator: "\n").enumerated() {
+            let fields = row.split(separator: "\t").map(String.init)
+            let raw = fields[0], expected = fields[1] == "-" ? nil : fields[1]
+            let matches = (try? CloudL2Configuration(endpoint: raw, model: "test", epoch: 1).completionsURL.absoluteString) == expected
+            XCTAssertTrue(matches, "vector \(index)")
+        }
+    }
 }

@@ -187,7 +187,7 @@ struct IOSVoiceCloudRefinerTests {
         #expect(transport.operation.cancels == 0)
     }
 
-    @Test(arguments: ["missing", "wrongScope", "zeroRevision", "revoked", "missingKey", "wrongOrigin", "localProvider"])
+    @Test(arguments: ["missing", "wrongScope", "zeroRevision", "revoked", "missingKey", "wrongOrigin", "wrongTarget", "localProvider"])
     func consentAndProviderMatrixRejectsBeforeKeyOrStart(_ change: String) async throws {
         var configuration = try cloudConfiguration(consent: true)
         switch change {
@@ -203,6 +203,10 @@ struct IOSVoiceCloudRefinerTests {
         )
         case "missingKey": configuration = try configuration.withCloudSettings(
             endpoint: configuration.cloudEndpoint, model: configuration.cloudModel, apiKey: nil
+        )
+        case "wrongTarget": configuration = configuration.withVoiceCloudConsent(
+            IOSVoiceCloudConsent(origin: "https://api.deepseek.com", target: "https://api.deepseek.com/team/chat/completions",
+                                 policyRevision: 1, granted: true)
         )
         case "wrongOrigin": configuration = configuration.withVoiceCloudConsent(
             IOSVoiceCloudConsent(origin: "https://api.minimaxi.com", policyRevision: 1, granted: true)

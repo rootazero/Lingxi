@@ -1664,11 +1664,13 @@ impl WindowsHost {
         self.output.revoke_proof();
         let identity_advanced = self.close_ai_admission();
         if let Err(error) = self.cancel_ai_requests_and_wait() {
-            self.ai_admission_open = previous_admission_open;
+            self.ai_cloud_save_failed |= involves_cloud;
+            self.ai_admission_open = previous_admission_open && !self.ai_cloud_save_failed;
             return Err(error);
         }
         if !identity_advanced {
-            self.ai_admission_open = previous_admission_open;
+            self.ai_cloud_save_failed |= involves_cloud;
+            self.ai_admission_open = previous_admission_open && !self.ai_cloud_save_failed;
             return Err("AI output revision exhausted".to_owned());
         }
         if let Err(error) = store.save_ai(&next) {
@@ -2269,7 +2271,7 @@ impl WindowsHost {
             .filter(|grant| {
                 grant.granted
                     && grant.policy_revision != 0
-                    && grant.origin == admission.origin
+                    && grant.matches_endpoint(&self.ai_preferences.cloud_endpoint)
                     && grant.field_scope == CLOUD_REWRITE_SCOPE
             })
             .map(|grant| grant.policy_revision)

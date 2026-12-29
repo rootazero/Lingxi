@@ -244,7 +244,7 @@ const outputProof = (): OutputProofStatus => ({
 });
 
 let previewRevision = -1;
-let fixtureAi: AiState = { availability: "fixture AI 未联网", cloudOrigin: "https://api.example.com", l2Status: "", l3Status: "", rewriteStatus: "", promoted: false, words: host.params.aiWords ? [{ text: "妮你", token: "42", generation: frame.generation }, ...(host.params.twoAiWords ? [{ text: "你妮", token: "43", generation: frame.generation }] : [])] : [], preview: null };
+let fixtureAi: AiState = { availability: "fixture AI 未联网", cloudTarget: "https://api.example.com/v1/chat/completions", l2Status: "", l3Status: "", rewriteStatus: "", promoted: false, words: host.params.aiWords ? [{ text: "妮你", token: "42", generation: frame.generation }, ...(host.params.twoAiWords ? [{ text: "你妮", token: "43", generation: frame.generation }] : [])] : [], preview: null };
 const fixtureAiState = () => {
   if (fixtureAi.preview && previewRevision !== outputRevision) fixtureAi = { ...fixtureAi, preview: null, rewriteStatus: "预览已失效；请重新请求" };
   return { ...fixtureAi };

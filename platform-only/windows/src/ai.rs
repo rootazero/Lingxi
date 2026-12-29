@@ -11,7 +11,7 @@ const DEFAULT_CLOUD_ENDPOINT: &str = "https://api.deepseek.com";
 const DEFAULT_CLOUD_MODEL: &str = "deepseek-flash";
 const DEFAULT_LOCAL_ENDPOINT: &str = "http://127.0.0.1:1234/v1/chat/completions";
 const DEFAULT_LOCAL_MODEL: &str = "local-model";
-const MAX_ENDPOINT_BYTES: usize = 2048;
+use crate::endpoint::{LocalEndpoint, MAX_ENDPOINT_BYTES};
 const MAX_MODEL_BYTES: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,11 +57,11 @@ impl fmt::Debug for AiPreferences {
             .field("replacement_slots", &self.replacement_slots)
             .field("local_endpoint", &self.local_endpoint)
             .field("local_model", &self.local_model)
-            .field("cloud_endpoint", &self.cloud_endpoint)
+            .field("cloud_origin", &cloud_origin(&self.cloud_endpoint))
             .field("cloud_model", &self.cloud_model)
             .field("response_speed", &self.response_speed)
             .field("has_cloud_key", &self.has_cloud_key())
-            .field("cloud_consent", &self.cloud_consent)
+            .field("has_cloud_consent", &self.cloud_consent.is_some())
             .finish()
     }
 }
@@ -113,7 +113,10 @@ impl AiPreferences {
         {
             result.cloud_model = DEFAULT_CLOUD_MODEL.to_owned();
         }
-        if let Some(value) = object.get("ai_response_speed").filter(|value| !value.is_null()) {
+        if let Some(value) = object
+            .get("ai_response_speed")
+            .filter(|value| !value.is_null())
+        {
             result.response_speed = serde_json::from_value(value.clone())
                 .map_err(|_| AiConfigError::InvalidResponseSpeed)?;
         }
@@ -164,24 +167,21 @@ impl AiPreferences {
             && self.l2_enabled
             && self.provider == ProviderPreference::Cloud
             && self.cloud_key().is_some()
-            && cloud_origin(&self.cloud_endpoint).is_some_and(|origin| {
-                self.cloud_consent.as_ref().is_some_and(|consent| {
-                    consent.granted
-                        && consent.policy_revision != 0
-                        && consent.origin == origin
-                        && consent.field_scope == CLOUD_L2_FIELD_SCOPE
-                })
+            && self.cloud_consent.as_ref().is_some_and(|consent| {
+                consent.granted
+                    && consent.policy_revision != 0
+                    && consent.matches_endpoint(&self.cloud_endpoint)
+                    && consent.field_scope == CLOUD_L2_FIELD_SCOPE
             })
     }
 
     pub(crate) fn cloud_l3_grant_revision(&self) -> Option<u64> {
-        let origin = cloud_origin(&self.cloud_endpoint)?;
         self.cloud_consent
             .as_ref()
             .filter(|consent| {
                 consent.granted
                     && consent.policy_revision != 0
-                    && consent.origin == origin
+                    && consent.matches_endpoint(&self.cloud_endpoint)
                     && consent.field_scope == CLOUD_L3_AUTO_SCOPE
             })
             .map(|consent| consent.policy_revision)
@@ -244,7 +244,7 @@ impl AiPreferences {
             if !self.cloud_consent.as_ref().is_some_and(|consent| {
                 consent.granted
                     && consent.policy_revision != 0
-                    && consent.origin == origin
+                    && consent.matches_endpoint(&self.cloud_endpoint)
                     && consent.field_scope == CLOUD_L2_FIELD_SCOPE
             }) {
                 return Err(DenialReason::ConsentRequired);
@@ -382,9 +382,27 @@ pub struct AiPreferencesView {
 #[serde(rename_all = "camelCase")]
 pub struct CloudConsentRecord {
     pub origin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     pub policy_revision: u64,
     pub field_scope: String,
     pub granted: bool,
+}
+
+impl CloudConsentRecord {
+    pub fn matches_endpoint(&self, endpoint: &str) -> bool {
+        let Some(target) = cloud_completion_endpoint(endpoint) else {
+            return false;
+        };
+        cloud_origin(endpoint).as_deref() == Some(&self.origin)
+            && match &self.target {
+                Some(saved) => *saved == target,
+                None => {
+                    target == format!("{}/v1/chat/completions", self.origin)
+                        || target == format!("{}/chat/completions", self.origin)
+                }
+            }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -429,10 +447,16 @@ impl AiSettingsUpdate {
         preferences.replacement_slots = self.replacement_slots;
         preferences.local_endpoint = self.local_endpoint.trim().to_owned();
         preferences.local_model = self.local_model.trim().to_owned();
-        preferences.cloud_endpoint = self.cloud_endpoint.trim().to_owned();
+        let target_changed = cloud_completion_endpoint(&preferences.cloud_endpoint)
+            != cloud_completion_endpoint(&self.cloud_endpoint);
+        preferences.cloud_endpoint = self.cloud_endpoint.trim_matches(' ').to_owned();
         preferences.cloud_model = self.cloud_model.trim().to_owned();
         preferences.response_speed = self.response_speed;
-        preferences.cloud_consent = self.cloud_consent;
+        preferences.cloud_consent = if target_changed {
+            None
+        } else {
+            self.cloud_consent
+        };
         let cloud_key = match self.cloud_key {
             SecretUpdate::Replace(value) => {
                 let key = value.trim_matches(|c: char| c.is_ascii_whitespace());
@@ -441,6 +465,7 @@ impl AiSettingsUpdate {
                 }
                 SecretUpdate::Replace(key.to_owned())
             }
+            SecretUpdate::Keep if target_changed => SecretUpdate::Clear,
             action => action,
         };
         preferences.set_cloud_key(cloud_key);
@@ -470,7 +495,7 @@ impl AiConfigError {
                 "本地 URL 无效；请使用回环地址，例如 http://127.0.0.1:1234/v1/chat/completions。"
             }
             Self::InvalidCloudEndpoint => {
-                "云端 URL 无效；请输入 HTTPS API 地址，不要带账号、查询参数或片段。"
+                "云端 URL 无效，请使用 HTTPS 或回环 IP，密钥请填入 Key 栏。"
             }
             Self::InvalidLocalModel => "本地模型名称无效；请填写服务提供的模型 ID。",
             Self::InvalidCloudModel => "云端模型名称无效；请填写服务提供的模型 ID。",
@@ -608,17 +633,22 @@ fn valid_model(model: &str) -> bool {
     !model.is_empty() && model.len() <= MAX_MODEL_BYTES && !model.chars().any(char::is_control)
 }
 
-/// Expand conventional base URLs for the request without changing the saved setting.
-pub(crate) fn cloud_completion_endpoint(endpoint: &str) -> std::borrow::Cow<'_, str> {
-    let Some(address) = endpoint.strip_prefix("https://") else {
-        return endpoint.into();
-    };
-    let base = endpoint.trim_end_matches('/');
-    match address.split_once('/') {
-        None | Some((_, "")) => format!("{base}/v1/chat/completions").into(),
-        Some(_) if base.ends_with("/v1") => format!("{base}/chat/completions").into(),
-        _ => endpoint.into(),
-    }
+pub fn cloud_completion_endpoint(endpoint: &str) -> Option<String> {
+    let address = LocalEndpoint::parse_cloud(endpoint).ok()?;
+    Some(address.origin() + &address.path)
+}
+
+pub fn cloud_models_endpoint(endpoint: &str) -> Option<String> {
+    let address = LocalEndpoint::parse_cloud(endpoint).ok()?;
+    let (path, query) = address
+        .path
+        .split_at(address.path.find('?').unwrap_or(address.path.len()));
+    Some(format!(
+        "{}{}/models{}",
+        address.origin(),
+        path.strip_suffix("/chat/completions")?,
+        query
+    ))
 }
 
 pub(crate) fn validate_local_endpoint(endpoint: &str) -> Result<(), AiConfigError> {
@@ -652,76 +682,14 @@ pub(crate) fn valid_cloud_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= 4096 && key.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
 }
 
-/// Validated normalized HTTPS origin shared by native admission and settings UI.
 pub fn cloud_origin(endpoint: &str) -> Option<String> {
-    #[cfg(windows)]
-    {
-        Some(
-            crate::transport::LocalEndpoint::parse_cloud(endpoint)
-                .ok()?
-                .origin(),
-        )
-    }
-    #[cfg(not(windows))]
-    {
-        validate_cloud_endpoint(endpoint).ok()?;
-        Some(format!(
-            "https://{}",
-            endpoint
-                .strip_prefix("https://")?
-                .split('/')
-                .next()?
-                .trim_end_matches(":443")
-                .to_ascii_lowercase()
-        ))
-    }
+    Some(LocalEndpoint::parse_cloud(endpoint).ok()?.origin())
 }
 
 pub(crate) fn validate_cloud_endpoint(endpoint: &str) -> Result<(), AiConfigError> {
-    #[cfg(windows)]
-    {
-        return crate::transport::LocalEndpoint::parse_cloud(endpoint)
-            .map(|_| ())
-            .map_err(|_| AiConfigError::InvalidEndpoint);
-    }
-    #[cfg(not(windows))]
-    {
-        if endpoint.len() > MAX_ENDPOINT_BYTES {
-            return Err(AiConfigError::InvalidEndpoint);
-        }
-        let endpoint = cloud_completion_endpoint(endpoint);
-        if endpoint.len() > MAX_ENDPOINT_BYTES
-            || endpoint.chars().any(char::is_control)
-            || !endpoint.starts_with("https://")
-            || endpoint.contains('@')
-            || endpoint.contains('#')
-            || endpoint.contains('?')
-        {
-            return Err(AiConfigError::InvalidEndpoint);
-        }
-        let rest = endpoint
-            .strip_prefix("https://")
-            .ok_or(AiConfigError::InvalidEndpoint)?;
-        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-        if authority.is_empty()
-            || authority.chars().any(char::is_whitespace)
-            || authority.starts_with('.')
-            || authority.ends_with('.')
-            || authority.contains("..")
-            || authority.split(':').count() > 2
-        {
-            return Err(AiConfigError::InvalidEndpoint);
-        }
-        if let Some((_, port)) = authority.rsplit_once(':') {
-            if port != "443" || authority.starts_with('[') {
-                return Err(AiConfigError::InvalidEndpoint);
-            }
-        }
-        if path.is_empty() {
-            return Err(AiConfigError::InvalidEndpoint);
-        }
-        Ok(())
-    }
+    LocalEndpoint::parse_cloud(endpoint)
+        .map(|_| ())
+        .map_err(|_| AiConfigError::InvalidEndpoint)
 }
 
 fn local_origin(endpoint: &str) -> String {
@@ -745,12 +713,17 @@ mod tests {
         for (endpoint, model, expected) in [
             (DEFAULT_CLOUD_ENDPOINT, "deepseek-chat", "deepseek-flash"),
             (DEFAULT_CLOUD_ENDPOINT, "deepseek-v4-pro", "deepseek-v4-pro"),
-            ("https://api.example.com/v1/chat/completions", "deepseek-chat", "deepseek-chat"),
+            (
+                "https://api.example.com/v1/chat/completions",
+                "deepseek-chat",
+                "deepseek-chat",
+            ),
         ] {
             let prefs = AiPreferences::from_json(&serde_json::json!({
                 "cloudEndpoint": endpoint,
                 "cloudModel": model,
-            })).unwrap();
+            }))
+            .unwrap();
             assert_eq!(prefs.cloud_model, expected);
             assert!(!prefs.cloud_send_ready());
         }
@@ -760,7 +733,7 @@ mod tests {
     fn save_and_reload_preserve_cloud_url_entered_by_user() {
         for input in [
             "https://api.deepseek.com",
-            " https://api.deepseek.com/\r\n",
+            " https://api.deepseek.com/ ",
             "https://api.deepseek.com/v1/",
             "https://api.example.com/api/v1",
             "https://api.deepseek.com/v1/chat/completions",
@@ -843,12 +816,11 @@ mod tests {
     #[test]
     fn cloud_validation_refuses_authority_and_header_injection() {
         for endpoint in [
-            #[cfg(windows)]
             "https://bad\\host/v1/chat/completions",
-            #[cfg(windows)]
             "https://bad%2fhost/x",
             "https://host:+443/x",
             "https://host:0/x",
+            "https://api.deepseek.com/\r\n",
             "https://[::gg]/x",
         ] {
             assert!(validate_cloud_endpoint(endpoint).is_err(), "{endpoint}");
@@ -954,5 +926,85 @@ mod tests {
             preferences.admit(&request, &current),
             Err(DenialReason::ProviderUnavailable)
         );
+    }
+
+    #[test]
+    fn cloud_endpoint_vectors() {
+        for (index, row) in include_str!("../../../testdata/cloud-endpoints.tsv")
+            .lines()
+            .enumerate()
+        {
+            let (raw, expected) = row.split_once('\t').unwrap();
+            let actual = cloud_completion_endpoint(raw);
+            assert!(
+                cloud_models_endpoint(raw)
+                    == (expected != "-").then(|| expected.replace("/chat/completions", "/models")),
+                "models vector {index}"
+            );
+            assert!(
+                actual.as_deref() == (expected != "-").then_some(expected),
+                "vector {index}"
+            );
+        }
+    }
+
+    #[test]
+    fn cloud_endpoint_edits_revoke_grants_even_with_a_retyped_key() {
+        let initial = AiPreferences::from_json(&serde_json::json!({
+            "ai_master_enabled": true, "l2_enabled": true, "provider": "cloud",
+            "cloudApiKey": "synthetic", "l2Consent": {"origin": DEFAULT_CLOUD_ENDPOINT,
+            "target": cloud_completion_endpoint(DEFAULT_CLOUD_ENDPOINT),
+            "policyRevision": 1, "fieldScope": CLOUD_L2_FIELD_SCOPE, "granted": true}
+        }))
+        .unwrap();
+        assert!(initial.cloud_send_ready());
+        assert!(initial.cloud_l3_grant_revision().is_none());
+        for suffix in ["/v1", ":8443", "/team", "?version=2"] {
+            for replace in [false, true] {
+                let mut settings = initial.clone();
+                AiSettingsUpdate {
+                    master_enabled: true,
+                    l2_enabled: true,
+                    l3_auto_consent: false,
+                    provider: ProviderPreference::Cloud,
+                    replacement_slots: settings.replacement_slots,
+                    local_endpoint: settings.local_endpoint.clone(),
+                    local_model: settings.local_model.clone(),
+                    cloud_endpoint: format!("{DEFAULT_CLOUD_ENDPOINT}{suffix}"),
+                    cloud_model: "other-model".into(),
+                    response_speed: AiResponseSpeed::Fast,
+                    cloud_consent: settings.cloud_consent.clone(),
+                    cloud_key: if replace {
+                        SecretUpdate::Replace("synthetic".into())
+                    } else {
+                        SecretUpdate::Keep
+                    },
+                }
+                .apply(&mut settings)
+                .unwrap();
+                let equivalent = suffix == "/v1";
+                assert_eq!(settings.has_cloud_key(), equivalent || replace);
+                assert_eq!(settings.cloud_consent.is_some(), equivalent);
+                assert_eq!(settings.cloud_send_ready(), equivalent);
+                let mut saved = Map::new();
+                settings.merge_into_json(&mut saved);
+                let saved = AiPreferences::from_json(&Value::Object(saved)).unwrap();
+                assert_eq!(saved.cloud_send_ready(), equivalent);
+                assert_eq!(saved.has_cloud_key(), equivalent || replace);
+            }
+        }
+    }
+
+    #[test]
+    fn cloud_endpoint_change_invalidates_legacy_grant() {
+        let mut settings = AiPreferences::from_json(&serde_json::json!({
+            "ai_master_enabled": true, "l2_enabled": true, "provider": "cloud",
+            "cloudApiKey": "synthetic", "l2Consent": {"origin": DEFAULT_CLOUD_ENDPOINT,
+            "policyRevision": 1, "fieldScope": CLOUD_L2_FIELD_SCOPE, "granted": true}
+        }))
+        .unwrap();
+        assert!(settings.cloud_send_ready());
+        settings.cloud_endpoint = format!("{DEFAULT_CLOUD_ENDPOINT}/team/v1");
+        assert!(!settings.cloud_send_ready());
     }
 }

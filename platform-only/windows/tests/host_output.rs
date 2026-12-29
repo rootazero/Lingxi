@@ -173,6 +173,7 @@ fn configure_l3(host: &mut WindowsHost, master: bool, consent: bool, provider: P
         cloud_model: view.cloud_model,
         response_speed: view.response_speed,
         cloud_consent: Some(lingxi_windows::ai::CloudConsentRecord {
+            target: None,
             origin: lingxi_windows::ai::cloud_origin(&view.cloud_endpoint).unwrap(),
             policy_revision: 7,
             field_scope: CLOUD_L3_AUTO_SCOPE.into(),

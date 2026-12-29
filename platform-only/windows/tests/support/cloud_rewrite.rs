@@ -115,6 +115,7 @@ fn bind(host: &mut WindowsHost, endpoint: &str) {
     settings.cloud_model = "synthetic-rewrite-model".into();
     settings.cloud_key = crate::ai::SecretUpdate::Replace(super::CANARY.into());
     settings.cloud_consent = Some(crate::ai::CloudConsentRecord {
+        target: None,
         origin: endpoint
             .strip_suffix("/v1/chat/completions")
             .unwrap()

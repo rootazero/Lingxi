@@ -9,7 +9,7 @@ private final class RevisionBox { var value: UInt64? = 1 }
 
 @MainActor struct IOSAIProviderRuntimeTests {
     @Test(arguments: ["unknown", "inactive", "secure", "fullAccess", "epoch", "session", "activation", "generation",
-                      "master", "l2", "privacy", "origin", "scope", "revoked", "zeroConsent", "missingConsent",
+                      "master", "l2", "privacy", "origin", "port", "path", "query", "wrongTarget", "scope", "revoked", "zeroConsent", "missingConsent",
                       "configRevision", "privacyRevision", "deadline", "localPrivacy", "endpoint", "model", "identity", "scheme", "unknownProvider"])
     func rejectionNeverReadsKeyOrStartsTransport(reason: String) async throws {
         var configChanges: [String: Any] = [:]
@@ -31,6 +31,12 @@ private final class RevisionBox { var value: UInt64? = 1 }
             configChanges["l2Consent"] = ["origin": reason == "origin" ? "https://api.minimaxi.com" : "https://api.deepseek.com",
                 "fieldScope": reason == "scope" ? "expanded" : IOSAIProviderRuntime.l2FieldScope,
                 "policyRevision": reason == "zeroConsent" ? 0 : 7, "granted": reason != "revoked"]
+        case "port": configChanges["cloudEndpoint"] = "https://api.deepseek.com:8443/v1"
+        case "path": configChanges["cloudEndpoint"] = "https://api.deepseek.com/team"
+        case "query": configChanges["cloudEndpoint"] = "https://api.deepseek.com/v1?version=2"
+        case "wrongTarget":
+            configChanges["l2Consent"] = ["origin": "https://api.deepseek.com", "fieldScope": IOSAIProviderRuntime.l2FieldScope,
+                "target": "https://api.deepseek.com/team/chat/completions", "policyRevision": 7, "granted": true]
         case "missingConsent": configChanges["l2Consent"] = NSNull()
         case "configRevision": r = request(configRevision: 9)
         case "privacyRevision": r = request(privacyRevision: 9)

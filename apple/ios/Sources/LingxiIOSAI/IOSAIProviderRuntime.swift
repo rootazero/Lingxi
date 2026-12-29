@@ -144,7 +144,7 @@ import LingxiIOSShared
             guard context.fullAccess, r.privacy == .cloud else { throw .admissionDenied }
             let settings = try cloudSettings()
             guard let consent = configuration.l2Consent, consent.granted, consent.policyRevision != 0,
-                  consent.origin == settings.origin, consent.fieldScope == Self.l2FieldScope
+                  settings.address.matches(origin: consent.origin, target: consent.target), consent.fieldScope == Self.l2FieldScope
             else { throw .admissionDenied }
         }
     }

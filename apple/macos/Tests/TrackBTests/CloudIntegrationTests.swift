@@ -32,17 +32,16 @@ final class CloudL2IntegrationTests: XCTestCase {
 
     // MARK: - 零网络门禁
 
-    /// L2 不再读独立授权记录：旧 legacy consent 既不阻塞也不额外授权，白名单 endpoint 直接可用。
-    func testLegacyConsentIsIgnoredButWhitelistedEndpointStillSends() async throws {
+    func testLegacyConsentWithObsoleteScopeDoesNotSend() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.legacyConsent)
-        XCTAssertEqual(h.coordinator.currentL2Config?.cloudReady, true)
-        XCTAssertEqual(h.coordinator.currentL2Config?.cloudPolicy, .cloud)
+        XCTAssertEqual(h.coordinator.currentL2Config?.cloudReady, false)
+        XCTAssertEqual(h.coordinator.currentL2Config?.cloudPolicy, .mockOnly)
         h.type("ni")
         h.wake()
-        await h.settle { cloudHostStubProtocol.recorded.count == 1 }
-        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1)
+        await h.quiesce()
+        XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
         XCTAssertEqual(h.local.rankCalls, 0)
-        XCTAssertEqual(h.publishedConsentGranted, true)
+        XCTAssertEqual(h.publishedConsentGranted, false)
     }
 
     func testMissingPrerequisitesSendNothing() async throws {
@@ -412,7 +411,7 @@ final class CloudL2IntegrationTests: XCTestCase {
         XCTAssertEqual(h.coordinator.currentL2Config?.aiEnabled, false)
         XCTAssertEqual(h.coordinator.cloudPolicy?.aiEnabled, false)
         XCTAssertEqual(h.coordinator.publishedCloudFacts?.aiMasterEnabled, false)
-        XCTAssertEqual(h.coordinator.cloudPolicy?.consentGranted, false, "L2 授权随 endpoint 白名单派生，主开关关闭后不再可用")
+        XCTAssertEqual(h.coordinator.cloudPolicy?.consentGranted, false, "主开关关闭后即使有授权也不再可用")
 
         // 迟到 rank 不得准入；零新增网络、零 Local 回落。
         h.coordinator.route(delayed, now_ms: h.clock.now)

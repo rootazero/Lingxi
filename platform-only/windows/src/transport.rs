@@ -31,135 +31,8 @@ use windows::Win32::Networking::WinHttp::{
 pub const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024;
 pub const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_RESPONSE_HEADER_BYTES: usize = 16 * 1024;
-pub const MAX_ENDPOINT_BYTES: usize = 2 * 1024;
+pub use crate::endpoint::{EndpointError, LocalEndpoint, MAX_ENDPOINT_BYTES};
 const REQUEST_TIMEOUT_MS: i32 = 10_000;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LocalEndpoint {
-    host: String,
-    port: u16,
-    path: String,
-    secure: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EndpointError {
-    TooLong,
-    InvalidScheme,
-    InvalidAuthority,
-    DnsNameNotAllowed,
-    InvalidPort,
-    EmptyPath,
-}
-
-impl LocalEndpoint {
-    pub fn parse(value: &str) -> Result<Self, EndpointError> {
-        Self::parse_endpoint(value, false)
-    }
-
-    pub(crate) fn parse_cloud(value: &str) -> Result<Self, EndpointError> {
-        if value.len() > MAX_ENDPOINT_BYTES {
-            return Err(EndpointError::TooLong);
-        }
-        Self::parse_endpoint(&crate::ai::cloud_completion_endpoint(value), true)
-    }
-
-    fn parse_endpoint(value: &str, secure: bool) -> Result<Self, EndpointError> {
-        if value.len() > MAX_ENDPOINT_BYTES {
-            return Err(EndpointError::TooLong);
-        }
-        if value.chars().any(|c| c.is_control() || c.is_whitespace())
-            || value.contains(['@', '#', '?', '\\'])
-        {
-            return Err(EndpointError::InvalidAuthority);
-        }
-        let rest = value
-            .strip_prefix(if secure { "https://" } else { "http://" })
-            .ok_or(EndpointError::InvalidScheme)?;
-        let (authority, path) = rest.split_once('/').ok_or(EndpointError::EmptyPath)?;
-        if path.is_empty() {
-            return Err(EndpointError::EmptyPath);
-        }
-        let default_port = if secure { 443 } else { 80 };
-        let (host, port_text) = if let Some(ipv6) = authority.strip_prefix('[') {
-            let (host, suffix) = ipv6
-                .split_once(']')
-                .ok_or(EndpointError::InvalidAuthority)?;
-            host.parse::<std::net::Ipv6Addr>()
-                .map_err(|_| EndpointError::InvalidAuthority)?;
-            let port = if suffix.is_empty() {
-                None
-            } else {
-                Some(
-                    suffix
-                        .strip_prefix(':')
-                        .ok_or(EndpointError::InvalidAuthority)?,
-                )
-            };
-            (host, port)
-        } else {
-            match authority.split_once(':') {
-                Some((host, port)) => (host, Some(port)),
-                None => (authority, None),
-            }
-        };
-        let port = match port_text {
-            Some(port) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => port
-                .parse::<u16>()
-                .map_err(|_| EndpointError::InvalidPort)?,
-            Some(_) => return Err(EndpointError::InvalidPort),
-            None => default_port,
-        };
-        if port == 0 || host.is_empty() || host.len() > 253 {
-            return Err(EndpointError::InvalidAuthority);
-        }
-        let host = host
-            .parse::<std::net::IpAddr>()
-            .map(|address| address.to_string())
-            .unwrap_or_else(|_| host.to_ascii_lowercase());
-        if !secure && !matches!(host.as_str(), "127.0.0.1" | "::1") {
-            return Err(EndpointError::DnsNameNotAllowed);
-        }
-        if secure
-            && !host.contains(':')
-            && !host.split('.').all(|label| {
-                !label.is_empty()
-                    && label.len() <= 63
-                    && !label.starts_with('-')
-                    && !label.ends_with('-')
-                    && label
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            })
-        {
-            return Err(EndpointError::InvalidAuthority);
-        }
-        Ok(Self {
-            host,
-            port,
-            path: format!("/{path}"),
-            secure,
-        })
-    }
-
-    pub(crate) fn origin(&self) -> String {
-        let host = if self.host.contains(':') {
-            format!("[{}]", self.host)
-        } else {
-            self.host.clone()
-        };
-        let scheme = if self.secure { "https" } else { "http" };
-        if self.port == if self.secure { 443 } else { 80 } {
-            format!("{scheme}://{host}")
-        } else {
-            format!("{scheme}://{host}:{}", self.port)
-        }
-    }
-
-    pub fn port(&self) -> u16 {
-        self.port
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpResponse {
@@ -1300,11 +1173,12 @@ mod tests {
     use std::time::Duration;
 
     fn loopback_server(
-        response: &'static [u8],
+        response: &[u8],
         hold_open: bool,
     ) -> (u16, std::thread::JoinHandle<Vec<u8>>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
         let port = listener.local_addr().expect("local address").port();
+        let response = response.to_vec();
         let join = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept loopback");
             stream
@@ -1342,7 +1216,7 @@ mod tests {
                     }
                 }
             }
-            stream.write_all(response).expect("write response");
+            stream.write_all(&response).expect("write response");
             if hold_open {
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let mut byte = [0u8; 1];
@@ -1366,6 +1240,32 @@ mod tests {
         assert_eq!(response.body, b"accepted");
         let request_bytes = server.join().expect("server thread");
         assert!(String::from_utf8_lossy(&request_bytes).contains("{\"x\":1}"));
+    }
+
+    #[test]
+    fn cloud_endpoint_redirect_never_forwards_post() {
+        let redirected = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        redirected.set_nonblocking(true).unwrap();
+        let destination = redirected.local_addr().unwrap();
+        let redirect = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{destination}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let (port, server) = loopback_server(redirect.as_bytes(), false);
+        let response = start_cloud_post(
+            &format!("http://127.0.0.1:{port}/team?version=1"),
+            b"{}",
+            "synthetic",
+        )
+        .unwrap()
+        .wait()
+        .unwrap();
+        assert_eq!(response.status_code, 307);
+        assert!(server
+            .join()
+            .unwrap()
+            .starts_with(b"POST /team/chat/completions?version=1 "));
+        let redirected_posts = redirected.incoming().take_while(Result::is_ok).count();
+        assert_eq!(redirected_posts, 0);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import LingxiAIShared
 import Foundation
 import LingxiDictionaryStorage
 import TranslationContracts
@@ -544,18 +545,23 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
 
     public static let `default` = LingxiConfiguration()
 
-    /// 当前 cloud endpoint 对应的 canonical origin（官方供应商白名单 + 默认端口）；
-    /// 未配置/未知/非 https 则为 `nil`，调用方必须 fail-closed。
-    public var canonicalCloudOrigin: String? {
-        OfficialCloudProvider.canonicalOrigin(forEndpoint: cloudEndpoint)
+    public var canonicalCloudOrigin: String? { try? CloudEndpoint(cloudEndpoint).origin }
+
+    public var l3AutoConsentIsValid: Bool {
+        L3AutoConsentPolicy.authorizes(l3AutoConsent, origin: cloudEndpoint)
     }
 
-    /// 独立 L3 consent 是否有效（granted、revision 非零、canonical L3 scope 与当前供应商 origin），
-    /// 判定与偏好 UI 共用 `L3AutoConsentPolicy`；origin/endpoint 的最终一致性仍由
-    /// `CloudGatekeeper` 在发送时刻复核。
-    public var l3AutoConsentIsValid: Bool {
-        guard let origin = canonicalCloudOrigin else { return false }
-        return L3AutoConsentPolicy.authorizes(l3AutoConsent, origin: origin)
+    public mutating func updateCloud(endpoint: String, model: String, key: CloudKeyUpdate) throws {
+        let address = try CloudEndpoint(endpoint)
+        let changed = (try? CloudEndpoint(cloudEndpoint).consentTarget) != address.consentTarget
+        if changed {
+            l2Consent = nil
+            l3AutoConsent = nil
+            translationEndpointApproval = nil
+        }
+        cloudApiKey = key.resolve(previous: cloudApiKey, targetChanged: changed)
+        cloudEndpoint = endpoint
+        cloudModel = model
     }
 
     /// 自动替换的唯一判定：用户开关 **且** 有效独立 consent。
@@ -578,12 +584,14 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
 
 public struct L2ConsentRecord: Codable, Equatable, Sendable {
     public var origin: String
+    public var target: String?
     public var policyRevision: UInt64
     public var fieldScope: String
     public var granted: Bool
 
-    public init(origin: String, policyRevision: UInt64, fieldScope: String, granted: Bool) {
+    public init(origin: String, target: String? = nil, policyRevision: UInt64, fieldScope: String, granted: Bool) {
         self.origin = origin
+        self.target = target
         self.policyRevision = policyRevision
         self.fieldScope = fieldScope
         self.granted = granted

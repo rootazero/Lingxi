@@ -841,6 +841,16 @@ public final class InputController: IMKInputController {
     var currentCloudSettings: CloudAISettings?
     /// Cloud 设置保存失败后置真：镜像不完整 → gate 保持关闭，直到下一次成功保存。
     var cloudSettingsFault = false
+
+    @MainActor
+    func beginCloudSettingsChange() {
+        cloudSettingsFault = true
+        closeCloud()
+        trackCCloud?.cancelAll()
+        translationExecutor?.cancelAll()
+        translationExecutor = nil
+        cancelQuickReply()
+    }
     /// L2/L3 设置的任一组成写入失败后保持 fail-closed；不能被生命周期刷新或 endpoint 保存绕过。
     var l2SettingsFault = false
     /// 组成中收到的落盘提示（宿主队列上访问）；组成结束或停用时落盘。
@@ -1133,7 +1143,7 @@ public final class InputController: IMKInputController {
     @objc private func adjustSelectedText(_ sender: Any?) {
         let atomicClient = hostContext.sync { session?.client }
         guard IMKL3AtomicCapabilityProbe.probe(client: atomicClient) != .unavailable else { return }
-        guard let trackC, let trackB else { return }
+        guard !cloudSettingsFault, let trackC, let trackB else { return }
         guard !secureInputProvider() else {
             showCloudAIAlert(title: "无法改写", message: "安全输入场景禁止使用 AI 改写。", style: .warning)
             return
@@ -1204,12 +1214,9 @@ public final class InputController: IMKInputController {
     /// 云端发送前的可用性检查（只给原因，不含 key 或原文）；可用返回 `nil`。
     private static func cloudUnavailableReason(_ configuration: CloudAIConfiguration?) -> String? {
         guard let configuration else { return "偏好设置中的 Endpoint 或 Model 无效。" }
-        guard let host = configuration.completionsURL.host?.lowercased(),
-              CloudRewriteTransport.defaultAllowedHosts.contains(host) else {
-            let allowed = CloudL2Configuration.allowedHosts.sorted().joined(separator: " / ")
-            return "Endpoint 主机不在允许列表（仅 \(allowed)）。"
-        }
-        let key = CloudAISettingsStore().load().apiKey
+        let saved = CloudAISettingsStore().load()
+        guard (try? saved.configuration()) == configuration else { return "目的地址已更改，请重新确认。" }
+        let key = saved.apiKey
         guard !key.isEmpty else {
             return "请先在偏好设置中保存 API key。"
         }
@@ -1218,7 +1225,7 @@ public final class InputController: IMKInputController {
 
     private static func trackCDestination(_ configuration: CloudAIConfiguration?) -> String {
         guard trackCPolicy() == .cloud else { return "本机模拟（不联网）" }
-        return "第三方云端服务 \(configuration?.completionsURL.host ?? "（配置无效）")"
+        return "第三方云端服务 \(configuration?.completionsURL.absoluteString ?? "（配置无效）")"
     }
 
     private func confirmCloudAIPrivacyPreview(_ redactedText: String, destination: String) -> Bool {
@@ -4612,30 +4619,24 @@ public final class InputController: IMKInputController {
     /// L2 状态：仅 `currentL2Config` 不为 `nil` 时（首次激活后）返回。
     public var currentL2Configuration: L2ConfigV2? { currentL2Config }
 
-    /// 官方供应商白名单是唯一的 endpoint 授权边界：`endpoint` 命中白名单即为可上云，
-    /// 不再要求额外的 L2 consent 记录。`endpoint` 为 nil（调用方没有 endpoint 事实）时
-    /// 沿用同一白名单语义但不做主机断言，只按开关判定。
     public static func cloudPolicy(for settings: L2Settings, consent: L2Consent? = nil,
                                    endpoint: String? = nil) -> L2CloudPolicy {
         if !settings.aiMasterEnabled || !settings.l2Enabled { return .disabled }
         switch settings.provider {
         case .local: return .disabled
         case .cloud:
-            if let endpoint {
-                return CloudL2Configuration.canonicalOrigin(forEndpoint: endpoint) != nil ? .cloud : .mockOnly
-            }
-            return .cloud
+            return CloudL2ConsentPolicy.authorizes(consent, endpoint: endpoint) ? .cloud : .mockOnly
         }
     }
 
     /// 云端 L2 wire 需要一个稳定且非零的 revision（Rust 侧 `consent_revision > 0` 为 cloud 准入
     /// 前置条件，且会回填到 request stamp 的 `privacy_revision` 供回传核对）。
-    /// 该值只由配置 revision 派生，不再依赖已废弃的手动 L2 授权记录。
+    /// 该值只由配置 revision 派生。
     public static func cloudConsentRevision(for configRevision: UInt64) -> UInt64 {
         max(configRevision, 1)
     }
 
-    /// 构造 V2 配置：是否可上云只看开关 + 官方白名单 endpoint，`consent` 参数仅保留源码兼容。
+    /// 构造 V2 配置：上云需同时满足开关、完整目的地址及独立字段授权。
     /// Task 5：把 L2Settings 新字段映射到 wire V2 旧字段；新字段（l3_* / behaviorRevision /
     /// aiResponseSpeed）由 gatekeeper/projection 层处理，不通过 V2 wire。
     public static func makeL2ConfigV2(

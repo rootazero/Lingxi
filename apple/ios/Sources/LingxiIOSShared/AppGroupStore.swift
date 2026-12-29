@@ -233,6 +233,7 @@ public struct AppGroupStore: IOSConfigurationStore, Sendable {
             for (key, value) in owned { object[key] = value }
             object["cloudApiKey"] = configuration.cloudApiKey
             object["l2Consent"] = owned["l2Consent"]
+            object["l3_auto_consent"] = owned["l3_auto_consent"]
             object["voiceCloudConsent"] = owned["voiceCloudConsent"]
             object.removeValue(forKey: "inputScheme") // Legacy runtime projection is no longer persisted.
             object.removeValue(forKey: "scheme") // schema-1 alias is decode-only.

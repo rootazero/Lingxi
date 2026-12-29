@@ -1,3 +1,4 @@
+import LingxiAIShared
 import AIProvider
 import AppKit
 import CloudAI
@@ -23,7 +24,7 @@ final class TranslationSettingsController: ObservableObject {
         do {
             configuration = try store.load()
             key = configuration.cloudApiKey ?? ""
-            approved = configuration.translationEndpointApproval?.endpoint == configuration.cloudEndpoint
+            approved = (try? TranslationEndpointPolicy.validate(endpoint: configuration.cloudEndpoint, approval: configuration.translationEndpointApproval)) != nil
             status = ""
             modelStatus = FileManager.default.fileExists(atPath: HYMTModelCatalog.installedURL.path)
                 ? "模型已下载；首次使用前会验证完整性。" : "尚未下载离线模型。"
@@ -66,23 +67,23 @@ final class TranslationSettingsController: ObservableObject {
 
     func save() {
         do {
-            let endpoint = configuration.cloudEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-            let approval = approved ? TranslationEndpointApproval(endpoint: endpoint) : nil
-            if approved { _ = try TranslationEndpointPolicy.validate(endpoint: endpoint, approval: approval) }
+            let endpoint = configuration.cloudEndpoint
+            let address = try CloudEndpoint(endpoint)
+            let approval = approved ? TranslationEndpointApproval(endpoint: address.consentTarget) : nil
+            InputController.active?.beginCloudSettingsChange()
             var fresh = try store.load()
             fresh.aiEnabled = configuration.aiEnabled
             fresh.provider = configuration.provider
             fresh.inputModeSwitchBehavior = configuration.inputModeSwitchBehavior
             fresh.translationSourceMode = configuration.translationSourceMode
             fresh.translationTargetLanguage = configuration.translationTargetLanguage
-            fresh.cloudEndpoint = endpoint
-            fresh.cloudModel = configuration.cloudModel.trimmingCharacters(in: .whitespacesAndNewlines)
-            fresh.cloudApiKey = key.isEmpty ? nil : key
+            try fresh.updateCloud(endpoint: endpoint, model: configuration.cloudModel.trimmingCharacters(in: .whitespacesAndNewlines),
+                                  key: key.isEmpty ? .clear : .set(key))
             fresh.translationEndpointApproval = approval
             try store.save(fresh)
-            InputController.active?.reloadConfigurationMirrorFromStore()
+            InputController.active?.translationSettingsSaved()
             status = "已保存。切回目标应用后，从输入法菜单打开翻译模式。"
-        } catch { status = "保存失败：请检查端点地址和配置文件。" }
+        } catch { status = "保存失败，请检查地址和配置文件，密钥请填入 Key 栏。" }
     }
 }
 
@@ -114,6 +115,7 @@ private struct TranslationSettings: View {
                 if controller.showKey { TextField("API key", text: $controller.key) }
                 else { SecureField("API key（本地 Ollama 可留空）", text: $controller.key) }
                 Toggle("显示密钥", isOn: $controller.showKey)
+                Text((try? CloudEndpoint(controller.configuration.cloudEndpoint).consentTarget) ?? "无效地址")
                 Toggle("允许将翻译原文发送到此地址", isOn: $controller.approved)
                 Text("DeepSeek、Qwen 等远程地址需要 HTTPS；本机 Ollama 可用 http://127.0.0.1:11434/v1/chat/completions。修改地址后须重新确认授权。")
                     .font(.caption).foregroundStyle(.secondary)
@@ -134,7 +136,11 @@ private struct TranslationSettings: View {
             }
             HStack { Button("保存") { controller.save() }; Text(controller.status).font(.caption).foregroundStyle(.secondary) }
         }
-        .onChange(of: controller.configuration.cloudEndpoint) { _, _ in controller.approved = false }
+        .onChange(of: controller.configuration.cloudEndpoint) { old, new in
+            guard (try? CloudEndpoint(old)) != (try? CloudEndpoint(new)) else { return }
+            controller.approved = false
+            controller.key = ""
+        }
         .padding(20).frame(width: 580)
     }
 }

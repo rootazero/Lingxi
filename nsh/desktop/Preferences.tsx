@@ -128,7 +128,7 @@ export function Preferences(props: {
   onOpenLocation?: (target: PreferencesLocation) => PreferencesLocationResult;
   onAiDraftChange: (patch: Partial<AiSettingsDraft>) => void;
   onSaveAi: (scope: "l2" | "all") => void;
-  onCloudConsent: (scope: string, granted: boolean) => void;
+  onCloudConsent: (scope: string, granted: boolean, target: string) => void;
 }) {
   const theme = computed(activeTheme);
   const category = signal<PreferenceCategory>("general");
@@ -719,8 +719,8 @@ export function Preferences(props: {
           <AiSaveFeedback scope="l3" />
         </PreferenceSection>
         <PreferenceSection title="云端 AI（第三方服务）">
-            <AiInputRow label="Cloud Endpoint" value={draft().cloudEndpoint} onChange={cloudEndpoint => props.onAiDraftChange({ cloudEndpoint })} />
-            <Text style={secondaryStyle()}>填写 https://api.deepseek.com 即可，发送请求时会自动补全 /v1/chat/completions。也支持完整的 Chat Completions 地址。</Text>
+            <AiInputRow label="Cloud Endpoint" value={draft().cloudEndpoint} onChange={cloudEndpoint => { pendingConsent.set(null); props.onAiDraftChange({ cloudEndpoint }); }} />
+            <Text style={secondaryStyle()}>可填写 HTTPS 基础地址或完整的 Chat Completions 地址。更改目的地址会清除原密钥和授权，请在 Key 栏重新输入。</Text>
             <AiInputRow label="Cloud Model" value={draft().cloudModel} onChange={cloudModel => props.onAiDraftChange({ cloudModel })} />
             <AiInputRow label="API key" value={draft().cloudKey} onChange={cloudKey => props.onAiDraftChange({ cloudKey, cloudKeyAction: cloudKey ? "replace" : "keep" })}
               masked placeholder={draft().hasCloudKey ? "已配置 · 留空保持不变" : "未配置"} />
@@ -730,30 +730,30 @@ export function Preferences(props: {
             </View>
             <Text style={secondaryStyle()}>
               {cloudConsent()?.granted
-                ? `当前授权：${cloudConsent()?.origin} · ${cloudConsent()?.fieldScope}`
+                ? `当前授权：${cloudConsent()?.target ?? cloudConsent()?.origin} · ${cloudConsent()?.fieldScope}`
                 : "当前没有云端授权记录。保存配置不会自动授权。"}
             </Text>
-            <Text style={secondaryStyle()}>目的主机（原生规范化）：{props.aiState.cloudOrigin || "请先保存有效端点"}</Text>
-            <Text style={secondaryStyle()}>授权只针对已保存的主机和一种精确用途；切换用途会撤销原用途，不会合并权限。保存配置或 key 不等于授权。</Text>
+            <Text style={secondaryStyle()}>目的地址（原生规范化）：{props.aiState.cloudTarget || "请先保存有效端点"}</Text>
+            <Text style={secondaryStyle()}>授权只针对已保存的地址和一种精确用途；切换用途会撤销原用途，不会合并权限。保存配置或 key 不等于授权。</Text>
             {([
               ["授权云端候选增强", cloudScopes.l2], ["授权云端自动纠错", cloudScopes.l3],
               ["授权云端显式改写", cloudScopes.rewrite],
             ] as const).map(([label, scope]) => (
               <View style={{ gap: 4 }}>
                 <Text style={secondaryStyle()}>{scope}</Text>
-                <Button accessibilityLabel={label} onPress={() => pendingConsent.set({ scope, endpoint: props.aiPreferences.cloudEndpoint })}><Text style={textStyle()}>{label}</Text></Button>
+                <Button accessibilityLabel={label} onPress={() => pendingConsent.set({ scope, endpoint: props.aiState.cloudTarget })}><Text style={textStyle()}>{label}</Text></Button>
               </View>
             ))}
             <If when={pendingConsent()}>
-              <Text style={secondaryStyle()}>确认授权：{props.aiState.cloudOrigin} · {pendingConsent()?.scope}。数据将发送到配置的第三方服务，按该服务政策处理。</Text>
-              <Button accessibilityLabel="确认授权当前主机和字段范围" onPress={() => {
+              <Text style={secondaryStyle()}>确认授权：{props.aiState.cloudTarget} · {pendingConsent()?.scope}。数据将发送到配置的第三方服务，按该服务政策处理。</Text>
+              <Button accessibilityLabel="确认授权当前地址和字段范围" onPress={() => {
                 const pending = pendingConsent(); pendingConsent.set(null);
-                if (pending?.endpoint === props.aiPreferences.cloudEndpoint) props.onCloudConsent(pending.scope, true);
-              }}><Text style={textStyle()}>确认授权当前主机和字段范围</Text></Button>
+                if (pending?.endpoint && pending.endpoint === props.aiState.cloudTarget) props.onCloudConsent(pending.scope, true, pending.endpoint);
+              }}><Text style={textStyle()}>确认授权当前地址和字段范围</Text></Button>
               <Button accessibilityLabel="取消云端授权确认" onPress={() => pendingConsent.set(null)}><Text style={textStyle()}>取消</Text></Button>
             </If>
             <Button accessibilityLabel="撤销云端授权" onPress={() => {
-              pendingConsent.set(null); props.onCloudConsent(cloudConsent()?.fieldScope ?? cloudScopes.l2, false);
+              pendingConsent.set(null); props.onCloudConsent(cloudConsent()?.fieldScope ?? cloudScopes.l2, false, props.aiState.cloudTarget);
             }}><Text style={textStyle()}>撤销云端授权</Text></Button>
           <AiSaveActions label="保存 AI 设置" scope="all" />
         </PreferenceSection>

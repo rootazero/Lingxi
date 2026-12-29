@@ -24,7 +24,7 @@ final class FakeQuickReplyPresenter: QuickReplyPresenting {
     private(set) var closeCount = 0
     private(set) var invalidateCount = 0
 
-    func showClipboard(_ clipboard: String) { clipboardShown = clipboard }
+    func showClipboard(_ clipboard: String, destination: String) { clipboardShown = clipboard }
     func setGenerating(_ generating: Bool) { generatingStates.append(generating) }
     func showReply(_ reply: String) { replies.append(reply) }
     func showFailure(_ message: String) { failures.append(message) }
@@ -313,6 +313,17 @@ final class QuickReplyCoordinatorTests: XCTestCase {
         XCTAssertTrue(payload["user_authorized_memory"] is NSNull)
         try await waitUntil { !self.presenter.replies.isEmpty }
         XCTAssertEqual(presenter.replies, ["好的。"])
+    }
+
+    func testChangedDestinationAfterPreviewNeverSendsClipboard() async throws {
+        let coordinator = makeCoordinator(transport: transport)
+        coordinator.begin()
+        XCTAssertNotNil(presenter.clipboardShown)
+        try settingsStore.save(CloudAISettings(endpoint: "https://api.deepseek.com/team", apiKey: "synthetic"))
+        coordinator.generate(memory: "", memoryAuthorized: false)
+        try await waitUntil { !coordinator.isGenerating }
+        XCTAssertEqual(transport.callCount, 0)
+        XCTAssertFalse(presenter.failures.isEmpty)
     }
 
     func testAuthorizedMemoryIsSent() async throws {

@@ -11,7 +11,7 @@ private enum SettingsMutationError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .l2Unavailable: "云端 L2 授权需要先启用 AI 总开关、L2 与云端提供方。"
-        case .invalidCloudSettings: "云端地址无效；未保存云端 L2 授权。"
+        case .invalidCloudSettings: "云端地址无效，请将密钥填入 Key 栏。"
         }
     }
 }
@@ -345,14 +345,14 @@ final class SettingsModel {
     @discardableResult
     func updateCloudEndpoint(_ endpoint: String) -> Bool {
         saveCloudSettings { current in
-            try current.withCloudSettings(endpoint: endpoint, model: current.cloudModel, apiKey: current.cloudApiKey)
+            try current.withCloudSettings(endpoint: endpoint, model: current.cloudModel, key: .keep)
         }
     }
 
     @discardableResult
     func updateCloudModel(_ model: String) -> Bool {
         saveCloudSettings { current in
-            try current.withCloudSettings(endpoint: current.cloudEndpoint, model: model, apiKey: current.cloudApiKey)
+            try current.withCloudSettings(endpoint: current.cloudEndpoint, model: model, key: .keep)
         }
     }
 
@@ -378,18 +378,20 @@ final class SettingsModel {
 
     @discardableResult
     func grantL2Consent() -> Bool {
-        save({ current in
+        let displayed = try? IOSCloudSettings(endpoint: configuration.cloudEndpoint, model: configuration.cloudModel)
+        return save({ current in
             guard current.provider == .cloud, current.aiMasterEnabled, current.l2Enabled else {
                 throw SettingsMutationError.l2Unavailable
             }
-            guard let settings = try? IOSCloudSettings(endpoint: current.cloudEndpoint, model: current.cloudModel) else {
+            guard let settings = try? IOSCloudSettings(endpoint: current.cloudEndpoint, model: current.cloudModel),
+                  settings.consentTarget == displayed?.consentTarget else {
                 throw SettingsMutationError.invalidCloudSettings
             }
             let revision = current.behaviorRevision == UInt64.max
                 ? UInt64.max
                 : max(current.behaviorRevision + 1, 1)
             return current.withL2Consent(IOSL2Consent(
-                origin: settings.origin, policyRevision: revision,
+                origin: settings.origin, target: settings.consentTarget, policyRevision: revision,
                 fieldScope: IOSL2Consent.requiredFieldScope, granted: true
             ))
         }, successMessage: "云端 L2 已授权")

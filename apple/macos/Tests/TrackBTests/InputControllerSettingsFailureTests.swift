@@ -232,7 +232,7 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         _ = preferences.perform(NSSelectorFromString("saveL2:"), with: NSButton())
         XCTAssertFalse(controller.l2SettingsFault)
         preferences.showWindow()
-        XCTAssertTrue(preferences.l2StatusText.contains("当前可用"))
+        XCTAssertTrue(preferences.l2StatusText.contains("请先授权"))
     }
 
     func testAtomicSettingsFailurePreservesAcceptedStateAndRecoversWithOneWrite() throws {

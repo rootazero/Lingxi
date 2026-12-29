@@ -27,37 +27,22 @@ import Testing
         }
     }
 
-    @Test func allowsUserinfoAndQueryAndFragment() {
-        // 简化后允许这些，只要是 HTTPS
-        #expect(throws: Never.self) {
-            _ = try CloudL2Configuration(endpoint: "https://user:pass@api.deepseek.com/v1", model: "m", epoch: 1)
+    @Test func rejectsUserinfoAndFragmentButPreservesQuery() throws {
+        for endpoint in ["https://user:pass@api.deepseek.com/v1", "https://api.deepseek.com/v1#frag",
+                         "http://api.deepseek.com/v1", "https://user@api.deepseek.com/v1"] {
+            #expect(throws: CloudL2ConfigurationError.invalidEndpoint) {
+                try CloudL2Configuration(endpoint: endpoint, model: "m", epoch: 1)
+            }
+            #expect(CloudL2Configuration.canonicalOrigin(forEndpoint: endpoint) == nil)
         }
-        #expect(throws: Never.self) {
-            _ = try CloudL2Configuration(endpoint: "https://api.deepseek.com/v1?q=1", model: "m", epoch: 1)
-        }
-        #expect(throws: Never.self) {
-            _ = try CloudL2Configuration(endpoint: "https://api.deepseek.com/v1#frag", model: "m", epoch: 1)
-        }
-    }
-
-    /// 供应商白名单的强制点在 `canonicalOrigin`：非 init（init 只校验 https 形状）。
-    /// 近似域名 / 自定义端口 / 明文 / userinfo / query 都必须 canonical 化为 nil（fail-closed）。
-    @Test func rejectsWrongHostAndNonDefaultPort() {
-        for endpoint in ["https://api.deepseek.com.evil.example/v1",
-                         "https://api.deepseek.com:8443/v1",
-                         "https://api.minimaxi.com:8443/v1",
-                         "http://api.deepseek.com/v1",
-                         "https://user@api.deepseek.com/v1",
-                         "https://api.deepseek.com/v1?x=1"] {
-            #expect(CloudL2Configuration.canonicalOrigin(forEndpoint: endpoint) == nil, "\(endpoint)")
-            #expect(!CloudL2Configuration.isAllowedOrigin(endpoint), "\(endpoint)")
+        for endpoint in ["https://api.deepseek.com.evil.example/v1", "https://api.deepseek.com:8443/v1",
+                         "https://api.minimaxi.com:8443/v1", "https://api.deepseek.com/v1?x=1"] {
+            #expect(CloudL2Configuration.canonicalOrigin(forEndpoint: endpoint) != nil)
         }
     }
 
     /// 官方供应商保留 DeepSeek，并接受 MiniMax；大小写与显式 443 规范化到同一 origin。
     @Test func acceptsBothOfficialProvidersAndKeepsDeepSeekDefault() {
-        #expect(CloudL2Configuration.allowedHosts == ["api.deepseek.com", "api.minimaxi.com"])
-        #expect(CloudL2Configuration.defaultHost == "api.deepseek.com")
         #expect(CloudL2Configuration.defaultOrigin == "https://api.deepseek.com")
         #expect(CloudL2Configuration.canonicalOrigin(forEndpoint: "https://api.deepseek.com/v1")
                 == "https://api.deepseek.com")
@@ -65,8 +50,6 @@ import Testing
                 == "https://api.minimaxi.com")
         #expect(CloudL2Configuration.canonicalOrigin(forEndpoint: "https://API.MINIMAXI.COM:443/v1")
                 == "https://api.minimaxi.com")
-        #expect(CloudL2Configuration.isAllowedHost("API.MINIMAXI.COM"))
-        #expect(!CloudL2Configuration.isAllowedHost("api.deepseek.com.evil.example"))
     }
 
     /// 单 endpoint 配置模型不变：MiniMax configuration 只产生 MiniMax 请求 URL 与 origin。

@@ -2,6 +2,7 @@ pub mod ai;
 pub mod config;
 pub mod desktop;
 pub mod dictionary_library;
+mod endpoint;
 mod ffi_host;
 pub mod host;
 pub mod input;

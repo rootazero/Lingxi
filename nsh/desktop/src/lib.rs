@@ -698,6 +698,7 @@ pub struct DesktopInfoObject {
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct AiCloudConsentObject {
     pub origin: String,
+    pub target: Option<String>,
     pub policy_revision: u64,
     pub field_scope: String,
     pub granted: bool,
@@ -707,6 +708,7 @@ impl From<CloudConsentRecord> for AiCloudConsentObject {
     fn from(consent: CloudConsentRecord) -> Self {
         Self {
             origin: consent.origin,
+            target: consent.target,
             policy_revision: consent.policy_revision,
             field_scope: consent.field_scope,
             granted: consent.granted,
@@ -1060,8 +1062,8 @@ impl DesktopHost {
     }
 
     /// Grants only the saved endpoint and exact purpose, separately from key saving.
-    pub fn set_cloud_consent(&mut self, scope: String, granted: bool) -> AiSettingsResultObject {
-        ai_bridge::consent(&mut self.host, &scope, granted)
+    pub fn set_cloud_consent(&mut self, scope: String, granted: bool, target: String) -> AiSettingsResultObject {
+        ai_bridge::consent(&mut self.host, &scope, granted, &target)
     }
     /// Read-only service and native output preview projection.
     pub fn ai_state(&mut self) -> ai_bridge::AiStateObject {

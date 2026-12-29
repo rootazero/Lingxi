@@ -1,4 +1,5 @@
 import Foundation
+import LingxiAIShared
 
 public enum IOSFuzzyRule: String, Codable, CaseIterable, Sendable {
     case zZH = "z_zh"
@@ -54,12 +55,14 @@ public struct IOSL2Consent: Codable, Equatable, Sendable {
     public static let requiredFieldScope = "cloud-l2-v1:composition.keys,composition.candidates,context"
 
     public let origin: String
+    public let target: String?
     public let policyRevision: UInt64
     public let fieldScope: String
     public let granted: Bool
 
-    public init(origin: String, policyRevision: UInt64, fieldScope: String, granted: Bool) {
+    public init(origin: String, target: String? = nil, policyRevision: UInt64, fieldScope: String, granted: Bool) {
         self.origin = origin
+        self.target = target
         self.policyRevision = policyRevision
         self.fieldScope = fieldScope
         self.granted = granted
@@ -68,12 +71,14 @@ public struct IOSL2Consent: Codable, Equatable, Sendable {
 
 public struct IOSL3AutoConsent: Codable, Equatable, Sendable {
     public let origin: String
+    public let target: String?
     public let policyRevision: UInt64
     public let fieldScope: String
     public let granted: Bool
 
-    public init(origin: String, policyRevision: UInt64, fieldScope: String, granted: Bool) {
+    public init(origin: String, target: String? = nil, policyRevision: UInt64, fieldScope: String, granted: Bool) {
         self.origin = origin
+        self.target = target
         self.policyRevision = policyRevision
         self.fieldScope = fieldScope
         self.granted = granted
@@ -84,12 +89,14 @@ public struct IOSVoiceCloudConsent: Codable, Equatable, Sendable {
     public static let requiredFieldScope = "cloud-voice-refine-v1:transcript"
 
     public let origin: String
+    public let target: String?
     public let policyRevision: UInt64
     public let fieldScope: String
     public let granted: Bool
 
-    public init(origin: String, policyRevision: UInt64, fieldScope: String = Self.requiredFieldScope, granted: Bool) {
+    public init(origin: String, target: String? = nil, policyRevision: UInt64, fieldScope: String = Self.requiredFieldScope, granted: Bool) {
         self.origin = origin
+        self.target = target
         self.policyRevision = policyRevision
         self.fieldScope = fieldScope
         self.granted = granted
@@ -152,7 +159,7 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
     public private(set) var l3AutoSentenceCorrection: Bool
     public private(set) var aiResponseSpeed: IOSAIResponseSpeed
     public private(set) var l2Consent: IOSL2Consent?
-    public let l3AutoConsent: IOSL3AutoConsent?
+    public private(set) var l3AutoConsent: IOSL3AutoConsent?
     public private(set) var behaviorRevision: UInt64
     public private(set) var cloudApiKey: String?
     public private(set) var cloudEndpoint: String
@@ -238,14 +245,20 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
     }
 
     public func withCloudSettings(endpoint: String, model: String, apiKey: String?) throws(IOSCloudSettingsError) -> Self {
+        try withCloudSettings(endpoint: endpoint, model: model, key: apiKey.map(CloudKeyUpdate.set) ?? .clear)
+    }
+
+    public func withCloudSettings(endpoint: String, model: String, key: CloudKeyUpdate) throws(IOSCloudSettingsError) -> Self {
         let settings = try IOSCloudSettings(endpoint: endpoint, model: model)
+        let changed = (try? CloudEndpoint(cloudEndpoint).consentTarget) != settings.consentTarget
+        let apiKey = key.resolve(previous: cloudApiKey, targetChanged: changed)
         try IOSCloudSettings.validateKey(apiKey)
         var copy = self
         copy.cloudEndpoint = settings.endpoint.absoluteString
         copy.cloudModel = settings.model
         copy.cloudApiKey = apiKey
-        let oldOrigin = try? IOSCloudSettings(endpoint: cloudEndpoint, model: cloudModel).origin
-        if oldOrigin != settings.origin {
+        if changed {
+            copy.l3AutoConsent = nil
             copy.voiceCloudConsent = nil
             copy.l2Consent = nil
         }

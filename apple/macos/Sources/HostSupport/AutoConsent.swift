@@ -12,12 +12,14 @@ import Foundation
 
 public struct L3AutoConsent: Codable, Equatable, Sendable {
     public var origin: String
+    public var target: String?
     public var policyRevision: UInt64
     public var fieldScope: String
     public var granted: Bool
 
-    public init(origin: String, policyRevision: UInt64, fieldScope: String, granted: Bool) {
+    public init(origin: String, target: String? = nil, policyRevision: UInt64, fieldScope: String, granted: Bool) {
         self.origin = origin
+        self.target = target
         self.policyRevision = policyRevision
         self.fieldScope = fieldScope
         self.granted = granted

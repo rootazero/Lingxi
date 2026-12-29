@@ -206,7 +206,8 @@ export function Workbench(props: {
   let nextPickerToken = 0;
 
   function updateAiDraft(patch: Partial<AiSettingsDraft>) {
-    aiDraft.set({ ...aiDraft(), ...patch });
+    const resetKey = patch.cloudEndpoint !== undefined && patch.cloudEndpoint !== aiDraft().cloudEndpoint;
+    aiDraft.set({ ...aiDraft(), ...patch, ...(resetKey ? { cloudKey: "", cloudKeyAction: "keep" as const } : {}) });
     if (patch.masterEnabled !== undefined) saveAiSettings("master");
     if (patch.l3AutoConsent !== undefined) saveAiSettings("l3");
   }
@@ -340,8 +341,8 @@ export function Workbench(props: {
     synchronize(false);
   }
 
-  function setCloudConsent(scope: string, granted: boolean) {
-    const result = host.setCloudConsent(scope, granted);
+  function setCloudConsent(scope: string, granted: boolean, target: string) {
+    const result = host.setCloudConsent(scope, granted, target);
     aiPreferences.set(result.preferences);
     aiDraft.set(aiSettingsDraft(result.preferences));
     aiSaveStatus.set({ saved: result.saved, message: result.saved ? "云端授权已保存。" : `保存失败：${result.error}；云端发送门保持关闭` });

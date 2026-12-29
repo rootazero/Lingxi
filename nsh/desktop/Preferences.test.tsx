@@ -461,6 +461,16 @@ test("L2 save uses response speed without saving the cloud draft", async () => {
   });
 });
 
+test("editing the cloud endpoint clears a pending replacement before save", async () => {
+  const app = await openPreferences();
+  await app.press("设置分类：云服务");
+  await app.type("API key", "fixture-cloud-draft");
+  await app.type("Cloud Endpoint", "/other");
+  expect(app.value("API key").length).toBe(0);
+  await app.press("保存 AI 设置");
+  expect(calls(app, "configureAi").at(-1)?.data).toMatchObject({ cloudKeyAction: "keep", cloudKeyProvided: false });
+});
+
 test("AI settings report native save failures and explicit key clearing", async () => {
   const app = await openPreferences({ aiPreferences: { hasCloudKey: true }, aiSaveError: "磁盘只读" });
   await app.press("设置分类：云服务");
@@ -932,7 +942,7 @@ test("production AI Preferences save and grant use the real generated native hos
   expect(app.texts().join(" · ")).toContain("密钥：已配置（不回显）");
   expect(app.texts().join(" · ")).not.toContain("synthetic-ui-only-key");
   await app.press("授权云端显式改写");
-  await app.press("确认授权当前主机和字段范围");
+  await app.press("确认授权当前地址和字段范围");
   expect(app.texts()).toContain("云端授权已保存。");
   expect(app.texts().join(" · ")).toContain("cloud-rewrite-v1:produced-text");
   await app.press("设置分类：词库");

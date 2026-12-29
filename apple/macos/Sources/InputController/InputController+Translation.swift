@@ -39,11 +39,10 @@ extension InputController {
         translationLastEffects = []
         translationProviderRevision &+= 1
         let settings = config
-        let cloudConfigured = settings.provider == .cloud
-            && (try? TranslationEndpointPolicy.validate(endpoint: settings.cloudEndpoint, approval: settings.translationEndpointApproval)) != nil
-            && (URL(string: settings.cloudEndpoint)?.host == "localhost"
-                || URL(string: settings.cloudEndpoint)?.host == "127.0.0.1"
-                || URL(string: settings.cloudEndpoint)?.host == "[::1]"
+        let approved = try? TranslationEndpointPolicy.validate(endpoint: settings.cloudEndpoint,
+                                                              approval: settings.translationEndpointApproval)
+        let cloudConfigured = !cloudSettingsFault && settings.provider == .cloud && approved != nil
+            && (["127.0.0.1", "::1", "[::1]"].contains(approved?.host ?? "")
                 || !(settings.cloudApiKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             && !settings.cloudModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let configured = settings.provider == .cloud ? cloudConfigured
@@ -54,6 +53,7 @@ extension InputController {
             if request.providerKind == .local {
                 return try await LocalTranslationService.shared.translate(request, onPhase: onPhase)
             }
+            guard cloudConfigured else { throw CloudTranslationError.notConfigured }
             return try await CloudTranslationService().translate(request, endpoint: settings.cloudEndpoint,
                 approval: settings.translationEndpointApproval, model: settings.cloudModel, apiKey: settings.cloudApiKey,
                 enabled: settings.aiEnabled, secure: secureInputProvider())

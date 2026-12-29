@@ -29,6 +29,12 @@ public final class TrackCCloudSender {
         armed = configuration
     }
 
+    public func cancelAll() {
+        armed = nil
+        for held in inflight.values { held.task.cancel() }
+        inflight.removeAll()
+    }
+
     public var port: TrackCSendPort {
         TrackCSendPort(
             start: { [weak self] request, gate in self?.start(request, gate: gate) ?? false },

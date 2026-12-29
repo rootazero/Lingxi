@@ -53,7 +53,31 @@ struct IOSCloudConfigurationTests {
         #expect(try IOSCloudSettings(endpoint: endpoint, model: "deepseek-chat").endpoint.absoluteString == IOSCloudSettings.defaultEndpoint)
     }
 
-    @Test(arguments: ["http://api.deepseek.com", "https://evil.invalid/v1", "https://api.deepseek.com.evil.invalid", "https://x@api.deepseek.com", "https://api.deepseek.com:444", "https://api.deepseek.com/v1?x=1", "https://api.deepseek.com/#x", "https://api.deepseek.com/v1/chat/completions/chat/completions", "https://api.deepseek.com/%76%31", "https://api.deepseek.com/v1\n"])
+    @Test func acceptsCompatiblePrefixesAndPorts() throws {
+        for raw in ["https://evil.invalid/v1", "https://api.deepseek.com.evil.invalid", "https://api.deepseek.com:444",
+                    "https://api.deepseek.com/v1?x=1", "https://api.deepseek.com/%76%31",
+                    "https://api.deepseek.com/v1/chat/completions/chat/completions"] {
+            let accepted = (try? IOSCloudSettings(endpoint: raw)) != nil
+            #expect(accepted)
+        }
+    }
+
+    @Test func targetChangesClearKeysAndIndependentGrants() throws {
+        let origin = "https://example.org"
+        let initial = try IOSConfiguration().withCloudSettings(endpoint: origin, model: "m", key: .set("synthetic"))
+            .withL2Consent(.init(origin: origin, policyRevision: 1, fieldScope: IOSL2Consent.requiredFieldScope, granted: true))
+            .withVoiceCloudConsent(.init(origin: origin, policyRevision: 2, granted: true))
+        let equivalent = try initial.withCloudSettings(endpoint: origin + "/v1", model: "m2", key: .keep)
+        #expect(equivalent.cloudApiKey != nil && equivalent.l2Consent != nil && equivalent.voiceCloudConsent != nil)
+        for suffix in [":8443", "/team", "?v=2"] {
+            let next = try initial.withCloudSettings(endpoint: origin + suffix, model: "m", key: .keep)
+            #expect(next.cloudApiKey == nil && next.l2Consent == nil && next.voiceCloudConsent == nil)
+            let retyped = try initial.withCloudSettings(endpoint: origin + suffix, model: "m", key: .set("synthetic"))
+            #expect(retyped.cloudApiKey != nil && retyped.l2Consent == nil && retyped.voiceCloudConsent == nil)
+        }
+    }
+
+    @Test(arguments: ["http://api.deepseek.com", "https://x@api.deepseek.com", "https://api.deepseek.com/#x", "https://api.deepseek.com/v1\n"])
     func invalidEndpointsAreRejected(endpoint: String) {
         #expect(throws: IOSCloudSettingsError.invalidEndpoint) { try IOSCloudSettings(endpoint: endpoint, model: "test") }
     }
@@ -75,5 +99,15 @@ struct IOSCloudConfigurationTests {
         #expect(object["cloudEndpoint"] as? String == "https://api.deepseek.com/v1/chat/completions")
         #expect(object["cloudModel"] as? String == "deepseek-chat")
         #expect(object["cloudApiKey"] as? String == "dummy-not-secret")
+    }
+    @Test func cloudEndpointVectors() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../testdata/cloud-endpoints.tsv")
+        for (index, row) in try String(contentsOf: file, encoding: .utf8).split(separator: "\n").enumerated() {
+            let fields = row.split(separator: "\t").map(String.init)
+            let raw = fields[0], expected = fields[1] == "-" ? nil : fields[1]
+            let matches = (try? IOSCloudSettings(endpoint: raw).endpoint.absoluteString) == expected
+            #expect(matches, "vector \(index)")
+        }
     }
 }

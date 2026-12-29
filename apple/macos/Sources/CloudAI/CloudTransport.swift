@@ -49,7 +49,7 @@ public final class CloudL2Transport: Sendable {
     /// - 非 HTTP 响应 → `.invalidResponse`；
     /// - 冷却期内 → `.coolingDown`（**零网络请求**）。
     public func send(url: URL, body: Data, apiKey: String,
-                     rejectRedirects: Bool = false,
+                     rejectRedirects: Bool = true,
                      timeoutInterval: TimeInterval? = nil) async throws -> Data {
         // 取消优先于冷却：被取消的请求必须报「取消」而不是「冷却中」，
         // 否则上层会把本地取消误当成网络故障并触发 L1 回退噪音。
@@ -59,6 +59,7 @@ public final class CloudL2Transport: Sendable {
             throw CloudTransportFailure.coolingDown(retryAfter: remaining)
         }
 
+        guard !Task.isCancelled else { throw CloudTransportFailure.cancelled }
         var request = URLRequest(url: url)
         if let timeoutInterval {
             // 非法 timeout 是**调用方契约错误**，不是「取消」，也不是网络故障：
@@ -75,7 +76,7 @@ public final class CloudL2Transport: Sendable {
 
         do {
             let (data, response) = try await session.data(for: request,
-                delegate: rejectRedirects ? NoRedirects() : nil)
+                delegate: NoRedirects())
 
             guard let httpResponse = response as? HTTPURLResponse else {
                 throw CloudTransportFailure.invalidResponse

@@ -174,7 +174,7 @@ let package = Package(
         // 云端 AI 协议、配置与 Keychain 封装；不含 AppKit，不联网测试。
         // Task 7：依赖 AIHostBridge 以复用 AIRequestStamp / L2ModelIdentity / CloudL2WireLimit
         // 等 Track B/C typed 契约值类型。
-        .target(name: "CloudAI", dependencies: ["TranslationContracts", "AIHostBridge", "HostSupport"]),
+        .target(name: "CloudAI", dependencies: [.product(name: "LingxiAIShared", package: "shared"), "TranslationContracts", "AIHostBridge", "HostSupport"]),
 
         .testTarget(
             name: "LingxiVoiceHostTests",
@@ -213,6 +213,7 @@ let package = Package(
         .target(
             name: "InputController",
             dependencies: [
+                .product(name: "LingxiAIShared", package: "shared"),
                 "HostSupport",
                 "TranslationContracts",
                 "KeyEventNormalizer",

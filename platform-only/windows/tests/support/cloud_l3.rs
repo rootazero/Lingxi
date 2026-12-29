@@ -420,6 +420,7 @@ fn cloud_l3_refuses_unknown_privacy_default_off_missing_consent_scope_and_identi
         settings.l3_auto_consent = true;
         settings.provider = ProviderPreference::Cloud;
         settings.cloud_consent = Some(CloudConsentRecord {
+            target: None,
             origin: origin.clone(),
             policy_revision: 7,
             field_scope: CLOUD_L3_AUTO_SCOPE.into(),

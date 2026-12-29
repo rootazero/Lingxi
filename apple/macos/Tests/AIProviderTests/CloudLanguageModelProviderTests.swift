@@ -290,8 +290,12 @@ final class CloudLanguageModelProviderTests: XCTestCase {
 
         let settings = CloudAISettingsStore(configStore: configStore)
         let gate = CloudGatekeeper()
-        gate.update(facts: CloudFacts(aiEnabled: true, secureInputActive: false, mode: .cloud),
-                    configuration: nil)
+        var facts = CloudFacts(aiEnabled: true, secureInputActive: false, mode: .cloud)
+        facts.targetConfigured = true
+        let address = try! CloudL2Configuration(endpoint: config.cloudEndpoint, model: config.cloudModel, epoch: 1)
+        facts.l2Consent = L2Consent(origin: address.origin, target: address.completionsURL.absoluteString,
+                                  policyRevision: 1, fieldScope: CloudGatekeeper.cloudL2Scope, granted: true)
+        gate.update(facts: facts, configuration: address)
         let cfg = URLSessionConfiguration.ephemeral
         cfg.protocolClasses = [L2StubProtocol.self]
         cfg.timeoutIntervalForRequest = 5

@@ -1,3 +1,4 @@
+import LingxiAIShared
 import AIHostBridge
 import Foundation
 import HostSupport
@@ -29,101 +30,33 @@ import OSLog
 
 public enum CloudL2ConfigurationError: Error, Equatable, Sendable {
     case invalidEndpoint
-    case disallowedHost
     case emptyModel
     case invalidEpoch
 }
 
 public struct CloudL2Configuration: Equatable, Sendable {
-    /// 允许的官方供应商主机（spec §3：只允许已确认的官方供应商，且只走 HTTPS 默认端口）。
-    /// 单份配置仍只有一个 endpoint/model；新增供应商只扩展 ``OfficialCloudProvider``，
-    /// 不引入多供应商配置。
-    public static let allowedHosts: Set<String> = OfficialCloudProvider.allowedHosts
-    /// 默认供应商主机（DeepSeek）：未显式配置端口/主机时的 canonical origin 使用它。
-    public static let defaultHost = OfficialCloudProvider.defaultHost
-    /// 默认供应商的 canonical origin（`https://api.deepseek.com`）。
-    public static var defaultOrigin: String { OfficialCloudProvider.defaultOrigin }
-
-    public let endpoint: URL
+    public static let defaultOrigin = CloudEndpoint.defaultOrigin
+    public let address: CloudEndpoint
+    public var endpoint: URL { address.completionsURL }
+    public var completionsURL: URL { address.completionsURL }
+    public var origin: String { address.origin }
     public let model: String
     public let epoch: UInt64
     public let responseSpeed: AIResponseSpeed
 
-    /// 简化校验：只检查 HTTPS 和基本配置完整性
     public init(endpoint: String, model: String, epoch: UInt64,
                 responseSpeed: AIResponseSpeed = .fast) throws {
-        guard let url = URL(string: endpoint),
-              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              let host = components.host?.lowercased(),
-              !host.isEmpty,
-              Self.schemeAllowed(components.scheme, host: host) else {
-            throw CloudL2ConfigurationError.invalidEndpoint
-        }
-
-        // 自动补全 /v1 ：如果 URL 只有协议和主机名（无 path 或只有 /），自动添加 /v1
-        let finalEndpoint: URL
-        if url.path.isEmpty || url.path == "/" {
-            finalEndpoint = url.appendingPathComponent("v1")
-        } else {
-            finalEndpoint = url
-        }
-
-        let trimmed = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw CloudL2ConfigurationError.emptyModel }
+        guard let address = try? CloudEndpoint(endpoint) else { throw CloudL2ConfigurationError.invalidEndpoint }
+        guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CloudL2ConfigurationError.emptyModel }
         guard epoch != 0 else { throw CloudL2ConfigurationError.invalidEpoch }
-        self.endpoint = finalEndpoint
+        self.address = address
         self.model = model
         self.epoch = epoch
         self.responseSpeed = responseSpeed
     }
 
-    /// 实际请求 URL：保留 base path 追加 `chat/completions`；不自动补 `/v1`，不回退其它主机。
-    public var completionsURL: URL {
-        endpoint.appending(path: "chat/completions")
-    }
-
-    /// https 必选；仅 loopback（127.0.0.1 / localhost / ::1）允许 http，用于本机假服务器联调。
-    static func schemeAllowed(_ scheme: String?, host: String) -> Bool {
-        switch scheme?.lowercased() {
-        case "https": return true
-        case "http": return ["127.0.0.1", "localhost", "::1"].contains(host)
-        default: return false
-        }
-    }
-
-    /// 主机是否属于允许的官方供应商（大小写不敏感）。
-    public static func isAllowedHost(_ host: String) -> Bool {
-        OfficialCloudProvider.isAllowedHost(host)
-    }
-
-    /// 从 endpoint / origin 文本提取 canonical origin（`https://<官方供应商 host>`）。
-    ///
-    /// 只接受：HTTPS、白名单主机、默认端口（缺省或 443）、无 userinfo / query / fragment。
-    /// 任何其它形状（未知主机、明文、自定义端口、内嵌凭据）返回 `nil`：调用方必须 fail-closed，
-    /// 不能把 key 发往未确认的主机。
     public static func canonicalOrigin(forEndpoint endpoint: String) -> String? {
-        OfficialCloudProvider.canonicalOrigin(forEndpoint: endpoint)
-    }
-
-    /// origin 是否属于允许的官方供应商（见 ``canonicalOrigin(forEndpoint:)``）。
-    public static func isAllowedOrigin(_ origin: String) -> Bool {
-        OfficialCloudProvider.isAllowedOrigin(origin)
-    }
-
-    /// 规范化 origin（scheme + host，不含 path；仅默认 443）。
-    public var origin: String {
-        // 从 endpoint 提取实际的 scheme + host
-        guard let components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false),
-              let scheme = components.scheme,
-              let host = components.host else {
-            // 如果无法解析，回退到默认供应商（不应该发生，因为 init 已检查）
-            return OfficialCloudProvider.defaultOrigin
-        }
-        let port = components.port
-        if let port = port, port != 443 {
-            return "\(scheme)://\(host):\(port)"
-        }
-        return "\(scheme)://\(host)"
+        try? CloudEndpoint(endpoint).origin
     }
 }
 

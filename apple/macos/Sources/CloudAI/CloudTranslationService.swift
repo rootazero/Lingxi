@@ -19,7 +19,7 @@ public struct CloudTranslationService: Sendable {
         guard !request.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               request.source.unicodeScalars.count <= 4096 else { throw CloudTranslationError.invalidSource }
         let url = try TranslationEndpointPolicy.validate(endpoint: endpoint, approval: approval)
-        let loopback = ["localhost", "127.0.0.1", "::1", "[::1]"].contains(url.host?.lowercased() ?? "")
+        let loopback = ["127.0.0.1", "::1", "[::1]"].contains(url.host?.lowercased() ?? "")
         guard loopback || !(apiKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw CloudTranslationError.notConfigured
         }

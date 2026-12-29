@@ -401,17 +401,17 @@ final class L2SettingsStoreTests: XCTestCase {
         try store.save(buildL2Settings(l3Auto: true, l3AutoConsent: nil))
         let loaded = store.load()
         XCTAssertTrue(loaded.l3AutoSentenceCorrection, "显式 true 保留为意图")
-        XCTAssertFalse(loaded.l3AutoCorrectionEffective(forOrigin: OfficialCloudProvider.defaultOrigin),
+        XCTAssertFalse(loaded.l3AutoCorrectionEffective(forOrigin: "https://api.deepseek.com"),
                        "无 consent 时不得获得自动替换权限")
     }
 
     func testExplicitTrueWithValidConsentIsEffective() throws {
         let store = makeStore()
-        let consent = L3AutoConsent(origin: OfficialCloudProvider.defaultOrigin, policyRevision: 1,
+        let consent = L3AutoConsent(origin: "https://api.deepseek.com", policyRevision: 1,
                                     fieldScope: L3AutoConsent.defaultScopeCloud, granted: true)
         try store.save(buildL2Settings(l3Auto: true, l3AutoConsent: consent))
         let loaded = store.load()
-        XCTAssertTrue(loaded.l3AutoCorrectionEffective(forOrigin: OfficialCloudProvider.defaultOrigin))
+        XCTAssertTrue(loaded.l3AutoCorrectionEffective(forOrigin: "https://api.deepseek.com"))
     }
 
     /// `L2Settings` 不持有 endpoint：有效性必须由调用方传入当前供应商 canonical origin。
@@ -424,7 +424,7 @@ final class L2SettingsStoreTests: XCTestCase {
         try store.save(buildL2Settings(l3Auto: true, l3AutoConsent: consent))
         let loaded = store.load()
         XCTAssertTrue(loaded.l3AutoCorrectionEffective(forOrigin: miniMax))
-        XCTAssertFalse(loaded.l3AutoCorrectionEffective(forOrigin: OfficialCloudProvider.defaultOrigin),
+        XCTAssertFalse(loaded.l3AutoCorrectionEffective(forOrigin: "https://api.deepseek.com"),
                        "授权绑定 MiniMax，不得在 DeepSeek 下生效")
         XCTAssertFalse(loaded.l3AutoCorrectionEffective(forOrigin: "https://evil.example"),
                        "非官方 origin 永不授权")

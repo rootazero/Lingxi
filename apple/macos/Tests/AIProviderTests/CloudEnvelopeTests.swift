@@ -302,30 +302,23 @@ final class CloudL2EnvelopeTests: XCTestCase {
             case 3: f.aiMasterEnabled = false
             case 4: f.l2Enabled = false
             case 5: f.provider = .local
-            // 旧 consent 记录（含 granted=false / 外源 origin）不得影响判定。
             default: f.l2Consent = .init(origin: "https://foreign.invalid", policyRevision: 10,
                                           fieldScope: "cloud-l2-legacy-v1", granted: false)
             }
             let (provider, _) = try stack(f)
-            if variant == 6 {
-                _ = try await provider.run(request())
-                XCTAssertEqual(CloudURLProtocol.counts.0, 1, "variant \(variant) 应允许发送")
-                continue
-            }
             do { _ = try await provider.run(request()); XCTFail("must deny variant \(variant)") }
             catch { }
             XCTAssertEqual(CloudURLProtocol.counts.0, 0, "variant \(variant)")
         }
     }
 
-    /// nil consent + 白名单 endpoint：必须可以真实发送。
-    func testNilConsentStillRequestsForWhitelistedEndpoint() async throws {
+    func testNilConsentNeverRequests() async throws {
         CloudURLProtocol.reset()
         var f = facts()
         f.l2Consent = nil
         let (provider, _) = try stack(f)
-        _ = try await provider.run(request())
-        XCTAssertEqual(CloudURLProtocol.counts.0, 1)
+        do { _ = try await provider.run(request()); XCTFail("missing consent") } catch {}
+        XCTAssertEqual(CloudURLProtocol.counts.0, 0)
     }
 
     /// 空 API key：门禁仍通过（配置完整、许可齐备），拒绝来自 provider 的 key 检查，

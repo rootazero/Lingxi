@@ -137,12 +137,20 @@ public final class CloudGatekeeper {
     /// 判断两组事实之间是否存在会影响「是否允许外发」的实质差异。
     /// aiMasterEnabled / targetConfigured 是派生字段（从 complete 推导），每次 refresh 都会重算，
     /// 不代表用户设置或授权的真实变化，不应参与比较。
-    /// L2 已无独立授权记录：`l2Consent` 仅作为兼容镜像字段，不再参与失效判定。
     private static func securityRelevantChanged(old: CloudFacts, new: CloudFacts) -> Bool {
         old.provider != new.provider
             || old.secureInputActive != new.secureInputActive
             || old.l2AssociationEnabled != new.l2AssociationEnabled
+            || old.l2Consent != new.l2Consent
             || old.l3AutoConsent != new.l3AutoConsent
+    }
+
+    private func permitsL2(_ requested: CloudL2Configuration) -> Bool {
+        guard let consent = facts.l2Consent, consent.granted, consent.policyRevision > 0,
+              consent.fieldScope == Self.cloudL2Scope, facts.targetConfigured,
+              configuration?.address == requested.address, configuration?.model == requested.model,
+              l2Admissible(providerOverride: .cloud) else { return false }
+        return requested.address.matches(origin: consent.origin, target: consent.target)
     }
 
     /// L2 上行是否允许：旧接口（仅看 ai/secure/mode 三件套）。
@@ -228,6 +236,24 @@ public final class CloudGatekeeper {
         return InputPrivacyPolicy.sensitiveKinds(in: parts.joined(separator: " "))
     }
 
+    /// Legacy rank and continuation share cancellation with the envelope-based requests.
+    public func startLegacyCloud(configuration: CloudL2Configuration, body: Data, settings: CloudAISettings,
+                                 currentSettings: @escaping @Sendable () -> CloudAISettings,
+                                 transport: CloudL2Transport) throws -> (UUID, Task<Data, Error>) {
+        guard permitsL2(configuration) else { throw CloudL2CodecError.evidenceChanged }
+        let id = UUID()
+        let epoch = cloudEpoch
+        let task = Task<Data, Error> { @MainActor in
+            guard epoch == self.cloudEpoch, self.permitsL2(configuration), currentSettings() == settings,
+                  (try? settings.configuration().completionsURL.absoluteString) == configuration.address.consentTarget,
+                  !settings.apiKey.isEmpty else { throw CancellationError() }
+            try Task.checkCancellation()
+            return try await transport.send(url: configuration.completionsURL, body: body, apiKey: settings.apiKey)
+        }
+        cloudTasks[id] = task
+        return (id, task)
+    }
+
     /// Admission and physical task ownership share the MainActor cancellation boundary.
     public func startCloud(configuration requested: CloudL2Configuration,
                                request: AIL2Request, body: Data, apiKey: String,
@@ -241,7 +267,6 @@ public final class CloudGatekeeper {
         let okAdmissible = l2Admissible(providerOverride: .cloud, requireAssociation: associations)
         let okSensitive = Self.sensitiveKinds(in: request).isEmpty
         let okTarget = facts.targetConfigured
-        // L2 不再要求独立 consent：官方供应商白名单是唯一 endpoint 授权边界。
         // `privacy_revision` 仍按稳定配置 revision 核对（防止旧配置的迟到待发帧）。
         let okPrivacy = request.stamp.privacy_revision == Self.stampRevision(facts: facts)
         let okConfigRev = request.stamp.config_revision == facts.configRevision
@@ -249,11 +274,8 @@ public final class CloudGatekeeper {
             && configuration?.endpoint == requested.endpoint
             && configuration?.model == requested.model
             && configuration?.epoch == requested.epoch
-        let okHost = CloudL2Configuration.isAllowedOrigin(requested.origin)
-        let parts = URLComponents(url: requested.endpoint, resolvingAgainstBaseURL: false)
-        let okURL = parts?.scheme == "https" && parts?.user == nil && parts?.password == nil
-            && parts?.query == nil && parts?.fragment == nil
-            && (parts?.port == nil || parts?.port == 443)
+        let okHost = permitsL2(requested)
+        let okURL = configuration?.address.consentTarget == requested.completionsURL.absoluteString
         if !(okAdmissible && okSensitive && okTarget && okPrivacy && okConfigRev
               && okCfg && okHost && okURL) {
             os_log(.error, log: logger,
@@ -268,6 +290,7 @@ public final class CloudGatekeeper {
         let epoch = cloudEpoch
         let task = Task<Data, Error> { @MainActor in
             guard epoch == self.cloudEpoch,
+                  self.permitsL2(requested),
                   self.l2Admissible(providerOverride: .cloud, requireAssociation: associations) else {
                 throw CancellationError()
             }
@@ -284,14 +307,7 @@ public final class CloudGatekeeper {
         return (id, task)
     }
 
-    /// L3 自动纠错发送门（cloud）：consent/origin/scope/endpoint/secure input 在发送时刻再次校验。
-    /// platform capability 由 dispatcher 在 admission 阶段用 `l3Admissible(platformAllowsL3:)` 校验，
-    /// iOS v1 永不创建 L3 请求。不校验 epoch（L3 请求无 stamp config_revision），改由
-    /// `cloudEpoch` 在配置变更时物理取消。复用 `cloudTasks`，`invalidateAll` 一并取消。
-    public func startCloud(configuration requested: CloudL2Configuration,
-                                 request: AIL3Request, body: Data, apiKey: String,
-                                 transport: CloudL2Transport) throws -> (UUID, Task<Data, Error>) {
-        try Task.checkCancellation()
+    private func permitsL3(_ requested: CloudL2Configuration, request: AIL3Request) -> Bool {
         let f = facts
         // L3 显式 opt-in 也不得把敏感口令送出：`expectedText` 是本请求唯一携带的
         // 用户文本，本地规则命中即零 transport 拒绝（不额外读文档、不记录文本）。
@@ -301,26 +317,31 @@ public final class CloudGatekeeper {
               f.targetConfigured,
               f.provider == .cloud,
               let consent = f.l3AutoConsent, consent.granted, consent.policyRevision != 0,
-              consent.origin == requested.origin, consent.fieldScope == Self.cloudL3Scope,
+              requested.address.matches(origin: consent.origin, target: consent.target), consent.fieldScope == Self.cloudL3Scope,
               request.providerScope == Self.cloudL3Scope,
               let configuration, configuration.endpoint == requested.endpoint,
               configuration.model == requested.model,
-              CloudL2Configuration.isAllowedOrigin(requested.origin),
-              let parts = URLComponents(url: requested.endpoint, resolvingAgainstBaseURL: false),
-              parts.scheme == "https", parts.user == nil, parts.password == nil,
-              parts.query == nil, parts.fragment == nil,
-              parts.port == nil || parts.port == 443 else {
+              configuration.address.consentTarget == requested.completionsURL.absoluteString else {
+            return false
+        }
+        return true
+    }
+
+    /// L3 自动纠错发送门（cloud）：consent/origin/scope/endpoint/secure input 在发送时刻再次校验。
+    /// platform capability 由 dispatcher 在 admission 阶段用 `l3Admissible(platformAllowsL3:)` 校验，
+    /// iOS v1 永不创建 L3 请求。不校验 epoch（L3 请求无 stamp config_revision），改由
+    /// `cloudEpoch` 在配置变更时物理取消。复用 `cloudTasks`，`invalidateAll` 一并取消。
+    public func startCloud(configuration requested: CloudL2Configuration,
+                                 request: AIL3Request, body: Data, apiKey: String,
+                                 transport: CloudL2Transport) throws -> (UUID, Task<Data, Error>) {
+        try Task.checkCancellation()
+        guard permitsL3(requested, request: request) else {
             throw CloudL2CodecError.evidenceChanged
         }
         let id = UUID()
         let epoch = cloudEpoch
         let task = Task<Data, Error> { @MainActor in
-            // 实际发送时刻再查一次不可变请求文本（`expectedText` 在请求生命周期内不变），
-            // 与 admission 首项同源规则；命中即零 transport。
-            guard InputPrivacyPolicy.sensitiveKinds(in: request.expectedText).isEmpty else {
-                throw CloudL2CodecError.evidenceChanged
-            }
-            guard epoch == self.cloudEpoch, !self.facts.secureInputActive else {
+            guard epoch == self.cloudEpoch, self.permitsL3(requested, request: request) else {
                 throw CancellationError()
             }
             try Task.checkCancellation()

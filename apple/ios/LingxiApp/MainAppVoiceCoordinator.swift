@@ -119,7 +119,7 @@ final class MainAppVoiceCoordinator {
                                                     model: configuration.cloudModel) else {
             return .invalidConfiguration
         }
-        return consent.origin == settings.origin ? .ready : .staleOrigin
+        return settings.address.matches(origin: consent.origin, target: consent.target) ? .ready : .staleOrigin
     }
 
     func activateScene() {
@@ -190,13 +190,15 @@ final class MainAppVoiceCoordinator {
     }
 
     func setVoiceCloudConsent(granted: Bool) -> Bool {
-        persist { current in
+        let displayed = try? IOSCloudSettings(endpoint: configuration.cloudEndpoint, model: configuration.cloudModel)
+        return persist { current in
             guard granted else { return current.withVoiceCloudConsent(nil) }
             guard let settings = try? IOSCloudSettings(endpoint: current.cloudEndpoint,
-                                                        model: current.cloudModel) else {
+                                                        model: current.cloudModel),
+                  settings.consentTarget == displayed?.consentTarget else {
                 throw IOSVoiceCloudConsentError.invalidCloudSettings
             }
-            let consent = IOSVoiceCloudConsent(origin: settings.origin,
+            let consent = IOSVoiceCloudConsent(origin: settings.origin, target: settings.consentTarget,
                                                 policyRevision: Self.voiceCloudPolicyRevision,
                                                 fieldScope: IOSVoiceCloudConsent.requiredFieldScope,
                                                 granted: true)
@@ -208,6 +210,7 @@ final class MainAppVoiceCoordinator {
         outputRevision &+= 1
         activeOutputRevision = nil
         host?.suspendAdmission()
+        cloudRefiner?.invalidate()
         do {
             let saved = try store.mutate(mutation)
             configuration = saved

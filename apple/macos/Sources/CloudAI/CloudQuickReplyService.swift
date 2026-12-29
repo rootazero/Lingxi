@@ -232,6 +232,8 @@ public final class CloudQuickReplyService: Sendable {
         self.settingsStore = settingsStore
     }
 
+    public var destination: String? { try? settingsStore.load().configuration().completionsURL.absoluteString }
+
     /// 构造请求：先本地校验剪贴板，再读 config.json 的 key；任一步失败都不触网。
     public func makeRequest(input: CloudQuickReplyInput) throws -> CloudQuickReplyPreparedRequest {
         _ = try CloudQuickReplyPolicy.validatedClipboard(input.clipboardMessage)
@@ -269,9 +271,13 @@ public final class CloudQuickReplyService: Sendable {
     }
 
     /// 发送并解析。任何取消都抛 `CloudQuickReplyError.cancelled`，不吞掉。
-    public func generate(input: CloudQuickReplyInput) async throws -> String {
+    public func generate(input: CloudQuickReplyInput, confirmedTarget: String? = nil) async throws -> String {
         try Task.checkCancellation()
         let prepared = try makeRequest(input: input)
+        if let confirmedTarget, prepared.url.absoluteString != confirmedTarget {
+            throw CloudQuickReplyError.invalidConfiguration
+        }
+        try Task.checkCancellation()
         let data: Data
         do {
             data = try await transport.send(url: prepared.url, body: prepared.body,

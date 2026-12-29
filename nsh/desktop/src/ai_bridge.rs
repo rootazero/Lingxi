@@ -1,7 +1,7 @@
 //! Only copied jobs cross workers; completion borrows the same NSH Instance.
 use super::{AiSettingsResultObject, DesktopHost, NativeHost};
 use lingxi_windows::ai::{
-    cloud_origin, AdmissionRequest, AiPreferencesView, AiSettingsUpdate, CloudConsentRecord,
+    cloud_completion_endpoint, cloud_origin, AdmissionRequest, AiPreferencesView, AiSettingsUpdate, CloudConsentRecord,
     PrivacyFact, ProviderPreference, SecretUpdate, CLOUD_L2_FIELD_SCOPE, CLOUD_L3_AUTO_SCOPE,
     CLOUD_REWRITE_SCOPE,
 };
@@ -25,7 +25,7 @@ pub struct RewritePreviewObject {
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct AiStateObject {
     pub availability: String,
-    pub cloud_origin: String,
+    pub cloud_target: String,
     pub l2_status: String,
     pub l3_status: String,
     pub rewrite_status: String,
@@ -83,9 +83,9 @@ impl AiBridge {
             } else if !p.has_cloud_key {
                 "云端 API key 未配置；不会发送"
             } else if !p.cloud_consent.as_ref().is_some_and(|g| {
-                g.granted && Some(g.origin.clone()) == cloud_origin(&p.cloud_endpoint)
+                g.granted && g.policy_revision != 0 && g.matches_endpoint(&p.cloud_endpoint)
             }) {
-                "云端目的主机与字段范围尚未授权；不会发送"
+                "云端目的地址与字段范围尚未授权；不会发送"
             } else {
                 "云端协议已配置；仅当前精确授权用途可发送，连通性与模型质量尚未验证"
             };
@@ -106,7 +106,7 @@ impl AiBridge {
             .unwrap_or_default();
         AiStateObject {
             availability: availability.into(),
-            cloud_origin: cloud_origin(&p.cloud_endpoint).unwrap_or_default(),
+            cloud_target: cloud_completion_endpoint(&p.cloud_endpoint).unwrap_or_default(),
             l2_status: self.l2_status.clone(),
             l3_status: self.l3_status.clone(),
             rewrite_status: self.rewrite_status.clone(),
@@ -137,7 +137,7 @@ fn update_from(v: AiPreferencesView) -> AiSettingsUpdate {
         cloud_key: SecretUpdate::Keep,
     }
 }
-pub fn consent(host: &mut NativeHost, scope: &str, granted: bool) -> AiSettingsResultObject {
+pub fn consent(host: &mut NativeHost, scope: &str, granted: bool, confirmed_target: &str) -> AiSettingsResultObject {
     if ![
         CLOUD_L2_FIELD_SCOPE,
         CLOUD_L3_AUTO_SCOPE,
@@ -149,8 +149,12 @@ pub fn consent(host: &mut NativeHost, scope: &str, granted: bool) -> AiSettingsR
     }
     let v = host.ai_preferences();
     let Some(origin) = cloud_origin(&v.cloud_endpoint) else {
-        return super::ai_settings_failure(host, "请先保存有效的 HTTPS 目的主机");
+        return super::ai_settings_failure(host, "请先保存有效的云端地址");
     };
+    let target = cloud_completion_endpoint(&v.cloud_endpoint);
+    if granted && target.as_deref() != Some(confirmed_target) {
+        return super::ai_settings_failure(host, "云端地址已更改，请重新确认");
+    }
     let Some(revision) = v
         .cloud_consent
         .as_ref()
@@ -161,6 +165,7 @@ pub fn consent(host: &mut NativeHost, scope: &str, granted: bool) -> AiSettingsR
     let mut update = update_from(v);
     update.cloud_consent = Some(CloudConsentRecord {
         origin,
+        target,
         field_scope: scope.into(),
         policy_revision: revision,
         granted,
@@ -200,7 +205,7 @@ fn admission(host: &NativeHost, scope: &str) -> AdmissionRequest {
 fn disposed() -> AiStateObject {
     AiStateObject {
         availability: "已关闭".into(),
-        cloud_origin: String::new(),
+        cloud_target: String::new(),
         l2_status: String::new(),
         l3_status: String::new(),
         rewrite_status: String::new(),

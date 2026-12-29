@@ -439,8 +439,44 @@ fn check_host() -> Result<()> {
     check_privileges([elevated?, restricted?, container?])
 }
 
-fn same_image(app: &Path, process: &Path) -> bool {
-    app == process
+fn same_image(app: &Path, process: &Path) -> Result<bool> {
+    use std::fs::File;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Storage::FileSystem::{
+        FileIdInfo, GetFileInformationByHandleEx, FILE_ID_INFO,
+    };
+    let identity = |file: &File| -> Result<FILE_ID_INFO> {
+        let mut info = FILE_ID_INFO::default();
+        unsafe {
+            GetFileInformationByHandleEx(
+                HANDLE(file.as_raw_handle()),
+                FileIdInfo,
+                (&mut info as *mut FILE_ID_INFO).cast(),
+                std::mem::size_of::<FILE_ID_INFO>() as u32,
+            )?;
+        }
+        Ok(info)
+    };
+    let app = File::open(app).map_err(|_| E_FAIL)?;
+    let process = File::open(process).map_err(|_| E_FAIL)?;
+    let (expected, actual) = (identity(&app)?, identity(&process)?);
+    Ok(expected.VolumeSerialNumber == actual.VolumeSerialNumber
+        && expected.FileId.Identifier == actual.FileId.Identifier)
+}
+
+fn find_settings(
+    windows: impl IntoIterator<Item = HWND>,
+    check: impl Fn(HWND) -> Result<bool>,
+) -> Result<Option<HWND>> {
+    let mut result = Ok(None);
+    for window in windows {
+        match check(window) {
+            Ok(true) => return Ok(Some(window)),
+            Ok(false) => (),
+            Err(error) => result = Err(error),
+        }
+    }
+    result
 }
 
 fn settings_window(window: HWND, app: &Path) -> Result<bool> {
@@ -462,9 +498,12 @@ fn settings_window(window: HWND, app: &Path) -> Result<bool> {
     unsafe { CloseHandle(process)? };
     result?;
     let path = PathBuf::from(std::ffi::OsString::from_wide(&image[..size as usize]));
+    let matches = same_image(app, &path)?;
     let mut current = 0;
-    unsafe { GetWindowThreadProcessId(window, Some(&mut current)) };
-    Ok(pid == current && same_image(app, &path))
+    if unsafe { GetWindowThreadProcessId(window, Some(&mut current)) } == 0 || pid != current {
+        return Err(E_FAIL.into());
+    }
+    Ok(matches)
 }
 
 /// Runs only on an explicit menu choice. Never inherit an elevated or restricted host token.
@@ -475,18 +514,21 @@ fn open_settings() -> Result<()> {
         .and_then(settings_app)
         .filter(|app| app.is_absolute() && app.is_file())
         .ok_or(E_FAIL)?;
-    if let Ok(window) = unsafe { FindWindowW(PCWSTR::null(), SETTINGS_TITLE) } {
-        if settings_window(window, &app)? {
-            unsafe {
-                if IsIconic(window).as_bool() {
-                    let _ = ShowWindow(window, SW_RESTORE);
-                }
-                if !SetForegroundWindow(window).as_bool() {
-                    return Err(E_FAIL.into());
-                }
+    let mut previous = None;
+    let windows = std::iter::from_fn(|| {
+        previous = unsafe { FindWindowExW(None, previous, PCWSTR::null(), SETTINGS_TITLE) }.ok();
+        previous
+    });
+    if let Some(window) = find_settings(windows, |window| settings_window(window, &app))? {
+        unsafe {
+            if IsIconic(window).as_bool() {
+                let _ = ShowWindow(window, SW_RESTORE);
             }
-            return Ok(());
+            if !SetForegroundWindow(window).as_bool() {
+                return Err(E_FAIL.into());
+            }
         }
+        return Ok(());
     }
     use std::process::Stdio;
     std::process::Command::new(&app)

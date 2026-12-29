@@ -218,9 +218,12 @@ fn settings_launch_requires_normal_privileges_and_the_installed_image() {
         assert!(check_privileges(flags).is_err());
     }
     assert!(check_privileges([0; 3]).is_ok());
-    let installed = Path::new(r"C:\Program Files\lingxi\lingxi.exe");
-    assert!(!same_image(installed, Path::new(r"C:\Other\lingxi.exe")));
-    assert!(same_image(installed, installed));
+    let installed = std::env::current_exe().unwrap();
+    let other = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32\\cmd.exe");
+    assert!(!same_image(&installed, &other).unwrap());
+    assert!(same_image(&installed, &installed).unwrap());
+    let uppercase = PathBuf::from(installed.to_string_lossy().to_uppercase());
+    assert!(same_image(&installed, &uppercase).unwrap());
     assert!(execute(Some(Command::Settings), || panic!(), || Err(E_FAIL.into())).is_err());
     execute(Some(Command::Switch), || (), || panic!()).unwrap();
     execute(None, || panic!(), || panic!()).unwrap();
@@ -314,4 +317,51 @@ fn menu_diagnostic_records_actions_and_refusals_without_window_identity() {
             ]
         );
     });
+}
+
+#[test]
+fn same_image_accepts_short_paths_and_rejects_a_different_file_with_the_same_name() {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+    let app = std::env::current_exe().unwrap();
+    let long: Vec<_> = app.as_os_str().encode_wide().chain([0]).collect();
+    let mut short = vec![0; 32_768];
+    let len = unsafe { GetShortPathNameW(PCWSTR(long.as_ptr()), Some(&mut short)) } as usize;
+    assert!((1..short.len()).contains(&len));
+    let alias = PathBuf::from(std::ffi::OsString::from_wide(&short[..len]));
+    assert!(same_image(&app, &alias).unwrap());
+    let dir = app
+        .parent()
+        .unwrap()
+        .join(format!("image-test-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let other = dir.join(app.file_name().unwrap());
+    std::fs::write(&other, b"other").unwrap();
+    let result = same_image(&app, &other);
+    std::fs::remove_file(&other).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    assert!(!result.unwrap());
+    assert!(same_image(&app, &other).is_err());
+}
+
+#[test]
+fn settings_search_continues_after_unrelated_and_inaccessible_windows() {
+    let [unknown, unrelated, installed] = [1usize, 2, 3].map(|id| HWND(id as _));
+    let check = |window| {
+        if window == unknown {
+            return Err(E_ACCESSDENIED.into());
+        }
+        Ok(window == installed)
+    };
+    assert_eq!(
+        find_settings([unknown, unrelated, installed], check).unwrap(),
+        Some(installed)
+    );
+    assert_eq!(find_settings([unrelated], check).unwrap(), None);
+    assert_eq!(
+        find_settings([unknown, unrelated], check)
+            .unwrap_err()
+            .code(),
+        E_ACCESSDENIED
+    );
 }

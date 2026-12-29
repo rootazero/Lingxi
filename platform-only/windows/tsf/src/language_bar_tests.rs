@@ -365,3 +365,26 @@ fn settings_search_continues_after_unrelated_and_inaccessible_windows() {
         E_ACCESSDENIED
     );
 }
+
+#[test]
+fn settings_enumeration_failure_must_not_launch() {
+    let mut launched = false;
+    let result =
+        show_or_launch_settings(Path::new("lingxi.exe"), Err(E_ACCESSDENIED.into()), || {
+            launched = true;
+            Ok(())
+        });
+    assert!(!launched);
+    assert_eq!(result.unwrap_err().code(), E_ACCESSDENIED);
+}
+
+#[test]
+fn settings_empty_snapshot_allows_launch() {
+    let mut launched = false;
+    show_or_launch_settings(Path::new("lingxi.exe"), Ok(Vec::new()), || {
+        launched = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(launched);
+}

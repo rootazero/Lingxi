@@ -7,8 +7,8 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use windows::Win32::Foundation::{
-    CloseHandle, COLORREF, E_ACCESSDENIED, E_FAIL, E_INVALIDARG, E_NOTIMPL, HANDLE, HMODULE, HWND,
-    POINT, RECT,
+    CloseHandle, GetLastError, SetLastError, COLORREF, ERROR_SUCCESS, E_ACCESSDENIED, E_FAIL,
+    E_INVALIDARG, E_NOTIMPL, HANDLE, HMODULE, HWND, LPARAM, POINT, RECT,
 };
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Security::{
@@ -480,7 +480,32 @@ fn find_settings(
     result
 }
 
+fn top_level_windows() -> Result<Vec<HWND>> {
+    unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> BOOL {
+        // EnumWindows invokes the callback synchronously with the caller's vector.
+        unsafe { &mut *(data.0 as *mut Vec<HWND>) }.push(window);
+        BOOL(1)
+    }
+    let mut windows = Vec::new();
+    unsafe {
+        EnumWindows(
+            Some(collect),
+            LPARAM(std::ptr::from_mut(&mut windows) as isize),
+        )?
+    };
+    Ok(windows)
+}
+
 fn settings_window(window: HWND, app: &Path) -> Result<bool> {
+    let mut title = [0u16; 64];
+    unsafe { SetLastError(ERROR_SUCCESS) };
+    let len = unsafe { GetWindowTextW(window, &mut title) };
+    if len == 0 && unsafe { GetLastError() } != ERROR_SUCCESS {
+        return Err(E_FAIL.into());
+    }
+    if &title[..len as usize] != unsafe { SETTINGS_TITLE.as_wide() } {
+        return Ok(false);
+    }
     let mut pid = 0;
     if unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) } == 0 {
         return Err(E_FAIL.into());
@@ -515,12 +540,15 @@ fn open_settings() -> Result<()> {
         .and_then(settings_app)
         .filter(|app| app.is_absolute() && app.is_file())
         .ok_or(E_FAIL)?;
-    let mut previous = None;
-    let windows = std::iter::from_fn(|| {
-        previous = unsafe { FindWindowExW(None, previous, PCWSTR::null(), SETTINGS_TITLE) }.ok();
-        previous
-    });
-    if let Some(window) = find_settings(windows, |window| settings_window(window, &app))? {
+    show_or_launch_settings(&app, top_level_windows(), || launch_settings(&app))
+}
+
+fn show_or_launch_settings(
+    app: &Path,
+    windows: Result<Vec<HWND>>,
+    launch: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if let Some(window) = find_settings(windows?, |window| settings_window(window, app))? {
         unsafe {
             if IsIconic(window).as_bool() {
                 let _ = ShowWindow(window, SW_RESTORE);
@@ -531,8 +559,12 @@ fn open_settings() -> Result<()> {
         }
         return Ok(());
     }
+    launch()
+}
+
+fn launch_settings(app: &Path) -> Result<()> {
     use std::process::Stdio;
-    std::process::Command::new(&app)
+    std::process::Command::new(app)
         .current_dir(app.parent().ok_or(E_FAIL)?)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

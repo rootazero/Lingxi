@@ -356,6 +356,7 @@ const fakeHost: WorkbenchHost = {
   advanceAi: async () => fixtureAiState(),
   setCloudConsent: (scope, granted, target) => {
     host.post("setCloudConsent", { scope, granted, target });
+    if (typeof host.params.targetAtConsent === "string") fixtureAi = { ...fixtureAi, cloudTarget: host.params.targetAtConsent };
     if (!target || target !== fixtureAi.cloudTarget) {
       return { preferences: { ...aiPreferencesState }, saved: false, error: "目的地址已变化" };
     }

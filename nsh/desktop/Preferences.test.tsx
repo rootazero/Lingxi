@@ -221,6 +221,20 @@ test("fixture binds rewrite consent to the displayed target", async () => {
   app.dispose();
 });
 
+test("stale confirmation keeps the previous grant", async () => {
+  const target = "https://api.example.com/v1/chat/completions";
+  const cloudConsent = { origin: "https://api.example.com", target, policyRevision: 1, fieldScope: "previous", granted: true };
+  const app = await openPreferences({ aiPreferences: { cloudConsent }, targetAtConsent: "https://api.example.com/new/chat/completions" });
+  await app.press("设置分类：云服务");
+  await app.press("AI 模式：云端");
+  await app.press("授权云端显式改写");
+  await app.press("确认授权当前地址和字段范围");
+  expect(JSON.stringify(calls(app, "setCloudConsent"))).toContain(target);
+  expect(app.texts()).toContain("保存失败：目的地址已变化；云端发送门保持关闭");
+  expect(app.texts()).toContain(`当前授权：${target} · previous`);
+  app.dispose();
+});
+
 test("IME composition Enter in an AI draft never saves or grants", async () => {
   const app = await openPreferences();
   await app.press("设置分类：云服务");

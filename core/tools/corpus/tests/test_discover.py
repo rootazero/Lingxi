@@ -463,4 +463,5 @@ def test_approved_name_reaches_dictionary(tmp_path):
         [lxb, "report", tmp_path / "out/domain.lx"], text=True
     )
     for layer in ("base", "domain"):
-        assert "approved" in (tmp_path / f"out/NOTICE-{layer}.txt").read_text()
+        notice = (tmp_path / f"out/NOTICE-{layer}.txt").read_text()
+        assert "Includes approved vocabulary derived from Chinese Wikipedia" in notice

@@ -1199,6 +1199,58 @@ struct SettingsTests {
         #expect(final.behaviorRevision > external.behaviorRevision)
     }
 
+    @Test(arguments: ["revision", "scope", "origin", "invalid"])
+    func recoveryRequiresCurrentConsentAndRepairableSettings(_ kind: String) throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let endpoint = "https://example.org/v1"
+        let grant = IOSL2Consent(origin: kind == "origin" ? "https://old.example" : "https://example.org",
+                                 target: endpoint + "/chat/completions", policyRevision: kind == "revision" ? 0 : 1,
+                                 fieldScope: kind == "scope" ? "obsolete" : IOSL2Consent.requiredFieldScope, granted: true)
+        try store.save(try IOSConfiguration().withCloudSettings(endpoint: endpoint, model: "test", apiKey: "fixture")
+            .withAI(masterEnabled: true, l2Enabled: true, provider: .cloud, responseSpeed: .fast, consent: grant))
+        let original = try store.load()
+        let url = directory.appendingPathComponent("config.json")
+        try JSONEncoder().encode(original.withBehaviorRevision(.max)).write(to: url, options: .atomic)
+        #expect(!SettingsModel(store: store).revokeL2Consent())
+        var raw = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any])
+        if kind == "invalid" { raw["cloudEndpoint"] = "invalid"; raw["cloudModel"] = "  " }
+        try JSONSerialization.data(withJSONObject: raw).write(to: url, options: .atomic)
+        let model = SettingsModel(store: store)
+        let controller = SettingsCategoryViewController(category: .cloud, model: model)
+        controller.loadViewIfNeeded()
+        var accept: (() -> Void)?
+        controller.dictionaryConfirmationPresenter = { _, message, agreed in
+            #expect(message.contains("候选：开，未授权"))
+            accept = agreed
+        }
+        func requestRecovery() throws {
+            let button = try #require(allSubviews(of: controller.view).compactMap { $0 as? UIButton }
+                .first { $0.accessibilityIdentifier == "cloud.resume" })
+            button.sendActions(for: .touchUpInside)
+        }
+        try requestRecovery()
+        if kind == "invalid" {
+            #expect(accept == nil)
+            #expect(model.diagnostic.contains("地址") && model.diagnostic.contains("模型"))
+            let fields = allSubviews(of: controller.view).compactMap { $0 as? UITextField }
+            let address = try #require(fields.first { $0.accessibilityIdentifier == "cloudEndpoint" })
+            let name = try #require(fields.first { $0.accessibilityIdentifier == "cloudModel" })
+            address.text = "https://new.example/v1"
+            address.sendActions(for: .editingDidEnd)
+            name.text = "fixed"
+            name.sendActions(for: .editingDidEnd)
+            #expect(try store.load().cloudModel == "fixed")
+            #expect(try store.load().cloudEndpoint.contains("new.example"))
+            #expect(store.cloudChangePending)
+            try requestRecovery()
+        }
+        let confirm = try #require(accept)
+        confirm()
+        #expect(!store.cloudChangePending)
+    }
+
     @Test func failedRevocationRequiresExplicitCloudRecovery() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

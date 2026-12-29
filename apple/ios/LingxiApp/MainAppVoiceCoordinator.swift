@@ -110,8 +110,8 @@ final class MainAppVoiceCoordinator {
     var admissionOpen: Bool { host?.admissionOpen ?? false }
 
     var voiceCloudAdmission: MainAppVoiceCloudAdmission {
-        guard configuration.provider == .cloud else { return .notSelected }
         guard !store.cloudChangePending else { return .changePending }
+        guard configuration.provider == .cloud else { return .notSelected }
         guard !configuration.privacyMode else { return .privacyModeEnabled }
         guard configuration.voiceSettings.enabled else { return .voiceDisabled }
         guard configuration.voiceSettings.refinementEnabled else { return .refinementDisabled }
@@ -121,7 +121,7 @@ final class MainAppVoiceCoordinator {
                                                     model: configuration.cloudModel) else {
             return .invalidConfiguration
         }
-        return settings.address.matches(origin: consent.origin, target: consent.target) ? .ready : .staleOrigin
+        return settings.authorizesVoice(consent) ? .ready : .staleOrigin
     }
 
     func activateScene() {
@@ -224,7 +224,7 @@ final class MainAppVoiceCoordinator {
         do {
             let saved = try store.mutate(mutation)
             configuration = saved
-            diagnostic = "语音设置已保存。"
+            diagnostic = store.cloudChangePending ? "语音设置已保存，云端仍暂停，请到云端设置核对并恢复。" : "语音设置已保存。"
             rebuildHost()
             return true
         } catch {

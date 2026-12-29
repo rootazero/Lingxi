@@ -19,9 +19,7 @@ enum IOSAIKeyboardWire {
     static func config(_ config: IOSConfiguration, available: Bool) -> Data {
         let cloud = config.provider == .cloud
         let settings = try? IOSCloudSettings(endpoint: config.cloudEndpoint, model: config.cloudModel)
-        let consent = config.l2Consent
-        let ready = consent?.granted == true && consent.map { settings?.address.matches(origin: $0.origin, target: $0.target) == true } == true
-            && consent?.fieldScope == IOSAIProviderRuntime.l2FieldScope && (consent?.policyRevision ?? 0) > 0
+        let ready = settings?.authorizesCandidates(config.l2Consent) == true
         let enabled = config.aiMasterEnabled && config.l2Enabled && !config.privacyMode && available
         return [u32(2), u32(21), u64(max(1, config.behaviorRevision)), u64(1),
             u32(enabled ? 1 : 0), u32(cloud ? 1 : 0), u32(0), u32(UInt32(config.l2ReplacementSlots)),

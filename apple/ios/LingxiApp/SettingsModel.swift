@@ -357,6 +357,15 @@ final class SettingsModel {
         }
     }
 
+    func repairCloudSettings(endpoint: String, model: String) -> Bool {
+        saveCloudSettings { current in
+            guard current.cloudEndpoint == configuration.cloudEndpoint, current.cloudModel == configuration.cloudModel else {
+                throw IOSCloudSettingsError.invalidEndpoint
+            }
+            return try current.withCloudSettings(endpoint: endpoint, model: model, key: .keep)
+        }
+    }
+
     var cloudChangePending: Bool { store.cloudChangePending }
 
     func resumeCloud(confirmed: IOSConfiguration) -> Bool {
@@ -590,7 +599,14 @@ final class SettingsModel {
     }
 
     private func rebuildDiagnostic() {
-        let cloudStatus = store.cloudChangePending ? "云端设置未完成保存，云端发送已暂停。请到云端设置核对并选择「恢复云端」。" : ""
+        var cloudStatus = ""
+        if store.cloudChangePending {
+            cloudStatus = "云端发送已暂停。请到云端设置核对并选择「恢复云端」。"
+            var invalid: [String] = []
+            if (try? IOSCloudSettings(endpoint: configuration.cloudEndpoint)) == nil { invalid.append("目的地址") }
+            if (try? IOSCloudSettings(model: configuration.cloudModel)) == nil { invalid.append("模型名称") }
+            if !invalid.isEmpty { cloudStatus += "请先修复" + invalid.joined(separator: "和") + "，两项有效后一起保存。" }
+        }
         diagnostic = [cloudStatus, configurationDiagnostic, resourceDiagnostic, learningDiagnostic, dictionaryDiagnostic,
                       advancedDiagnostic, auxiliarySelectionDiagnostic, noticeDiagnostic]
             .filter { !$0.isEmpty }

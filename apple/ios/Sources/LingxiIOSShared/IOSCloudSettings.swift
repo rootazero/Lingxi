@@ -32,6 +32,17 @@ public struct IOSCloudSettings: Equatable, Sendable {
         self.model = normalizedModel
     }
 
+    public func authorizesCandidates(_ consent: IOSL2Consent?) -> Bool {
+        guard let consent else { return false }
+        return consent.granted && consent.policyRevision > 0 && consent.fieldScope == IOSL2Consent.requiredFieldScope
+            && address.matches(origin: consent.origin, target: consent.target)
+    }
+
+    public func authorizesVoice(_ consent: IOSVoiceCloudConsent?) -> Bool {
+        guard let consent else { return false }
+        return consent.isValid && address.matches(origin: consent.origin, target: consent.target)
+    }
+
     public static func validateKey(_ key: String?) throws(IOSCloudSettingsError) {
         guard let key else { return }
         guard key.utf8.count <= 4096,

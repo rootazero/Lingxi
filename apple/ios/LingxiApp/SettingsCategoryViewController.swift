@@ -30,6 +30,8 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     private let scrollView = UIScrollView()
     private let stack = UIStackView()
     private let statusLabel = UILabel()
+    private weak var endpointField: UITextField?
+    private weak var modelField: UITextField?
     private var auxiliaryImportRule = AuxiliaryRule.none
     private let auxiliaryTableList = DictionaryResourceListView(identifierPrefix: "dictionary.auxiliary")
     private let otherResourceList = DictionaryResourceListView(identifierPrefix: "dictionary.resource")
@@ -364,6 +366,8 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
 
     private func textField(id: String, text: String, placeholder: String) -> UITextField {
         let field = UITextField()
+        if id == "cloudEndpoint" { endpointField = field }
+        if id == "cloudModel" { modelField = field }
         field.text = text
         field.placeholder = placeholder
         field.borderStyle = .roundedRect
@@ -461,6 +465,13 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     }
 
     @objc private func textFieldChanged(_ sender: UITextField) {
+        if model.cloudChangePending, model.displayedCloudTarget == nil,
+           let endpoint = endpointField?.text, let name = modelField?.text {
+            // Keep both drafts until the user has repaired the pair.
+            guard (try? IOSCloudSettings(endpoint: endpoint, model: name)) != nil else { return }
+            refreshAfterSave(model.repairCloudSettings(endpoint: endpoint, model: name))
+            return
+        }
         let saved: Bool
         switch sender.accessibilityIdentifier {
         case "cloudEndpoint": saved = model.updateCloudEndpoint(sender.text ?? "")
@@ -767,19 +778,19 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         model.reload()
         refresh()
         let config = model.configuration
-        guard model.cloudChangePending, let target = model.displayedCloudTarget else { return }
+        guard model.cloudChangePending,
+              let settings = try? IOSCloudSettings(endpoint: config.cloudEndpoint, model: config.cloudModel) else { return }
+        let target = settings.consentTarget
         func state(_ enabled: Bool) -> String { enabled ? "开" : "关" }
-        func grant(_ granted: Bool?, _ address: String?) -> String {
-            granted == true && address == target ? "已授权" : "未授权"
-        }
+        func grant(_ granted: Bool) -> String { granted ? "已授权" : "未授权" }
         let message = """
         上次未保存的撤销可能已丢失。请核对磁盘上的设置。
         目的地址：\(target)
         模型：\(config.cloudModel)　密钥：\(config.cloudApiKey?.isEmpty == false ? "有" : "无")
         AI：\(state(config.aiMasterEnabled))　提供方：\(config.provider == .cloud ? "云端" : "本机")　隐私模式：\(state(config.privacyMode))
-        候选：\(state(config.l2Enabled))，\(grant(config.l2Consent?.granted, config.l2Consent?.target))
-        L3：\(state(config.l3AutoSentenceCorrection))，\(grant(config.l3AutoConsent?.granted, config.l3AutoConsent?.target))
-        语音：\(state(config.voiceEnabled))　精修：\(state(config.voiceSettings.refinementEnabled))，\(grant(config.voiceCloudConsent?.isValid, config.voiceCloudConsent?.target))
+        候选：\(state(config.l2Enabled))，\(grant(settings.authorizesCandidates(config.l2Consent)))
+        L3：\(state(config.l3AutoSentenceCorrection))，未授权（iOS 键盘不支持自动纠错上云）
+        语音：\(state(config.voiceEnabled))　精修：\(state(config.voiceSettings.refinementEnabled))，\(grant(settings.authorizesVoice(config.voiceCloudConsent)))
         """
         confirm("恢复云端", message, "恢复云端") { [weak self] in
             guard let self else { return }

@@ -199,23 +199,31 @@ fn archive_failure_messages_exclude_candidate_and_commit_text() {
     }
 }
 
-fn prime(host: &HostHandle, keys: &[u8], target: &str) {
+fn first_page(host: &HostHandle, keys: &[u8]) -> ReplayPage {
     let frame = type_keys(host.0, keys);
     // SAFETY: the frame still belongs to the live host and no event intervened.
-    let first = unsafe { ReplayPage::copy_from(frame) };
-    let pages = host.all_pages(first);
-    let index = position(&pages, target).expect("missing setup candidate");
+    unsafe { ReplayPage::copy_from(frame) }
+}
+
+fn setup_index(host: &HostHandle, keys: &[u8], target: &str) -> u32 {
+    let pages = host.all_pages(first_page(host, keys));
+    position(&pages, target).expect("missing setup candidate")
+}
+
+// Keep the original baseline: Select without an action intent is passive.
+fn prime(host: &HostHandle, keys: &[u8], target: &str) {
+    let index = setup_index(host, keys, target);
     check_setup_commit(&host.replay(&select_event(index)).commit, target, index);
 }
 
 fn learn_once(host: &HostHandle, keys: &[u8], selection: &str) {
-    // SAFETY: the host and isolated learning directory are alive for both calls.
+    // SAFETY: the host and isolated learning directory are alive.
     assert_eq!(
         unsafe { lx_host_set_learning_enabled(host.0, 1) },
         LxStatus::Ok
     );
     prime(host, keys, selection);
-    assert_eq!(unsafe { lx_host_persist(host.0) }, LxStatus::Ok);
+    save_learning(host);
 }
 
 #[test]
@@ -390,6 +398,263 @@ fn short_join_remains_first() {
                 position(&pages, expected),
                 Some(0),
                 "domain={domain} prefix={prefix}"
+            );
+        }
+    }
+}
+
+fn learning_rows(dir: &Path) -> learning::tsv::Rows {
+    let (rows, report) = learning::tsv::read::load(dir);
+    assert_eq!(report, learning::LoadReport::default());
+    rows
+}
+
+fn explicit_selection(host: &HostHandle, index: u32) -> ReplayPage {
+    let mut frame = ptr::null();
+    // SAFETY: host, event and frame pointer are live for this synchronous call.
+    let status = unsafe {
+        ffi::host::lx_host_process_with_selection_intent(
+            host.0,
+            &select_event(index),
+            ffi::LX_SELECTION_INTENT_EXPLICIT,
+            &mut frame,
+        )
+    };
+    assert_eq!(status, LxStatus::Ok);
+    assert!(!frame.is_null());
+    // SAFETY: the successful call published this frame and no host call intervened.
+    unsafe { ReplayPage::copy_from(frame) }
+}
+
+fn explicit_pick(host: &HostHandle, keys: &[u8], selection: &str) {
+    let index = setup_index(host, keys, selection);
+    check_setup_commit(&explicit_selection(host, index).commit, selection, index);
+}
+
+fn save_learning(host: &HostHandle) {
+    // SAFETY: the host owns an isolated, live learning directory.
+    assert_eq!(unsafe { lx_host_persist(host.0) }, LxStatus::Ok);
+}
+
+fn reading_ids(reading: &str) -> Vec<u16> {
+    reading
+        .split_whitespace()
+        .map(|s| syllable::syllable_id(s).unwrap())
+        .collect()
+}
+
+#[test]
+#[ignore = "requires explicit LINGXI_ACCURACY_DICT with base.lx and domain.lx"]
+fn explicit_full_reading_survives_reopen_across_schemes() {
+    use learning::preferences::PreferenceRole;
+    let root = archive_path();
+    let reading = "dao shi wo tong zhi ni";
+    let choice = "倒是我通知你";
+    for domain in [false, true] {
+        let mut archive = Archive {
+            root: &root,
+            domain,
+            scheme: 0,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        for role in [PreferenceRole::Pending, PreferenceRole::Established] {
+            let host = archive.open(Some(dir.path()));
+            explicit_pick(&host, &archive.keys(reading), choice);
+            save_learning(&host);
+            let rows = learning_rows(dir.path());
+            assert_eq!(rows.preferences.len(), 1);
+            let vote = &rows.preferences[0];
+            assert_eq!(vote.role, role);
+            assert!(vote.text == choice && vote.syllables == reading_ids(reading));
+        }
+        // A later local choice sharing a prefix must not overwrite the whole preference.
+        let host = archive.open(Some(dir.path()));
+        explicit_pick(&host, &archive.keys("dao shi"), "到时");
+        save_learning(&host);
+        drop(host);
+        for scheme in 0..=BuiltinDoublePinyin::ALL.len() {
+            archive.scheme = scheme;
+            let host = archive.open(Some(dir.path()));
+            let pages = observe(
+                &archive,
+                &host,
+                "contrast",
+                "explicit_reopen",
+                reading,
+                choice,
+                &[],
+            );
+            assert!(pages.last().unwrap().texts[0] == choice, "scheme={scheme}");
+        }
+    }
+}
+
+fn observe_name(
+    archive: &Archive,
+    host: &HostHandle,
+    mode: &str,
+    cold: &[ReplayPage],
+) -> Vec<ReplayPage> {
+    observe(
+        archive,
+        host,
+        "name",
+        mode,
+        "fu ni qi shou gao",
+        "伏尼契手稿",
+        cold,
+    )
+}
+
+#[test]
+#[ignore = "requires explicit LINGXI_ACCURACY_DICT with base.lx and domain.lx"]
+fn archived_local_learning_replay() {
+    let root = archive_path();
+    for domain in [false, true] {
+        let archive = Archive {
+            root: &root,
+            domain,
+            scheme: 0,
+        };
+        let cold = observe_name(&archive, &archive.open(None), "cold", &[]);
+        let replay = |host: &HostHandle, mode: &str| observe_name(&archive, host, mode, &cold);
+        let keys = archive.keys("qi shou");
+        let context = archive.open(None);
+        explicit_pick(&context, &keys, "起手");
+        replay(&context, "context_only");
+        let passive = tempfile::tempdir().unwrap();
+        let host = archive.open(Some(passive.path()));
+        let first = first_page(&host, &keys);
+        check_setup_commit(&host.replay(&space_event()).commit, &first.texts[0], 0);
+        save_learning(&host);
+        let accepted = learning_rows(passive.path());
+        assert!(accepted.preferences.is_empty());
+        assert_eq!(accepted.tick, 1);
+        replay(&host, "default_space");
+        let dir = tempfile::tempdir().unwrap();
+        let host = archive.open(Some(dir.path()));
+        explicit_pick(&host, &keys, "起手");
+        save_learning(&host);
+        let rows = learning_rows(dir.path());
+        assert_eq!(rows.preferences.len(), 1);
+        let local = &rows.preferences[0];
+        assert_eq!(local.role, learning::preferences::PreferenceRole::Pending);
+        assert_eq!(local.count, 1);
+        assert!(local.syllables == reading_ids("qi shou") && local.text == "起手");
+        replay(&host, "explicit_context");
+        drop(host);
+        assert!(
+            learning_rows(dir.path()) == rows,
+            "replay changed the saved seed"
+        );
+        replay(&archive.open(Some(dir.path())), "explicit_reopen");
+        trace_local_score(&archive, dir.path(), "explicit_reopen");
+        isolate_local_learning(&rows, &archive, &cold);
+    }
+}
+
+fn isolate_local_learning(rows: &learning::tsv::Rows, archive: &Archive, cold: &[ReplayPage]) {
+    use learning::tsv::{Rows, generation::persist};
+    assert_eq!(rows.counts.len(), 1);
+    assert_eq!(rows.ngrams.len(), 1);
+    assert_eq!(rows.expressions.len(), 1);
+    assert!(rows.words.is_empty());
+    // Keep each table's timestamps and the original commit tick. No votes are copied.
+    for mode in ["counts", "ngram", "expression"] {
+        let mut isolated = Rows {
+            tick: rows.tick,
+            day: rows.day,
+            ..Rows::default()
+        };
+        match mode {
+            "counts" => isolated.dated_counts.clone_from(&rows.dated_counts),
+            "ngram" => isolated.dated_ngrams.clone_from(&rows.dated_ngrams),
+            _ => isolated
+                .dated_expressions
+                .clone_from(&rows.dated_expressions),
+        }
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(persist(dir.path(), &isolated).unwrap(), 0);
+        let loaded = learning_rows(dir.path());
+        assert_eq!(
+            loaded.counts.len() + loaded.ngrams.len() + loaded.expressions.len(),
+            1
+        );
+        let host = archive.open(Some(dir.path()));
+        let frames = observe_name(archive, &host, mode, cold);
+        trace_local_score(archive, dir.path(), mode);
+        let head_changed = frames.last().unwrap().texts[0] != cold.last().unwrap().texts[0];
+        println!(
+            "LEARNING mode={mode} domain={} head_changed={head_changed}",
+            archive.domain
+        );
+        if mode != "expression" {
+            assert!(!head_changed, "unexpected local lift from {mode}");
+        }
+    }
+}
+
+// Report the winning path separately from the host result. A future improvement may
+// remove this arc from the winner, so no assertion requires today's incorrect head.
+fn trace_local_score(archive: &Archive, dir: &Path, mode: &str) {
+    use engine::{Base, Engine, EngineConfig, InputScheme, KeyEvent, Learner};
+    use learning::{FileLearner, LearnerConfig};
+    let learner = FileLearner::open(dir, LearnerConfig::default());
+    assert_eq!(learner.load_report(), &learning::LoadReport::default());
+    let heat = learner.weight("起手");
+    let domain = archive.root.join("domain.lx");
+    let base = Base::open_with_domain(
+        &archive.root.join("base.lx"),
+        archive.domain.then_some(&domain),
+    )
+    .unwrap();
+    let mut engine =
+        Engine::new(base, EngineConfig::new(InputScheme::QuanPin)).with_learner(Box::new(learner));
+    for key in archive.keys("fu ni qi shou gao") {
+        engine.handle(KeyEvent::Char(key));
+    }
+    let path = engine.explain().chosen;
+    let local = path
+        .iter()
+        .find(|a| a.text == "起手")
+        .map(|a| (a.key_range, a.unigram, a.transition));
+    let total = path.last().unwrap().total;
+    println!(
+        "LEARNING mode={mode} domain={} heat={heat} local={local:?} total={total}",
+        archive.domain
+    );
+}
+
+#[test]
+#[ignore = "requires explicit LINGXI_ACCURACY_DICT with base.lx and domain.lx"]
+fn archived_segmented_choices_commit_the_whole_input() {
+    let root = archive_path();
+    for domain in [false, true] {
+        let archive = Archive {
+            root: &root,
+            domain,
+            scheme: 0,
+        };
+        for (reading, parts) in [
+            ("fu ni qi shou gao", &["伏", "尼", "契", "手稿"][..]),
+            ("dao shi wo tong zhi ni", &["倒", "时", "我通知你"][..]),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let host = archive.open(Some(dir.path()));
+            let mut page =
+                explicit_selection(&host, setup_index(&host, &archive.keys(reading), parts[0]));
+            for part in &parts[1..] {
+                assert!(page.commit.is_empty());
+                let index = position(&host.all_pages(page), part).expect("missing segment");
+                page = explicit_selection(&host, index);
+            }
+            assert!(page.commit == parts.concat());
+            save_learning(&host);
+            let rows = learning_rows(dir.path());
+            assert!(
+                rows.expressions
+                    .iter()
+                    .any(|e| e.text == page.commit && e.syllables == reading_ids(reading))
             );
         }
     }

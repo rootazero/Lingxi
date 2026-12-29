@@ -222,4 +222,11 @@ class TestCategories {
     Assert-Blocked commit 7
     Remove-Item $backup -Recurse -Force
     'PASS commit rejects conflicting synced state'
+    New-Journal 1
+    Invoke-Phase activate-tsf
+    $entries = Get-Content $manifest -Raw | ConvertFrom-Json
+    ($entries | Where-Object Path -eq 'tsf\lingxi-tsf-register.exe').Hash = '0' * 64
+    $entries | ConvertTo-Json | Set-Content $manifest
+    Assert-Blocked restore 7
+    'PASS invalid helper blocks recovery before pointer or journal changes'
 } finally { Remove-Item -LiteralPath $fixture -Recurse -Force }

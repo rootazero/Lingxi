@@ -220,11 +220,16 @@ function Assert-CategoryState($Categories) {
         [int]$Categories.Added -ne (7 -bxor [int]$Categories.Previous)) { throw 'Unexpected TSF category additions.' }
 }
 
-function Invoke-CategoryHelper([string]$Action, [string]$Mask) {
+function Get-CategoryHelper {
     $relative = 'tsf\lingxi-tsf-register.exe'
     $helper = Join-Path $root $relative
     $entry = @($incoming | Where-Object Path -eq $relative)
     if ($entry.Count -ne 1 -or (Get-PayloadHash $helper) -cne $entry[0].Hash) { throw 'Invalid category helper.' }
+    return $helper
+}
+
+function Invoke-CategoryHelper([string]$Action, [string]$Mask) {
+    $helper = Get-CategoryHelper
     $arguments = @($Action)
     if ($Action -in 'sync','restore') {
         if ($Mask -cnotmatch '^[0-7]\z') { throw 'Invalid TSF category snapshot.' }
@@ -259,6 +264,8 @@ function Restore-InstalledPackage {
         if ($categories.Stage -ceq 'restoring' -and ([int](Invoke-CategoryHelper snapshot) -band [int]$categories.Added)) {
             throw 'Unknown TSF category ownership after interrupted restoration.'
         }
+        # Check before changing pointers and verify again immediately before execution.
+        if ($categories.Stage -ceq 'synced') { $null = Get-CategoryHelper }
         Update-LingxiTsfPointers $registry $root $newDll $saved.Binding -Restore
         if ($categories.Stage -ceq 'synced') {
             $categories.Stage = 'restoring'

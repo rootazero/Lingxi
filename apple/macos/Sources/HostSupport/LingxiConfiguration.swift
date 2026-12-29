@@ -204,6 +204,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var cloudEndpoint: String = "https://api.deepseek.com/v1/chat/completions"
     public var cloudModel: String = "deepseek-chat"
     public var cloudApiKey: String?
+    private var cloudKeyTarget: String?
     public var voiceCloudConsent: VoiceCloudConsent?
     public var l2Consent: L2ConsentRecord?
 
@@ -220,7 +221,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         case page_size, selection_threshold
         case fuzzy_z_zh, fuzzy_c_ch, fuzzy_s_sh, fuzzy_n_l, fuzzy_f_h, fuzzy_r_l
         case fuzzy_an_ang, fuzzy_en_eng, fuzzy_in_ing, fuzzy_ian_iang, fuzzy_uan_uang
-        case cloudEndpoint, cloudModel, cloudApiKey, l2Consent, voiceCloudConsent
+        case cloudEndpoint, cloudModel, cloudApiKey, cloudKeyTarget, l2Consent, voiceCloudConsent
         case ai_master_enabled, ai_response_speed, l2_enabled, provider
         case l2_replacement_slots
         case l3_auto_sentence_correction, l3_auto_consent, behavior_revision
@@ -316,6 +317,8 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
             ?? "https://api.deepseek.com/v1/chat/completions"
         cloudModel = try c.decodeIfPresent(String.self, forKey: .cloudModel) ?? "deepseek-chat"
         cloudApiKey = try c.decodeIfPresent(String.self, forKey: .cloudApiKey)
+        cloudKeyTarget = try c.decodeIfPresent(String.self, forKey: .cloudKeyTarget)
+        if let cloudKeyTarget, cloudKeyTarget != (try? CloudEndpoint(cloudEndpoint).consentTarget) { cloudApiKey = nil }
         voiceCloudConsent = try c.decodeIfPresent(VoiceCloudConsent.self, forKey: .voiceCloudConsent)
         l2Consent = try c.decodeIfPresent(L2ConsentRecord.self, forKey: .l2Consent)
 
@@ -416,6 +419,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         try c.encode(cloudEndpoint, forKey: .cloudEndpoint)
         try c.encode(cloudModel, forKey: .cloudModel)
         try c.encodeIfPresent(cloudApiKey, forKey: .cloudApiKey)
+        if cloudApiKey != nil { try c.encodeIfPresent(cloudKeyTarget, forKey: .cloudKeyTarget) }
         try c.encodeIfPresent(voiceCloudConsent, forKey: .voiceCloudConsent)
         try c.encodeIfPresent(l2Consent, forKey: .l2Consent)
         try c.encode(aiEnabled, forKey: .ai_master_enabled)
@@ -564,6 +568,8 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
             translationEndpointApproval = nil
         }
         cloudApiKey = key.resolve(previous: cloudApiKey, targetChanged: changed)
+        if case .set = key { cloudKeyTarget = address.consentTarget }
+        if cloudApiKey == nil { cloudKeyTarget = nil }
         cloudEndpoint = endpoint
         cloudModel = model
     }

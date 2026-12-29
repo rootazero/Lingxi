@@ -22,7 +22,7 @@ pub struct RewritePreviewObject {
     pub field: String,
     pub request: String,
 }
-#[derive(Debug, Clone, PartialEq, JsObject)]
+#[derive(Clone, PartialEq, JsObject)]
 pub struct AiStateObject {
     pub availability: String,
     pub cloud_target: String,
@@ -32,6 +32,14 @@ pub struct AiStateObject {
     pub promoted: bool,
     pub words: Vec<AiWordObject>,
     pub preview: Option<RewritePreviewObject>,
+}
+
+impl std::fmt::Debug for AiStateObject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiStateObject")
+            .field("cloud_origin", &cloud_origin(&self.cloud_target))
+            .finish_non_exhaustive()
+    }
 }
 #[derive(Default)]
 pub struct AiBridge {

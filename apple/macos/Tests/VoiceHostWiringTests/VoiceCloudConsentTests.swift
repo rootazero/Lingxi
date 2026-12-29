@@ -49,6 +49,20 @@ struct VoiceCloudConsentTests {
         return try await router.refine(text: "Hello", locale: Locale(identifier: "en-US"), requestID: id)
     }
 
+    @Test func cloudKeyTargetPersistsUntilClear() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try configuredStore()
+        let url = directory.appendingPathComponent("config.json")
+        var current = try store.load()
+        try store.save(current)
+        let saved = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(saved["cloudKeyTarget"] as? String == destination)
+        try current.updateCloud(endpoint: endpoint, model: "test", key: .clear)
+        try store.save(current)
+        let cleared = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(cleared["cloudKeyTarget"] == nil)
+    }
+
     @Test(arguments: ["key", "candidate", "translation", "oldSwitch"])
     func missingVoiceGrantNeverStartsTransport(_ kind: String) async throws {
         defer { try? FileManager.default.removeItem(at: directory) }

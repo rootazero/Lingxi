@@ -162,6 +162,7 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
     public private(set) var l3AutoConsent: IOSL3AutoConsent?
     public private(set) var behaviorRevision: UInt64
     public private(set) var cloudApiKey: String?
+    private var cloudKeyTarget: String?
     public private(set) var cloudEndpoint: String
     public private(set) var cloudModel: String
     public private(set) var voiceSettings: IOSVoiceSettings
@@ -257,6 +258,8 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         copy.cloudEndpoint = settings.endpoint.absoluteString
         copy.cloudModel = settings.model
         copy.cloudApiKey = apiKey
+        if case .set = key { copy.cloudKeyTarget = settings.consentTarget }
+        if apiKey == nil { copy.cloudKeyTarget = nil }
         if changed {
             copy.l3AutoConsent = nil
             copy.voiceCloudConsent = nil
@@ -418,7 +421,7 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, version, inputScheme, scheme, inputMethod, keyboardLayout, shuangpinScheme, ipad_keyboard_form, cloudApiKey, cloudEndpoint, cloudModel
+        case schemaVersion, version, inputScheme, scheme, inputMethod, keyboardLayout, shuangpinScheme, ipad_keyboard_form, cloudApiKey, cloudKeyTarget, cloudEndpoint, cloudModel
         case showPinyinInCandidates, page_size, jianpinEnabled
         case english_candidates_enabled, emoji_candidates_enabled, inputModeSwitchKey, auxiliaryCode
         case chinesePunctuationMode, englishPunctuationMode, smartPunctuationEnabled
@@ -523,6 +526,8 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         behaviorRevision = try values.decodeIfPresent(UInt64.self, forKey: .behavior_revision) ?? 0
         cloudApiKey = try values.decodeIfPresent(String.self, forKey: .cloudApiKey)
         cloudEndpoint = try values.decodeIfPresent(String.self, forKey: .cloudEndpoint) ?? IOSCloudSettings.defaultEndpoint
+        cloudKeyTarget = try values.decodeIfPresent(String.self, forKey: .cloudKeyTarget)
+        if let cloudKeyTarget, cloudKeyTarget != (try? CloudEndpoint(cloudEndpoint).consentTarget) { cloudApiKey = nil }
         cloudModel = try values.decodeIfPresent(String.self, forKey: .cloudModel) ?? IOSCloudSettings.defaultModel
         voiceSettings = IOSVoiceSettings(
             enabled: (try? values.decode(Bool.self, forKey: .voiceEnabled)) ?? false,
@@ -540,6 +545,7 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         try values.encode(iPadKeyboardForm, forKey: .ipad_keyboard_form)
         try values.encode(persistedShuangpinScheme, forKey: .shuangpinScheme)
         try values.encodeIfPresent(cloudApiKey, forKey: .cloudApiKey)
+        if cloudApiKey != nil { try values.encodeIfPresent(cloudKeyTarget, forKey: .cloudKeyTarget) }
         try values.encode(cloudEndpoint, forKey: .cloudEndpoint)
         try values.encode(cloudModel, forKey: .cloudModel)
         try values.encode(showPinyinInCandidates, forKey: .showPinyinInCandidates)

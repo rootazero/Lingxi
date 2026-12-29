@@ -232,6 +232,7 @@ public struct AppGroupStore: IOSConfigurationStore, Sendable {
             var object = existing
             for (key, value) in owned { object[key] = value }
             object["cloudApiKey"] = configuration.cloudApiKey
+            object["cloudKeyTarget"] = owned["cloudKeyTarget"]
             object["l2Consent"] = owned["l2Consent"]
             object["l3_auto_consent"] = owned["l3_auto_consent"]
             object["voiceCloudConsent"] = owned["voiceCloudConsent"]

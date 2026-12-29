@@ -695,13 +695,21 @@ pub struct DesktopInfoObject {
     pub scheme_code: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, JsObject)]
+#[derive(Clone, PartialEq, JsObject)]
 pub struct AiCloudConsentObject {
     pub origin: String,
     pub target: Option<String>,
     pub policy_revision: u64,
     pub field_scope: String,
     pub granted: bool,
+}
+
+impl std::fmt::Debug for AiCloudConsentObject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiCloudConsentObject")
+            .field("cloud_origin", &lingxi_windows::ai::cloud_origin(&self.origin))
+            .finish_non_exhaustive()
+    }
 }
 
 impl From<CloudConsentRecord> for AiCloudConsentObject {
@@ -723,7 +731,7 @@ pub enum AiResponseSpeedObject {
     Deep,
 }
 
-#[derive(Debug, Clone, PartialEq, JsObject)]
+#[derive(Clone, PartialEq, JsObject)]
 pub struct AiPreferencesObject {
     pub master_enabled: bool,
     pub l2_enabled: bool,
@@ -737,6 +745,14 @@ pub struct AiPreferencesObject {
     pub response_speed: AiResponseSpeedObject,
     pub has_cloud_key: bool,
     pub cloud_consent: Option<AiCloudConsentObject>,
+}
+
+impl std::fmt::Debug for AiPreferencesObject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiPreferencesObject")
+            .field("cloud_origin", &lingxi_windows::ai::cloud_origin(&self.cloud_endpoint))
+            .finish_non_exhaustive()
+    }
 }
 
 impl From<AiPreferencesView> for AiPreferencesObject {

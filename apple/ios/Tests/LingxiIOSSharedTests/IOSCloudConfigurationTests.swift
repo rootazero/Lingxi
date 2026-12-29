@@ -22,6 +22,8 @@ struct IOSCloudConfigurationTests {
         let saved = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         #expect((saved["future"] as? [String: Bool])?["flag"] == true)
         #expect(next.cloudApiKey == "dummy-not-secret")
+        let persisted = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(persisted["cloudKeyTarget"] as? String == next.cloudEndpoint)
         let granted = next.withAI(masterEnabled: true, l2Enabled: true, provider: .cloud, responseSpeed: .deep,
             consent: .init(origin: "https://api.minimaxi.com", policyRevision: 7,
                            fieldScope: "cloud-l2-v1:composition.keys,composition.candidates,context", granted: true))
@@ -29,6 +31,8 @@ struct IOSCloudConfigurationTests {
         #expect(try store.load().l2Consent?.granted == true)
         try store.save(try next.withCloudSettings(endpoint: next.cloudEndpoint, model: next.cloudModel, apiKey: nil))
         #expect(try store.load().cloudApiKey == nil)
+        let cleared = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(cleared["cloudKeyTarget"] == nil)
         #expect(try store.load().l2Consent == nil)
     }
 

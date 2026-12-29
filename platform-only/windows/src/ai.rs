@@ -55,7 +55,6 @@ impl fmt::Debug for AiPreferences {
             .field("l3_auto_consent", &self.l3_auto_consent)
             .field("provider", &self.provider)
             .field("replacement_slots", &self.replacement_slots)
-            .field("local_endpoint", &self.local_endpoint)
             .field("local_model", &self.local_model)
             .field("cloud_origin", &cloud_origin(&self.cloud_endpoint))
             .field("cloud_model", &self.cloud_model)
@@ -120,7 +119,15 @@ impl AiPreferences {
             result.response_speed = serde_json::from_value(value.clone())
                 .map_err(|_| AiConfigError::InvalidResponseSpeed)?;
         }
-        result.cloud_api_key = optional_secret(object, "cloudApiKey")?;
+        result.cloud_api_key = optional_secret(object, "cloudApiKey")?.filter(|_| {
+            let Some(target) = cloud_completion_endpoint(&result.cloud_endpoint) else {
+                return false;
+            };
+            match object.get("cloudKeyTarget") {
+                Some(value) => value.as_str() == Some(target.as_str()),
+                None => legacy_cloud_target(&result.cloud_endpoint).as_deref() == Some(&target),
+            }
+        });
         result.cloud_consent = object
             .get("l2Consent")
             .filter(|value| !value.is_null())
@@ -323,6 +330,14 @@ impl AiPreferences {
             serde_json::to_value(self.response_speed).expect("response speed serializes"),
         );
         object.insert(
+            "cloudKeyTarget".to_owned(),
+            self.cloud_api_key
+                .as_ref()
+                .and_then(|_| cloud_completion_endpoint(&self.cloud_endpoint))
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+        );
+        object.insert(
             "cloudApiKey".to_owned(),
             self.cloud_api_key
                 .clone()
@@ -351,6 +366,7 @@ impl AiPreferences {
                 | "cloudEndpoint"
                 | "cloudModel"
                 | "ai_response_speed"
+                | "cloudKeyTarget"
                 | "cloudApiKey"
                 | "l2Consent"
         )
@@ -362,7 +378,7 @@ pub trait AiRequestCancellation: Send + Sync {
     fn wait_for_completion(&self) -> Result<(), String>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct AiPreferencesView {
     pub master_enabled: bool,
     pub l2_enabled: bool,
@@ -378,7 +394,15 @@ pub struct AiPreferencesView {
     pub cloud_consent: Option<CloudConsentRecord>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl std::fmt::Debug for AiPreferencesView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiPreferencesView")
+            .field("cloud_origin", &cloud_origin(&self.cloud_endpoint))
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudConsentRecord {
     pub origin: String,
@@ -387,6 +411,14 @@ pub struct CloudConsentRecord {
     pub policy_revision: u64,
     pub field_scope: String,
     pub granted: bool,
+}
+
+impl std::fmt::Debug for CloudConsentRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudConsentRecord")
+            .field("cloud_origin", &cloud_origin(&self.origin))
+            .finish_non_exhaustive()
+    }
 }
 
 impl CloudConsentRecord {
@@ -422,7 +454,7 @@ impl fmt::Debug for SecretUpdate {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AiSettingsUpdate {
     pub master_enabled: bool,
     pub l2_enabled: bool,
@@ -436,6 +468,14 @@ pub struct AiSettingsUpdate {
     pub response_speed: AiResponseSpeed,
     pub cloud_consent: Option<CloudConsentRecord>,
     pub cloud_key: SecretUpdate,
+}
+
+impl std::fmt::Debug for AiSettingsUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiSettingsUpdate")
+            .field("cloud_origin", &cloud_origin(&self.cloud_endpoint))
+            .finish_non_exhaustive()
+    }
 }
 
 impl AiSettingsUpdate {
@@ -633,6 +673,21 @@ fn valid_model(model: &str) -> bool {
     !model.is_empty() && model.len() <= MAX_MODEL_BYTES && !model.chars().any(char::is_control)
 }
 
+// Old Windows builds expanded only the root and paths ending in /v1.
+fn legacy_cloud_target(endpoint: &str) -> Option<String> {
+    let address = endpoint.strip_prefix("https://")?;
+    if address.contains(['?', '@']) {
+        return None;
+    }
+    let origin = cloud_origin(endpoint)?;
+    let path = address.find('/').map_or("", |index| &address[index..]);
+    Some(match path.trim_end_matches('/') {
+        "" if path.len() <= 1 => format!("{origin}/v1/chat/completions"),
+        base if base.ends_with("/v1") => format!("{origin}{base}/chat/completions"),
+        _ => format!("{origin}{path}"),
+    })
+}
+
 pub fn cloud_completion_endpoint(endpoint: &str) -> Option<String> {
     let address = LocalEndpoint::parse_cloud(endpoint).ok()?;
     Some(address.origin() + &address.path)
@@ -730,6 +785,54 @@ mod tests {
     }
 
     #[test]
+    fn cloud_key_migration_requires_the_same_request_target() {
+        for (suffix, valid) in [
+            ("", true), ("/", true), ("/v1/", true), ("/team/v1", true),
+            ("/team/chat/completions", true), ("/team", false), ("/team/", false),
+            ("/team/chat/completions/", false), ("/team?v=1", false),
+        ] {
+            let input = format!("https://example.org{suffix}");
+            let mut source = serde_json::json!({"cloudEndpoint":input, "cloudApiKey":"fixture"});
+            let preferences = AiPreferences::from_json(&source).unwrap();
+            assert_eq!(preferences.has_cloud_key(), valid, "{suffix}");
+            assert_eq!(source["cloudApiKey"], "fixture");
+            let mut saved = source.as_object().unwrap().clone();
+            preferences.merge_into_json(&mut saved);
+            assert_eq!(saved["cloudApiKey"].is_string(), valid);
+            assert_eq!(saved.get("cloudKeyTarget").and_then(Value::as_str),
+                       cloud_completion_endpoint(&input).as_deref().filter(|_| valid));
+            source["cloudKeyTarget"] = Value::String("https://example.org/other/chat/completions".into());
+            assert!(!AiPreferences::from_json(&source).unwrap().has_cloud_key());
+            source["cloudKeyTarget"] = Value::Null;
+            assert!(!AiPreferences::from_json(&source).unwrap().has_cloud_key());
+        }
+    }
+
+    #[test]
+    fn cloud_diagnostics_hide_paths_queries_and_secrets() {
+        let endpoint = "https://example.org/private-route?q=private-query";
+        let mut prefs = AiPreferences::default();
+        let update = AiSettingsUpdate {
+            master_enabled: true, l2_enabled: true, l3_auto_consent: false,
+            provider: ProviderPreference::Cloud, replacement_slots: prefs.replacement_slots,
+            local_endpoint: prefs.local_endpoint.clone(), local_model: prefs.local_model.clone(),
+            cloud_endpoint: endpoint.into(), cloud_model: "test".into(),
+            response_speed: AiResponseSpeed::Fast, cloud_consent: None,
+            cloud_key: SecretUpdate::Replace("private-secret".into()),
+        };
+        let diagnostic = format!("{update:?}");
+        update.apply(&mut prefs).unwrap();
+        let consent = CloudConsentRecord {
+            origin: "https://example.org".into(), target: cloud_completion_endpoint(endpoint),
+            policy_revision: 1, field_scope: "scope".into(), granted: true,
+        };
+        prefs.cloud_consent = Some(consent.clone());
+        for text in [diagnostic, format!("{prefs:?}"), format!("{:?}", prefs.view()), format!("{consent:?}")] {
+            assert!(!text.contains("private-"));
+        }
+    }
+
+    #[test]
     fn save_and_reload_preserve_cloud_url_entered_by_user() {
         for input in [
             "https://api.deepseek.com",
@@ -759,7 +862,9 @@ mod tests {
             assert_eq!(preferences.cloud_endpoint, input.trim());
             let mut saved = Map::new();
             preferences.merge_into_json(&mut saved);
+            assert_eq!(saved["cloudKeyTarget"].as_str(), cloud_completion_endpoint(input).as_deref());
             let reloaded = AiPreferences::from_json(&Value::Object(saved)).unwrap();
+            assert!(reloaded.has_cloud_key());
             assert_eq!(reloaded.cloud_endpoint, input.trim());
             assert_eq!(preferences.cloud_model, "example-chat");
             assert!(preferences.cloud_key() == Some("synthetic-canary"));

@@ -1,7 +1,10 @@
 import gzip
 import hashlib
 import json
+import os
+import subprocess
 from collections import Counter
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -384,3 +387,80 @@ def test_lccc_rejected_even_for_discovery():
 
     assert not any(approved("lccc", purpose) for purpose in module.PURPOSES)
     assert not list(discover(forbidden(), source="lccc", purpose="discovery"))
+
+
+CORE = Path(__file__).resolve().parents[3]
+LXB = Path(os.environ.get("LXB", CORE.parent / "target/release/lx-build"))
+
+
+def dictionary_make(*args):
+    command = ["make", "-C", CORE, "-o", "vocab", "-o", "corpus", "LINGXI=lingxi"]
+    return subprocess.check_output([*command, *args], text=True)
+
+
+def test_approved_vocabulary_is_opt_in_and_isolated():
+    def recipes(approved):
+        goals = ["base", "domain", "seed", "category", "base-wx"]
+        output = dictionary_make("-n", "LXB=lx-build", f"APPROVED_VOCAB={approved}", *goals)
+        return output.replace("\\\n", " ").splitlines()
+
+    default, enabled = recipes(""), recipes("approved/name.tsv")
+    assert not any("approved" in line for line in default)
+    assert any("import-tsv --input data/approved/name.tsv" in line for line in enabled)
+    for layer in ("seed", "category", "base-wx"):
+        for flag in (
+            f"--out data/generated/counts/{layer}",
+            f"--out data/out/{layer}.lx",
+        ):
+            before = [line for line in default if flag in line]
+            assert len(before) == 1
+            assert before == [line for line in enabled if flag in line]
+
+
+@pytest.mark.skipif(not LXB.is_file(), reason="requires a prebuilt lx-build via LXB")
+def test_approved_name_reaches_dictionary(tmp_path):
+    lxb = LXB.resolve(strict=True)
+    name, expected = "青松云", "qing song yun"
+    work = "青松云画集"
+    generated, corpus = tmp_path / "generated", tmp_path / "corpus"
+    generated.mkdir()
+    corpus.mkdir()
+    (tmp_path / "approved.tsv").write_text(
+        f"{name}\t{expected}\t1\n{work}\t{expected} hua ji\t1\n"
+    )
+    seed = tmp_path / "seed.tsv"
+    seed.write_text("青\tqing\t1\n松\tsong\t1\n云\tyun\t1\n画\thua\t1\n集\tji\t1\n")
+    for layer in ("base", "basic", "category", "domain"):
+        vocab = generated / f"vocab-{layer}.tsv"
+        subprocess.run([lxb, "import-tsv", "--input", seed, "--out", vocab], check=True)
+    for source in ("lccc", "wiki", "web"):
+        (corpus / f"{source}.txt").write_text(f"{name}\n{work}\n" * 10)
+    retained = tmp_path / "retained.tsv"
+    dictionary_make(
+        f"DATA={tmp_path}",
+        f"LXB={lxb}",
+        "APPROVED_VOCAB=approved.tsv",
+        f"PACK_FLAGS=--retained-vocab-out {retained}",
+        "base",
+        "domain",
+    )
+
+    def exact_readings(text):
+        return {
+            row.split("\t")[1]
+            for row in retained.read_text().splitlines()
+            if row.split("\t")[0] == text
+        }
+
+    assert exact_readings(name) == {expected}
+    assert exact_readings(work) == {f"{expected} hua ji"}
+    assert name not in (generated / "vocab-base.tsv").read_text()
+    assert f"{name} (id " in subprocess.check_output(
+        [lxb, "report", tmp_path / "out/base.lx", "--word", name], text=True
+    )
+    # Only the full work meets the default four-character domain threshold.
+    assert "entries: 1, keys: 1" in subprocess.check_output(
+        [lxb, "report", tmp_path / "out/domain.lx"], text=True
+    )
+    for layer in ("base", "domain"):
+        assert "approved" in (tmp_path / f"out/NOTICE-{layer}.txt").read_text()

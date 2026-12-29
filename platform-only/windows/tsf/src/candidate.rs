@@ -236,7 +236,7 @@ impl Candidates {
         if bounds.right < bounds.left || bounds.bottom <= bounds.top {
             return Err(E_INVALIDARG.into());
         }
-        let awareness = ThreadDpi::per_monitor();
+        let awareness = ThreadDpi::per_monitor()?;
         let monitor = unsafe { MonitorFromRect(&bounds, MONITOR_DEFAULTTONULL) };
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,

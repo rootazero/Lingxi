@@ -75,7 +75,7 @@ struct WindowState {
 
 impl CandidatePopup {
     pub(crate) fn new(owner: HWND, dispatch: impl Fn(PopupCommand) + 'static) -> Result<Self> {
-        let awareness = ThreadDpi::per_monitor();
+        let awareness = ThreadDpi::per_monitor()?;
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
@@ -602,8 +602,9 @@ unsafe extern "system" fn window_proc(
                 && !state.setting_title.get() =>
         {
             if let Some(command) = state.take_timer_command(wparam.0) {
-                let _awareness = ThreadDpi::of_window(state.owner);
-                (state.dispatch)(command);
+                if let Ok(_awareness) = ThreadDpi::of_window(state.owner) {
+                    (state.dispatch)(command);
+                }
                 return LRESULT(0);
             }
         }
@@ -1451,7 +1452,8 @@ fn candidate_popup_dispatches_on_the_apartment_and_cancels_a_retired_hit() {
     let reflow_count = reflows.clone();
     let thread = std::thread::current().id();
     use crate::keys_tests::{candidate_draft, measured_view};
-    let popup = CandidatePopup::new(HWND::default(), move |command| {
+    let owner = unsafe { GetDesktopWindow() };
+    let popup = CandidatePopup::new(owner, move |command| {
         assert_eq!(std::thread::current().id(), thread);
         match command {
             PopupCommand::Hit(hit) => assert!(callback.replace(Some(hit)).is_none()),

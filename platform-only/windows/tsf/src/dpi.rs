@@ -11,22 +11,27 @@ use windows_core::Result;
 pub(crate) struct ThreadDpi(DPI_AWARENESS_CONTEXT);
 
 impl ThreadDpi {
-    pub(crate) fn per_monitor() -> Self {
-        Self(unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) })
+    fn switch(context: DPI_AWARENESS_CONTEXT) -> Result<Self> {
+        let previous = unsafe { SetThreadDpiAwarenessContext(context) };
+        if previous.0.is_null() {
+            return Err(E_FAIL.into());
+        }
+        Ok(Self(previous))
+    }
+
+    pub(crate) fn per_monitor() -> Result<Self> {
+        Self::switch(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
     }
 
     /// For calls back into the host from the popup's own window procedure.
-    pub(crate) fn of_window(hwnd: HWND) -> Self {
-        Self(unsafe { SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(hwnd)) })
+    pub(crate) fn of_window(hwnd: HWND) -> Result<Self> {
+        Self::switch(unsafe { GetWindowDpiAwarenessContext(hwnd) })
     }
 }
 
 impl Drop for ThreadDpi {
     fn drop(&mut self) {
-        // A null context means the switch was rejected and nothing changed.
-        if !self.0 .0.is_null() {
-            unsafe { SetThreadDpiAwarenessContext(self.0) };
-        }
+        unsafe { SetThreadDpiAwarenessContext(self.0) };
     }
 }
 
@@ -36,7 +41,7 @@ impl Drop for ThreadDpi {
 /// stick out of it, so scale by the window's own rectangle in both coordinate spaces instead.
 pub(crate) fn physical_rect(hwnd: HWND, rect: RECT) -> Result<RECT> {
     let logical = window_rect(hwnd)?;
-    let _awareness = ThreadDpi::per_monitor();
+    let _awareness = ThreadDpi::per_monitor()?;
     map_rect(rect, logical, window_rect(hwnd)?).ok_or_else(|| E_FAIL.into())
 }
 
@@ -82,12 +87,17 @@ mod tests {
     use windows_core::w;
 
     #[test]
+    fn rejected_switch_does_not_create_a_dpi_guard() {
+        assert!(ThreadDpi::switch(DPI_AWARENESS_CONTEXT::default()).is_err());
+    }
+
+    #[test]
     fn caret_outside_the_host_window_still_has_a_position() {
         for awareness in [
             DPI_AWARENESS_CONTEXT_UNAWARE,
             DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         ] {
-            let host = ThreadDpi(unsafe { SetThreadDpiAwarenessContext(awareness) });
+            let host = ThreadDpi::switch(awareness).unwrap();
             let hwnd = unsafe {
                 CreateWindowExW(
                     WINDOW_EX_STYLE(0),

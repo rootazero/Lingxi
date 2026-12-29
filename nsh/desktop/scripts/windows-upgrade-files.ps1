@@ -193,12 +193,35 @@ function Save-InstalledPackage {
     return 0
 }
 
+function Invoke-CategoryHelper([string]$Action, [string]$Mask) {
+    $relative = 'tsf\lingxi-tsf-register.exe'
+    $helper = Join-Path $root $relative
+    $entry = @($incoming | Where-Object Path -eq $relative)
+    if ($entry.Count -ne 1 -or (Get-PayloadHash $helper) -cne $entry[0].Hash) { throw 'Invalid category helper.' }
+    $arguments = @($Action)
+    if ($Action -in 'sync','restore') {
+        if ($Mask -cnotmatch '^[0-7]\z') { throw 'Invalid TSF category snapshot.' }
+        $arguments += $Mask
+    }
+    $output = & $helper @arguments
+    if ($LASTEXITCODE -ne 0) { throw "TSF category $Action failed ($LASTEXITCODE)." }
+    if ($Action -eq 'snapshot') {
+        if (@($output).Count -ne 1 -or $output -cnotmatch '^[0-7]\z') { throw 'Missing TSF category snapshot.' }
+        return $output
+    }
+}
+
 function Restore-InstalledPackage {
     Assert-LocalPath $journal
     $saved = Import-Clixml -LiteralPath $journal
     if ($ExistingTsf) {
         if ($saved.NewDll -ine $newDll) { throw 'The TSF generation does not match the recovery journal.' }
         Update-LingxiTsfPointers $registry $root $newDll $saved.Binding -Restore
+        Assert-LocalPath $categorySnapshot
+        if ([IO.File]::Exists($categorySnapshot)) {
+            Invoke-CategoryHelper restore ([IO.File]::ReadAllText($categorySnapshot))
+            [IO.File]::Delete($categorySnapshot)
+        }
     }
     foreach ($file in $saved.Files | Where-Object Hash) {
         if ((Get-PayloadHash (Join-Path (Join-Path $backup 'files') $file.Path)) -cne $file.Hash) {
@@ -254,6 +277,7 @@ try {
     $backup = "$root.lingxi-upgrade-recovery"
     Assert-LocalPath $backup
     $journal = Join-Path $backup 'journal.xml'
+    $categorySnapshot = Join-Path $backup 'categories.txt'
     $dllEntry = 'tsf\lingxi_windows_tsf.dll'
     $tsfFiles = @($dllEntry, 'tsf\lingxi-tsf-register.exe', 'tsf\windows-tsf-account.ps1',
         'tsf\windows-tsf-paths.ps1', 'tsf\windows-tsf-delete.ps1', 'tsf\windows-tsf-retirement.ps1')
@@ -294,6 +318,12 @@ try {
                 Verify-InstalledPayload
                 $saved = Import-Clixml -LiteralPath $journal
                 if ($saved.NewDll -ine $newDll) { throw 'The TSF generation does not match the recovery journal.' }
+                if (-not $ExistingTsf) { throw 'Expected an existing TSF installation.' }
+                Assert-LocalPath $categorySnapshot
+                if ([IO.File]::Exists($categorySnapshot)) { throw 'TSF activation already attempted.' }
+                $previous = Invoke-CategoryHelper snapshot
+                [IO.File]::WriteAllText($categorySnapshot, $previous)
+                Invoke-CategoryHelper sync $previous
                 Update-LingxiTsfPointers $registry $root $newDll $saved.Binding
             }
             commit {
@@ -303,6 +333,7 @@ try {
                     $saved = Import-Clixml -LiteralPath $journal
                     $binding = Get-LingxiTsfBinding $registry $root $Clsid $Profile
                     if ($binding.Dll -ine $newDll -or $binding.Icon -ine (Join-Path $root 'lingxi.exe')) { throw 'The published TSF binding changed before commit.' }
+                    Invoke-CategoryHelper verify
                     $previous = $saved.Binding.Dll
                 }
                 $retired = "$backup.committed-$([Guid]::NewGuid().ToString('N'))"

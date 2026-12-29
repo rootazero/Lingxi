@@ -2,6 +2,14 @@
 
 > `AGENTS.md` 的隐私与云端执行细则。键盘产品行为以[键盘输入系统行为规范 v2.0](../superpowers/plans/2026-10-20-keyboard-input-v2-spec.md)为准；L3 与云端授权的补充设计见 [1018 spec](../superpowers/specs/2026-10-18-l1-l2-l3-behavior-revision-design.md)和[云端 Provider 设计](../superpowers/specs/2026-10-17-cloud-provider-design.md)。
 
+## 2026-12-29 修订 · OpenAI 兼容服务与目的地址授权
+
+按[已批准设计 §7](../superpowers/specs/2026-12-29-dictionary-accuracy-design.md)逐宿主接入。候选、改写、翻译、语音文本处理、快捷回复及设置使用同一目的地址校验。供应商预设仅便于填写，取消供应商名单。各用途和字段范围分别明确授权，L2 不能授权 L3 原文。自动和主动补查均不得发送个人词表。敏感或安全状态未知时不进 AI。未具备云能力的宿主不自动联网。
+
+- 结构化解析用户确认的域名、IP、IPv6、端口和路径，规范主机及默认端口，保留路径大小写、非凭据查询参数和原编码。根地址追加 `/v1/chat/completions`，版本前缀追加 `/chat/completions`，完整路径不重复追加。拒绝无效地址、内嵌凭据、片段和控制字符。远程须 HTTPS，只有本机回环允许 HTTP。正常验证证书，不跟随重定向。查询和密钥不进日志或诊断，密钥只存 `config.json`。
+- 主机、协议、端口、服务路径或查询变化立即停发、取消旧请求并撤销旧授权，旧密钥不自动带到新地址。保存失败保持关闭，升级无法证明同一目的地址和授权范围时重新确认。密钥或模型变化作废旧结果。通过相应授权、安全与脱敏门禁后才由异步平台通道发送。
+- 用户主动获取模型只访问同一确认服务，唯一聊天模型可预填，多项由用户选择，无法列出允许手填。测试连接用固定无个人内容的最小请求并提示可能计费。通用请求用 Bearer、`model`、`messages` 和非流式 Chat Completions，不能依模型名猜测私有参数。保留超时、取消、响应大小上限、严格内层解析与本地校验。
+
 ## 隐私红线
 
 - **密码框 / 安全输入场景强制断网**，任何数据不出设备。
@@ -16,7 +24,7 @@
   - 永不进入该路径：密码框/安全输入、iOS 键盘扩展 v1、非自产文本（其他输入法、系统听写、粘贴、宿主恢复历史、用户手工编辑）。
   - 授权与 scope 独立于 L2 的请求层次；旧配置不会自动迁移为 `l3_auto_consent`。
   - 窄例外不改变本条其他红线：脱敏、剪贴板嗅探限制、推理侧不落日志与账本只记元数据仍然全部适用。
-- **云端接入**（2026-10-17）：cloud 路径用本机 `config.json` 明文 API Key 直连 OpenAI 兼容 `/chat/completions`，请求会关联用户在该第三方服务的账户，由其服务政策决定是否保留；授权 UI 必须显式显示目的主机、`fieldScope` 字符串和用途；其它红线（密码框断网、本地脱敏、剪贴板嗅探、endpoint 白名单、Authorization 不进日志/环境/正文/仓库/测试输出、不引入 userID 等额外身份标识）全部保留；cloud 不包装成假 token、不放宽 `CloudTransport` / `CloudGatekeeper` 的 production gate。
+- **云端接入**（2026-10-17）：cloud 路径用本机 `config.json` 明文 API Key 直连 OpenAI 兼容 `/chat/completions`，请求会关联用户在该第三方服务的账户，由其服务政策决定是否保留；授权 UI 必须显式显示目的主机、`fieldScope` 字符串和用途；其它红线（密码框断网、本地脱敏、剪贴板嗅探、下述目的地址授权门禁、Authorization 不进日志/环境/正文/仓库/测试输出、不引入 userID 等额外身份标识）全部保留；cloud 不包装成假 token、不放宽 `CloudTransport` / `CloudGatekeeper` 的 production gate。
 
 ## Windows Workbench 输出证明边界
 

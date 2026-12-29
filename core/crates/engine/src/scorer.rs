@@ -55,16 +55,12 @@ pub struct Scorer<'a> {
     character_backoff_penalty: f32,
     user_unigram_floor: f32,
     penalties: Penalties,
-    /// The committed context word (last commit or committed segment) and the memo for its
-    /// joined-word evidence; `None` outside the engine, so the evidence is engine-only.
+    /// Committed word and its joined-word memo, supplied only by the engine.
     joined: Option<(WordId, &'a JoinedWords)>,
     joined_enabled: bool,
 }
 
-/// Continuations of one committed context word, built once per context: the remainder text of
-/// every dictionary word that starts with it, with that remainder's syllables and
-/// `ln P(rest | prev)`. The engine owns it so a commit costs one prefix lookup and every lattice
-/// arc afterwards costs one hash probe.
+/// Built once per committed context word, then probed once per arc.
 /// Remainder text → (remainder syllables, `ln P(remainder | context word)`).
 type Continuations = HashMap<Box<str>, (Box<[u16]>, f32)>;
 
@@ -249,6 +245,13 @@ impl<'a> Scorer<'a> {
             Some(word) => self.breakdown(ctx, word, &arc.spelling).score,
             None => arc.logp,
         }
+    }
+
+    #[cfg(feature = "join-competition")]
+    pub(crate) fn transition_without_join(&self, ctx: Context, arc: &Arc) -> f32 {
+        let mut plain = *self;
+        plain.joined = None;
+        plain.transition(ctx, arc)
     }
 
     /// 学习层给的个人权重；NaN 或无穷一律当 0（与 `mix` 同样不信任学习层的数）。

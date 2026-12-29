@@ -7,11 +7,22 @@ use crate::constants::CORRECTION_BEAM_WIDTH;
 use crate::lattice::arcs::Arc;
 use crate::lattice::history::same_output;
 use crate::lexicon::Lexicon;
-use crate::scorer::Context;
+use crate::scorer::{Context, Scorer};
+
+#[cfg(feature = "join-competition")]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct JoinCompetition {
+    /// Only present after a first-arc join actually raised this path's score.
+    without_join: Option<f32>,
+    /// Local to this node. Never inherited from the predecessor.
+    protected: bool,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PartialPath {
     pub score: f32,
+    #[cfg(feature = "join-competition")]
+    join: JoinCompetition,
     /// Total edits across the complete predecessor chain.
     pub correction: u8,
     /// 路径上 `Exact` 边覆盖的键数（librime 的 quality_len），只在分数相等时参与排序。
@@ -25,6 +36,96 @@ pub struct PartialPath {
 }
 
 impl PartialPath {
+    pub(super) fn extend(&self, index: usize, arc: &Arc, scorer: &Scorer<'_>) -> Option<Self> {
+        let correction = self.correction.saturating_add(arc.spelling.correction);
+        if correction > 1 {
+            return None;
+        }
+        let transition = scorer.transition(self.ctx, arc);
+        let score = self.score + transition;
+        #[cfg(feature = "join-competition")]
+        let without_join = if arc.start == 0 && self.ctx != Context::Start {
+            let plain = scorer.transition_without_join(self.ctx, arc);
+            (plain < score).then_some(plain)
+        } else {
+            self.join.without_join.map(|plain| plain + transition)
+        };
+        // A single arc can complete a committed word. Once extended it only explains a prefix.
+        #[cfg(feature = "limit-prefix-join")]
+        let score = if arc.start > 0 {
+            without_join.unwrap_or(score)
+        } else {
+            score
+        };
+        Some(Self {
+            correction,
+            score,
+            #[cfg(feature = "join-competition")]
+            join: JoinCompetition {
+                without_join,
+                protected: false,
+            },
+            exact_keys: self
+                .exact_keys
+                .saturating_add(u16::from(arc.spelling.exact_keys)),
+            back: Some((arc.start, index)),
+            arc: Some(arc.clone()),
+            ctx: arc.word.map_or(self.ctx, Context::Word),
+        })
+    }
+
+    #[cfg(feature = "join-competition")]
+    pub(super) fn protected(&self) -> bool {
+        self.join.protected
+    }
+
+    #[cfg(feature = "join-competition")]
+    fn competitor(paths: &[Self], key_count: usize) -> Option<usize> {
+        if !paths.iter().any(|p| p.join.without_join.is_some()) {
+            return None;
+        }
+        // Only exact edges count their keys. Placeholders contribute zero.
+        paths
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| {
+                p.correction == 0
+                    && usize::from(p.exact_keys) == key_count
+                    && p.arc.as_ref().is_some_and(|a| !a.tail && a.word.is_some())
+            })
+            .min_by(|(_, a), (_, b)| {
+                b.join
+                    .without_join
+                    .unwrap_or(b.score)
+                    .total_cmp(&a.join.without_join.unwrap_or(a.score))
+                    .then_with(|| order(a, b))
+            })
+            .map(|(index, _)| index)
+    }
+
+    #[cfg(feature = "join-competition")]
+    fn reserve_competitor(
+        paths: &mut [Self],
+        key_count: usize,
+        width: usize,
+        per_state: usize,
+    ) -> bool {
+        // A sole slot belongs to the normal winner, including a legitimate short join.
+        if width <= 1 {
+            return false;
+        }
+        let Some(index) = Self::competitor(paths, key_count) else {
+            return false;
+        };
+        paths[index].join.protected = true;
+        if index < width.min(per_state) {
+            return false;
+        }
+        // Admit through the existing deduplication, width and state limits. Restore score order afterwards.
+        paths[..=index].rotate_right(1);
+        true
+    }
+
     fn last_word(&self) -> Option<WordId> {
         self.arc.as_ref().and_then(|a| a.word)
     }
@@ -42,6 +143,8 @@ impl Node {
     pub fn root(ctx: Context) -> Node {
         Node {
             paths: vec![PartialPath {
+                #[cfg(feature = "join-competition")]
+                join: JoinCompetition::default(),
                 correction: 0,
                 score: 0.0,
                 exact_keys: 0,
@@ -113,6 +216,8 @@ fn prune(
     keys: &[u8],
 ) -> Vec<PartialPath> {
     paths.sort_by(order);
+    #[cfg(feature = "join-competition")]
+    let reordered = PartialPath::reserve_competitor(&mut paths, keys.len(), width, per_state_limit);
     let mut kept = Vec::with_capacity(width);
 
     // Bounded n-best competes in the shared score order: a second history of one
@@ -147,6 +252,10 @@ fn prune(
         }
         kept.push(path);
     }
+    #[cfg(feature = "join-competition")]
+    if reordered {
+        kept.sort_by(order);
+    }
     kept
 }
 
@@ -178,6 +287,8 @@ mod tests {
 
     fn path(score: f32, back: (usize, usize), a: Arc) -> PartialPath {
         PartialPath {
+            #[cfg(feature = "join-competition")]
+            join: JoinCompetition::default(),
             correction: 0,
             score,
             exact_keys: 0,
@@ -185,6 +296,25 @@ mod tests {
             arc: Some(a),
             ctx: Context::Start,
         }
+    }
+
+    #[cfg(feature = "join-competition")]
+    #[test]
+    fn joined_competitor_rejects_corrected_placeholder_and_tail_paths() {
+        let mut joined = path(10.0, (0, 0), arc(0, Some(1), false));
+        joined.exact_keys = 1;
+        joined.join.without_join = Some(0.0);
+        let mut corrected = path(8.0, (0, 0), arc(0, Some(2), false));
+        corrected.exact_keys = 1;
+        corrected.correction = 1;
+        let mut placeholder = path(7.0, (0, 0), arc(0, None, false));
+        placeholder.exact_keys = 1;
+        let mut tail = path(6.0, (0, 0), arc(0, Some(3), true));
+        tail.exact_keys = 1;
+        let mut exact = path(5.0, (0, 0), arc(0, Some(4), false));
+        exact.exact_keys = 1;
+        let candidates = [joined, corrected, placeholder, tail, exact];
+        assert_eq!(PartialPath::competitor(&candidates, 1), Some(4));
     }
 
     #[test]
@@ -220,6 +350,8 @@ mod tests {
     fn keeps_distinct_histories_with_same_state() {
         let prefixes = vec![
             PartialPath {
+                #[cfg(feature = "join-competition")]
+                join: JoinCompetition::default(),
                 correction: 0,
                 score: 0.0,
                 exact_keys: 0,
@@ -228,6 +360,8 @@ mod tests {
                 ctx: Context::Word(1),
             },
             PartialPath {
+                #[cfg(feature = "join-competition")]
+                join: JoinCompetition::default(),
                 correction: 0,
                 score: 0.0,
                 exact_keys: 0,
@@ -243,6 +377,8 @@ mod tests {
         let dict = sample_dictionary();
         let lexicon = Lexicon::new(&dict, None);
         let current = |score: f32, index: usize| PartialPath {
+            #[cfg(feature = "join-competition")]
+            join: JoinCompetition::default(),
             correction: 0,
             score,
             exact_keys: 0,
@@ -271,6 +407,8 @@ mod tests {
             paths: ids[..3]
                 .iter()
                 .map(|&word| PartialPath {
+                    #[cfg(feature = "join-competition")]
+                    join: JoinCompetition::default(),
                     correction: 0,
                     score: 0.0,
                     exact_keys: 0,
@@ -283,6 +421,8 @@ mod tests {
         }];
         let lexicon = Lexicon::new(&dict, None);
         let current = |score: f32, index: usize| PartialPath {
+            #[cfg(feature = "join-competition")]
+            join: JoinCompetition::default(),
             correction: 0,
             score,
             exact_keys: 0,
@@ -306,6 +446,8 @@ mod tests {
         let prefixes = [1, 2]
             .into_iter()
             .map(|word| PartialPath {
+                #[cfg(feature = "join-competition")]
+                join: JoinCompetition::default(),
                 correction: 0,
                 score: 0.0,
                 exact_keys: 0,
@@ -321,6 +463,8 @@ mod tests {
         let dict = sample_dictionary();
         let lexicon = Lexicon::new(&dict, None);
         let candidate = |score, index, word| PartialPath {
+            #[cfg(feature = "join-competition")]
+            join: JoinCompetition::default(),
             correction: 0,
             score,
             exact_keys: 0,
@@ -389,6 +533,8 @@ mod tests {
             paths: duplicate_ids
                 .iter()
                 .map(|&word| PartialPath {
+                    #[cfg(feature = "join-competition")]
+                    join: JoinCompetition::default(),
                     correction: 0,
                     score: 0.0,
                     exact_keys: 0,
@@ -404,6 +550,8 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(index, _)| PartialPath {
+                #[cfg(feature = "join-competition")]
+                join: JoinCompetition::default(),
                 correction: 0,
                 score: 10.0 - index as f32,
                 exact_keys: 0,
@@ -444,6 +592,8 @@ mod tests {
         let nodes = vec![
             Node {
                 paths: vec![PartialPath {
+                    #[cfg(feature = "join-competition")]
+                    join: JoinCompetition::default(),
                     correction: 0,
                     score: 0.0,
                     exact_keys: 0,
@@ -459,6 +609,8 @@ mod tests {
             },
             Node {
                 paths: vec![PartialPath {
+                    #[cfg(feature = "join-competition")]
+                    join: JoinCompetition::default(),
                     correction: 0,
                     score: 0.0,
                     exact_keys: 0,
@@ -505,6 +657,8 @@ mod tests {
         let nodes = vec![
             Node {
                 paths: vec![PartialPath {
+                    #[cfg(feature = "join-competition")]
+                    join: JoinCompetition::default(),
                     correction: 0,
                     score: 0.0,
                     exact_keys: 0,
@@ -516,6 +670,8 @@ mod tests {
             },
             Node {
                 paths: vec![PartialPath {
+                    #[cfg(feature = "join-competition")]
+                    join: JoinCompetition::default(),
                     correction: 0,
                     score: 0.0,
                     exact_keys: 0,
@@ -528,6 +684,8 @@ mod tests {
             Node {
                 paths: vec![
                     PartialPath {
+                        #[cfg(feature = "join-competition")]
+                        join: JoinCompetition::default(),
                         correction: 0,
                         score: 0.0,
                         exact_keys: 0,
@@ -536,6 +694,8 @@ mod tests {
                         ctx: Context::Word(word),
                     },
                     PartialPath {
+                        #[cfg(feature = "join-competition")]
+                        join: JoinCompetition::default(),
                         correction: 0,
                         score: 0.0,
                         exact_keys: 0,
@@ -549,6 +709,8 @@ mod tests {
         ];
         let candidates = vec![
             PartialPath {
+                #[cfg(feature = "join-competition")]
+                join: JoinCompetition::default(),
                 correction: 0,
                 score: 10.0,
                 exact_keys: 0,
@@ -557,6 +719,8 @@ mod tests {
                 ctx: Context::Word(word),
             },
             PartialPath {
+                #[cfg(feature = "join-competition")]
+                join: JoinCompetition::default(),
                 correction: 0,
                 score: 9.0,
                 exact_keys: 0,

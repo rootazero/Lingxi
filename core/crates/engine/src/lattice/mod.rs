@@ -27,6 +27,8 @@ pub struct Lattice {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trace<'a> {
     pub score: f32,
+    #[cfg(feature = "join-competition")]
+    pub(crate) protected: bool,
     pub correction: u8,
     /// 整条路径 `Exact` 边覆盖的键数（束内同分时的次序键）。
     pub exact_keys: u16,
@@ -102,21 +104,9 @@ impl Lattice {
                 continue;
             };
             for (index, prev) in from.paths.iter().enumerate() {
-                let correction = prev.correction.saturating_add(arc.spelling.correction);
-                if correction > 1 {
-                    continue;
+                if let Some(path) = prev.extend(index, &arc, scorer) {
+                    candidates.push(path);
                 }
-                candidates.push(PartialPath {
-                    correction,
-                    score: prev.score + scorer.transition(prev.ctx, &arc),
-                    exact_keys: prev
-                        .exact_keys
-                        .saturating_add(u16::from(arc.spelling.exact_keys)),
-                    back: Some((arc.start, index)),
-                    arc: Some(arc.clone()),
-                    // 占位弧不改前文
-                    ctx: arc.word.map_or(prev.ctx, Context::Word),
-                });
             }
         }
         let lexicon = scorer.lexicon();
@@ -168,6 +158,8 @@ impl Lattice {
             )
         });
         Trace {
+            #[cfg(feature = "join-competition")]
+            protected: path.protected(),
             correction: path.correction,
             score: path.score,
             exact_keys: path.exact_keys,
@@ -337,5 +329,111 @@ mod tests {
         let lattice = built(&with_lm, &cfg, b"woaibeijing");
         let best = &lattice.best_traces(1)[0];
         assert_eq!((best.abbrev, best.partial), (0, 0));
+    }
+
+    #[cfg(feature = "join-competition")]
+    fn joined_base() -> (Base, dict::WordId) {
+        let dict = dict::Dictionary::parse_tsv(
+            "小\txiao\t100\n鹿\tlu\t20\n路\tlu\t30\n露\tlu\t40\n陆\tlu\t500\n地\tdi\t100\n\
+             小鹿\txiao lu\t3000\n小路\txiao lu\t2000\n小露\txiao lu\t1000\n",
+        )
+        .unwrap();
+        let left = dict.entries().find(|word| word.text == "小").unwrap().id;
+        let rows = vec![Vec::new(); dict.len()];
+        let lm = lm::LanguageModel::from_tables(lm::LmTables::from_rows(rows, Vec::new()).unwrap());
+        (
+            Base {
+                lm: Some(lm),
+                ..Base::from_dictionary(dict)
+            },
+            left,
+        )
+    }
+
+    #[cfg(feature = "join-competition")]
+    #[test]
+    fn joined_competitor_survives_width_and_same_last_word_limits() {
+        let (base, left) = joined_base();
+        let ctx = Context::Word(left);
+        let keys = b"ludi";
+        for width in [STATE_PATHS_PER_WORD, crate::constants::BEAM_WIDTH] {
+            let mut cfg = config("quanpin");
+            cfg.beam_width = width;
+            let memo = crate::scorer::JoinedWords::default();
+            let scorer = Scorer::for_base(&base, &cfg).with_joined_words(Some(left), &memo);
+            let mut lattice = Lattice::new(ctx);
+            for end in 1..=keys.len() {
+                let mut rebuilt = Lattice::new(ctx);
+                rebuilt.rebuild(&scorer, &cfg, &keys[..end], ctx);
+                lattice.push_key(&scorer, &cfg, &keys[..end]);
+                assert_eq!(lattice, rebuilt);
+                lattice.pop_key();
+                lattice.push_key(&scorer, &cfg, &keys[..end]);
+                assert_eq!(lattice, rebuilt);
+                if end == 2 {
+                    assert_eq!(texts(&base, &lattice.best_traces(1)[0], b"lu"), ["鹿"]);
+                }
+            }
+            let traces = lattice.best_traces(usize::MAX);
+            let exact = traces
+                .iter()
+                .filter(|trace| {
+                    trace
+                        .arcs
+                        .iter()
+                        .all(|arc| arc.word.is_some() && arc.spelling.is_exact())
+                })
+                .count();
+            assert_eq!(exact, STATE_PATHS_PER_WORD);
+            assert!(traces.iter().any(|trace| trace.partial > 0));
+            assert_eq!(traces.iter().filter(|trace| trace.protected).count(), 1);
+            let protected = traces.iter().find(|trace| trace.protected).unwrap();
+            assert_eq!(texts(&base, protected, keys), ["陆", "地"]);
+            let expected = if cfg!(feature = "limit-prefix-join") {
+                "陆"
+            } else {
+                "鹿"
+            };
+            assert_eq!(texts(&base, &traces[0], keys), [expected, "地"]);
+            let sentences =
+                crate::candidates::sentence::sentences(&lattice, &scorer.lexicon(), keys, 2);
+            assert_eq!(sentences.iter().filter(|s| s.correction == 0).count(), 2);
+            assert!(sentences.iter().any(|s| s.text == "陆地" && s.all_exact));
+        }
+    }
+
+    #[cfg(feature = "join-competition")]
+    #[test]
+    fn joined_competitor_requires_a_gain_and_a_fully_exact_path() {
+        let (base, left) = joined_base();
+        let ctx = Context::Word(left);
+        let mut cfg = config("quanpin");
+        for (keys, enabled) in [(b"lud".as_slice(), true), (b"luz", true), (b"ludi", false)] {
+            cfg.joined_word_context = enabled;
+            let memo = crate::scorer::JoinedWords::default();
+            let scorer = Scorer::for_base(&base, &cfg).with_joined_words(Some(left), &memo);
+            let mut lattice = Lattice::new(ctx);
+            lattice.rebuild(&scorer, &cfg, keys, ctx);
+            let traces = lattice.best_traces(usize::MAX);
+            assert!(!traces.is_empty());
+            assert!(traces.iter().all(|trace| !trace.protected));
+        }
+    }
+
+    #[cfg(feature = "join-competition")]
+    #[test]
+    fn joined_short_word_keeps_the_only_available_slot() {
+        let (base, left) = joined_base();
+        for width in [1, STATE_PATHS_PER_WORD] {
+            let mut cfg = config("quanpin");
+            cfg.beam_width = width;
+            let memo = crate::scorer::JoinedWords::default();
+            let scorer = Scorer::for_base(&base, &cfg).with_joined_words(Some(left), &memo);
+            let mut lattice = Lattice::new(Context::Word(left));
+            lattice.rebuild(&scorer, &cfg, b"lu", Context::Word(left));
+            let sentences =
+                crate::candidates::sentence::sentences(&lattice, &scorer.lexicon(), b"lu", 1);
+            assert_eq!(sentences[0].text, "鹿", "width={width}");
+        }
     }
 }

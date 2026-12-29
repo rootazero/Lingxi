@@ -221,9 +221,8 @@ fn learn_once(host: &HostHandle, keys: &[u8], selection: &str) {
 #[test]
 #[ignore = "requires explicit LINGXI_ACCURACY_DICT with base.lx and domain.lx"]
 fn archived_dictionary_replay() {
-    let root = std::env::var_os("LINGXI_ACCURACY_DICT")
-        .expect("set LINGXI_ACCURACY_DICT to a verified archive");
-    let root = Path::new(&root);
+    let root = archive_path();
+    let root = root.as_path();
     for file in ["base.lx", "domain.lx"] {
         assert!(root.join(file).is_file(), "missing {file}");
     }
@@ -286,6 +285,103 @@ fn archived_dictionary_replay() {
                     }
                 }
             }
+        }
+    }
+}
+
+fn archive_path() -> std::path::PathBuf {
+    std::env::var_os("LINGXI_ACCURACY_DICT")
+        .expect("set LINGXI_ACCURACY_DICT to a verified archive")
+        .into()
+}
+
+fn join_pages(archive: &Archive, prefix: &str, selection: &str, reading: &str) -> Vec<ReplayPage> {
+    let host = archive.open(None);
+    if !prefix.is_empty() {
+        prime(&host, &archive.keys(prefix), selection);
+    }
+    let keys = archive.keys(reading);
+    let mut frames = keys
+        .iter()
+        .map(|&key| host.replay(&char_event(key)))
+        .collect::<Vec<_>>();
+    let pages = host.all_pages(frames.pop().unwrap());
+    let back = host.replay(&LxEvent {
+        kind: LX_EV_BACKSPACE,
+        ..noop_refresh()
+    });
+    assert!(frames.pop().is_some_and(|previous| previous == back));
+    let retyped = host.all_pages(host.replay(&char_event(*keys.last().unwrap())));
+    assert!(pages == retyped);
+    pages
+}
+
+#[cfg(feature = "join-competition")]
+#[test]
+#[ignore = "requires explicit LINGXI_ACCURACY_DICT with base.lx and domain.lx"]
+fn long_sentence_survives_prefix_join() {
+    let root = archive_path();
+    for domain in [false, true] {
+        for scheme in 0..=BuiltinDoublePinyin::ALL.len() {
+            let archive = Archive {
+                root: &root,
+                domain,
+                scheme,
+            };
+            for (prefix, selection) in [("", ""), ("tong zhi", "通知"), ("ni", "你")] {
+                let pages = join_pages(&archive, prefix, selection, "dao shi wo tong zhi ni");
+                let time = position(&pages, "到时我通知你");
+                let contrast = position(&pages, "倒是我通知你");
+                println!("JOIN {domain} {scheme} {prefix:?} time={time:?} contrast={contrast:?}");
+                assert!(
+                    time.is_some(),
+                    "missing time domain={domain} scheme={scheme} prefix={prefix}"
+                );
+                assert!(
+                    contrast.is_some(),
+                    "missing contrast domain={domain} scheme={scheme} prefix={prefix}"
+                );
+                if prefix.is_empty() || cfg!(feature = "limit-prefix-join") {
+                    assert_eq!(time, Some(0));
+                } else if selection == "你" {
+                    assert_eq!(contrast, Some(0));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires explicit LINGXI_ACCURACY_DICT with base.lx and domain.lx"]
+fn short_join_remains_first() {
+    let root = archive_path();
+    for domain in [false, true] {
+        let archive = Archive {
+            root: &root,
+            domain,
+            scheme: 0,
+        };
+        for (prefix, selection, tail, expected) in [
+            ("you kong", "有空", "ma", "吗"),
+            ("bei", "北", "jing", "京"),
+            ("qing", "请", "wen", "问"),
+            ("zhong", "中", "guo", "国"),
+            ("ming", "明", "tian", "天"),
+            ("shu", "输", "ru fa", "入法"),
+            ("ling", "灵", "xi", "犀"),
+            ("wo", "我", "men", "们"),
+            ("shou", "手", "gao", "稿"),
+            ("ni", "你", "hao", "好"),
+            ("yin", "银", "hang", "行"),
+            ("zai", "再", "jian", "见"),
+            ("ni", "你", "dao shi", "倒是"),
+        ] {
+            let pages = join_pages(&archive, prefix, selection, tail);
+            assert_eq!(
+                position(&pages, expected),
+                Some(0),
+                "domain={domain} prefix={prefix}"
+            );
         }
     }
 }

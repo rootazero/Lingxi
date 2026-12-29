@@ -2539,8 +2539,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             } else {
                 try store.saveConsent(record)
             }
-            updateL2Status(settings: store.load(), endpoint: saved.endpoint)
-            showCloudStatus(revoke ? "已撤销云端候选授权。" : "已授权云端候选。", error: false)
+            updateL2Status(settings: store.load(), cloud: saved)
+            let status = revoke ? "已撤销云端候选授权。" : "已授权云端候选。"
+            showCloudStatus(status + (saved.apiKey.isEmpty ? "请先填写密钥。" : ""), error: false)
         } catch { showCloudStatus("未能保存授权。", error: true) }
     }
 
@@ -2573,7 +2574,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             refreshVoiceRouteSummary()
             loadedL3Consent = activeStore().loadL3AutoConsent()
             loadedL2.l3AutoConsent = loadedL3Consent
-            updateL2Status(settings: loadedL2, endpoint: settings.endpoint)
+            updateL2Status(settings: loadedL2, cloud: saved)
             refreshL3Status()
             let reason = saved.apiKey.isEmpty ? "请填写密钥。" :
                 (CloudL2ConsentPolicy.authorizes(activeStore().loadConsent(), endpoint: saved.endpoint)
@@ -2625,7 +2626,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         l3AutoCheckbox.state = loaded.l3AutoSentenceCorrection ? .on : .off
         loadedL3Consent = store.loadL3AutoConsent()
         refreshL3Status()
-        updateL2Status(settings: loaded, endpoint: settings.endpoint)
+        updateL2Status(settings: loaded, cloud: settings)
         refreshPrivacyControls()
         refreshHistoryControls()
         refreshGeneralControls()
@@ -2930,18 +2931,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     /// 根据当前加载的 L2 设置 + endpoint 推导「当前不可用原因」。
     /// 映射与 `InputController.cloudPolicy(for:consent:endpoint:)` 一致：仅在主线程读写控件。
-    private func updateL2Status(settings: L2Settings, endpoint: String) {
+    private func updateL2Status(settings: L2Settings, cloud: CloudAISettings) {
         if activeController()?.l2SettingsFault == true {
             showAIStatus("AI 运行已暂停：请重新保存 AI 设置。", error: true)
             return
         }
-        let reason = Self.l2UnavailableReason(settings: settings, endpoint: endpoint, consent: activeStore().loadConsent())
+        let reason = Self.l2UnavailableReason(settings: settings, cloud: cloud, consent: activeStore().loadConsent())
         showAIStatus(reason, error: false)
     }
 
     /// 计算当前 L2 状态的可见原因。契约：`InputController.cloudPolicy(for:consent:endpoint:)`
     /// 是同一映射的权威来源；本函数只把 enum 翻译为中文 UI 文案。
-    internal static func l2UnavailableReason(settings: L2Settings, endpoint: String, consent: L2Consent? = nil) -> String {
+    internal static func l2UnavailableReason(settings: L2Settings, cloud: CloudAISettings, consent: L2Consent? = nil) -> String {
         if !settings.aiMasterEnabled {
             return "当前不可用原因：AI 未启用（基础输入仍可用）。"
         }
@@ -2952,8 +2953,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .local:
             return "当前不可用原因：本地模式（不上云）。"
         case .cloud:
-            guard (try? CloudEndpoint(endpoint)) != nil else { return "当前不可用原因：地址无效。" }
-            return CloudL2ConsentPolicy.authorizes(consent, endpoint: endpoint)
+            guard (try? CloudEndpoint(cloud.endpoint)) != nil else { return "当前不可用原因：地址无效。" }
+            guard !cloud.apiKey.isEmpty else { return "请先填写云端密钥。" }
+            return CloudL2ConsentPolicy.authorizes(consent, endpoint: cloud.endpoint)
                 ? "已授权当前地址用于云端候选。" : "请先授权当前地址用于云端候选。"
         }
     }

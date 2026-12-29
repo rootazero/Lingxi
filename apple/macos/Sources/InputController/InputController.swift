@@ -2143,7 +2143,7 @@ public final class InputController: IMKInputController {
                loaded.l2ReplacementSlots)
         os_log(.info, log: logger, "[IC] consent: granted=%{public}@",
                String(describing: consent?.granted))
-        let endpoint = cloudSettingsPersistence.loadSettings().endpoint
+        let cloud = cloudSettingsPersistence.loadSettings()
         if let accepted = currentL2Config {
             // Activation rule once a V2 snapshot was accepted: V2 only, never a legacy
             // config. `handleIdentity` hashes the bridge object, not the native handle, and
@@ -2153,7 +2153,7 @@ public final class InputController: IMKInputController {
             let candidate = Self.makeL2ConfigV2(settings: loaded, consent: consent,
                                                 configRevision: l2ConfigRevision,
                                                 capabilityRevision: l2CapabilityRevision,
-                                                endpoint: endpoint)
+                                                endpoint: cloud.endpoint, hasCloudKey: !cloud.apiKey.isEmpty)
             var publish = accepted
             if candidate != accepted {
                 let (configRevision, configOverflow) = l2ConfigRevision.addingReportingOverflow(1)
@@ -2162,7 +2162,7 @@ public final class InputController: IMKInputController {
                     publish = Self.makeL2ConfigV2(settings: loaded, consent: consent,
                                                   configRevision: configRevision,
                                                   capabilityRevision: capabilityRevision,
-                                                  endpoint: endpoint)
+                                                  endpoint: cloud.endpoint, hasCloudKey: !cloud.apiKey.isEmpty)
                     l2ConfigRevision = configRevision
                     l2CapabilityRevision = capabilityRevision
                     currentL2Config = publish
@@ -2178,7 +2178,7 @@ public final class InputController: IMKInputController {
             return
         }
         let v2 = Self.makeL2ConfigV2(settings: loaded, consent: consent, configRevision: 1, capabilityRevision: 1,
-                                     endpoint: endpoint)
+                                     endpoint: cloud.endpoint, hasCloudKey: !cloud.apiKey.isEmpty)
         os_log(.info, log: logger, "[IC] v2 config: aiEnabled=%{public}@ mode=%{public}@ cloudReady=%{public}@",
                String(describing: v2.aiEnabled), String(describing: v2.mode), String(describing: v2.cloudReady))
         let config = TrackBConfig(
@@ -4605,12 +4605,13 @@ public final class InputController: IMKInputController {
         // 全部落盘成功后才递增 revision 并推 V2。
         l2ConfigRevision &+= 1
         l2CapabilityRevision &+= 1
+        let cloud = currentCloudSettings ?? cloudSettingsPersistence.loadSettings()
         let config = Self.makeL2ConfigV2(
             settings: settings,
             consent: consent ?? l2SettingsStoreInternal.loadConsent(),
             configRevision: l2ConfigRevision,
             capabilityRevision: l2CapabilityRevision,
-            endpoint: (currentCloudSettings ?? cloudSettingsPersistence.loadSettings()).endpoint
+            endpoint: cloud.endpoint, hasCloudKey: !cloud.apiKey.isEmpty
         )
         currentL2Config = config
         currentProviderPolicy = settings.provider
@@ -4651,7 +4652,8 @@ public final class InputController: IMKInputController {
         consent: L2Consent? = nil,
         configRevision: UInt64,
         capabilityRevision: UInt64,
-        endpoint: String? = nil
+        endpoint: String? = nil,
+        hasCloudKey: Bool = false
     ) -> L2ConfigV2 {
         let policy = cloudPolicy(for: settings, consent: consent, endpoint: endpoint)
         return L2ConfigV2(
@@ -4664,7 +4666,7 @@ public final class InputController: IMKInputController {
             tailSlots: UInt32(settings.l2ReplacementSlots),
             cloudPolicy: policy,
             consentRevision: cloudConsentRevision(for: configRevision),
-            cloudReady: settings.aiMasterEnabled && settings.l2Enabled && policy == .cloud,
+            cloudReady: policy == .cloud && hasCloudKey,
             localModelIdentity: settings.provider == .local ? Self.localContextModelIdentity : nil
         )
     }

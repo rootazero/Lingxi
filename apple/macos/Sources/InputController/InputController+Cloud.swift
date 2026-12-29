@@ -283,12 +283,13 @@ extension InputController {
         l2ConfigRevision = configRevision
         l2CapabilityRevision = capabilityRevision
         if let coordinator = trackB {
+            let cloud = cloudSettingsPersistence.loadSettings()
             let snapshot = Self.makeL2ConfigV2(
                 settings: l2SettingsStoreInternal.load(),
                 consent: currentL2Consent,
                 configRevision: configRevision,
                 capabilityRevision: capabilityRevision,
-                endpoint: cloudSettingsPersistence.loadSettings().endpoint
+                endpoint: cloud.endpoint, hasCloudKey: !cloud.apiKey.isEmpty
             )
             currentL2Config = snapshot
             coordinator.updateL2Config(snapshot, now_ms: coordinator.clock())
@@ -365,11 +366,11 @@ extension InputController {
     @MainActor
     private func publishCloudSettingsChange() {
         guard let coordinator = trackB, currentL2Config != nil else { return }
+        let cloud = currentCloudSettings ?? cloudSettingsPersistence.loadSettings()
         let config = Self.makeL2ConfigV2(settings: l2SettingsStoreInternal.load(), consent: currentL2Consent,
                                          configRevision: l2ConfigRevision,
                                          capabilityRevision: l2CapabilityRevision,
-                                         endpoint: (currentCloudSettings
-                                                    ?? cloudSettingsPersistence.loadSettings()).endpoint)
+                                         endpoint: cloud.endpoint, hasCloudKey: !cloud.apiKey.isEmpty)
         currentL2Config = config
         coordinator.updateL2Config(config, now_ms: coordinator.clock())
         refreshCloudPolicy()

@@ -195,6 +195,20 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         })
     }
 
+    func testMissingKeyNotReadyAfterConsentOrReopening() throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: nil, key: nil)
+        try h.controller.applyL2Settings(CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        XCTAssertEqual(h.coordinator.currentL2Config?.cloudReady, false)
+        for _ in 0..<2 {
+            let preferences = PreferencesWindowController(configStore: h.controller.configStore, presentsWindows: false,
+                                                           activeController: { h.controller })
+            preferences.showWindow()
+            XCTAssertTrue(preferences.l2StatusText.contains("密钥"))
+            h.activate()
+            XCTAssertEqual(h.coordinator.currentL2Config?.cloudReady, false)
+        }
+    }
+
     func testEndpointSaveAndReloadShowRuntimePausedUntilValidAIRetry() throws {
         let directory = try ConfigTestSupport.makeTemporaryDirectory("lingxi-endpoint-fault")
         defer { try? FileManager.default.removeItem(at: directory) }

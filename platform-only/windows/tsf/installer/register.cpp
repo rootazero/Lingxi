@@ -86,13 +86,24 @@ HRESULT restore(const Store &store, unsigned previous) {
   return FAILED(hr) ? hr : verify(store, previous);
 }
 
-HRESULT unregister_capabilities(ITfCategoryMgr *categories) {
-  // Releases before 2026-12-30 registered only the keyboard category, so the others may be absent.
-  for (const GUID *capability : capabilities) {
-    const HRESULT hr = categories->UnregisterCategory(tip, *capability, tip);
-    if (FAILED(hr) && *capability == GUID_TFCAT_TIP_KEYBOARD) return hr;
+template<class Store>
+HRESULT unregister_capabilities(const Store &store) {
+  return restore(store, 0);
+}
+
+template<class Store, class RegisterProfile>
+HRESULT install(const Store &store, RegisterProfile register_profile) {
+  unsigned previous, added;
+  HRESULT hr = store.read(previous);
+  if (FAILED(hr)) return hr;
+  hr = synchronize(store, previous, added);
+  if (FAILED(hr)) return hr;
+  hr = register_profile();
+  if (FAILED(hr)) {
+    const HRESULT rollback = undo(store, added);
+    if (FAILED(rollback)) return rollback;
   }
-  return S_OK;
+  return hr;
 }
 
 int wmain(int argc, wchar_t **argv) {
@@ -129,7 +140,7 @@ int wmain(int argc, wchar_t **argv) {
     if (remove) {
       hr = profiles->UnregisterProfile(tip, language, profile, 0);
       if (FAILED(hr)) return hr;
-      hr = unregister_capabilities(categories.Get());
+      hr = unregister_capabilities(store);
       if (FAILED(hr)) return hr;
       ComPtr<ITfInputProcessorProfiles> services;
       hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&services));
@@ -137,17 +148,10 @@ int wmain(int argc, wchar_t **argv) {
       // UnregisterProfile removes the language profile but can leave service/category containers.
       return services->Unregister(tip);
     }
-    for (const GUID *capability : capabilities) {
-      hr = categories->RegisterCategory(tip, *capability, tip);
-      if (FAILED(hr)) {
-        unregister_capabilities(categories.Get());
-        return hr;
-      }
-    }
-    hr = profiles->RegisterProfile(tip, language, profile, description, ARRAYSIZE(description)-1,
-      argv[2], static_cast<ULONG>(wcslen(argv[2])), 0, nullptr, 0, TRUE, 0);
-    if (FAILED(hr)) unregister_capabilities(categories.Get());
-    return hr;
+    return install(store, [&]() {
+      return profiles->RegisterProfile(tip, language, profile, description, ARRAYSIZE(description)-1,
+        argv[2], static_cast<ULONG>(wcslen(argv[2])), 0, nullptr, 0, TRUE, 0);
+    });
   }();
   CoUninitialize();
   return static_cast<int>(result);

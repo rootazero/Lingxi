@@ -89,14 +89,20 @@ impl ITfTextInputProcessorEx_Impl for Processor_Impl {
     fn ActivateEx(&self, manager: Ref<ITfThreadMgr>, client: u32, flags: u32) -> Result<()> {
         #[cfg(feature = "local-diagnostic")]
         crate::trace(&format!("Activate flags={flags:x}"));
-        let manager = manager.as_ref().ok_or(E_INVALIDARG)?;
+        let Some(manager) = manager.as_ref() else {
+            diagnostic!("Activate failed reason=manager", E_INVALIDARG);
+            return Err(E_INVALIDARG.into());
+        };
         if client == TF_CLIENTID_NULL {
+            diagnostic!("Activate failed reason=client", E_INVALIDARG);
             return Err(E_INVALIDARG.into());
         }
         if self.active.get() {
+            diagnostic!("Activate failed reason=already-active", E_UNEXPECTED);
             return Err(E_UNEXPECTED.into());
         }
         if flags & (TF_TMAE_SECUREMODE | TF_TMAE_COMLESS) != 0 {
+            diagnostic!("Sinks skipped reason=secure-or-comless");
             self.active.set(true);
             return Ok(());
         }
@@ -104,23 +110,30 @@ impl ITfTextInputProcessorEx_Impl for Processor_Impl {
         let runtime = Runtime::load(manager.clone(), client, mode.clone());
         // Optional: typing must work without it, and without a dictionary it still opens settings.
         let target = runtime.as_ref().map_or_else(Weak::new, Rc::downgrade);
-        let button = Installed::new(manager, mode.clone(), target).ok();
+        let button = diagnosed!(
+            "Mode button failed reason=add-item",
+            Installed::new(manager, mode.clone(), target)
+        )
+        .ok();
         #[cfg(feature = "local-diagnostic")]
         crate::trace(&format!("Mode button installed={}", button.is_some()));
         let Some(runtime) = runtime else {
             #[cfg(feature = "local-diagnostic")]
-            crate::trace("No dictionary");
+            crate::trace("Sinks skipped reason=runtime-unavailable");
             mode.activate();
             self.button.replace(button);
             self.active.set(true);
             return Ok(());
         };
-        let keys: ITfKeystrokeMgr = manager.cast()?;
-        let source: ITfSource = manager.cast()?;
+        let keys: ITfKeystrokeMgr = diagnosed!("Sinks failed reason=key-manager", manager.cast())?;
+        let source: ITfSource = diagnosed!("Sinks failed reason=thread-source", manager.cast())?;
         let key_sink = self.to_interface::<ITfKeyEventSink>();
         let thread_sink = self.to_interface::<ITfThreadMgrEventSink>();
-        let cookie = unsafe { source.AdviseSink(&ITfThreadMgrEventSink::IID, &thread_sink)? };
+        let cookie = diagnosed!("Sinks failed reason=advise-thread", unsafe {
+            source.AdviseSink(&ITfThreadMgrEventSink::IID, &thread_sink)
+        })?;
         if let Err(error) = unsafe { keys.AdviseKeyEventSink(client, &key_sink, true) } {
+            diagnostic!("Sinks failed reason=advise-key", error.code());
             let _ = unsafe { source.UnadviseSink(cookie) };
             return Err(error);
         }
@@ -166,13 +179,19 @@ impl ITfKeyEventSink_Impl for Processor_Impl {
                 runtime.observe_key_down(context, key, flags.0);
             }
         }
-        Ok((self.foreground.get()
+        let accepted = self.foreground.get()
             && context
                 .as_ref()
                 .zip(decode(key))
                 .zip(runtime)
-                .is_some_and(|((context, key), runtime)| runtime.test(context, key)))
-        .into())
+                .is_some_and(|((context, key), runtime)| runtime.test(context, key));
+        #[cfg(feature = "local-diagnostic")]
+        crate::trace(&format!(
+            "OnTestKeyDown foreground={} context={} accepted={accepted}",
+            self.foreground.get(),
+            context.as_ref().is_some()
+        ));
+        Ok(accepted.into())
     }
 
     fn OnKeyDown(&self, context: Ref<ITfContext>, key: WPARAM, _: LPARAM) -> Result<BOOL> {
@@ -184,7 +203,10 @@ impl ITfKeyEventSink_Impl for Processor_Impl {
             {
                 return Ok(runtime.key(context, key).into());
             }
+            diagnostic!("OnKeyDown rejected reason=context-runtime-or-decode");
             self.invalidate();
+        } else {
+            diagnostic!("OnKeyDown rejected reason=foreground");
         }
         Ok(false.into())
     }
@@ -317,4 +339,42 @@ pub extern "system" fn DllCanUnloadNow() -> HRESULT {
     } else {
         S_FALSE
     }
+}
+
+#[cfg(all(test, feature = "local-diagnostic"))]
+#[test]
+fn activation_and_key_rejections_report_only_the_stage_and_reason() {
+    let processor: ITfTextInputProcessorEx = Processor {
+        active: Cell::new(false),
+        runtime: RefCell::new(None),
+        sinks: RefCell::new(None),
+        button: RefCell::new(None),
+        foreground: Cell::new(false),
+        _object: Object::new(),
+    }
+    .into();
+    let keys: ITfKeyEventSink = processor.cast().unwrap();
+    crate::EVENTS.with_borrow_mut(Vec::clear);
+    unsafe {
+        assert!(processor.ActivateEx(None::<&ITfThreadMgr>, 1, 0).is_err());
+        for input in [WPARAM(0x41), WPARAM(0x42)] {
+            assert!(!keys
+                .OnKeyDown(None::<&ITfContext>, input, LPARAM(0))
+                .unwrap()
+                .as_bool());
+        }
+    }
+    crate::EVENTS.with_borrow(|events| {
+        assert_eq!(
+            events,
+            &[
+                "Activate flags=0",
+                "Activate failed reason=manager hr=80070057",
+                "OnKeyDown",
+                "OnKeyDown rejected reason=foreground",
+                "OnKeyDown",
+                "OnKeyDown rejected reason=foreground"
+            ]
+        );
+    });
 }

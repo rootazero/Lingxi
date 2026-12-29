@@ -29,6 +29,14 @@ impl ITfEditSession_Impl for EditSession_Impl {
     }
 }
 
+#[cfg(feature = "local-diagnostic")]
+pub(crate) fn trace_write(result: &Result<windows_core::HRESULT>) {
+    let status = result.as_ref().map_or_else(|error| error.code(), |hr| *hr);
+    if status != S_OK {
+        diagnostic!("Edit failed reason=request-write", status);
+    }
+}
+
 pub(crate) fn request_write(
     context: &ITfContext,
     client: u32,
@@ -43,6 +51,8 @@ pub(crate) fn request_write(
     let session: ITfEditSession = EditSession(request.clone(), crate::com::Object::new()).into();
     let session_result =
         unsafe { context.RequestEditSession(client, &session, TF_ES_SYNC | TF_ES_READWRITE) };
+    #[cfg(feature = "local-diagnostic")]
+    trace_write(&session_result);
     // A retained or repeated callback must never cause a later write.
     request.pending.take();
     match request.outcome.replace(Completion::Forward) {
@@ -75,5 +85,11 @@ pub(crate) fn request_layout_read(
     )
     .into();
     // May be deferred by the host; the callback only refreshes matching UI.
-    let _ = unsafe { context.RequestEditSession(client, &session, TF_ES_READ) };
+    let _result = diagnosed!("Layout failed reason=request-read", unsafe {
+        context.RequestEditSession(client, &session, TF_ES_READ)
+    });
+    #[cfg(feature = "local-diagnostic")]
+    if let Ok(status) = _result {
+        diagnostic!("Layout request-read", status);
+    }
 }

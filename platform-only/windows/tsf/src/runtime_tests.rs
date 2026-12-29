@@ -380,3 +380,30 @@ fn scaled_caret_authorizes_numbers_clicks_and_paging_only_at_the_published_posit
         assert!(select(101).is_none());
     }
 }
+
+#[cfg(feature = "local-diagnostic")]
+#[test]
+fn diagnostic_distinguishes_clipped_caret_invalid_bounds_and_conversion_error() {
+    let rect = RECT {
+        right: 2,
+        bottom: 5,
+        ..Default::default()
+    };
+    crate::EVENTS.with_borrow_mut(Vec::clear);
+    assert!(caret_anchor(rect, true, Ok).is_err());
+    assert!(caret_anchor(RECT::default(), false, Ok).is_err());
+    assert!(caret_anchor(rect, false, |_| Err(
+        windows::Win32::Foundation::E_INVALIDARG.into()
+    ))
+    .is_err());
+    crate::EVENTS.with_borrow(|events| {
+        assert_eq!(
+            events,
+            &[
+                "Anchor failed reason=clipped hr=80004005",
+                "Anchor failed reason=invalid-rect hr=80004005",
+                "Anchor failed reason=physical-rect hr=80070057",
+            ]
+        )
+    });
+}

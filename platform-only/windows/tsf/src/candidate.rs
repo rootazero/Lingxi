@@ -113,6 +113,32 @@ pub(crate) struct Candidates {
     owner: HWND,
 }
 
+fn root_window(owner: HWND) -> Result<HWND> {
+    let owner = unsafe { GetAncestor(owner, GA_ROOT) };
+    if owner.is_invalid() {
+        diagnostic!("Candidates failed reason=root-window", E_INVALIDARG);
+        return Err(E_INVALIDARG.into());
+    }
+    if owner != unsafe { GetForegroundWindow() } {
+        diagnostic!("Candidates failed reason=foreground", E_INVALIDARG);
+        return Err(E_INVALIDARG.into());
+    }
+    Ok(owner)
+}
+
+#[cfg(all(test, feature = "local-diagnostic"))]
+#[test]
+fn missing_root_reports_candidate_permission_failure() {
+    crate::EVENTS.with_borrow_mut(Vec::clear);
+    assert!(root_window(HWND::default()).is_err());
+    crate::EVENTS.with_borrow(|events| {
+        assert_eq!(
+            events,
+            &["Candidates failed reason=root-window hr=80070057"]
+        )
+    });
+}
+
 impl Candidates {
     pub fn start(
         manager: &ITfThreadMgr,
@@ -120,10 +146,7 @@ impl Candidates {
         owner: HWND,
         dispatch: impl Fn(PopupCommand) + 'static,
     ) -> Result<Self> {
-        let owner = unsafe { GetAncestor(owner, GA_ROOT) };
-        if owner.is_invalid() || owner != unsafe { GetForegroundWindow() } {
-            return Err(E_INVALIDARG.into());
-        }
+        let owner = root_window(owner)?;
         Self::begin(manager, document, owner, dispatch)
     }
 
@@ -133,8 +156,12 @@ impl Candidates {
         owner: HWND,
         dispatch: impl Fn(PopupCommand) + 'static,
     ) -> Result<Self> {
-        let manager: ITfUIElementMgr = manager.cast()?;
-        let popup = CandidatePopup::new(owner, dispatch)?;
+        let manager: ITfUIElementMgr =
+            diagnosed!("Candidates failed reason=ui-manager", manager.cast())?;
+        let popup = diagnosed!(
+            "Candidates failed reason=create-window",
+            CandidatePopup::new(owner, dispatch)
+        )?;
         let list = List {
             document,
             allowed: Cell::new(true),
@@ -146,7 +173,15 @@ impl Candidates {
         let interface = list.to_interface::<ITfCandidateListUIElement>();
         let mut allowed = BOOL(1);
         let mut id = 0;
-        unsafe { manager.BeginUIElement(&interface, &mut allowed, &mut id)? };
+        diagnosed!("Candidates failed reason=BeginUIElement", unsafe {
+            manager.BeginUIElement(&interface, &mut allowed, &mut id)
+        })?;
+        #[cfg(feature = "local-diagnostic")]
+        crate::trace(&format!(
+            "BeginUIElement pbShow={} allowed={}",
+            allowed.as_bool(),
+            list.allowed.get()
+        ));
         let result = Self {
             manager,
             list,
@@ -155,6 +190,7 @@ impl Candidates {
             owner,
         };
         if !allowed.as_bool() || !result.list.allowed.get() {
+            diagnostic!("Candidates failed reason=self-draw-denied", E_NOTIMPL);
             return Err(E_NOTIMPL.into());
         }
         Ok(result)
@@ -231,42 +267,53 @@ impl Candidates {
         current: impl Fn() -> bool,
     ) -> Result<()> {
         if !current() || !self.allowed() {
+            diagnostic!("Layout failed reason=stale-or-disallowed", E_INVALIDARG);
             return Err(E_INVALIDARG.into());
         }
         if bounds.right < bounds.left || bounds.bottom <= bounds.top {
+            diagnostic!("Layout failed reason=invalid-rect", E_INVALIDARG);
             return Err(E_INVALIDARG.into());
         }
-        let awareness = ThreadDpi::per_monitor()?;
+        let awareness = diagnosed!("Layout failed reason=dpi-context", ThreadDpi::per_monitor())?;
         let monitor = unsafe { MonitorFromRect(&bounds, MONITOR_DEFAULTTONULL) };
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
         if monitor.is_invalid() || !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
+            diagnostic!("Layout failed reason=monitor", E_INVALIDARG);
             return Err(E_INVALIDARG.into());
         }
         let dpi = unsafe { GetDpiForWindow(self.owner) };
-        self.list.popup.present(
-            draft,
-            &[],
-            selection,
-            bounds,
-            info.rcWork,
-            dpi,
-            next_id,
-            &current,
+        #[cfg(feature = "local-diagnostic")]
+        crate::trace(&format!("Layout dpi-valid={}", dpi != 0));
+        diagnosed!(
+            "Layout failed reason=present",
+            self.list.popup.present(
+                draft,
+                &[],
+                selection,
+                bounds,
+                info.rcWork,
+                dpi,
+                next_id,
+                &current,
+            )
         )?;
         drop(awareness);
         if !current() {
             return Err(E_INVALIDARG.into());
         }
-        self.notify()?;
+        diagnosed!("Layout failed reason=UpdateUIElement", self.notify())?;
         if !current() || !self.allowed() {
+            diagnostic!("Layout failed reason=stale-or-disallowed", E_INVALIDARG);
             return Err(E_INVALIDARG.into());
         }
         #[cfg(feature = "local-diagnostic")]
         if self.view().is_some() {
             crate::trace("Candidate window shown");
+        } else {
+            crate::trace("Layout rejected reason=no-published-view");
         }
         Ok(())
     }

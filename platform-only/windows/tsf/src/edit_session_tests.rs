@@ -64,3 +64,23 @@ fn real_tsf_calls_the_write_callback_once_and_forwards_if_context_is_detached() 
         assert_eq!(calls.get(), 1);
     });
 }
+
+#[cfg(feature = "local-diagnostic")]
+#[test]
+fn denied_write_and_failed_session_preserve_their_hresults() {
+    use crate::edit_session::trace_write;
+    use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, S_OK};
+    crate::EVENTS.with_borrow_mut(Vec::clear);
+    trace_write(&Ok(S_OK));
+    trace_write(&Err(E_ACCESSDENIED.into()));
+    trace_write(&Ok(E_FAIL));
+    crate::EVENTS.with_borrow(|events| {
+        assert_eq!(
+            events,
+            &[
+                "Edit failed reason=request-write hr=80070005",
+                "Edit failed reason=request-write hr=80004005",
+            ]
+        )
+    });
+}

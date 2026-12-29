@@ -17,17 +17,35 @@ function Assert-Categories($Expected) {
     if ((Get-Content $state) -ne "$Expected") { throw "Expected category mask $Expected, got $(Get-Content $state)" }
 }
 $journal = Join-Path $backup 'journal.xml'
+$pointers = Join-Path $fixture 'pointers'
+$payload = Join-Path $root 'new-file'
+function Assert-Blocked($Phase, $Mask) {
+    $before = (Get-FileHash $journal).Hash
+    $writes = (Get-FileHash $pointers).Hash
+    Invoke-Phase $Phase 32
+    if ((Get-FileHash $pointers).Hash -ne $writes) { throw 'Pointers were updated' }
+    if ((Get-Content $payload) -ne 'new') { throw 'Payload was restored' }
+    if ((Get-FileHash $journal).Hash -ne $before -or @(Get-ChildItem $backup -Force).Count -ne 1) { throw 'Recovery directory changed' }
+    Assert-Categories $Mask
+}
 function New-Journal($Mask, $Fault = '') {
     $env:TEST_FAULT = $Fault
     Set-Content $state $Mask -Encoding Ascii
+    Set-Content $pointers 'initial'
+    Set-Content $payload 'new'
     New-Item -ItemType Directory $backup | Out-Null
-    [pscustomobject]@{ Categories = @{ Stage = 'idle' }; NewDll = $dll; Binding = @{ Dll = 'previous' }; Uninstall = @(); Files = @(); NewDirectories = @() } |
-        Export-Clixml -LiteralPath $journal
+    [pscustomobject]@{ Categories = @{ Stage = 'idle' }; NewDll = $dll; Binding = @{ Dll = 'previous' }; Uninstall = @(); Files = @(@{ Path = 'new-file'; Hash = $null }); NewDirectories = @() } |
+        Export-Clixml -LiteralPath $journal -Depth 6
 }
 try {
     New-Item -ItemType Directory (Split-Path $dll) -Force | Out-Null
     $source = Get-Content (Join-Path $PSScriptRoot '..\windows-upgrade-files.ps1') -Raw
     # Avoid both the real Program Files directory and any registry writes.
+    $source = $source.Replace('[IO.File]::Replace($temporary, $journal, [NullString]::Value)', @'
+if ($env:TEST_FAULT -eq 'idle-write' -and $Saved.Categories.Stage -eq 'idle') { throw 'idle-write' }
+[IO.File]::Replace($temporary, $journal, [NullString]::Value)
+'@
+    )
     $source.Replace('Restore-UninstallRecord $saved.Uninstall', 'if ($env:TEST_FAULT -eq "files") { throw "files" }').Replace(
         '$registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, ''Registry64'')',
         '$registry = New-Object IO.MemoryStream') | Set-Content $script
@@ -36,6 +54,7 @@ $env:ProgramFiles = $PSScriptRoot
 $env:TEST_MASK = Join-Path $PSScriptRoot 'categories'
 function Update-LingxiTsfPointers {
     param($Registry, $Root, $NewDll, $Prior, [switch]$Restore)
+    Add-Content (Join-Path $PSScriptRoot 'pointers') $Restore.IsPresent
     if (-not $Restore -and $env:TEST_FAULT -eq 'pointer') { throw 'pointer' }
 }
 function Get-LingxiTsfBinding { @{ Dll = $newDll; Icon = Join-Path $root 'lingxi.exe' } }
@@ -64,8 +83,9 @@ class TestCategories {
                 return 0;
             case "verify": return mask == 7 && fault != "verify" ? 0 : 3;
             case "restore":
-                File.WriteAllText(path, (mask & ~int.Parse(args[1])).ToString());
-                return 0;
+                int removing = int.Parse(args[1]);
+                File.WriteAllText(path, (mask & ~removing).ToString());
+                return fault == "restore-read" || (int.Parse(File.ReadAllText(path)) & removing) != 0 ? 3 : 0;
             case "external-add": File.WriteAllText(path, (mask | int.Parse(args[1])).ToString()); return 0;
             default: return 4;
         }
@@ -143,11 +163,63 @@ class TestCategories {
     if (-not (Test-Path $journal)) { throw 'Invalid ownership must block recovery' }
     Remove-Item $backup -Recurse -Force
     'PASS conflicting additions block recovery'
+    foreach ($fault in 'restore-read','idle-write','idle-write-retry') {
+        New-Journal 1
+        Invoke-Phase activate-tsf
+        $env:TEST_FAULT = if ($fault -eq 'idle-write-retry') { 'idle-write' } else { $fault }
+        Invoke-Phase restore 32
+        Assert-Categories 1
+        $env:TEST_FAULT = ''
+        if ($fault -eq 'idle-write-retry') {
+            Invoke-Phase restore
+            Assert-Categories 1
+            if ((Test-Path $payload) -or (Test-Path $backup)) { throw 'File recovery incomplete' }
+        } else {
+            & (Join-Path $root 'tsf\lingxi-tsf-register.exe') external-add 4
+            Assert-Blocked restore 5
+            if ((Import-Clixml $journal).Categories.Stage -ne 'restoring') { throw 'Lost restore state' }
+            Remove-Item $backup -Recurse -Force
+        }
+        "PASS $fault retry checks ownership before recovery"
+    }
     New-Journal 1
     $saved = Import-Clixml $journal
     $saved.PSObject.Properties.Remove('Categories')
     $saved | Export-Clixml $journal
-    Invoke-Phase restore 32
-    if (-not (Test-Path $journal)) { throw 'Missing ownership must block recovery' }
+    Assert-Blocked restore 1
+    Remove-Item $backup -Recurse -Force
     'PASS incomplete journal blocks recovery'
+    foreach ($invalid in @(
+        @{ Stage = 'idle'; Added = '6' },
+        @{ Stage = 'idle'; Previous = $null },
+        @{ Stage = 'syncing'; Previous = '7'; Added = '0' },
+        @{ Stage = 'syncing'; Previous = '1' },
+        @{ Stage = 'synced'; Previous = '1' },
+        @{ Stage = 'restoring'; Previous = '1'; Added = '4' },
+        @{ Stage = 'blocked' },
+        @{ Stage = 'unknown' }
+    )) {
+        New-Journal 7
+        $saved = Import-Clixml $journal
+        $saved.Categories = $invalid
+        $saved | Export-Clixml $journal -Depth 6
+        Assert-Blocked restore 7
+        Remove-Item $backup -Recurse -Force
+        "PASS unsafe $($invalid.Stage) recovery preserves pointers, payload and journal"
+    }
+    New-Journal 1
+    $saved = Import-Clixml $journal
+    $saved.Categories.Added = '6'
+    $saved | Export-Clixml $journal -Depth 6
+    Assert-Blocked activate-tsf 1
+    Remove-Item $backup -Recurse -Force
+    'PASS activation rejects conflicting idle state'
+    New-Journal 1
+    Invoke-Phase activate-tsf
+    $saved = Import-Clixml $journal
+    $saved.Categories.Added = '7'
+    $saved | Export-Clixml $journal -Depth 6
+    Assert-Blocked commit 7
+    Remove-Item $backup -Recurse -Force
+    'PASS commit rejects conflicting synced state'
 } finally { Remove-Item -LiteralPath $fixture -Recurse -Force }

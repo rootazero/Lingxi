@@ -204,9 +204,19 @@ function Write-Journal($Saved) {
     } finally { [IO.File]::Delete($temporary) }
 }
 
-function Assert-CategoryAdditions($Categories) {
-    if ($Categories.Previous -isnot [string] -or $Categories.Previous -cnotmatch '^[0-7]\z' -or
-        $Categories.Added -isnot [string] -or $Categories.Added -cnotmatch '^[0-7]\z' -or
+function Assert-CategoryState($Categories) {
+    if ($Categories -isnot [hashtable] -or $Categories.Stage -isnot [string] -or
+        $Categories.Stage -cnotin 'idle','syncing','synced','restoring') { throw 'Unsafe TSF category state.' }
+    if ($Categories.Stage -ceq 'idle') {
+        if ($Categories.ContainsKey('Previous') -or $Categories.ContainsKey('Added')) { throw 'Unexpected idle category masks.' }
+        return
+    }
+    if ($Categories.Previous -isnot [string] -or $Categories.Previous -cnotmatch '^[0-7]\z') { throw 'Invalid previous category mask.' }
+    if ($Categories.Stage -ceq 'syncing') {
+        if ($Categories.ContainsKey('Added')) { throw 'Unexpected additions during synchronization.' }
+        return
+    }
+    if ($Categories.Added -isnot [string] -or $Categories.Added -cnotmatch '^[0-7]\z' -or
         [int]$Categories.Added -ne (7 -bxor [int]$Categories.Previous)) { throw 'Unexpected TSF category additions.' }
 }
 
@@ -234,32 +244,30 @@ function Invoke-CategoryHelper([string]$Action, [string]$Mask) {
 function Restore-InstalledPackage {
     Assert-LocalPath $journal
     $saved = Import-Clixml -LiteralPath $journal
+    foreach ($file in $saved.Files | Where-Object Hash) {
+        if ((Get-PayloadHash (Join-Path (Join-Path $backup 'files') $file.Path)) -cne $file.Hash) {
+            throw "Recovery copy failed verification: $($file.Path)"
+        }
+    }
     if ($ExistingTsf) {
         if ($saved.NewDll -ine $newDll) { throw 'The TSF generation does not match the recovery journal.' }
-        Update-LingxiTsfPointers $registry $root $newDll $saved.Binding -Restore
         $categories = $saved.Categories
-        if ($categories.Stage -isnot [string]) { throw 'Missing TSF category state.' }
-        switch -CaseSensitive ($categories.Stage) {
-            idle { }
-            syncing {
-                if ($categories.Previous -isnot [string] -or (Invoke-CategoryHelper snapshot) -cne $categories.Previous) {
-                    throw 'Unknown TSF category ownership after interrupted synchronization.'
-                }
-            }
-            synced {
-                Assert-CategoryAdditions $categories
-                Invoke-CategoryHelper restore $categories.Added
-            }
-            default { throw 'Unsafe TSF category recovery state.' }
+        Assert-CategoryState $categories
+        if ($categories.Stage -ceq 'syncing' -and (Invoke-CategoryHelper snapshot) -cne $categories.Previous) {
+            throw 'Unknown TSF category ownership after interrupted synchronization.'
+        }
+        if ($categories.Stage -ceq 'restoring' -and ([int](Invoke-CategoryHelper snapshot) -band [int]$categories.Added)) {
+            throw 'Unknown TSF category ownership after interrupted restoration.'
+        }
+        Update-LingxiTsfPointers $registry $root $newDll $saved.Binding -Restore
+        if ($categories.Stage -ceq 'synced') {
+            $categories.Stage = 'restoring'
+            Write-Journal $saved
+            Invoke-CategoryHelper restore $categories.Added
         }
         if ($categories.Stage -cne 'idle') {
             $saved.Categories = @{ Stage = 'idle' }
             Write-Journal $saved
-        }
-    }
-    foreach ($file in $saved.Files | Where-Object Hash) {
-        if ((Get-PayloadHash (Join-Path (Join-Path $backup 'files') $file.Path)) -cne $file.Hash) {
-            throw "Recovery copy failed verification: $($file.Path)"
         }
     }
     $stagedDllMapped = $false
@@ -352,6 +360,7 @@ try {
                 $saved = Import-Clixml -LiteralPath $journal
                 if ($saved.NewDll -ine $newDll) { throw 'The TSF generation does not match the recovery journal.' }
                 if (-not $ExistingTsf) { throw 'Expected an existing TSF installation.' }
+                Assert-CategoryState $saved.Categories
                 if ($saved.Categories.Stage -cne 'idle') { throw 'TSF activation already attempted.' }
                 $previous = Invoke-CategoryHelper snapshot
                 $saved.Categories = @{ Stage = 'syncing'; Previous = $previous }
@@ -363,7 +372,7 @@ try {
                     throw "TSF category synchronization failed ($added)."
                 }
                 $saved.Categories = @{ Stage = 'synced'; Previous = $previous; Added = $added }
-                Assert-CategoryAdditions $saved.Categories
+                Assert-CategoryState $saved.Categories
                 Write-Journal $saved
                 Update-LingxiTsfPointers $registry $root $newDll $saved.Binding
             }
@@ -372,8 +381,8 @@ try {
                 $previous = $null
                 if ($ExistingTsf) {
                     $saved = Import-Clixml -LiteralPath $journal
+                    Assert-CategoryState $saved.Categories
                     if ($saved.Categories.Stage -cne 'synced') { throw 'TSF categories were not synchronized.' }
-                    Assert-CategoryAdditions $saved.Categories
                     $binding = Get-LingxiTsfBinding $registry $root $Clsid $Profile
                     if ($binding.Dll -ine $newDll -or $binding.Icon -ine (Join-Path $root 'lingxi.exe')) { throw 'The published TSF binding changed before commit.' }
                     Invoke-CategoryHelper verify

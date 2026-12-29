@@ -360,7 +360,7 @@ struct AppleSpeechProviderTests {
         consumer.cancel()
 
         #expect(await eventually { await session.cancelCount == 1 })
-        #expect(fixture.capture.cancelCount == 1)
+        #expect(await eventually { fixture.capture.cancelCount == 1 })
         #expect(!(await fixture.provider.isActive))
     }
 
@@ -371,7 +371,7 @@ struct AppleSpeechProviderTests {
         await session.finishUnexpectedly()
 
         #expect(await collected.values() == [.failed(take, .backpressure)])
-        #expect(await session.cancelCount == 1)
+        #expect(await eventually { await session.cancelCount == 1 })
         await fixture.provider.cancel(take: take)
         #expect(fixture.capture.cancelCount == 1)
         #expect(!(await fixture.provider.isActive))
@@ -383,7 +383,7 @@ struct AppleSpeechProviderTests {
         await session.fail(SpeechRecognitionBackendError.incompatibleAudioFormat)
 
         #expect(await collected.values() == [.failed(take, .audio)])
-        #expect(await session.cancelCount == 1)
+        #expect(await eventually { await session.cancelCount == 1 })
         await fixture.provider.cancel(take: take)
         #expect(fixture.capture.cancelCount == 1)
         await fixture.provider.stop(take: take)

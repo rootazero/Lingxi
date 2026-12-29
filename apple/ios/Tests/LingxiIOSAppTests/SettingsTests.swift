@@ -61,6 +61,7 @@ private final class SettingsStatisticsHost: IOSRustStatisticsHost {
 private final class SettingsRuntimeOwner: SettingsConfigurationOwner {
     var configuration: IOSConfiguration
     var diagnostic = ""
+    func cloudDidResume(_ confirmed: IOSConfiguration) { configuration = confirmed }
     var saveCount = 0
     var shouldSave = true
 
@@ -1198,18 +1199,57 @@ struct SettingsTests {
         #expect(final.behaviorRevision > external.behaviorRevision)
     }
 
-    @Test func interruptedCloudSaveExplainsPauseAndAppRetryRecovers() throws {
+    @Test func failedRevocationRequiresExplicitCloudRecovery() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = AppGroupStore(sharedDirectoryURL: directory)
-        try store.save(IOSConfiguration())
-        let marker = directory.appendingPathComponent(".lingxi-cloud-changing")
-        try Data().write(to: marker)
+        try store.save(try IOSConfiguration().withCloudSettings(endpoint: "https://example.org/v1", model: "test", apiKey: "fixture")
+            .withAI(masterEnabled: true, l2Enabled: true, provider: .cloud, responseSpeed: .fast, consent: nil))
         let model = SettingsModel(store: store)
+        try #require(model.grantL2Consent())
+        let original = try store.load()
+        let url = directory.appendingPathComponent("config.json")
+        // Force the revocation to fail after marking, then repair only the exhausted revision.
+        try JSONEncoder().encode(original.withBehaviorRevision(.max)).write(to: url, options: .atomic)
+        #expect(!model.revokeL2Consent())
         #expect(model.diagnostic.contains("云端发送已暂停"))
-        #expect(model.updateCloudModel(model.configuration.cloudModel))
-        #expect(!FileManager.default.fileExists(atPath: marker.path))
+        try JSONEncoder().encode(original).write(to: url, options: .atomic)
+        for save in [{ model.updatePageSize(7) }, { model.updateCloudModel("changed") }, { model.selectScheme(.xiaohe) }] {
+            #expect(save())
+            #expect(store.cloudChangePending)
+            #expect(try store.load().l2Consent?.granted == true)
+            #expect(store.loadForActivation().liveSignal?.currentCloudRevision() == nil)
+            #expect(model.diagnostic.contains("云端发送已暂停"))
+        }
+        let controller = SettingsCategoryViewController(category: .cloud, model: model)
+        controller.loadViewIfNeeded()
+        var accept: (() -> Void)?
+        controller.dictionaryConfirmationPresenter = { _, message, agreed in
+            #expect(message.contains("https://example.org/v1/chat/completions"))
+            #expect(message.contains("changed") && message.contains("密钥：有"))
+            #expect(message.contains("候选：开，已授权") && message.contains("语音") && message.contains("L3"))
+            #expect(!message.contains("fixture"))
+            accept = agreed
+        }
+        func requestRecovery() throws {
+            let button = try #require(allSubviews(of: controller.view).compactMap { $0 as? UIButton }
+                .first { $0.accessibilityIdentifier == "cloud.resume" })
+            button.sendActions(for: .touchUpInside)
+        }
+        try requestRecovery()
+        _ = try store.mutate { $0.withPrivacyMode(true) }
+        let staleConfirmation = try #require(accept)
+        staleConfirmation()
+        #expect(store.cloudChangePending)
+        #expect(model.diagnostic.contains("配置已变化"))
+        #expect(model.configuration.privacyMode)
+        accept = nil
+        try requestRecovery()
+        let confirmation = try #require(accept)
+        confirmation()
+        #expect(!store.cloudChangePending)
         #expect(!model.diagnostic.contains("云端发送已暂停"))
+        #expect(store.loadForActivation().liveSignal?.currentCloudRevision() != nil)
     }
 
     @Test func staleCloudKeyDraftIsDiscardedAndReloadsTheDisplayedTarget() throws {

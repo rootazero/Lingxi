@@ -18,6 +18,49 @@ struct AppGroupStoreTests {
 
     init() throws { try files.createDirectory(at: directory, withIntermediateDirectories: true) }
 
+    @Test func cloudRevisionRejectsReplacementBetweenChecks() throws {
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration())
+        let signal = try #require(store.loadForActivation().liveSignal)
+        let revision = try signal.currentCloudRevision {
+            _ = try store.mutate { try $0.withCloudSettings(endpoint: "https://example.org/team", model: "new", apiKey: nil) }
+        }
+        #expect(!store.cloudChangePending)
+        #expect(signal.currentRevision() == nil)
+        #expect(revision == nil)
+    }
+
+    @Test func modelChangePreservesEarlierCloudMarker() throws {
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration())
+        try Data().write(to: directory.appendingPathComponent(".lingxi-cloud-changing"))
+        _ = try store.mutate { try $0.withCloudSettings(endpoint: "https://example.org/team", model: "new", apiKey: nil) }
+        #expect(store.cloudChangePending)
+        #expect(store.loadForActivation().liveSignal?.currentCloudRevision() == nil)
+    }
+
+    @Test(arguments: ["directory", "exhausted"])
+    func cloudRecoveryRequiresRepair(_ reason: String) throws {
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let marker = directory.appendingPathComponent(".lingxi-cloud-changing")
+        if reason == "directory" {
+            try store.save(IOSConfiguration())
+            try files.createDirectory(at: marker, withIntermediateDirectories: false)
+        } else {
+            try JSONEncoder().encode(IOSConfiguration().withBehaviorRevision(.max))
+                .write(to: directory.appendingPathComponent("config.json"))
+            try Data().write(to: marker)
+        }
+        let config = try store.load()
+        #expect(throws: reason == "directory" ? IOSConfigurationStoreError.writeFailed : .revisionExhausted) {
+            _ = try store.resumeCloud(confirmed: config)
+        }
+        #expect(store.cloudChangePending)
+    }
+
     @Test func failedCloudMutationLeavesMarkerAndUnchangedConfig() throws {
         defer { try? files.removeItem(at: directory) }
         let url = directory.appendingPathComponent("config.json")

@@ -208,13 +208,21 @@ final class MainAppVoiceCoordinator {
         }
     }
 
+    func cloudDidResume(_ confirmed: IOSConfiguration) {
+        outputRevision &+= 1
+        activeOutputRevision = nil
+        configuration = confirmed
+        diagnostic = "云端暂停已解除。"
+        rebuildHost()
+    }
+
     func persist(_ mutation: (IOSConfiguration) throws -> IOSConfiguration) -> Bool {
         outputRevision &+= 1
         activeOutputRevision = nil
         host?.suspendAdmission()
         cloudRefiner?.invalidate()
         do {
-            let saved = try store.mutate(retryCloudChange: true, mutation)
+            let saved = try store.mutate(mutation)
             configuration = saved
             diagnostic = "语音设置已保存。"
             rebuildHost()

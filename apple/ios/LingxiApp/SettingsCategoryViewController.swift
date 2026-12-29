@@ -136,6 +136,9 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             stack.addArrangedSubview(row)
         }
         if category == .cloud {
+            if model.cloudChangePending {
+                stack.addArrangedSubview(actionButton("恢复云端", id: "cloud.resume", action: #selector(confirmCloudRecovery)))
+            }
             let consented = model.configuration.l2Consent?.granted == true
             let consentButton = actionButton(
                 consented ? "撤销云端 L2 授权" : "确认云端 L2 授权",
@@ -760,6 +763,30 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         refresh()
     }
 
+    @objc private func confirmCloudRecovery() {
+        model.reload()
+        refresh()
+        let config = model.configuration
+        guard model.cloudChangePending, let target = model.displayedCloudTarget else { return }
+        func state(_ enabled: Bool) -> String { enabled ? "开" : "关" }
+        func grant(_ granted: Bool?, _ address: String?) -> String {
+            granted == true && address == target ? "已授权" : "未授权"
+        }
+        let message = """
+        上次未保存的撤销可能已丢失。请核对磁盘上的设置。
+        目的地址：\(target)
+        模型：\(config.cloudModel)　密钥：\(config.cloudApiKey?.isEmpty == false ? "有" : "无")
+        AI：\(state(config.aiMasterEnabled))　提供方：\(config.provider == .cloud ? "云端" : "本机")　隐私模式：\(state(config.privacyMode))
+        候选：\(state(config.l2Enabled))，\(grant(config.l2Consent?.granted, config.l2Consent?.target))
+        L3：\(state(config.l3AutoSentenceCorrection))，\(grant(config.l3AutoConsent?.granted, config.l3AutoConsent?.target))
+        语音：\(state(config.voiceEnabled))　精修：\(state(config.voiceSettings.refinementEnabled))，\(grant(config.voiceCloudConsent?.isValid, config.voiceCloudConsent?.target))
+        """
+        confirm("恢复云端", message, "恢复云端") { [weak self] in
+            guard let self else { return }
+            self.refreshAfterSave(self.model.resumeCloud(confirmed: config))
+        }
+    }
+
     private func cloudConsentExplanation() -> String {
         guard model.configuration.provider == .cloud else {
             return "先选择云端提供方；保存 API key 不会自动产生授权。"
@@ -870,7 +897,7 @@ private extension MainAppVoiceCoordinator {
         case .voiceDisabled: "语音未启用"
         case .refinementDisabled: "终稿精炼未启用，原始听写保留"
         case .aiMasterDisabled: "AI 总开关关闭，原始听写保留"
-        case .changePending: "云端设置未完成保存，请重新保存。"
+        case .changePending: "请到云端设置核对并选择「恢复云端」。"
         case .privacyModeEnabled: "隐私模式已启用，语音云端精炼已禁用，原始听写保留"
         case .missingConsent: "缺少独立语音云端授权，原始听写保留"
         case .staleOrigin: "授权主机已过期，原始听写保留"

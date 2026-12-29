@@ -20,6 +20,7 @@ private enum SettingsMutationError: Error, LocalizedError {
 protocol SettingsConfigurationOwner: AnyObject {
     var configuration: IOSConfiguration { get }
     var diagnostic: String { get }
+    func cloudDidResume(_ confirmed: IOSConfiguration)
     func persist(_ mutation: (IOSConfiguration) throws -> IOSConfiguration) -> Bool
 }
 
@@ -242,7 +243,7 @@ final class SettingsModel {
                 }
                 configuration = runtimeOwner.configuration
             } else {
-                configuration = try store.mutate(retryCloudChange: true, mutation)
+                configuration = try store.mutate(mutation)
             }
             configurationDiagnostic = successMessage
             rebuildDiagnostic()
@@ -353,6 +354,25 @@ final class SettingsModel {
     func updateCloudModel(_ model: String) -> Bool {
         saveCloudSettings { current in
             try current.withCloudSettings(endpoint: current.cloudEndpoint, model: model, key: .keep)
+        }
+    }
+
+    var cloudChangePending: Bool { store.cloudChangePending }
+
+    func resumeCloud(confirmed: IOSConfiguration) -> Bool {
+        do {
+            guard try store.resumeCloud(confirmed: confirmed) else {
+                reload(successMessage: "配置已变化，请重新核对后确认。")
+                return false
+            }
+            runtimeOwner?.cloudDidResume(confirmed)
+            configuration = confirmed
+            configurationDiagnostic = "云端暂停已解除，各用途仍须有效授权。"
+            rebuildDiagnostic()
+            return true
+        } catch {
+            reload(successMessage: "无法恢复云端。请先修复配置修订号或变更标记文件。")
+            return false
         }
     }
 
@@ -570,7 +590,7 @@ final class SettingsModel {
     }
 
     private func rebuildDiagnostic() {
-        let cloudStatus = store.cloudChangePending ? "云端设置未完成保存，云端发送已暂停。请检查并重新保存。" : ""
+        let cloudStatus = store.cloudChangePending ? "云端设置未完成保存，云端发送已暂停。请到云端设置核对并选择「恢复云端」。" : ""
         diagnostic = [cloudStatus, configurationDiagnostic, resourceDiagnostic, learningDiagnostic, dictionaryDiagnostic,
                       advancedDiagnostic, auxiliarySelectionDiagnostic, noticeDiagnostic]
             .filter { !$0.isEmpty }

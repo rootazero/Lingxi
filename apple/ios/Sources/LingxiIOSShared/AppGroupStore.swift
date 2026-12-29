@@ -21,9 +21,15 @@ public struct IOSConfigurationLiveSignal: Sendable {
     fileprivate let revision: UInt64
 
     public func currentCloudRevision() -> UInt64? {
-        guard let revision = currentRevision(), !AppGroupStore.cloudChangePending(in: url.deletingLastPathComponent())
-        else { return nil }
-        return revision
+        currentCloudRevision(betweenChecks: {})
+    }
+
+    func currentCloudRevision(betweenChecks: () throws -> Void) rethrows -> UInt64? {
+        // The writer marks, replaces, then unmarks. Check the marker FIRST: reversing
+        // these reads would accept an old revision across a complete replacement.
+        guard !AppGroupStore.cloudChangePending(in: url.deletingLastPathComponent()) else { return nil }
+        try betweenChecks()
+        return currentRevision()
     }
 
     public func currentRevision() -> UInt64? {
@@ -181,7 +187,7 @@ public struct AppGroupStore: IOSConfigurationStore, Sendable {
         do {
             try withConfigurationLock(directory: directoryURL) {
                 let current = try readRecord(at: url)
-                _ = try commit(configuration, replacing: current, in: directoryURL, retryCloudChange: false)
+                _ = try commit(configuration, replacing: current, in: directoryURL)
             }
         } catch let error as IOSConfigurationStoreError { throw error }
         catch { throw .writeFailed }
@@ -189,21 +195,35 @@ public struct AppGroupStore: IOSConfigurationStore, Sendable {
 
     /// Applies one user action to the latest validated configuration while holding the
     /// fixed inter-process lock through read, revision, and private atomic replacement.
-    public func mutate(retryCloudChange: Bool = false,
-                       _ mutation: (IOSConfiguration) throws -> IOSConfiguration) throws -> IOSConfiguration {
+    public func mutate(_ mutation: (IOSConfiguration) throws -> IOSConfiguration) throws -> IOSConfiguration {
         guard let directoryURL else { throw IOSConfigurationStoreError.sharedContainerUnavailable }
         let url = directoryURL.appendingPathComponent("config.json")
         return try withConfigurationLock(directory: directoryURL) {
             let current = try readRecord(at: url)
             let requested = try mutation(current.configuration)
-            return try commit(requested, replacing: current, in: directoryURL, retryCloudChange: retryCloudChange)
+            return try commit(requested, replacing: current, in: directoryURL)
+        }
+    }
+
+    /// Only an explicit confirmation in the App can remove a pre-existing marker.
+    public func resumeCloud(confirmed: IOSConfiguration) throws -> Bool {
+        guard storage == .shared, let directoryURL else { throw IOSConfigurationStoreError.sharedContainerUnavailable }
+        return try withConfigurationLock(directory: directoryURL) {
+            let current = try load()
+            guard current == confirmed else { return false }
+            guard current.behaviorRevision < .max else { throw IOSConfigurationStoreError.revisionExhausted }
+            let marker = directoryURL.appendingPathComponent(Self.cloudMarker)
+            var info = stat()
+            guard marker.path.withCString({ lstat($0, &info) }) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  marker.path.withCString({ unlink($0) }) == 0 else { throw IOSConfigurationStoreError.writeFailed }
+            return true
         }
     }
 
     // Called under the inter-process lock. A keyboard scheme save cannot clear an interrupted App change.
     private func commit(_ requested: IOSConfiguration,
                         replacing current: (configuration: IOSConfiguration, object: [String: Any]),
-                        in directory: URL, retryCloudChange: Bool) throws -> IOSConfiguration {
+                        in directory: URL) throws -> IOSConfiguration {
         let old = current.configuration
         let changingCloud = storage == .shared && (
             old.cloudEndpoint != requested.cloudEndpoint || old.cloudModel != requested.cloudModel
@@ -213,7 +233,8 @@ public struct AppGroupStore: IOSConfigurationStore, Sendable {
             || old.l3AutoConsent != requested.l3AutoConsent || old.voiceCloudConsent != requested.voiceCloudConsent
             || old.l3AutoSentenceCorrection != requested.l3AutoSentenceCorrection
             || old.voiceEnabled != requested.voiceEnabled || old.voiceSettings.refinementEnabled != requested.voiceSettings.refinementEnabled
-            || (retryCloudChange && cloudChangePending))
+        )
+        let hadMarker = cloudChangePending
         let marker = directory.appendingPathComponent(Self.cloudMarker)
         if changingCloud {
             let fd = marker.path.withCString { open($0, O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0o600) }
@@ -224,7 +245,7 @@ public struct AppGroupStore: IOSConfigurationStore, Sendable {
         let versioned = requested.withBehaviorRevision(try nextRevision(after: old))
         try writeConfiguration(versioned, preserving: current.object,
                                to: directory.appendingPathComponent("config.json"), directory: directory)
-        if changingCloud, marker.path.withCString({ unlink($0) }) != 0 { throw IOSConfigurationStoreError.writeFailed }
+        if changingCloud, !hadMarker, marker.path.withCString({ unlink($0) }) != 0 { throw IOSConfigurationStoreError.writeFailed }
         return versioned
     }
 

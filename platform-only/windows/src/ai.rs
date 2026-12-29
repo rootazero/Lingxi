@@ -675,6 +675,12 @@ fn valid_model(model: &str) -> bool {
 
 // Old Windows builds expanded only the root and paths ending in /v1.
 fn legacy_cloud_target(endpoint: &str) -> Option<String> {
+    if endpoint
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
     let address = endpoint.strip_prefix("https://")?;
     if address.contains(['?', '@']) {
         return None;
@@ -781,6 +787,34 @@ mod tests {
             .unwrap();
             assert_eq!(prefs.cloud_model, expected);
             assert!(!prefs.cloud_send_ready());
+        }
+    }
+
+    #[test]
+    fn cloud_key_binding_vectors() {
+        let rows: Vec<Value> =
+            serde_json::from_str(include_str!("../../../testdata/cloud-key-bindings.json"))
+                .unwrap();
+        for row in rows {
+            let prefs = AiPreferences::from_json(&row["config"]).unwrap();
+            assert_eq!(prefs.has_cloud_key(), row["usable"].as_bool().unwrap());
+            assert_eq!(prefs.cloud_model, "example");
+        }
+    }
+
+    #[test]
+    fn cloud_key_migration_checks_original_authority() {
+        for (endpoint, usable) in [
+            (" https://example.org", false),
+            ("https://example.org ", false),
+            ("HTTPS://example.org", false),
+            ("https://EXAMPLE.org:443", true),
+        ] {
+            let source = serde_json::json!({"cloudEndpoint":endpoint,"cloudApiKey":"fixture"});
+            assert_eq!(
+                AiPreferences::from_json(&source).unwrap().has_cloud_key(),
+                usable
+            );
         }
     }
 

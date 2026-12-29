@@ -3,6 +3,23 @@ import Testing
 @testable import LingxiIOSShared
 
 struct IOSCloudConfigurationTests {
+    @Test func legacyModelIsTrimmedOnDecode() throws {
+        let config = try JSONDecoder().decode(IOSConfiguration.self, from: Data(#"{"schemaVersion":1,"scheme":"xiaohe","cloudModel":"  test  "}"#.utf8))
+        #expect(config.cloudModel == "test")
+    }
+
+    @Test func cloudKeyBindingVectors() throws {
+        struct Vector: Decodable { let usable: Bool; let config: IOSConfiguration }
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../testdata/cloud-key-bindings.json")
+        let rows = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [Any])
+        for row in rows {
+            let vector = try JSONDecoder().decode(Vector.self, from: JSONSerialization.data(withJSONObject: row))
+            #expect((vector.config.cloudApiKey != nil) == vector.usable)
+            #expect(vector.config.cloudModel == "example")
+        }
+    }
+
     @Test func immutableReplacementAndUnknownFieldsSurviveSave() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

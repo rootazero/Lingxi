@@ -315,10 +315,17 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         fuzzyUanUang = try c.decodeIfPresent(Bool.self, forKey: .fuzzy_uan_uang) ?? false
         cloudEndpoint = try c.decodeIfPresent(String.self, forKey: .cloudEndpoint)
             ?? "https://api.deepseek.com/v1/chat/completions"
-        cloudModel = try c.decodeIfPresent(String.self, forKey: .cloudModel) ?? "deepseek-chat"
+        cloudModel = (try c.decodeIfPresent(String.self, forKey: .cloudModel) ?? "deepseek-chat")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         cloudApiKey = try c.decodeIfPresent(String.self, forKey: .cloudApiKey)
-        cloudKeyTarget = try c.decodeIfPresent(String.self, forKey: .cloudKeyTarget)
-        if let cloudKeyTarget, cloudKeyTarget != (try? CloudEndpoint(cloudEndpoint).consentTarget) { cloudApiKey = nil }
+        if c.contains(.cloudKeyTarget) {
+            if let binding = try? c.decode(String.self, forKey: .cloudKeyTarget),
+               binding == (try? CloudEndpoint(cloudEndpoint).consentTarget) {
+                cloudKeyTarget = binding
+            } else {
+                cloudApiKey = nil
+            }
+        }
         voiceCloudConsent = try c.decodeIfPresent(VoiceCloudConsent.self, forKey: .voiceCloudConsent)
         l2Consent = try c.decodeIfPresent(L2ConsentRecord.self, forKey: .l2Consent)
 

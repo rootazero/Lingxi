@@ -51,6 +51,39 @@ struct VoiceCloudConsentTests {
         return try await router.refine(text: "Hello", locale: Locale(identifier: "en-US"), requestID: id)
     }
 
+    @Test func cloudKeyBindingVectors() throws {
+        struct Vector: Decodable { let usable: Bool; let config: LingxiConfiguration }
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../testdata/cloud-key-bindings.json")
+        let rows = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [Any])
+        for row in rows {
+            let vector = try JSONDecoder().decode(Vector.self, from: JSONSerialization.data(withJSONObject: row))
+            #expect((vector.config.cloudApiKey != nil) == vector.usable)
+            #expect(vector.config.cloudModel == "example")
+        }
+    }
+
+    @Test func legacyModelWorksAfterGrantingVoiceOnly() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try configuredStore()
+        let url = directory.appendingPathComponent("config.json")
+        var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        json["cloudModel"] = "  test  "
+        json.removeValue(forKey: "cloudKeyTarget")
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        var config = try store.load()
+        #expect(config.cloudModel == "test")
+        config.voiceCloudConsent = .init(origin: "https://voice.example", target: destination, policyRevision: 1, granted: true)
+        try store.save(config)
+        let transport = FakeCloudTransport()
+        let voice = pipeline(store, transport)
+        let result = Task { try await refine(voice) }
+        for _ in 0..<1000 where transport.startCount == 0 { await Task.yield() }
+        try #require(transport.startCount == 1)
+        transport.complete(.success("Hello."))
+        #expect(try await result.value == "Hello.")
+    }
+
     @Test func cloudKeyTargetPersistsUntilClear() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try configuredStore()

@@ -526,9 +526,16 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         behaviorRevision = try values.decodeIfPresent(UInt64.self, forKey: .behavior_revision) ?? 0
         cloudApiKey = try values.decodeIfPresent(String.self, forKey: .cloudApiKey)
         cloudEndpoint = try values.decodeIfPresent(String.self, forKey: .cloudEndpoint) ?? IOSCloudSettings.defaultEndpoint
-        cloudKeyTarget = try values.decodeIfPresent(String.self, forKey: .cloudKeyTarget)
-        if let cloudKeyTarget, cloudKeyTarget != (try? CloudEndpoint(cloudEndpoint).consentTarget) { cloudApiKey = nil }
-        cloudModel = try values.decodeIfPresent(String.self, forKey: .cloudModel) ?? IOSCloudSettings.defaultModel
+        if values.contains(.cloudKeyTarget) {
+            if let binding = try? values.decode(String.self, forKey: .cloudKeyTarget),
+               binding == (try? CloudEndpoint(cloudEndpoint).consentTarget) {
+                cloudKeyTarget = binding
+            } else {
+                cloudApiKey = nil
+            }
+        }
+        cloudModel = (try values.decodeIfPresent(String.self, forKey: .cloudModel) ?? IOSCloudSettings.defaultModel)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         voiceSettings = IOSVoiceSettings(
             enabled: (try? values.decode(Bool.self, forKey: .voiceEnabled)) ?? false,
             localeIdentifier: (try? values.decode(String.self, forKey: .voiceLocaleIdentifier)) ?? Locale.current.identifier,

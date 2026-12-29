@@ -11,20 +11,36 @@ final class TranslationSettingsController: ObservableObject {
     static let shared = TranslationSettingsController()
     @Published var configuration = LingxiConfiguration.default
     @Published var key = ""
+    @Published var clearKey = false
     @Published var approved = false
     @Published var showKey = false
     @Published var status = ""
     @Published var modelBusy = false
     @Published var modelStatus = ""
     private var modelTask: Task<Void, Never>?
-    private let store = LingxiConfigurationStore()
+    private let store: LingxiConfigurationStore
+    private var displayed: LingxiConfiguration?
     private var window: NSWindow?
+
+    init(store: LingxiConfigurationStore = .shared) { self.store = store }
+
+    func reload() throws {
+        key = ""
+        clearKey = false
+        showKey = false
+        displayed = nil
+        configuration = try store.load()
+        displayed = configuration
+        approved = Self.isApproved(configuration)
+    }
+
+    private static func isApproved(_ value: LingxiConfiguration) -> Bool {
+        (try? TranslationEndpointPolicy.validate(endpoint: value.cloudEndpoint, approval: value.translationEndpointApproval)) != nil
+    }
 
     func show() {
         do {
-            configuration = try store.load()
-            key = configuration.cloudApiKey ?? ""
-            approved = (try? TranslationEndpointPolicy.validate(endpoint: configuration.cloudEndpoint, approval: configuration.translationEndpointApproval)) != nil
+            try reload()
             status = ""
             modelStatus = FileManager.default.fileExists(atPath: HYMTModelCatalog.installedURL.path)
                 ? "模型已下载；首次使用前会验证完整性。" : "尚未下载离线模型。"
@@ -67,21 +83,50 @@ final class TranslationSettingsController: ObservableObject {
 
     func save() {
         do {
-            let endpoint = configuration.cloudEndpoint
-            let address = try CloudEndpoint(endpoint)
-            let approval = approved ? TranslationEndpointApproval(endpoint: address.consentTarget) : nil
-            InputController.active?.beginCloudSettingsChange()
             var fresh = try store.load()
-            fresh.aiEnabled = configuration.aiEnabled
-            fresh.provider = configuration.provider
-            fresh.inputModeSwitchBehavior = configuration.inputModeSwitchBehavior
-            fresh.translationSourceMode = configuration.translationSourceMode
-            fresh.translationTargetLanguage = configuration.translationTargetLanguage
-            try fresh.updateCloud(endpoint: endpoint, model: configuration.cloudModel.trimmingCharacters(in: .whitespacesAndNewlines),
-                                  key: key.isEmpty ? .clear : .set(key))
-            fresh.translationEndpointApproval = approval
+            guard let displayed, fresh.cloudEndpoint == displayed.cloudEndpoint,
+                  fresh.cloudModel == displayed.cloudModel, fresh.cloudApiKey == displayed.cloudApiKey,
+                  fresh.behaviorRevision == displayed.behaviorRevision,
+                  fresh.translationEndpointApproval == displayed.translationEndpointApproval,
+                  fresh.aiEnabled == displayed.aiEnabled, fresh.provider == displayed.provider else {
+                try reload()
+                status = "云端设置已变化，已刷新，请重新确认。"
+                return
+            }
+            let draft = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            let keyUpdate: CloudKeyUpdate = draft.isEmpty ? (clearKey ? .clear : .keep) : .set(draft)
+            let editingCloud = configuration.cloudEndpoint != displayed.cloudEndpoint
+                || configuration.cloudModel != displayed.cloudModel || keyUpdate != .keep
+                || approved != Self.isApproved(displayed)
+            if editingCloud {
+                let address = try CloudEndpoint(configuration.cloudEndpoint)
+                try fresh.updateCloud(endpoint: configuration.cloudEndpoint, model: configuration.cloudModel, key: keyUpdate)
+                fresh.translationEndpointApproval = approved ? .init(endpoint: address.consentTarget) : nil
+            }
+            if configuration.aiEnabled != displayed.aiEnabled { fresh.aiEnabled = configuration.aiEnabled }
+            if configuration.provider != displayed.provider { fresh.provider = configuration.provider }
+            if configuration.inputModeSwitchBehavior != displayed.inputModeSwitchBehavior {
+                fresh.inputModeSwitchBehavior = configuration.inputModeSwitchBehavior
+            }
+            if configuration.translationSourceMode != displayed.translationSourceMode {
+                fresh.translationSourceMode = configuration.translationSourceMode
+            }
+            if configuration.translationTargetLanguage != displayed.translationTargetLanguage {
+                fresh.translationTargetLanguage = configuration.translationTargetLanguage
+            }
+            let changingCloud = editingCloud || fresh.aiEnabled != displayed.aiEnabled || fresh.provider != displayed.provider
+            if changingCloud {
+                VoicePipeline.beginCloudSettingsChange(store: store)
+                InputController.active?.beginCloudSettingsChange()
+            }
             try store.save(fresh)
-            InputController.active?.translationSettingsSaved()
+            if changingCloud {
+                VoicePipeline.cloudSettingsSaved(store: store)
+                InputController.active?.translationSettingsSaved()
+            } else {
+                InputController.active?.reloadConfigurationMirrorFromStore()
+            }
+            try reload()
             status = "已保存。切回目标应用后，从输入法菜单打开翻译模式。"
         } catch { status = "保存失败，请检查地址和配置文件，密钥请填入 Key 栏。" }
     }
@@ -110,11 +155,20 @@ private struct TranslationSettings: View {
                 Text("OpenAI 兼容 API").tag(ProviderPolicy.cloud)
             }
             if controller.configuration.provider == .cloud {
-                TextField("完整请求地址", text: $controller.configuration.cloudEndpoint)
+                TextField("完整请求地址", text: Binding(get: { controller.configuration.cloudEndpoint }, set: { endpoint in
+                    if (try? CloudEndpoint(endpoint)) != (try? CloudEndpoint(controller.configuration.cloudEndpoint)) {
+                        controller.approved = false
+                        controller.key = ""
+                        controller.clearKey = false
+                    }
+                    controller.configuration.cloudEndpoint = endpoint
+                }))
                 TextField("模型名称", text: $controller.configuration.cloudModel)
                 if controller.showKey { TextField("API key", text: $controller.key) }
                 else { SecureField("API key（本地 Ollama 可留空）", text: $controller.key) }
-                Toggle("显示密钥", isOn: $controller.showKey)
+                Toggle("显示新密钥", isOn: $controller.showKey)
+                Toggle("清除已保存密钥（同一地址留空则保留）", isOn: $controller.clearKey)
+                    .disabled(!controller.key.isEmpty)
                 Text((try? CloudEndpoint(controller.configuration.cloudEndpoint).consentTarget) ?? "无效地址")
                 Toggle("允许将翻译原文发送到此地址", isOn: $controller.approved)
                 Text("DeepSeek、Qwen 等远程地址需要 HTTPS；本机 Ollama 可用 http://127.0.0.1:11434/v1/chat/completions。修改地址后须重新确认授权。")
@@ -135,11 +189,6 @@ private struct TranslationSettings: View {
                 Text(controller.modelStatus).font(.caption).foregroundStyle(.secondary)
             }
             HStack { Button("保存") { controller.save() }; Text(controller.status).font(.caption).foregroundStyle(.secondary) }
-        }
-        .onChange(of: controller.configuration.cloudEndpoint) { old, new in
-            guard (try? CloudEndpoint(old)) != (try? CloudEndpoint(new)) else { return }
-            controller.approved = false
-            controller.key = ""
         }
         .padding(20).frame(width: 580)
     }

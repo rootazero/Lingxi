@@ -261,6 +261,102 @@ final class PreferencesSidebarTests: XCTestCase {
     }
 
     @MainActor
+    func testTranslationRejectsStaleCloudEditsAndKeepsKeyForLanguageOnlySave() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
+        var config = LingxiConfiguration.default
+        config.provider = .cloud
+        try config.updateCloud(endpoint: config.cloudEndpoint, model: "test", key: .set("old"))
+        config.translationEndpointApproval = .init(endpoint: config.cloudEndpoint)
+        try store.save(config)
+        let editor = TranslationSettingsController(store: store)
+        try editor.reload()
+        XCTAssertTrue(editor.key.isEmpty)
+        XCTAssertTrue(editor.approved)
+        editor.configuration.translationTargetLanguage = "fr"
+        try config.updateCloud(endpoint: "https://example.org/team", model: "next", key: .set("new"))
+        try store.save(config)
+        editor.save()
+        XCTAssertEqual(try store.load(), config)
+        XCTAssertTrue(editor.status.contains("重新确认"))
+        XCTAssertEqual(editor.configuration.cloudEndpoint, config.cloudEndpoint)
+        XCTAssertFalse(editor.approved)
+        editor.configuration.translationTargetLanguage = "fr"
+        editor.save()
+        XCTAssertEqual(try store.load().translationTargetLanguage, "fr")
+        XCTAssertEqual(try store.load().cloudApiKey, "new")
+        editor.key = "replacement"
+        editor.save()
+        XCTAssertEqual(try store.load().cloudApiKey, "replacement")
+        XCTAssertTrue(editor.key.isEmpty)
+        editor.clearKey = true
+        editor.save()
+        XCTAssertNil(try store.load().cloudApiKey)
+        editor.key = "obsolete"
+        config = try store.load()
+        try config.updateCloud(endpoint: config.cloudEndpoint, model: config.cloudModel, key: .set("other"))
+        try store.save(config)
+        editor.save()
+        XCTAssertEqual(try store.load().cloudApiKey, "other")
+        XCTAssertTrue(editor.key.isEmpty)
+        XCTAssertTrue(editor.status.contains("重新确认"))
+    }
+
+    @MainActor
+    func testOrdinaryPreferencesSaveCannotRestoreOtherWindowsRevokedConsent() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
+        var config = LingxiConfiguration.default
+        config.provider = .cloud
+        config.aiEnabled = true
+        config.l3AutoConsent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: config.cloudEndpoint))
+        try store.save(config)
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { nil })
+        preferences.show(category: .cloud)
+        config.l3AutoConsent = nil
+        config.aiEnabled = false
+        config.provider = .local
+        config.behaviorRevision = 9
+        try store.save(config)
+        _ = preferences.perform(NSSelectorFromString("saveL2:"), with: NSButton())
+        let saved = try store.load()
+        XCTAssertNil(saved.l3AutoConsent)
+        XCTAssertFalse(saved.aiEnabled)
+        XCTAssertEqual(saved.provider, .local)
+        XCTAssertEqual(saved.behaviorRevision, 9)
+    }
+
+    @MainActor
+    func testCloudSaveRefreshesKeyPlaceholderAndMissingConsentReason() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
+        var config = LingxiConfiguration.default
+        try config.updateCloud(endpoint: config.cloudEndpoint, model: "test", key: .set("fixture"))
+        try store.save(config)
+        let preferences = PreferencesWindowController(configStore: store, activeController: { nil }, presentation: .headless)
+        preferences.show(category: .cloud)
+        let fields = descendants(of: try XCTUnwrap(preferences.window?.contentView)).compactMap { $0 as? NSTextField }
+        let endpoint = try XCTUnwrap(fields.first { $0.accessibilityIdentifier() == "Preferences.cloudEndpoint" })
+        let key = try XCTUnwrap(fields.first { $0.accessibilityIdentifier() == "Preferences.cloudAPIKey" })
+        endpoint.stringValue = "https://example.org/team"
+        _ = preferences.perform(NSSelectorFromString("saveCloudSettings:"), with: NSButton())
+        XCTAssertNil(try store.load().cloudApiKey)
+        XCTAssertEqual(key.placeholderString, PreferencesFieldSnapshot.cloudAPIKeyPlaceholder(isSet: false))
+        XCTAssertTrue(preferences.cloudStatusText.contains("请填写密钥"))
+        key.stringValue = "replacement"
+        _ = preferences.perform(NSSelectorFromString("saveCloudSettings:"), with: NSButton())
+        XCTAssertEqual(key.placeholderString, PreferencesFieldSnapshot.cloudAPIKeyPlaceholder(isSet: true))
+        XCTAssertTrue(preferences.cloudStatusText.contains("请先授权"))
+        XCTAssertTrue(key.stringValue.isEmpty)
+        endpoint.stringValue = "invalid"
+        _ = preferences.perform(NSSelectorFromString("saveCloudSettings:"), with: NSButton())
+        XCTAssertTrue(preferences.cloudStatusText.contains("保存失败"))
+    }
+
+    @MainActor
     private func descendants(of view: NSView) -> [NSView] {
         [view] + view.subviews.flatMap { descendants(of: $0) }
     }

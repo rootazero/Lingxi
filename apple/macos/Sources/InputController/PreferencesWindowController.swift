@@ -313,6 +313,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let saveL2Button = NSButton(title: "保存 AI 设置", target: nil, action: nil)
     /// 当前加载的 L2 设置（仅在主线程读写）。
     private var loadedL2: L2Settings = .defaults
+    private var displayedL2: L2Settings = .defaults
+    private var displayedCloud: CloudAISettings?
     /// 已加载的独立 L3 consent（与 L2 consent 分离，不自动迁移）。
     private var loadedL3Consent: L3AutoConsent?
     /// 测试覆盖点：默认走 `InputController.active?.l2SettingsStore`，测试可注入临时目录 store。
@@ -2543,6 +2545,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     @objc private func saveCloudSettings(_ sender: NSButton) {
+        guard displayedCloud == settingsStore.load() else {
+            readStoredValue()
+            showCloudStatus("云端设置已变化，已刷新，请重新确认。", error: true)
+            return
+        }
         let enteredKey = apiKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let key: CloudKeyUpdate = enteredKey.isEmpty ? .keep : .set(enteredKey)
         let settings = CloudAISettings(endpoint: endpointField.stringValue,
@@ -2558,12 +2565,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 try settingsStore.save(settings, key: key)
                 VoicePipeline.cloudSettingsSaved(store: configStore)
             }
+            let saved = settingsStore.load()
+            displayedCloud = saved
+            modelField.stringValue = saved.model
             apiKeyField.stringValue = ""
+            apiKeyField.placeholderString = PreferencesFieldSnapshot.cloudAPIKeyPlaceholder(isSet: !saved.apiKey.isEmpty)
+            refreshVoiceRouteSummary()
             loadedL3Consent = activeStore().loadL3AutoConsent()
             loadedL2.l3AutoConsent = loadedL3Consent
             updateL2Status(settings: loadedL2, endpoint: settings.endpoint)
             refreshL3Status()
-            showCloudStatus("云端设置已保存。更改目的地址后请重新填写密钥并授权。", error: false)
+            let reason = saved.apiKey.isEmpty ? "请填写密钥。" :
+                (CloudL2ConsentPolicy.authorizes(activeStore().loadConsent(), endpoint: saved.endpoint)
+                    ? "云端候选已授权。" : "请先授权当前地址用于云端候选。")
+            showCloudStatus("云端设置已保存。" + reason, error: false)
         } catch let error as CloudSettingsApplyError {
             showCloudStatus(Self.applyErrorMessage(error), error: true)
         } catch {
@@ -2584,6 +2599,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     private func readStoredValue() {
         let settings = settingsStore.load()
+        displayedCloud = settings
         endpointField.stringValue = settings.endpoint
         modelField.stringValue = settings.model
         responseSpeedPopup.selectItem(at: AIResponseSpeed.allCases.firstIndex(of: settings.responseSpeed) ?? 0)
@@ -2599,6 +2615,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let store = activeStore()
         let loaded = store.load()
         loadedL2 = loaded
+        displayedL2 = loaded
         aiEnabledCheckbox.state = loaded.aiMasterEnabled ? .on : .off
         l2EnabledCheckbox.state = loaded.l2Enabled ? .on : .off
         modePopup.selectItem(at: loaded.provider == .local ? 0 : 1)
@@ -3078,15 +3095,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         } else {
             consent = nil
         }
-        loadedL2.l3AutoSentenceCorrection = enable
-        loadedL2.l3AutoConsent = consent
+        var updated = activeStore().load()
+        updated.l3AutoSentenceCorrection = enable
+        updated.l3AutoConsent = consent
         let controller = activeController()
         do {
             if let controller {
-                try controller.applyL2Settings(loadedL2, consent: nil)
+                try controller.applyL2Settings(updated, consent: nil)
             } else {
-                try activeStore().save(loadedL2)
+                try activeStore().save(updated)
             }
+            loadedL2.l3AutoSentenceCorrection = enable
+            loadedL2.l3AutoConsent = consent
             loadedL3Consent = consent
             l3AutoCheckbox.state = enable ? .on : .off
             refreshL3Status()
@@ -3140,14 +3160,30 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             showAIStatus("保存失败：尾槽数量只允许 1 或 2。未写入任何设置。", error: true)
             return
         }
+        var updated = activeStore().load()
+        if loadedL2.aiMasterEnabled != displayedL2.aiMasterEnabled { updated.aiMasterEnabled = loadedL2.aiMasterEnabled }
+        if loadedL2.l2Enabled != displayedL2.l2Enabled { updated.l2Enabled = loadedL2.l2Enabled }
+        if loadedL2.provider != displayedL2.provider { updated.provider = loadedL2.provider }
+        if loadedL2.l2ReplacementSlots != displayedL2.l2ReplacementSlots { updated.l2ReplacementSlots = loadedL2.l2ReplacementSlots }
         do {
             if let controller = activeController() {
-                try controller.applyL2Settings(loadedL2, consent: nil)
+                try controller.applyL2Settings(updated, consent: nil)
                 showAIStatus("AI 设置已保存，活动控制器已更新。", error: false)
             } else {
-                try activeStore().save(loadedL2)
+                VoicePipeline.beginCloudSettingsChange(store: configStore, policy: true)
+                try activeStore().save(updated)
+                VoicePipeline.cloudSettingsSaved(store: configStore, policy: true)
                 showAIStatus("AI 设置已保存。控制器未激活。", error: false)
             }
+            displayedL2 = updated
+            loadedL2 = updated
+            loadedL3Consent = updated.l3AutoConsent
+            aiEnabledCheckbox.state = updated.aiMasterEnabled ? .on : .off
+            l2EnabledCheckbox.state = updated.l2Enabled ? .on : .off
+            modePopup.selectItem(at: updated.provider == .local ? 0 : 1)
+            tailSlotsPopup.selectItem(at: PreferencesValidation.popupIndex(forReplacementSlots: updated.l2ReplacementSlots))
+            l3AutoCheckbox.state = updated.l3AutoSentenceCorrection ? .on : .off
+            refreshVoiceRouteSummary()
         } catch {
             showAIStatus("保存失败：未提交所请求的 AI 设置。\(Self.describe(error))", error: true)
         }

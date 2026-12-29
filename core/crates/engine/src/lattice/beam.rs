@@ -103,6 +103,36 @@ impl PartialPath {
             .map(|(index, _)| index)
     }
 
+    #[cfg(feature = "join-competition")]
+    fn protect_competitor(
+        paths: &mut [Self],
+        nodes: &[Node],
+        lexicon: &Lexicon<'_>,
+        keys: &[u8],
+        width: usize,
+    ) -> bool {
+        let Some(index) = Self::competitor(paths, keys.len()) else {
+            return false;
+        };
+        // Both segmentations can fall outside the quota. Merge into the highest
+        // scoring equivalent before either path can be discarded.
+        let (earlier, rest) = paths.split_at_mut(index);
+        let Some(best) = rest.first_mut() else {
+            return false;
+        };
+        if let Some(representative) = earlier.iter_mut().find(|p| {
+            p.exact_keys == best.exact_keys
+                && p.same_state(best)
+                && same_output(p, best, nodes, lexicon, keys)
+        }) {
+            representative.merge_competition(best, keys.len());
+            representative.join.protected = width > 1;
+        } else {
+            best.join.protected = width > 1;
+        }
+        true
+    }
+
     fn same_state(&self, other: &Self) -> bool {
         self.last_word() == other.last_word()
             && self.ctx == other.ctx
@@ -226,12 +256,7 @@ fn prune(
 ) -> Vec<PartialPath> {
     paths.sort_by(order);
     #[cfg(feature = "join-competition")]
-    let competing = if let Some(index) = PartialPath::competitor(&paths, keys.len()) {
-        paths[index].join.protected = width > 1;
-        true
-    } else {
-        false
-    };
+    let competing = PartialPath::protect_competitor(&mut paths, nodes, lexicon, keys, width);
     #[cfg(not(feature = "join-competition"))]
     let competing = false;
     let mut kept: Vec<PartialPath> = Vec::with_capacity(width);
@@ -575,20 +600,15 @@ mod tests {
         assert_eq!(node.paths.len(), 2);
     }
 
-    fn equivalent_paths() -> (crate::base::Base, Vec<Node>, Vec<PartialPath>) {
+    fn equivalent_paths(prefixes: &[&str]) -> (crate::base::Base, Vec<Node>, Vec<PartialPath>) {
         let base = crate::base::Base::from_tsv(
-            "他\tta\t10\n她\tta\t10\n它\tta\t10\n们\tmen\t10\n他们\tta men\t10\n好\thao\t10\n",
+            "他\tta\t10\n她\tta\t10\n它\tta\t10\n塔\tta\t10\n们\tmen\t10\n他们\tta men\t10\n好\thao\t10\n",
         )
         .unwrap();
-        let id = |text: &str| {
-            base.dict
-                .entries()
-                .find(|entry| entry.text == text)
-                .unwrap()
-                .id
-        };
+        let dict = &base.dict;
+        let id = |text: &str| dict.entries().find(|entry| entry.text == text).unwrap().id;
         let mut nodes = vec![Node::root(Context::Start), Node::default(), Node::default()];
-        for (index, text) in ["他", "她", "它"].into_iter().enumerate() {
+        for (index, text) in prefixes.iter().enumerate() {
             nodes[1]
                 .paths
                 .push(path(0.0, (0, 0), arc(0, Some(id(text)), false)));
@@ -600,17 +620,14 @@ mod tests {
         whole.end = 2;
         whole.bounds = vec![1, 2];
         nodes[2].paths.push(path(0.0, (0, 0), whole));
-        let candidates = (0..4)
+        let hao = id("好");
+        let candidates = (0..=prefixes.len())
             .map(|index| {
-                let mut candidate = path(
-                    -1.0 - index as f32,
-                    (2, index),
-                    arc(2, Some(id("好")), false),
-                );
+                let mut candidate = path(-1.0 - index as f32, (2, index), arc(2, Some(hao), false));
                 candidate.exact_keys = 3;
-                candidate.ctx = Context::Word(id("好"));
+                candidate.ctx = Context::Word(hao);
                 #[cfg(feature = "join-competition")]
-                if index < 3 {
+                if index < prefixes.len() {
                     candidate.join.without_join = Some(candidate.score - 6.0);
                 }
                 candidate
@@ -621,20 +638,20 @@ mod tests {
 
     #[test]
     fn equivalent_text_and_reading_merge_across_word_segmentation() {
-        let (base, nodes, candidates) = equivalent_paths();
-        let lexicon = Lexicon::new(&base.dict, None);
+        let (base, nodes, candidates) = equivalent_paths(&["他", "她", "它"]);
+        let lex = Lexicon::new(&base.dict, None);
         assert!(same_output(
             &candidates[0],
             &candidates[3],
             &nodes,
-            &lexicon,
+            &lex,
             b"abc"
         ));
     }
 
     #[cfg(feature = "join-competition")]
     fn assert_joined_equivalent_paths(keep_middle: bool) {
-        let (base, nodes, mut candidates) = equivalent_paths();
+        let (base, nodes, mut candidates) = equivalent_paths(&["他", "她", "它"]);
         if !keep_middle {
             candidates.drain(1..3);
         }
@@ -667,6 +684,36 @@ mod tests {
     #[test]
     fn joined_equivalent_paths_merge_within_state_limit() {
         assert_joined_equivalent_paths(false);
+    }
+
+    #[cfg(feature = "join-competition")]
+    #[test]
+    fn joined_equivalent_paths_both_outside_quota_keep_best_predecessor() {
+        let (base, nodes, candidates) = equivalent_paths(&["她", "它", "塔", "他"]);
+        let config =
+            crate::config::EngineConfig::new(pinyin::InputScheme::by_name("quanpin").unwrap());
+        let scorer = Scorer::for_base(&base, &config);
+        let lex = scorer.lexicon();
+        for (width, limit) in [(8, 3), (3, 8)] {
+            let paths = candidates.clone();
+            let node = Node::from_candidates(paths, width, limit, &nodes, &lex, b"abc");
+            assert_eq!(node.paths.len(), 3);
+            let kept = &node.paths[2];
+            assert_eq!(kept.score, -4.0);
+            assert_eq!(kept.back, Some((2, 3)));
+            assert_eq!(kept.join.without_join, Some(-5.0));
+            assert!(kept.protected());
+            let tail = arc(3, kept.last_word(), false);
+            let step = scorer.transition(kept.ctx, &tail);
+            let next = kept.extend(2, &tail, &scorer).unwrap();
+            #[cfg(feature = "limit-prefix-join")]
+            assert_eq!(next.score, -5.0 + step);
+            #[cfg(not(feature = "limit-prefix-join"))]
+            assert_eq!(next.score, -4.0 + step);
+            assert_eq!(next.join.without_join, Some(-5.0 + step));
+            assert_eq!(next.back, Some((3, 2)));
+            assert!(!next.protected());
+        }
     }
 
     #[test]

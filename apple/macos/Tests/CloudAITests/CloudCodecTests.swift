@@ -197,6 +197,15 @@ import Testing
         #expect(try eligible("ming yue", selectedPrefix: "床前") == false)
     }
 
+    @Test func fenceLineBreaksAreLimitedToLFAndCRLF() {
+        for separator in ["\n", "\r\n", "\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}", "\r\r\n"] {
+            for tag in ["```json", "```"] {
+                let text = tag + separator + "{}" + separator + "```"
+                #expect(CloudEndpoint.unwrapJSONFence(text) == (["\n", "\r\n"].contains(separator) ? "{}" : text))
+            }
+        }
+    }
+
     @Test func cloudFencesAndLocalCompatibility() throws {
         let json = #"{"schema_version":1,"words":[{"text":"你","pinyin":"ni","type":"exact"}]}"#
         let request = Self.request()
@@ -940,6 +949,20 @@ import Testing
             #expect(Set(body.keys) == ["model", "messages", "stream"])
             #expect(body["stream"] as? Bool == false)
             #expect(body["model"] as? String == model)
+        }
+    }
+
+    @Test func presetParametersUseHostAcrossPortsAndModelNames() throws {
+        let witness = KeyboardWitness(originalKeys: "nihap", scheme: .quanpin, selectedPrefix: "")
+        for (host, model) in [("api.deepseek.com:8443", "deepseek-flash"), ("api.deepseek.com", "MiniMax-Text-01"),
+                              ("api.minimaxi.com", "deepseek-chat")] {
+            let config = try CloudL2Configuration(endpoint: "https://" + host, model: model, epoch: 1)
+            let data = try CloudL2Codec.encodeRank(Self.makeRequest(witness: witness), configuration: config)
+            let body = try Self.outerJSONObject(from: data)
+            #expect(body["max_tokens"] as? Int == 512)
+            #expect(body["response_format"] as? [String: String] == ["type": "json_object"])
+            #expect(body["enable_thinking"] == nil)
+            #expect(body["reasoning_effort"] as? String == (host.contains(":8443") ? "none" : nil))
         }
     }
 

@@ -253,6 +253,14 @@ final class CloudQuickReplyServiceTests: XCTestCase {
 
     // MARK: - 解析
 
+    func testQuickReplyStripsOnlyOneCompleteFence() throws {
+        let inner = "```\n收到\n```"
+        for (raw, expected) in [("```json\n" + inner + "\n```", inner), ("```\n收到", "```\n收到"),
+                                ("```\r收到\r```", "```\r收到\r```"), (" 收到 ", "收到")] {
+            XCTAssertEqual(try CloudQuickReplyService.decodeReply(from: Self.openAIResponse(raw)), expected)
+        }
+    }
+
     func testDecodesJSONEnvelopeAndTrimsFence() throws {
         let envelope = #"{"reply":"```\n收到，我马上处理。\n```"}"#
         let data = Self.openAIResponse(envelope)

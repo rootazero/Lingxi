@@ -334,28 +334,18 @@ public final class CloudQuickReplyService: Sendable {
         } catch {
             throw CloudQuickReplyError.invalidResponse
         }
-        return try normalizedReply(CloudEndpoint.unwrapJSONFence(content))
+        return try normalizedReply(content)
     }
 
     static func normalizedReply(_ raw: String) throws -> String {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 允许结构化 envelope；envelope 内部的正文再走一次围栏/空白归一。
-        if let envelope = try? JSONDecoder().decode(CloudQuickReplyEnvelope.self,
-                                                    from: Data(text.utf8)) {
-            text = envelope.reply
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = CloudEndpoint.unwrapJSONFence(trimmed)
+        if let envelope = try? JSONDecoder().decode(CloudQuickReplyEnvelope.self, from: Data(text.utf8)) {
+            // Only an unfenced envelope may carry a fenced reply.
+            text = text == trimmed ? CloudEndpoint.unwrapJSONFence(envelope.reply) : envelope.reply
         }
-        text = stripCodeFence(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw CloudQuickReplyError.emptyReply }
         return String(text.prefix(CloudQuickReplyPolicy.maxReplyCharacters))
-    }
-
-    /// 去掉模型偶尔包裹的 ``` 围栏（含语言标记行）。
-    private static func stripCodeFence(_ raw: String) -> String {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.hasPrefix("```") else { return text }
-        var body = text.split(separator: "\n", omittingEmptySubsequences: false).dropFirst()
-            .joined(separator: "\n")
-        if body.hasSuffix("```") { body = String(body.dropLast(3)) }
-        return body
     }
 }

@@ -725,7 +725,10 @@ impl AiPreferences {
 pub(crate) fn unwrap_json_fence(content: &str) -> &str {
     let text = content.trim();
     let Some((first, rest)) = text.split_once('\n') else { return content };
-    if !matches!(first.trim_end_matches('\r'), "```" | "```json") {
+    if !matches!(first.strip_suffix('\r').unwrap_or(first), "```" | "```json")
+        || text.contains(['\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'])
+        || text.split_inclusive('\n').any(|line| line.strip_suffix("\r\n").unwrap_or(line).contains('\r'))
+    {
         return content;
     }
     rest.strip_suffix("\n```").map(str::trim).unwrap_or(content)
@@ -804,6 +807,17 @@ fn local_origin(endpoint: &str) -> String {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn fence_line_breaks_are_limited_to_lf_and_crlf() {
+        for separator in ["\n", "\r\n", "\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}", "\r\r\n"] {
+            for tag in ["```json", "```"] {
+                let text = format!("{tag}{separator}{{}}{separator}```");
+                let expected = if matches!(separator, "\n" | "\r\n") { "{}" } else { &text };
+                assert_eq!(unwrap_json_fence(&text), expected);
+            }
+        }
+    }
 
     #[test]
     fn chat_parameters_and_fences_are_scoped_to_cloud() {

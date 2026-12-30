@@ -18,6 +18,14 @@ struct IOSL2CodecTests {
             #expect(custom["stream"] as? Bool == false)
             #expect(custom["model"] as? String == model)
         }
+        for (host, model) in [("api.deepseek.com:8443", "deepseek-flash"), ("api.deepseek.com", "MiniMax-Text-01"),
+                              ("api.minimaxi.com", "deepseek-chat")] {
+            let fields = try body(host, model)
+            #expect(fields["max_tokens"] as? Int == 512)
+            #expect(fields["response_format"] as? [String: String] == ["type": "json_object"])
+            #expect(fields["enable_thinking"] == nil)
+            #expect(fields["reasoning_effort"] as? String == (host.contains(":8443") ? "none" : nil))
+        }
         let mini = try body("api.minimaxi.com", "MiniMax-Text-01")
         let deep = try body("api.deepseek.com", "deepseek-chat")
         #expect(mini["enable_thinking"] as? Bool == false)
@@ -31,6 +39,15 @@ struct IOSL2CodecTests {
         #expect(mini.count == 6 && deep.count == 7)
         #expect(deep["response_format"] as? [String: String] == ["type": "json_object"])
         #expect(mini["temperature"] as? Double == 0.3 && deep["temperature"] as? Double == 0.3)
+    }
+
+    @Test func fenceLineBreaksAreLimitedToLFAndCRLF() {
+        for separator in ["\n", "\r\n", "\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}", "\r\r\n"] {
+            for tag in ["```json", "```"] {
+                let text = tag + separator + "{}" + separator + "```"
+                #expect(CloudEndpoint.unwrapJSONFence(text) == (["\n", "\r\n"].contains(separator) ? "{}" : text))
+            }
+        }
     }
 
     @Test func onlyCompleteFencesAreAcceptedForCloudResponses() throws {

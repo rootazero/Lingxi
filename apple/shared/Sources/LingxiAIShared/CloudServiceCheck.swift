@@ -11,6 +11,7 @@ extension CloudEndpoint {
     public static func unwrapJSONFence(_ content: String) -> String {
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.hasPrefix("```"), text.hasSuffix("```"),
+              !text.contains(where: { $0.isNewline && $0 != "\n" && $0 != "\r\n" }),
               let first = text.firstIndex(where: \.isNewline),
               let last = text.lastIndex(where: \.isNewline), first < last,
               ["```", "```json"].contains(String(text[..<first])),

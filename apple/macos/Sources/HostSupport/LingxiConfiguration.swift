@@ -668,6 +668,7 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
     public var directoryURL: URL { fileURL.deletingLastPathComponent() }
     private let lock = NSLock()
 
+    private let beforeRead: (@Sendable () -> Void)?
     private let beforeWrite: (@Sendable (LingxiConfiguration) throws -> Void)?
 
     public convenience init(fileURL: URL? = nil) {
@@ -675,7 +676,8 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
     }
 
     /// Allows tests to fail a specific write without changing filesystem permissions.
-    init(fileURL: URL?, beforeWrite: (@Sendable (LingxiConfiguration) throws -> Void)?) {
+    init(fileURL: URL?, beforeRead: (@Sendable () -> Void)? = nil, beforeWrite: (@Sendable (LingxiConfiguration) throws -> Void)?) {
+        self.beforeRead = beforeRead
         self.beforeWrite = beforeWrite
         if let fileURL { self.fileURL = fileURL }
         else {
@@ -690,6 +692,7 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
     }
 
     func loadIfPresent() throws -> LingxiConfiguration? {
+        beforeRead?()
         lock.lock(); defer { lock.unlock() }
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
         return try JSONDecoder().decode(LingxiConfiguration.self, from: Data(contentsOf: fileURL))

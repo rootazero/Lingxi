@@ -5,6 +5,7 @@
 
 import AIHostBridge
 import AppKit
+import os
 import LingxiVoiceHost
 import TranslationContracts
 import CloudAI
@@ -91,6 +92,48 @@ final class CloudL2SettingsTests: XCTestCase {
         await h.quiesce()
         XCTAssertTrue(h.bridge.batches.flatMap(\.effects).contains { if case .l2Request = $0 { return true }; return false })
         XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+    }
+
+    func testPrivacyAndSecureChangesDuringTypingDoNotLoadConfiguration() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("policy-reads")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let secure = OSAllocatedUnfairLock(initialState: false)
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"),
+            beforeRead: { reads.withLock { $0 += 1 } }, beforeWrite: nil)
+        try L2SettingsStore(configStore: store).save(CloudL2Fixtures.local)
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: nil, existingStore: store,
+            secureInputProvider: { secure.withLock { $0 } })
+        XCTAssertThrowsError(try InputController.saveCloudChange(store: store) { throw CocoaError(.fileWriteNoPermission) })
+        XCTAssertGreaterThan(reads.withLock { $0 }, 0)
+        reads.withLock { $0 = 0 }
+        h.type("ni")
+        h.controller.refreshPrivacyPolicy(client: h.client, context: "password=abc12345")
+        XCTAssertEqual(h.controller.lastPrivacyDecision?.aiAllowed, false)
+        h.type("hao")
+        XCTAssertEqual(h.controller.lastPrivacyDecision?.aiAllowed, true)
+        secure.withLock { $0 = true }
+        h.type("n")
+        XCTAssertTrue(h.controller.lastSecureForTrackB)
+        secure.withLock { $0 = false }
+        h.type("i")
+        XCTAssertFalse(h.controller.lastSecureForTrackB)
+        XCTAssertEqual(reads.withLock { $0 }, 0)
+    }
+
+    func testL3PolicyUsesLastActivationAndImmediatelyReflectsRevocation() throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        var settings = CloudL2Fixtures.cloud
+        settings.l3AutoSentenceCorrection = true
+        settings.l3AutoConsent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: "https://api.deepseek.com"))
+        try h.store.save(settings)
+        XCTAssertEqual(h.controller.currentCloudPolicy()?.l3AutoSentenceCorrection, false)
+        h.activate()
+        XCTAssertEqual(h.controller.currentCloudPolicy()?.l3AutoSentenceCorrection, true)
+        settings.l3AutoConsent = nil
+        try h.controller.applyL2Settings(settings, consent: nil)
+        XCTAssertNil(h.coordinator.cloudPolicy?.l3AutoConsent)
+        XCTAssertEqual(h.coordinator.cloudPolicy?.l3AutoSentenceCorrection, false)
     }
 
     func testNewControllerUsesSavedLocalAfterVoiceConsentFailure() async throws {

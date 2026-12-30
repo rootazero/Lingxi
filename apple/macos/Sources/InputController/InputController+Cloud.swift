@@ -163,11 +163,11 @@ extension InputController {
         guard let config = currentL2Config, currentClientToken != 0,
               config.mode == .local || !cloudSettingsFault else { return nil }
         let consent = currentL2Consent
-        let cloud = currentCloudSettings ?? cloudSettingsPersistence.loadSettings()
+        let cloud = currentCloudSettings ?? CloudAISettings(self.config)
         let normalizedEndpoint = cloud.endpoint
         let configuration = try? CloudL2Configuration(endpoint: normalizedEndpoint, model: cloud.model,
                                                           epoch: max(l2ConfigRevision, 1))
-        let l3Settings = l2SettingsStoreInternal.load()
+        let l3Settings = self.config.l2Settings
         let l3Origin = CloudL2Configuration.canonicalOrigin(forEndpoint: normalizedEndpoint)
         let l2Policy = Self.cloudPolicy(for: l3Settings, consent: consent, endpoint: normalizedEndpoint)
         var policy = CloudPolicy(
@@ -277,6 +277,8 @@ extension InputController {
         }
 
         config = updated
+        currentCloudSettings = CloudAISettings(updated)
+        currentL2Consent = updated.candidateConsent
         reconcileWubiScheme(updated, client: nil)
         guard !cloudSettingsFault else { return }
         l2ConfigRevision = configRevision

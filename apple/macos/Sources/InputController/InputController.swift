@@ -702,6 +702,8 @@ public final class InputController: IMKInputController {
             // 禁止 AI 与学习，L1 输入不受影响；下次成功的边界会重新置真。
             configMirrorLoaded = false
         }
+        currentCloudSettings = CloudAISettings(config)
+        currentL2Consent = config.candidateConsent
         let historyEnabled = config.clipboardHistoryEnabled
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated {
@@ -2172,6 +2174,9 @@ public final class InputController: IMKInputController {
         os_log(.info, log: logger, "[IC] consent: granted=%{public}@",
                String(describing: consent?.granted))
         let cloud = cloudSettingsPersistence.loadSettings()
+        currentCloudSettings = cloud
+        currentL2Consent = consent
+        if let saved { config = saved }
         if let accepted = currentL2Config {
             // Activation rule once a V2 snapshot was accepted: V2 only, never a legacy
             // config. `handleIdentity` hashes the bridge object, not the native handle, and
@@ -2195,7 +2200,6 @@ public final class InputController: IMKInputController {
                     l2CapabilityRevision = capabilityRevision
                     currentL2Config = publish
                     currentProviderPolicy = loaded.provider
-                    currentL2Consent = consent
                 }
             }
             lastSecureForTrackB = secure
@@ -2217,7 +2221,6 @@ public final class InputController: IMKInputController {
         )
         currentL2Config = v2
         currentProviderPolicy = loaded.provider
-        currentL2Consent = consent
         l2ConfigRevision = 1
         l2CapabilityRevision = 1
         lastSecureForTrackB = secure

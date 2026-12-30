@@ -39,6 +39,26 @@ fn manual_lookup_repeat_keeps_the_original_consumption_until_release() {
 }
 
 #[test]
+fn manual_lookup_consumes_slash_char_after_control_release_until_slash_up() {
+    let mut input = Normalizer::default();
+    let ctrl = Modifiers { ctrl: true, ..Default::default() };
+    let plain = Modifiers::default();
+    let slash = 0x35 << 16;
+    let repeated = slash | (1 << 30);
+    input.message(DOWN, 0x11, 0x1d << 16, ctrl);
+    assert!(input.message(DOWN, 0xbf, slash, ctrl).0);
+    input.message(UP, 0x11, 0x1d << 16, plain);
+    assert_eq!(input.message(DOWN, 0xbf, repeated, plain), (true, vec![]));
+    assert_eq!(input.message(CHAR, b'/' as usize, repeated, plain), (true, vec![]));
+    input.message(UP, 0xbf, slash, plain);
+    assert!(!input.message(DOWN, 0xbf, slash, plain).0);
+    let (consumed, events) = input.message(CHAR, b'/' as usize, slash, plain);
+    assert!(consumed);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].decoded_text, "/");
+}
+
+#[test]
 fn window_input_decodes_utf16_pair_and_actual_char_repeat_count() {
     let mut input = Normalizer::default();
     assert!(

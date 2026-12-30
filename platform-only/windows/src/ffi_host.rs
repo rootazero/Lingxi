@@ -437,6 +437,19 @@ impl FfiHost {
         self.l2.request()
     }
 
+    pub(crate) fn fail_l2_request(&mut self, now_ms: u64) -> Result<(), String> {
+        let identity = self
+            .l2
+            .current_request_identity()
+            .ok_or_else(|| "no L2 request is pending".to_owned())?;
+        // Reset(ProviderFailure) carries the original request identity, never an idle reset.
+        let mut payload = l2::AI_SCHEMA_VERSION.to_le_bytes().to_vec();
+        payload.extend_from_slice(&8_u32.to_le_bytes());
+        l2::process_event(self.handle.as_ptr(), identity, 19, now_ms, &payload)?;
+        self.l2.clear_request();
+        Ok(())
+    }
+
     pub(crate) fn deliver_l2_result(&mut self, payload: &[u8], now_ms: u64) -> Result<(), String> {
         let identity = self
             .l2

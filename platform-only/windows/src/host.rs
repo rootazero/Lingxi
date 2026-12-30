@@ -1806,6 +1806,22 @@ impl WindowsHost {
         Ok(self.snapshot())
     }
 
+    /// A failed worker may finish after a same-generation replacement has started.
+    pub fn fail_l2_request(
+        &mut self,
+        expected: &ffi::ai_wire::L2RequestEnvelope,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        let engine = self
+            .engine
+            .as_mut()
+            .ok_or_else(|| "engine is unavailable".to_owned())?;
+        if engine.pending_l2_request().as_ref() != Some(expected) {
+            return Err("stale L2 failure".to_owned());
+        }
+        engine.fail_l2_request(now_ms)
+    }
+
     pub fn deliver_l2_result(
         &mut self,
         payload: &[u8],

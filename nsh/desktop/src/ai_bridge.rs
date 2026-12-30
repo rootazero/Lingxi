@@ -254,6 +254,7 @@ pub async fn advance(this: Instance<DesktopHost>) -> AiStateObject {
             if s.host.fire_l2_wake(now).is_err() {
                 return None;
             }
+            let pending = s.host.pending_l2_request()?;
             let request = admission(&s.host, CLOUD_L2_FIELD_SCOPE);
             let id = identity(&s.host);
             let result = if s.host.ai_preferences().provider == ProviderPreference::Local {
@@ -264,29 +265,37 @@ pub async fn advance(this: Instance<DesktopHost>) -> AiStateObject {
             match result {
                 Ok(job) => {
                     s.ai.l2_status = "L2：请求中".into();
-                    Some((job, id))
+                    Some((job, id, pending))
                 }
                 Err(e) => {
+                    if e != lingxi_windows::provider::LocalL2Error::AlreadyStarted {
+                        let _ = s.host.fail_l2_request(&pending, now);
+                    }
                     s.ai.l2_status = format!("L2：未发送（{e:?}）");
                     None
                 }
             }
         });
-        if let Some((job, id)) = job {
+        if let Some((job, id, pending)) = job {
             let completion = blocking(move || job.wait()).await;
             if this.is_disposed() {
                 return disposed();
             }
             this.with_mut(|s| {
-                let Ok(c) = completion else {
-                    s.ai.l2_status = "L2：服务任务失败".into();
-                    return;
-                };
                 s.revalidate_workbench_target();
                 let now = s.host.ai_now_ms();
+                let Ok(c) = completion else {
+                    if identity(&s.host) == id && s.host.fail_l2_request(&pending, now).is_ok() {
+                        s.ai.l2_status = "L2：服务任务失败".into();
+                    }
+                    return;
+                };
                 let result = s.host.complete_local_l2_request(c, now);
                 if identity(&s.host) != id {
                     return;
+                }
+                if result.is_err() {
+                    let _ = s.host.fail_l2_request(&pending, now);
                 }
                 s.ai.l2_identity = None;
                 s.ai.l2_status = match result {

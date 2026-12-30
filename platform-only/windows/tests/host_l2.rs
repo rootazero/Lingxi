@@ -762,3 +762,25 @@ fn focus_loss_rejects_retained_versioned_request_result_and_old_wake() {
         .is_err());
     assert!(host.l2_overlay().is_none());
 }
+
+#[test]
+fn provider_failure_releases_only_the_current_l2_request() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 2);
+    host.process_key(key("ni"));
+    let (_, now, _) = host.pending_l2_wake().unwrap();
+    host.fire_l2_wake(now).unwrap();
+    let first = host.pending_l2_request().unwrap();
+    let before = host.output_snapshot();
+    let mut stale = first.clone();
+    stale.request_id += 1;
+    stale.stamp.request_id = stale.request_id;
+    assert!(host.fail_l2_request(&stale, now).is_err());
+    assert_eq!(host.pending_l2_request().as_ref(), Some(&first));
+    host.fail_l2_request(&first, now).unwrap();
+    assert!(host.pending_l2_request().is_none());
+    assert_eq!(host.output_snapshot(), before);
+    assert!(host.fail_l2_request(&first, now).is_err());
+}

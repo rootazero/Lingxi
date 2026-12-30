@@ -110,7 +110,6 @@ public final class InputController: IMKInputController {
     let secureInputProvider: @Sendable () -> Bool
     private var effectiveSchemeCode: UInt32 = HostConfig.schemeQuanpin
     private var lastSuccessfulPhoneticScheme: String?
-    private var pendingPhoneticScheme: String?
     private(set) var wubiFallbackReason: WubiFallbackReason?
     enum WubiFallbackReason { case tableUnavailable, readinessFailed, schemeRejected }
 
@@ -573,24 +572,12 @@ public final class InputController: IMKInputController {
         return preferred && ready && idle ? HostConfig.schemeWubi86 : nil
     }
 
-    func recordSuccessfulPhoneticScheme(_ scheme: String, in stored: inout LingxiConfiguration) {
-        pendingPhoneticScheme = nil
+    func recordSuccessfulPhoneticScheme(_ scheme: String, in stored: inout LingxiConfiguration, deferSave: Bool = false) {
         lastSuccessfulPhoneticScheme = scheme
-        guard stored.lastSuccessfulNonWubiScheme != scheme else { return }
-        var updated = stored
-        updated.lastSuccessfulNonWubiScheme = scheme
-        do {
-            try configStore.save(updated)
-            stored = updated
-        } catch {
-            NSLog("Could not persist successful phonetic scheme: %@", String(describing: error))
+        stored.lastSuccessfulNonWubiScheme = scheme
+        MainActor.assumeIsolated { [configStore] in
+            configStore.recordSuccessfulPhoneticScheme(scheme, deferSave: deferSave)
         }
-    }
-
-    private func persistPendingPhoneticScheme() {
-        guard let scheme = pendingPhoneticScheme,
-              var latest = L2SettingsStore(configStore: configStore).savedConfiguration() else { return }
-        recordSuccessfulPhoneticScheme(scheme, in: &latest)
     }
 
     func reconcileWubiScheme(_ stored: LingxiConfiguration, client: (any IMKTextInput)?, fromKeyDown: Bool = false) {
@@ -654,15 +641,11 @@ public final class InputController: IMKInputController {
         }
         if !isWubiActive {
             if !preferred {
-                if fromKeyDown {
+                if fromKeyDown && !configMirrorLoaded {
                     lastSuccessfulPhoneticScheme = stored.inputScheme
-                    if configMirrorLoaded, stored.lastSuccessfulNonWubiScheme != stored.inputScheme {
-                        config.lastSuccessfulNonWubiScheme = stored.inputScheme
-                        pendingPhoneticScheme = stored.inputScheme
-                    }
                 } else {
                     var updated = stored
-                    recordSuccessfulPhoneticScheme(stored.inputScheme, in: &updated)
+                    recordSuccessfulPhoneticScheme(stored.inputScheme, in: &updated, deferSave: fromKeyDown)
                     config = updated
                 }
             }
@@ -679,12 +662,14 @@ public final class InputController: IMKInputController {
 
     private func syncPersistedInputSettingsToBridge() {
         guard let bridge else { return }
-        var stored = (try? configStore.load(migratingAuxiliaryTablesWith: auxiliaryTableLibrary())) ?? .default
+        // 文件缺失或损坏时的临时全拼不能覆盖待重试的成功记录。
+        let loaded = try? configStore.loadIfPresent(migratingAuxiliaryTablesWith: auxiliaryTableLibrary())
+        var stored = loaded ?? .default
         let schemeCode = Self.initialSchemeCode(for: stored)
         do {
             if !isWubiActive {
                 try setEffectivePhoneticScheme(schemeCode, bridge: bridge)
-                if stored.inputMethod != .wubi {
+                if loaded != nil, stored.inputMethod != .wubi {
                     recordSuccessfulPhoneticScheme(stored.inputScheme, in: &stored)
                 }
             }
@@ -2066,7 +2051,7 @@ public final class InputController: IMKInputController {
         }
         guard let client = senderClient else { return }
         dictionaryUnavailableNotified = false
-        persistPendingPhoneticScheme()
+        MainActor.assumeIsolated { controller.configStore.persistPendingPhoneticScheme() }
         // 先回读输入模式配置（切换键/标点）：偏好窗口在别的实例上保存后，本实例下次激活生效。
         refreshInputModeSettings()
         let historyEnabled = config.clipboardHistoryEnabled
@@ -2255,7 +2240,6 @@ public final class InputController: IMKInputController {
     /// 固定顺序（§5）：发 Reset → 忽略返回帧 → 清 marked text → 隐藏面板 → 持久化。
     /// 全程**不做隐式提交**。
     public override func deactivateServer(_ sender: Any!) {
-        persistPendingPhoneticScheme()
         if Self.inputRouteProbeEnabled { Self.inputRouteProbeLog.notice("deactivate") }
         nonisolated(unsafe) let utilityController = self
         MainActor.assumeIsolated {
@@ -2315,7 +2299,8 @@ public final class InputController: IMKInputController {
             controller.cancelQuickReply()
         }
 
-        // 5) 持久化学习状态（安全输入下后端会跳过写盘，§7.3）。
+        // 5) 保存回退方案，再持久化学习状态（安全输入下后端会跳过学习写盘，§7.3）。
+        MainActor.assumeIsolated { controller.configStore.persistPendingPhoneticScheme() }
         hostContext.sync {
             persistPending = false
             try? bridge?.persist()

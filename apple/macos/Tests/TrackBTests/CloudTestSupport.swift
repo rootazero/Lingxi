@@ -237,7 +237,10 @@ final class cloudClient: NSObject, IMKTextInput {
         document = ns as String
         caret += (text as NSString).length
     }
-    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {}
+    private(set) var markedText = ""
+    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {
+        markedText = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
+    }
     func selectedRange() -> NSRange {
         guard reportsSelection else { return NSRange(location: NSNotFound, length: 0) }
         return selectionOverride ?? NSRange(location: caret, length: 0)

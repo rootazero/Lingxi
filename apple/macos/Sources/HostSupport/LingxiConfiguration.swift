@@ -641,6 +641,27 @@ public struct L2ConsentRecord: Codable, Equatable, Sendable {
 
 public final class LingxiConfigurationStore: @unchecked Sendable {
     public static let shared = LingxiConfigurationStore()
+    // IMK 的多个控制器共用一份待写记录。按键时即使镜像与目标相同，也可能已有更新的磁盘值。
+    @MainActor private var pendingPhoneticScheme: String?
+
+    @MainActor public func recordSuccessfulPhoneticScheme(_ scheme: String, deferSave: Bool) {
+        pendingPhoneticScheme = scheme
+        if !deferSave { persistPendingPhoneticScheme() }
+    }
+
+    @MainActor public func persistPendingPhoneticScheme() {
+        guard let scheme = pendingPhoneticScheme, var latest = try? loadIfPresent() else { return }
+        do {
+            if latest.lastSuccessfulNonWubiScheme != scheme {
+                latest.lastSuccessfulNonWubiScheme = scheme
+                try save(latest)
+            }
+            pendingPhoneticScheme = nil
+        } catch {
+            NSLog("Could not persist successful phonetic scheme: %@", String(describing: error))
+        }
+    }
+
     // A successful nested write must neither reopen an outer write nor erase a failure.
     @MainActor private var cloudWrites = 0
     @MainActor private var needsCloudConfirmation = false
@@ -701,19 +722,23 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
     /// 把旧版码表选择迁移为带来源的引用。迁移失败时保留旧字段，供 UI 通过诊断属性提示用户；
     /// 不会让 L1 或配置读取失败。
     public func load(migratingAuxiliaryTablesWith library: AuxiliaryTableLibrary) throws -> LingxiConfiguration {
-        let config = try load()
+        try loadIfPresent(migratingAuxiliaryTablesWith: library) ?? .default
+    }
+
+    public func loadIfPresent(migratingAuxiliaryTablesWith library: AuxiliaryTableLibrary) throws -> LingxiConfiguration? {
+        let saved = try loadIfPresent()
         auxiliaryMigrationDiagnostic = nil
-        guard config.auxiliary.selectedTable == nil else { return config }
+        var config = saved ?? .default
+        guard config.auxiliary.selectedTable == nil else { return saved }
         do {
-            guard let reference = try library.migrate(config.auxiliary.storedSelection) else { return config }
-            var migrated = config
-            migrated.auxiliary.select(reference)
-            try save(migrated)
-            return migrated
+            guard let reference = try library.migrate(config.auxiliary.storedSelection) else { return saved }
+            config.auxiliary.select(reference)
+            try save(config)
+            return config
         } catch {
             auxiliaryMigrationDiagnostic = "旧辅助码表迁移失败：\(error.localizedDescription)"
         }
-        return config
+        return saved
     }
 
     public private(set) var auxiliaryMigrationDiagnostic: String?

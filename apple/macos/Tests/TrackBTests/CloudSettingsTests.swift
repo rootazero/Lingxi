@@ -166,6 +166,167 @@ final class CloudL2SettingsTests: XCTestCase {
         }
     }
 
+    private func wubiFallbackStore(
+        lastScheme: String = "xiaohe",
+        beforeWrite: @escaping @MainActor (LingxiConfiguration) throws -> Void = { _ in }
+    ) throws -> LingxiConfigurationStore {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("wubi-fallback")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("config.json")
+        var initial = LingxiConfiguration.default
+        initial.inputScheme = "quanpin"
+        initial.lastSuccessfulNonWubiScheme = lastScheme
+        try LingxiConfigurationStore(fileURL: file).save(initial)
+        return LingxiConfigurationStore(fileURL: file, beforeWrite: { config in
+            try MainActor.assumeIsolated { try beforeWrite(config) }
+        })
+    }
+
+    private func wubiHost(_ store: LingxiConfigurationStore) throws -> CloudL2HostHarness {
+        try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: nil, seed: false,
+                               previousScheme: HostConfig.schemeWubi86, existingStore: store)
+    }
+
+    func testWubiDeactivationPreservesNewerPhoneticSelectionFromAnotherController() throws {
+        let store = try wubiFallbackStore()
+        let first = try wubiHost(store)
+        let second = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: nil,
+                                            seed: false, existingStore: store)
+        first.type("ni")
+        XCTAssertFalse(first.controller.isWubiActive)
+        XCTAssertEqual(try store.load().lastSuccessfulNonWubiScheme, "xiaohe")
+        try second.controller.applySettings(scheme: "ziranma", jianpin: false)
+        XCTAssertEqual(try store.load().lastSuccessfulNonWubiScheme, "ziranma")
+        first.controller.deactivateServer(first.client)
+        XCTAssertEqual(try store.load().lastSuccessfulNonWubiScheme, "ziranma")
+    }
+
+    func testWubiKeyFallbackSupersedesAnotherControllerDespiteStaleMirror() throws {
+        let store = try wubiFallbackStore(lastScheme: "quanpin")
+        let first = try wubiHost(store)
+        let second = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: nil,
+                                            seed: false, existingStore: store)
+        try second.controller.applySettings(scheme: "ziranma", jianpin: false)
+        XCTAssertEqual(first.controller.config.lastSuccessfulNonWubiScheme, "quanpin")
+        first.type("ni")
+        XCTAssertFalse(first.controller.isWubiActive)
+        var expected = try store.load()
+        XCTAssertEqual(expected.lastSuccessfulNonWubiScheme, "ziranma")
+        expected.lastSuccessfulNonWubiScheme = "quanpin"
+        first.controller.deactivateServer(first.client)
+        XCTAssertEqual(try store.load(), expected)
+    }
+
+    func testWubiDeactivationCleansUpBeforeSavingEvenWhenWriteThrows() throws {
+        for fail in [false, true] {
+            weak var observed: CloudL2HostHarness?
+            var writes = 0
+            let store = try wubiFallbackStore { _ in
+                let h = try XCTUnwrap(observed)
+                writes += 1
+                XCTAssertEqual(h.client.markedText, "")
+                XCTAssertNil(h.panel.visibleSnapshot)
+                let controller = h.controller
+                XCTAssertEqual(controller.hostContext.sync { controller.session?.isActive }, false)
+                if fail { throw CocoaError(.fileWriteNoPermission) }
+            }
+            let h = try wubiHost(store)
+            observed = h
+            h.type("ni")
+            XCTAssertFalse(h.client.markedText.isEmpty)
+            XCTAssertNotNil(h.panel.visibleSnapshot)
+            let controller = h.controller
+            XCTAssertEqual(controller.hostContext.sync { controller.session?.isActive }, true)
+            controller.deactivateServer(h.client)
+            XCTAssertEqual(writes, 1)
+            XCTAssertEqual(try store.load().lastSuccessfulNonWubiScheme, fail ? "xiaohe" : "quanpin")
+        }
+    }
+
+    func testWubiFailedDeferredWriteRetriesOnActivationWithLatestConfiguration() throws {
+        var attempts = 0
+        let store = try wubiFallbackStore { _ in
+            attempts += 1
+            if attempts == 1 { throw CocoaError(.fileWriteNoPermission) }
+        }
+        let h = try wubiHost(store)
+        h.type("ni")
+        h.controller.deactivateServer(h.client)
+        XCTAssertEqual(attempts, 1)
+        var changed = try store.load()
+        XCTAssertEqual(changed.lastSuccessfulNonWubiScheme, "xiaohe")
+        changed.inputScheme = "wubi"
+        changed.cloudModel = "outside-editor"
+        try LingxiConfigurationStore(fileURL: store.directoryURL.appendingPathComponent("config.json")).save(changed)
+        h.controller.activateServer(h.client)
+        changed.lastSuccessfulNonWubiScheme = "quanpin"
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(try store.load(), changed)
+    }
+
+    func testWubiFailedDirectRecordSupersedesPendingFallbackAndRetriesOnDeactivation() throws {
+        var attempts = 0
+        let store = try wubiFallbackStore { config in
+            guard config.lastSuccessfulNonWubiScheme == "ziranma" else { return }
+            attempts += 1
+            if attempts == 1 { throw CocoaError(.fileWriteNoPermission) }
+        }
+        let first = try wubiHost(store)
+        first.type("ni")
+        let second = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: nil,
+                                            seed: false, existingStore: store)
+        try second.controller.applySettings(scheme: "ziranma", jianpin: false)
+        XCTAssertEqual(attempts, 1)
+        var changed = try store.load()
+        XCTAssertEqual(changed.lastSuccessfulNonWubiScheme, "xiaohe")
+        changed.cloudModel = "outside-editor"
+        try store.save(changed)
+        first.controller.deactivateServer(first.client)
+        changed.lastSuccessfulNonWubiScheme = "ziranma"
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(try store.load(), changed)
+    }
+
+    func testWubiPendingRecordSurvivesUnreadableConfigurationAtActivation() throws {
+        for missing in [false, true] {
+            var fail = true
+            let store = try wubiFallbackStore { config in
+                if fail, config.lastSuccessfulNonWubiScheme == "ziranma" { throw CocoaError(.fileWriteNoPermission) }
+            }
+            let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: nil,
+                                           seed: false, existingStore: store)
+            try h.controller.applySettings(scheme: "ziranma", jianpin: false)
+            let file = store.directoryURL.appendingPathComponent("config.json")
+            let saved = try Data(contentsOf: file)
+            if missing { try FileManager.default.removeItem(at: file) }
+            else { try Data("{".utf8).write(to: file) }
+            h.controller.activateServer(h.client)
+            if missing { XCTAssertFalse(FileManager.default.fileExists(atPath: file.path)) }
+            else { XCTAssertThrowsError(try store.load()) }
+            try saved.write(to: file)
+            fail = false
+            h.controller.deactivateServer(h.client)
+            XCTAssertEqual(try store.load().lastSuccessfulNonWubiScheme, "ziranma")
+        }
+    }
+
+    func testWubiMatchingDiskRecordClearsPendingWithoutWriting() throws {
+        var writes = 0
+        let store = try wubiFallbackStore { _ in writes += 1 }
+        let h = try wubiHost(store)
+        h.type("ni")
+        let other = LingxiConfigurationStore(fileURL: store.directoryURL.appendingPathComponent("config.json"))
+        var changed = try other.load()
+        changed.lastSuccessfulNonWubiScheme = "quanpin"
+        try other.save(changed)
+        h.controller.deactivateServer(h.client)
+        changed.lastSuccessfulNonWubiScheme = "ziranma"
+        try other.save(changed)
+        h.controller.deactivateServer(h.client)
+        XCTAssertEqual(writes, 0)
+        XCTAssertEqual(try store.load(), changed)
+    }
+
     func testWubiFallbackWithoutSavedConfigurationKeepsFaultedPredictionDisabled() throws {
         let directory = try ConfigTestSupport.makeTemporaryDirectory("wubi-missing")
         defer { try? FileManager.default.removeItem(at: directory) }

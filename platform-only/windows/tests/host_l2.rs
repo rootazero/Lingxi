@@ -181,6 +181,56 @@ fn enable_l2(host: &mut WindowsHost, slots: u8) {
     .unwrap();
 }
 
+fn verified_control_chord(host: &mut WindowsHost, key: &str) {
+    use InputPhase::{KeyDown, KeyUp};
+    for (phase, logical, ctrl) in [
+        (KeyDown, "ControlLeft", true),
+        (KeyDown, key, true),
+        (KeyUp, key, true),
+        (KeyUp, "ControlLeft", false),
+    ] {
+        let mut input = window_input(phase, logical, "");
+        input.ctrl = ctrl;
+        host.process_verified_workbench_input(input);
+    }
+}
+
+#[test]
+fn verified_lookup_dispatches_during_debounce_and_keeps_overlay() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 1);
+    let frame = host.process_verified_workbench_input(window_input(InputPhase::Text, "", "ni"));
+    host.set_l2_first_row_count(frame.generation, 2).unwrap();
+    verified_control_chord(&mut host, "Slash");
+    assert_eq!(host.manual_l2().unwrap(), 1);
+    let result = valid_result(&host, "你妮", "ni");
+    host.deliver_l2_result(&result, host.ai_now_ms()).unwrap();
+    let token = host.l2_overlay().unwrap().token_ids[0];
+    verified_control_chord(&mut host, "Slash");
+    assert_eq!(host.manual_l2().unwrap(), 3);
+    assert_eq!(host.l2_overlay().unwrap().token_ids, vec![token]);
+}
+
+#[test]
+fn verified_lookup_other_control_chord_and_shift_toggle_invalidate() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 1);
+    host.process_key(key("ni"));
+    verified_control_chord(&mut host, "KeyV");
+    assert_eq!(host.manual_l2().unwrap(), 0);
+    host.process_key(key("h"));
+    assert!(host.pending_l2_wake().is_some());
+    host.process_verified_workbench_input(window_input(InputPhase::KeyDown, "ShiftLeft", ""));
+    assert!(host.pending_l2_wake().is_some());
+    host.process_verified_workbench_input(window_input(InputPhase::KeyUp, "ShiftLeft", ""));
+    assert_eq!(host.input_state().mode, lingxi_windows::input::InputMode::English);
+    assert_eq!(host.manual_l2().unwrap(), 0);
+}
+
 #[test]
 fn manual_l2_uses_current_wake_without_moving_selection_or_dispatching_twice() {
     let _guard = TEST_LOCK.lock().unwrap();

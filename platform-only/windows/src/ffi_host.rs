@@ -506,6 +506,11 @@ impl FfiHost {
             .is_ok_and(|frame| l2::promotion_installed(self.handle.as_ptr(), frame.generation))
     }
 
+    #[cfg(test)]
+    pub(crate) fn advance_clock(&mut self, millis: u64) {
+        self.started -= std::time::Duration::from_millis(millis);
+    }
+
     pub(crate) fn now_ms(&self) -> u64 {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }

@@ -635,12 +635,6 @@ impl WindowsHost {
                 self.snapshot()
             }
             InputPhase::KeyDown => {
-                // Win32 delivers a physical key before its decoded text. Keep published
-                // choices until the text arrives, and across ordinary L1 highlight moves.
-                let keep_overlay = input.decoded_text.is_empty()
-                    && (is_modifier_key(&input.logical_key)
-                        || matches!(input.logical_key.as_str(), "Unidentified" | "Tab" | "ArrowLeft" | "ArrowRight"));
-                self.invalidate_ai_input_context_with_overlay(keep_overlay);
                 if !input.repeat || input.logical_key != "Unidentified" {
                     self.last_candidate_repeat = None;
                 }
@@ -963,6 +957,16 @@ impl WindowsHost {
                 entry.combined = true;
             }
             return self.snapshot();
+        }
+        let lookup = input.logical_key == "Slash" && input.ctrl && !input.shift && !input.alt
+            && !input.meta && !input.alt_gr && self.input_mode == InputMode::Chinese
+            && !self.frame.preedit.is_empty();
+        if !lookup && !matches!(input.logical_key.as_str(), "AltLeft" | "AltRight" | "MetaLeft" | "MetaRight") {
+            // Win32 delivers a physical key before its decoded text. Keep published
+            // choices until the text arrives, and across ordinary L1 highlight moves.
+            let keep_overlay = input.decoded_text.is_empty()
+                && matches!(input.logical_key.as_str(), "Unidentified" | "Tab" | "ArrowLeft" | "ArrowRight");
+            self.invalidate_ai_input_context_with_overlay(keep_overlay);
         }
         self.mark_combined(&input.logical_key, !input.decoded_text.is_empty());
         if input.meta || (input.ctrl && !input.alt_gr) || (input.alt && !input.alt_gr) {
@@ -4015,6 +4019,46 @@ mod tests {
             cloud_consent: view.cloud_consent,
             cloud_key: SecretUpdate::Keep,
         }
+    }
+
+    #[test]
+    fn verified_lookup_reuses_automatic_request() {
+        use super::{InputPhase, WindowInput};
+        let root = std::env::temp_dir().join(format!("lingxi-lookup-{}", std::process::id()));
+        let mut host = WindowsHost::create(
+            DesktopConfig::default(),
+            super::HostPaths {
+                resources: crate::test_resources::resources(),
+                learning_dir: root.join("learning"),
+                config: ConfigStore::at(root.join("config.json")),
+            },
+        );
+        host.configure_ai(local_settings(&host)).unwrap();
+        let event = |phase, key: &str, ctrl| WindowInput {
+            phase, logical_key: key.into(), decoded_text: String::new(), ctrl,
+            shift: false, alt: false, meta: false, caps_lock: false, alt_gr: false, repeat: false,
+        };
+        let mut input = event(InputPhase::Text, "", false);
+        input.decoded_text = "ni".into();
+        host.process_verified_workbench_input(input);
+        let (_, deadline, _) = host.pending_l2_wake().unwrap();
+        host.engine.as_mut().unwrap().advance_clock(deadline);
+        host.fire_l2_wake(host.ai_now_ms()).unwrap();
+        let request = host.pending_l2_request().unwrap();
+        for input in [
+            event(InputPhase::KeyDown, "ControlLeft", true),
+            event(InputPhase::KeyDown, "Slash", true),
+            event(InputPhase::KeyUp, "Slash", true),
+            event(InputPhase::KeyUp, "ControlLeft", false),
+        ] {
+            host.process_verified_workbench_input(input);
+        }
+        let action = host.manual_l2().unwrap();
+        let pending = host.pending_l2_request();
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(action, 2);
+        assert_eq!(pending, Some(request));
     }
 
     #[test]

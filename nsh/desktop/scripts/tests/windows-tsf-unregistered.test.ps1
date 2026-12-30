@@ -27,13 +27,14 @@ function Invoke-Retirement($Expected) {
     & "$fixture\windows-tsf-retirement.ps1" -Operation retire -Uninstall -Unregistered -InstallRoot $root -AppId $id -Clsid $clsid -Profile $profile
     if ($LASTEXITCODE -ne $Expected) { throw "Expected retirement status $Expected, got $LASTEXITCODE" }
 }
-function Assert-Retained($Reason) {
-    Invoke-Retirement 1
+function Assert-Retained($Reason, $Expected = 34) {
+    Invoke-Retirement $Expected
     if (!(Test-Path $dll) -or (Test-Path $scheduled)) { throw "Unsafe deletion or retirement for $Reason" }
     "PASS no unregistered cleanup for $Reason"
 }
 try {
     New-Item -ItemType Directory -Path (Split-Path $dll) -Force | Out-Null
+    "Fixture $fixture $clsid $profile"
     $env:ProgramFiles = $fixture
     foreach ($name in 'windows-install-state','windows-upgrade-files','windows-tsf-retirement','windows-tsf-paths','windows-tsf-delete') {
         $source = Get-Content "$PSScriptRoot\..\$name.ps1" -Raw
@@ -41,9 +42,17 @@ try {
         if ($name -eq 'windows-install-state') {
             $source = $source.Replace('Assert-InteractiveAccount $sid','').Replace('$user.OpenSubKey($uninstallKey)', '$null')
         }
+        if ($name -eq 'windows-tsf-paths') {
+            $source = $source.Replace('$key = $Registry.OpenSubKey($path)', @'
+        if (Test-Path (Join-Path $PSScriptRoot 'unreadable')) { throw 'Injected registration read failure' }
+        $key = $Registry.OpenSubKey($path)
+'@
+            )
+        }
         if ($name -eq 'windows-tsf-retirement') {
             # Stop at the existing delayed retirement boundary. Never create a system task.
             $source = $source.Replace('            if (-not [IO.Directory]::Exists($store)) {', @'
+            if (Test-Path (Join-Path $PSScriptRoot 'fail-task')) { throw 'Injected scheduling failure' }
             Set-Content (Join-Path $PSScriptRoot 'scheduled') $Dll
             exit 0
             if (-not [IO.Directory]::Exists($store)) {
@@ -55,6 +64,7 @@ try {
     @'
 function Assert-LingxiMachinePath($Path) {
     Assert-LingxiNoReparse $Path
+    if ((Test-Path (Join-Path $PSScriptRoot 'unsafe-root')) -and $Path -eq (Join-Path $PSScriptRoot 'lingxi')) { throw 'Unsafe root ACL' }
     if ((Test-Path (Join-Path $PSScriptRoot 'unsafe')) -and $Path -like '*.dll') { throw 'Unsafe fixture ACL' }
 }
 '@ | Add-Content "$fixture\windows-tsf-paths.ps1"
@@ -106,7 +116,13 @@ function Assert-LingxiMachinePath($Path) {
     [IO.Directory]::Delete((Split-Path $unowned))
     'PASS inconsistent journal cannot authorize an unrelated DLL'
     Remove-ItemProperty $record LingxiTsfGeneration
+    Set-Content "$fixture\unreadable" 'deny'
+    Assert-Retained 'unreadable registration with no generation' 1
+    Remove-Item "$fixture\unreadable"
     Assert-Retained 'missing generation'
+    New-ItemProperty $record LingxiTsfGeneration -PropertyType DWord -Value 123 | Out-Null
+    Assert-Retained 'wrong generation type'
+    Remove-ItemProperty $record LingxiTsfGeneration
     Set-ItemProperty $record LingxiTsfGeneration ('A' + $generation.Substring(1))
     Assert-Retained 'invalid generation'
     Set-ItemProperty $record LingxiTsfGeneration $generation
@@ -118,8 +134,14 @@ function Assert-LingxiMachinePath($Path) {
     Set-ItemProperty $record UninstallString ('"' + (Join-Path $root 'unins000.exe') + '"')
     foreach ($key in $com,$tip) {
         New-Item $key -Force | Out-Null
-        try { Assert-Retained "partial binding $key" } finally { Remove-Item $key }
+        try { Assert-Retained "partial binding $key" 1 } finally { Remove-Item $key }
     }
+    & "$fixture\windows-tsf-retirement.ps1" -Operation retire -Uninstall -Unregistered -InstallRoot $root -AppId $id -Clsid $clsid -Profile $profile -Dll $dll
+    if ($LASTEXITCODE -ne 1 -or !(Test-Path $dll) -or (Test-Path $scheduled)) { throw 'Unexpected DLL argument accepted' }
+    'PASS unregistered cleanup rejects explicit DLL argument'
+    Set-Content "$fixture\unsafe-root" 'deny'
+    Assert-Retained 'unsafe root ACL'
+    Remove-Item "$fixture\unsafe-root"
     Set-Content "$fixture\unsafe" 'deny'
     Assert-Retained 'unsafe ACL'
     Remove-Item "$fixture\unsafe"
@@ -128,7 +150,12 @@ function Assert-LingxiMachinePath($Path) {
     New-Item -ItemType Junction -Path $directory -Target "$fixture\other" | Out-Null
     try { Assert-Retained 'junction' } finally { [IO.Directory]::Delete($directory); Move-Item "$fixture\other" $directory }
     $handle = [IO.File]::Open($dll,'Open','Read','Read')
-    try { Invoke-Retirement 0 } finally { $handle.Dispose() }
+    try {
+        Set-Content "$fixture\fail-task" 'failure'
+        Assert-Retained 'failed deferred retirement' 1
+        Remove-Item "$fixture\fail-task"
+        Invoke-Retirement 0
+    } finally { $handle.Dispose() }
     if (!(Test-Path $dll) -or (Get-Content $scheduled) -cne $dll) { throw 'Locked DLL not deferred' }
     Remove-Item $scheduled
     'PASS locked DLL reaches delayed retirement'
@@ -150,9 +177,14 @@ function Assert-LingxiMachinePath($Path) {
     'PASS unregistered uninstall leaves no version tree to block a fresh install'
     New-Item -ItemType Directory -Path $directory -Force | Out-Null
     Set-Content $dll 'legacy unowned fixture'
+    Assert-Retained 'missing uninstall record'
     Assert-State 21
     'PASS orphan version tree still blocks a fresh install'
 } finally {
     $env:ProgramFiles = $programFiles
-    foreach ($item in $record,$com,$tip,$fixture) { if (Test-Path $item) { Remove-Item $item -Recurse -Force } }
+    foreach ($item in $record,$com,$tip,$fixture) {
+        if (Test-Path $item) { Remove-Item $item -Recurse -Force }
+        if (Test-Path $item) { throw "Fixture left behind: $item" }
+    }
+    'Fixture cleanup verified'
 }

@@ -55,6 +55,54 @@ final class CloudL2IntegrationTests: XCTestCase {
         try control(h, down: false)
     }
 
+    func testManualModeSwitchCancelsRequestWithAndWithoutHistory() async throws {
+        for seeded in [true, false] {
+            try await verifyModeSwitch(.control, .control, 59, seed: seeded)
+        }
+    }
+
+    func testManualShiftAndCapsLockSwitchCancelRequest() async throws {
+        try await verifyModeSwitch(.shift, .shift, 56, seed: true)
+        try await verifyModeSwitch(.capsLock, .capsLock, 57, seed: false)
+    }
+
+    private func verifyModeSwitch(_ key: InputModeSwitchKey, _ flag: NSEvent.ModifierFlags,
+                                  _ code: UInt16, seed: Bool) async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local,
+            consent: CloudL2Fixtures.consent, seed: seed)
+        try h.controller.applyInputModeSettings(switchKey: key, chinesePunctuation: .halfwidth,
+                                                englishPunctuation: .halfwidth)
+        h.localL2.holdExactCandidate()
+        defer { h.localL2.releaseCandidate() }
+        h.type("ni")
+        XCTAssertTrue(try lookup(h))
+        for _ in 0..<1000 where h.localL2.requests.isEmpty { await Task.yield() }
+        let request = try XCTUnwrap(h.localL2.requests.first)
+        let marked = h.client.markedText
+        func modifier(_ down: Bool, at time: TimeInterval) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .flagsChanged, location: .zero,
+                modifierFlags: down ? flag : [], timestamp: time, windowNumber: 0, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code))
+            XCTAssertFalse(h.controller.handle(event, client: h.client))
+        }
+        h.controller.setUtilityInputMode(.chinese)
+        try modifier(true, at: 1)
+        try modifier(false, at: 2)
+        XCTAssertEqual(h.controller.inputMode, .chinese)
+        XCTAssertTrue(h.coordinator.canLookup)
+        try modifier(true, at: 3)
+        XCTAssertTrue(h.coordinator.canLookup)
+        try modifier(false, at: 3.1)
+        XCTAssertEqual(h.controller.inputMode, .english)
+        XCTAssertFalse(h.coordinator.canLookup)
+        XCTAssertEqual(h.client.markedText, marked)
+        h.localL2.releaseCandidate()
+        for _ in 0..<1000 where h.localL2.cancelledIDs.isEmpty && h.bridge.l2Deliveries == 0 { await Task.yield() }
+        XCTAssertEqual(h.localL2.cancelledIDs, [request.request_id])
+        XCTAssertEqual(h.bridge.l2Deliveries, 0)
+        XCTAssertNil(h.coordinator.l2Overlay)
+    }
+
     func testManualUnavailablePassesThroughAndRevokesHistory() throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
         h.type("ni")

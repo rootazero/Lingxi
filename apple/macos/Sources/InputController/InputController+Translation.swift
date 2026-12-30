@@ -10,6 +10,8 @@ extension InputController {
     @MainActor
     func setUtilityInputMode(_ mode: InputMode) {
         guard let client = hostContext.sync({ session?.client }), let bridge else { return }
+        let previousMode = inputMode
+        defer { if previousMode != inputMode { trackB?.reset() } }
         if mode == .translation {
             guard !secureInputProvider() else { return }
             do {

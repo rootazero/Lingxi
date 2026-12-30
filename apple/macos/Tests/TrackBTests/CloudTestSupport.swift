@@ -327,7 +327,9 @@ final class cloudLocalL2Spy: AIL2LanguageModelProvider, @unchecked Sendable {
         }
         return .init(stamp: request.stamp, words: [], associations: [])
     }
-    func cancel(request_id: UInt64) async {}
+    private var cancelled: [UInt64] = []
+    var cancelledIDs: [UInt64] { lock.withLock { cancelled } }
+    func cancel(request_id: UInt64) async { lock.withLock { cancelled.append(request_id) } }
     func cancelAll() async {}
 }
 

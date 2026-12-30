@@ -122,9 +122,12 @@ function Update-LingxiTsfPointers($Registry, [string]$Root, [string]$NewDll, $Pr
 
 function Assert-LingxiUnregistered($Registry, [guid]$Clsid) {
     $id = $Clsid.ToString('B')
-    foreach ($path in "Software\Classes\CLSID\$id", "Software\Microsoft\CTF\TIP\$id") {
+    # OpenSubKey also returns null for some read errors, so prove absence by listing the parent key.
+    foreach ($path in 'Software\Classes\CLSID', 'Software\Microsoft\CTF\TIP') {
         $key = $Registry.OpenSubKey($path)
-        if ($key) { $key.Dispose(); throw 'Unexpected TSF registration.' }
+        if (!$key) { throw "Cannot read TSF registrations: $path" }
+        try { if ($id -in $key.GetSubKeyNames()) { throw 'Unexpected TSF registration.' } }
+        finally { $key.Dispose() }
     }
 }
 

@@ -14,6 +14,7 @@ $tip = "HKCU:\Software\Microsoft\CTF\TIP\$clsid"
 $manifest = Join-Path $fixture 'manifest.json'
 $scheduled = Join-Path $fixture 'scheduled'
 $programFiles = $env:ProgramFiles
+$createdParents = @()
 function Assert-State($Expected) {
     & "$fixture\windows-install-state.ps1" -Scope machine -WithTsf -InstallRoot $root -AppId $id -Clsid $clsid -Profile $profile
     if ($LASTEXITCODE -ne $Expected) { throw "Expected state $Expected, got $LASTEXITCODE" }
@@ -36,6 +37,10 @@ try {
     New-Item -ItemType Directory -Path (Split-Path $dll) -Force | Out-Null
     "Fixture $fixture $clsid $profile"
     $env:ProgramFiles = $fixture
+    # The machine hive always has these parents. A user hive may not.
+    foreach ($parent in (Split-Path $com), (Split-Path $tip)) {
+        if (!(Test-Path $parent)) { New-Item $parent -Force | Out-Null; $createdParents += $parent }
+    }
     foreach ($name in 'windows-install-state','windows-upgrade-files','windows-tsf-retirement','windows-tsf-paths','windows-tsf-delete') {
         $source = Get-Content "$PSScriptRoot\..\$name.ps1" -Raw
         $source = $source.Replace("'LocalMachine'", "'CurrentUser'")
@@ -45,9 +50,10 @@ try {
         if ($name -eq 'windows-tsf-paths') {
             $source = $source.Replace('$key = $Registry.OpenSubKey($path)', @'
         if (Test-Path (Join-Path $PSScriptRoot 'unreadable')) { throw 'Injected registration read failure' }
-        $key = $Registry.OpenSubKey($path)
+        $key = if (Test-Path (Join-Path $PSScriptRoot 'unopened')) { $null } else { $Registry.OpenSubKey($path) }
 '@
             )
+            if (!$source.Contains("'unopened'")) { throw 'Cannot isolate registration reads' }
         }
         if ($name -eq 'windows-tsf-delete') {
             $source = $source.Replace('[LingxiRetiredFile]::Remove($Path)', @'
@@ -127,6 +133,10 @@ function Assert-LingxiMachinePath($Path) {
     Set-Content "$fixture\unreadable" 'deny'
     Assert-Retained 'unreadable registration with no generation' 1
     Remove-Item "$fixture\unreadable"
+    # OpenSubKey also returns null for read errors that it does not throw.
+    Set-Content "$fixture\unopened" 'deny'
+    Assert-Retained 'registration that cannot be opened with no generation' 1
+    Remove-Item "$fixture\unopened"
     Assert-Retained 'missing generation'
     New-ItemProperty $record LingxiTsfGeneration -PropertyType DWord -Value 123 | Out-Null
     Assert-Retained 'wrong generation type'
@@ -197,5 +207,6 @@ function Assert-LingxiMachinePath($Path) {
         if (Test-Path $item) { Remove-Item $item -Recurse -Force }
         if (Test-Path $item) { throw "Fixture left behind: $item" }
     }
+    foreach ($parent in $createdParents) { if (!(Get-ChildItem $parent)) { Remove-Item $parent } }
     'Fixture cleanup verified'
 }

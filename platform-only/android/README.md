@@ -10,7 +10,7 @@ Android 系统键盘使用 Kotlin，候选、全拼、双拼和九宫格使用�
 
 ## 构建
 
-安装 Android SDK 36、Build Tools 36.0.0、NDK 28.2.13676358、JDK 25、仓库 `rust-toolchain.toml` 指定的 Rust 和 NSH 0.11.0。确保 `cargo` 和 `nsh` 在 PATH 上。
+安装 Android SDK 36、Build Tools 36.0.0、NDK 28.2.13676358、JDK 25、仓库 `rust-toolchain.toml` 指定的 Rust 和 NSH 0.12.0。确保 `cargo` 和 `nsh` 在 PATH 上。
 
 ```powershell
 rustup target add aarch64-linux-android x86_64-linux-android

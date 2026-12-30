@@ -8,7 +8,7 @@ For the cross-platform boundary and target status, see [the platform architectur
 
 - Windows and PowerShell 5.1 or later.
 - Rust, Cargo, OpenSSL (`openssl.exe`, for the TLS test), and Inno Setup 6 (`ISCC.exe`) on `PATH`.
-- NSH 0.11.0, matching the exact `nsh-core` and `nsh-base` versions in `nsh/desktop/Cargo.toml`. Check the selected executable with `nsh --version`. The build script finds `nsh` on `PATH`, then falls back to `%LOCALAPPDATA%\nsh\bin\nsh.exe`.
+- NSH 0.12.0, matching the exact `nsh-core` and `nsh-base` versions in `nsh/desktop/Cargo.toml`. Check the selected executable with `nsh --version`. The build script finds `nsh` on `PATH`, then falls back to `%LOCALAPPDATA%\nsh\bin\nsh.exe`.
 - Set `LINGXI_DICTIONARY_CHANNEL_URL` to the published HTTPS dictionary channel in the build shell. The packaged app downloads dictionaries independently on first use; the installer does not contain dictionaries.
 - The official dictionaries at `core/data/out/base.lx` and `core/data/out/domain.lx` and the supplemental outputs needed by the tests. Generate missing outputs with the existing core workflow; these are development and test inputs only.
 

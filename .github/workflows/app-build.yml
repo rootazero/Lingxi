@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 env:
   LINGXI_DICTIONARY_CHANNEL_URL: https://raw.githubusercontent.com/rootazero/Lingxi/dictionary-channel/channels/stable.json
-  NSH_RELEASE: https://github.com/longbridge/nsh/releases/download/v0.11.0
+  NSH_RELEASE: https://github.com/longbridge/nsh/releases/download/v0.12.0
   CARGO_TERM_COLOR: never
 jobs:
   version:
@@ -98,7 +98,7 @@ jobs:
           rustup toolchain install
           rustup target add aarch64-linux-android x86_64-linux-android
           curl -fsSL --retry 3 "$NSH_RELEASE/nsh-linux-x86_64.tar.gz" -o "$RUNNER_TEMP/nsh.tar.gz"
-          echo "518c8536ce9c4bbcf47b5827af70404027a2bb7d287c05f1537d0dbbdd4dc287  $RUNNER_TEMP/nsh.tar.gz" | sha256sum -c
+          echo "51bfac1ad4a0cda659142aa786fb90de2f141ef26c8c93571348c13a9a693cb0  $RUNNER_TEMP/nsh.tar.gz" | sha256sum -c
           tar -xzf "$RUNNER_TEMP/nsh.tar.gz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/nsh/bin" >> "$GITHUB_PATH"
           echo "JAVA_HOME=$JAVA_HOME_25_X64" >> "$GITHUB_ENV"
@@ -200,7 +200,7 @@ jobs:
           rustup toolchain install
           $zip = "$env:RUNNER_TEMP\nsh.zip"
           Invoke-WebRequest "$env:NSH_RELEASE/nsh-windows-x86_64.zip" -OutFile $zip -MaximumRetryCount 3
-          if ((Get-FileHash $zip).Hash -ne '3872f4cb9644823488c3324f5f98fb683cda577813d0f3163d3d110a228822f6') { throw 'NSH checksum mismatch' }
+          if ((Get-FileHash $zip).Hash -ne 'd2301b25c0356f74ff3fdbcf738a527f0eaec168ede43b5263639e7460073430') { throw 'NSH checksum mismatch' }
           Expand-Archive $zip $env:RUNNER_TEMP
           "$env:RUNNER_TEMP\nsh\bin", "${env:ProgramFiles(x86)}\Inno Setup 6" | Add-Content $env:GITHUB_PATH
       - name: Download the published dictionaries for the host tests (Setup contains none)

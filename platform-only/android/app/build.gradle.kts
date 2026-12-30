@@ -47,9 +47,9 @@ val bundleNsh by tasks.registering(Exec::class) {
 }
 
 val archivePath = providers.environmentVariable("LINGXI_NSH_ANDROID_ARCHIVE")
-val aar = layout.buildDirectory.file("nsh-runtime/nsh-0.11.0.aar")
+val aar = layout.buildDirectory.file("nsh-runtime/nsh-0.12.0.aar")
 val prepareNshRuntime by tasks.registering {
-    val expected = "b241c14a66efad45cc1ae0eab13db18245f201ba8e853934e26f4dd0cce7820b"
+    val expected = "ee26cd193524c8117a3e01326942d1c3b61872ddf0dd88f1b31b57998711cf1c"
     inputs.property("archiveSha256", expected)
     // The archive is optional; without it the task downloads the pinned release.
     inputs.files(archivePath.map { listOf(file(it)) }.orElse(emptyList()))
@@ -58,7 +58,7 @@ val prepareNshRuntime by tasks.registering {
         val output = aar.get().asFile
         output.parentFile.mkdirs()
         val archive = archivePath.orNull?.let { file(it) } ?: temporaryDir.resolve("nsh-embed-android.zip").apply {
-            val connection = URI("https://github.com/longbridge/nsh/releases/download/v0.11.0/nsh-embed-android.zip")
+            val connection = URI("https://github.com/longbridge/nsh/releases/download/v0.12.0/nsh-embed-android.zip")
                 .toURL().openConnection()
             connection.connectTimeout = 15_000
             connection.readTimeout = 30_000

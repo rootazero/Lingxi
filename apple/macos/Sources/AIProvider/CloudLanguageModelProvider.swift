@@ -1,5 +1,6 @@
 import AIHostBridge
 import CloudAI
+import CryptoKit
 import Foundation
 import os
 
@@ -22,8 +23,9 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
     private var sharedRequests: [String: Task<Data, Error>] = [:]
     private static let responseCacheLimit = 64
 
-    private static func cacheKey(_ request: AIL2Request, _ configuration: CloudL2Configuration) -> String {
-        [configuration.endpoint.absoluteString, String(configuration.epoch), configuration.model, request.payload.scheme,
+    private static func cacheKey(_ request: AIL2Request, _ configuration: CloudL2Configuration, apiKey: String) -> String {
+        // Keep responses and in-flight work separate across external key rotations without retaining raw keys.
+        [Data(SHA256.hash(data: Data(apiKey.utf8))).base64EncodedString(), configuration.endpoint.absoluteString, String(configuration.epoch), configuration.model, request.payload.scheme,
          request.payload.normalized_pinyin, request.payload.selected_prefix,
          request.payload.timing_eligible ? "t" : "f"].joined(separator: "\u{1F}")
     }
@@ -47,7 +49,8 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
         }
         if cancelledRequestIDs.contains(requestID) { task.cancel() }
         let result = await withTaskCancellationHandler { await task.result } onCancel: { task.cancel() }
-        guard await gatekeeper.finishCloud(ticket), !Task.isCancelled else { throw AIL2ProviderError.cancelled }
+        guard await gatekeeper.finishCloud(ticket), !Task.isCancelled,
+              await gatekeeper.permitsL2(configuration, key: settings.apiKey) else { throw AIL2ProviderError.cancelled }
         return try result.get()
     }
 
@@ -258,7 +261,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
         // Context-free responses depend only on the request key, so they are cached and
         // shared. A superseded keystroke still fills the cache instead of being wasted;
         // every reuse is decoded against the current request and re-proven by Rust.
-        let cacheKey = request.payload.context == nil ? Self.cacheKey(request, configuration) : nil
+        let cacheKey = request.payload.context == nil ? Self.cacheKey(request, configuration, apiKey: saved.apiKey) : nil
         do {
             let data: Data
             if let cacheKey, let cached = responseCache[cacheKey] {
@@ -281,7 +284,6 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
                     sharedRequests[cacheKey] = shared
                     defer { sharedRequests[cacheKey] = nil }
                     data = try await shared.value
-                    remember(data, for: cacheKey)
                 } else {
                     inflight[id] = task
                     defer { inflight[id] = nil }
@@ -295,6 +297,8 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
                 }
             }
             defer { cancelledRequestIDs.remove(id) }
+            guard await gatekeeper.permitsL2(configuration, key: saved.apiKey) else { throw AIL2ProviderError.cancelled }
+            if let cacheKey, responseCache[cacheKey] == nil { remember(data, for: cacheKey) }
             guard !cancelledRequestIDs.contains(id), !Task.isCancelled else {
                 throw AIL2ProviderError.cancelled
             }
@@ -362,6 +366,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
                 try await task.value
             } onCancel: { task.cancel() }
             guard await gatekeeper.finishCloud(ticket), !task.isCancelled,
+                  await gatekeeper.permitsL3(configuration, request: request, key: saved.apiKey),
                   !cancelledRequestIDs.contains(id), !Task.isCancelled else {
                 throw AIL3ProviderError.cancelled
             }

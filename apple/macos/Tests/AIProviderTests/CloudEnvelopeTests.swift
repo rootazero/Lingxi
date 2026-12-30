@@ -15,6 +15,7 @@ private final class CloudURLProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) private static var heldFirst: CloudURLProtocol?
     nonisolated(unsafe) private static var requestTimingEligibility: [Bool] = []
     static var counts: (Int, Int) { lock.withLock { (sent, stopped) } }
+    static var firstPending: Bool { lock.withLock { heldFirst != nil } }
     static var timingEligibility: [Bool] { lock.withLock { requestTimingEligibility } }
     static func reset(hang: Bool = false, holdFirst: Bool = false) {
         lock.withLock {
@@ -310,6 +311,92 @@ final class CloudL2EnvelopeTests: XCTestCase {
             catch { }
             XCTAssertEqual(CloudURLProtocol.counts.0, 0, "variant \(variant)")
         }
+    }
+
+    private func savedStack() throws -> (CloudLanguageModelProvider, LingxiConfigurationStore) {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("config.json")
+        let store = LingxiConfigurationStore(fileURL: file)
+        var f = facts()
+        var saved = LingxiConfiguration.default
+        try saved.updateCloud(endpoint: "https://api.deepseek.com/v1", model: "test", key: .set("test-only"))
+        saved.aiEnabled = true
+        saved.provider = .cloud
+        saved.l2Enabled = true
+        saved.l2Consent = .init(origin: "https://api.deepseek.com", policyRevision: 9,
+                                fieldScope: CloudGatekeeper.cloudL2Scope, granted: true)
+        saved.l3AutoSentenceCorrection = true
+        saved.l3AutoConsent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: saved.cloudEndpoint))
+        try store.save(saved)
+        f.l3AutoSentenceCorrection = true
+        f.l3AutoConsent = saved.l3AutoConsent
+        let gate = CloudGatekeeper(configStore: store)
+        gate.update(facts: f, configuration: try .init(endpoint: saved.cloudEndpoint, model: saved.cloudModel, epoch: 7))
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CloudURLProtocol.self]
+        return (CloudLanguageModelProvider(settings: .init(configStore: store), gate: gate,
+            transport: .init(configuration: config), clock: { 0 }), LingxiConfigurationStore(fileURL: file))
+    }
+
+    func testCandidateAndJoinedResponseRejectExternalRevocation() async throws {
+        CloudURLProtocol.reset(holdFirst: true)
+        let (provider, writer) = try savedStack()
+        let first = Task { try await provider.run(request()) }
+        await waitFor { CloudURLProtocol.firstPending }
+        let joined = Task { try await provider.run(request(id: 2)) }
+        await Task.yield()
+        var saved = try writer.load()
+        saved.l2Consent = nil
+        try writer.save(saved)
+        CloudURLProtocol.releaseFirst()
+        for task in [first, joined] {
+            do { _ = try await task.value; XCTFail("revoked candidate returned") }
+            catch { XCTAssertEqual(error as? AIL2ProviderError, .cancelled) }
+        }
+        XCTAssertEqual(CloudURLProtocol.counts.0, 1)
+    }
+
+    func testCandidateCacheRejectsExternalRevocationAndKeyChange() async throws {
+        CloudURLProtocol.reset()
+        let (provider, writer) = try savedStack()
+        let first = try await provider.run(request())
+        XCTAssertEqual(first.words.first?.text, "你")
+        let hit = try await provider.run(request(id: 2))
+        XCTAssertEqual(hit.words, first.words)
+        XCTAssertEqual(CloudURLProtocol.counts.0, 1)
+        var saved = try writer.load()
+        let consent = saved.l2Consent
+        saved.l2Consent = nil
+        try writer.save(saved)
+        do { _ = try await provider.run(request(id: 3)); XCTFail("revoked cache hit returned") }
+        catch { XCTAssertEqual(error as? AIL2ProviderError, .cancelled) }
+        XCTAssertEqual(CloudURLProtocol.counts.0, 1)
+        saved.l2Consent = consent
+        try saved.updateCloud(endpoint: saved.cloudEndpoint, model: saved.cloudModel, key: .set("replacement"))
+        try writer.save(saved)
+        CloudURLProtocol.setContent(#"{"schema_version":1,"words":[{"text":"泥","pinyin":"ni"}],"associations":[]}"#)
+        let fresh = try await provider.run(request(id: 4))
+        XCTAssertEqual(fresh.words.first?.text, "泥")
+        XCTAssertEqual(CloudURLProtocol.counts.0, 2)
+    }
+
+    func testL3ResponseRejectsExternalModelChange() async throws {
+        CloudURLProtocol.reset(holdFirst: true)
+        let (provider, writer) = try savedStack()
+        let request = AIL3Request(requestID: 1, deadline: 1000, mode: 3, schemaVersion: 1,
+            correctionKind: "typo_only", expectedText: "你好", expectedUTF8Digest: .init(repeating: 1, count: 32),
+            sentenceLengthScalars: 2, providerScope: CloudGatekeeper.cloudL3Scope)
+        CloudURLProtocol.setContent(#"{"schema_version":1,"correction_kind":"typo_only","replacement_text":"尼好","edits":[{"relative_utf16_start":0,"relative_utf16_end":1,"expected_text":"你","replacement_text":"尼"}]}"#)
+        let task = Task { try await provider.run(request) }
+        await waitFor { CloudURLProtocol.firstPending }
+        var saved = try writer.load()
+        saved.cloudModel = "other"
+        try writer.save(saved)
+        CloudURLProtocol.releaseFirst()
+        do { _ = try await task.value; XCTFail("stale L3 response returned") }
+        catch { XCTAssertEqual(error as? AIL3ProviderError, .cancelled) }
+        XCTAssertEqual(CloudURLProtocol.counts.0, 1)
     }
 
     func testNilConsentNeverRequests() async throws {

@@ -166,6 +166,10 @@ public final class CloudGatekeeper {
         return saved.l2Enabled && Self.authorizesCandidate(saved.candidateConsent, address: requested.address)
     }
 
+    package func permitsL2(_ requested: CloudL2Configuration, key: String) -> Bool {
+        permitsL2(requested) && savedPolicyAllows(requested, key: key, scope: Self.cloudL2Scope)
+    }
+
     private func permitsL2(_ requested: CloudL2Configuration) -> Bool {
         guard facts.targetConfigured,
               configuration?.address == requested.address, configuration?.model == requested.model,
@@ -264,8 +268,8 @@ public final class CloudGatekeeper {
         let id = UUID()
         let epoch = cloudEpoch
         let task = Task<Data, Error> { @MainActor in
-            guard epoch == self.cloudEpoch, self.permitsL2(configuration), currentSettings() == settings,
-                  self.savedPolicyAllows(configuration, key: settings.apiKey, scope: Self.cloudL2Scope),
+            guard epoch == self.cloudEpoch, self.permitsL2(configuration, key: settings.apiKey),
+                  currentSettings() == settings,
                   (try? settings.configuration().completionsURL.absoluteString) == configuration.address.consentTarget,
                   !settings.apiKey.isEmpty else { throw CancellationError() }
             try Task.checkCancellation()
@@ -311,8 +315,7 @@ public final class CloudGatekeeper {
         let epoch = cloudEpoch
         let task = Task<Data, Error> { @MainActor in
             guard epoch == self.cloudEpoch,
-                  self.permitsL2(requested),
-                  self.savedPolicyAllows(requested, key: apiKey, scope: Self.cloudL2Scope),
+                  self.permitsL2(requested, key: apiKey),
                   self.l2Admissible(providerOverride: .cloud, requireAssociation: associations) else {
                 throw CancellationError()
             }
@@ -327,6 +330,10 @@ public final class CloudGatekeeper {
         }
         cloudTasks[id] = task
         return (id, task)
+    }
+
+    package func permitsL3(_ requested: CloudL2Configuration, request: AIL3Request, key: String) -> Bool {
+        permitsL3(requested, request: request) && savedPolicyAllows(requested, key: key, scope: Self.cloudL3Scope)
     }
 
     private func permitsL3(_ requested: CloudL2Configuration, request: AIL3Request) -> Bool {
@@ -363,8 +370,7 @@ public final class CloudGatekeeper {
         let id = UUID()
         let epoch = cloudEpoch
         let task = Task<Data, Error> { @MainActor in
-            guard epoch == self.cloudEpoch, self.permitsL3(requested, request: request),
-                  self.savedPolicyAllows(requested, key: apiKey, scope: Self.cloudL3Scope) else {
+            guard epoch == self.cloudEpoch, self.permitsL3(requested, request: request, key: apiKey) else {
                 throw CancellationError()
             }
             try Task.checkCancellation()

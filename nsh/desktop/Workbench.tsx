@@ -91,7 +91,7 @@ export function Workbench(props: {
       const result = await host.checkCloud({ models, endpoint: draft.cloudEndpoint, model: draft.cloudModel,
         keyAction: draft.cloudKeyAction, key: draft.cloudKey });
       if (!alive || revision !== checkRevision) return;
-      if (models && result.models.length === 1) aiDraft.set({ ...aiDraft(), cloudModel: result.models[0] });
+      if (models && result.autoFill && result.models.length === 1) aiDraft.set({ ...aiDraft(), cloudModel: result.models[0] });
       checkResult.set(result);
     } catch {
       if (alive && revision === checkRevision) checkResult.set({ models: [], message: "检查失败，请稍后重试。" });

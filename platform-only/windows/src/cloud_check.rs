@@ -36,7 +36,20 @@ fn connection_body(model: &str) -> Result<Vec<u8>, &'static str> {
     )
 }
 
-fn decode(models: bool, status: u32, body: &[u8]) -> Result<Vec<String>, &'static str> {
+pub(crate) fn response_limit(models: bool) -> usize {
+    if models {
+        4 * 1024 * 1024
+    } else {
+        64 * 1024
+    }
+}
+
+fn decode(
+    models: bool,
+    status: u32,
+    body: &[u8],
+    key: &str,
+) -> Result<(Vec<String>, bool), &'static str> {
     match status {
         200..=299 => (),
         401 | 403 => return Err(KEY),
@@ -46,27 +59,38 @@ fn decode(models: bool, status: u32, body: &[u8]) -> Result<Vec<String>, &'stati
         429 => return Err("请求过于频繁，请稍后再试。"),
         _ => return Err(NETWORK),
     }
+    if body.len() > response_limit(models) {
+        return Err("响应过长，请检查服务设置。");
+    }
     let root = serde_json::from_slice::<Value>(body).unwrap_or_default();
     if models {
-        root["data"]
-            .as_array()
-            .filter(|items| !items.is_empty())
-            .ok_or(MANUAL)?
+        let items = root["data"].as_array().ok_or(MANUAL)?;
+        let mut seen = std::collections::HashSet::new();
+        let ids: Vec<_> = items
             .iter()
-            .map(|item| {
-                item["id"]
-                    .as_str()
-                    .map(str::trim)
-                    .filter(|id| crate::ai::valid_model(id))
-                    .map(str::to_owned)
-                    .ok_or(MANUAL)
+            .filter_map(|item| {
+                let raw = item["id"].as_str()?;
+                let id = raw.trim();
+                if raw.chars().any(char::is_control)
+                    || !crate::ai::valid_model(id)
+                    || id == key
+                    || (key.len() >= 16 && id.contains(key))
+                    || !seen.insert(id)
+                {
+                    return None;
+                }
+                Some(id.to_owned())
             })
-            .collect()
+            .collect();
+        if ids.is_empty() {
+            return Err(MANUAL);
+        }
+        Ok((ids, items.len() == 1))
     } else if root["choices"][0]["message"]["content"]
         .as_str()
         .is_some_and(|text| !text.trim().is_empty())
     {
-        Ok(Vec::new())
+        Ok((Vec::new(), false))
     } else {
         Err("响应格式不符，请确认支持 Chat Completions。")
     }
@@ -76,6 +100,7 @@ fn decode(models: bool, status: u32, body: &[u8]) -> Result<Vec<String>, &'stati
 pub struct CloudCheck {
     request: crate::transport::AsyncRequest,
     models: bool,
+    key: String,
 }
 
 #[cfg(windows)]
@@ -94,14 +119,18 @@ impl CloudCheck {
             crate::transport::start_cloud_post(address, &connection_body(model)?, key)
         }
         .map_err(|_| NETWORK)?;
-        Ok(Self { request, models })
+        Ok(Self {
+            request,
+            models,
+            key: key.to_owned(),
+        })
     }
 
     pub fn cancellation_handle(&self) -> crate::transport::AsyncCancellation {
         self.request.cancellation_handle()
     }
 
-    pub fn wait(self) -> Result<Vec<String>, &'static str> {
+    pub fn wait(self) -> Result<(Vec<String>, bool), &'static str> {
         use crate::transport::TransportError;
         let response = self.request.wait().map_err(|error| match error {
             TransportError::Cancelled => "检查已取消。",
@@ -111,13 +140,60 @@ impl CloudCheck {
             }
             _ => NETWORK,
         })?;
-        decode(self.models, response.status_code, &response.body)
+        decode(self.models, response.status_code, &response.body, &self.key)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_list_filters_echoes_invalid_items_and_duplicates() {
+        let key = "fixture-12345678";
+        for id in [key.to_owned(), format!("x/{key}")] {
+            assert!(decode(
+                true,
+                200,
+                &serde_json::to_vec(&json!({"data":[{"id":id}]})).unwrap(),
+                key
+            )
+            .is_err());
+        }
+        let mixed = json!({"data":[null,{}, {"id":""}, {"id":"\nx"}, {"id":"界".repeat(86)},
+            {"id":"ollama"}, {"id":"ollama/a"}, {"id":"b"}, {"id":" ollama/a "}]});
+        let ids = decode(true, 200, &serde_json::to_vec(&mixed).unwrap(), "ollama").unwrap();
+        assert_eq!(ids.0, ["ollama/a", "b"]);
+        assert!(!ids.1);
+        let (one, fill) = decode(
+            true,
+            200,
+            br#"{"data":[{"id":"test"},{"id":"valid"}]}"#,
+            "test",
+        )
+        .unwrap();
+        assert_eq!(one, ["valid"]);
+        assert!(!fill);
+        assert!(
+            decode(true, 200, br#"{"data":[{"id":"valid"}]}"#, "test")
+                .unwrap()
+                .1
+        );
+    }
+
+    #[test]
+    fn model_list_alone_accepts_four_mib() {
+        let items: Vec<_> = (0..500)
+            .map(|i| json!({"id":format!("m{i}"), "description":"x".repeat(1960)}))
+            .collect();
+        let mut data = serde_json::to_vec(&json!({"data":items})).unwrap();
+        assert_eq!(decode(true, 200, &data, "test").unwrap().0.len(), 500);
+        data.resize(4 * 1024 * 1024 + 1, b' ');
+        assert!(decode(true, 200, &data, "test").is_err());
+        let mut chat = br#"{"choices":[{"message":{"content":"OK"}}]}"#.to_vec();
+        chat.resize(65537, b' ');
+        assert!(decode(false, 200, &chat, "test").is_err());
+    }
 
     #[test]
     fn cloud_check_keeps_the_saved_key_bound_and_never_changes_consent() {
@@ -142,17 +218,30 @@ mod tests {
     #[test]
     fn cloud_check_distinguishes_missing_list_from_chat_errors() {
         for data in [br#"{"data":[]}"#.as_slice(), b"bad", br#"{"data":[{}]}"#] {
-            assert_eq!(decode(true, 200, data), Err(MANUAL));
+            assert_eq!(decode(true, 200, data, "test"), Err(MANUAL));
         }
-        assert_eq!(decode(true, 404, b""), Err(MANUAL));
+        assert_eq!(decode(true, 404, b"", "test"), Err(MANUAL));
         assert_eq!(
-            decode(true, 200, br#"{"data":[{"id":"foo"},{"id":"bar"}]}"#).unwrap(),
+            decode(
+                true,
+                200,
+                br#"{"data":[{"id":"foo"},{"id":"bar"}]}"#,
+                "test"
+            )
+            .unwrap()
+            .0,
             ["foo", "bar"]
         );
-        assert!(decode(false, 200, br#"{"choices":[{"message":{"content":"ok"}}]}"#).is_ok());
+        assert!(decode(
+            false,
+            200,
+            br#"{"choices":[{"message":{"content":"ok"}}]}"#,
+            "test"
+        )
+        .is_ok());
         let errors: std::collections::HashSet<_> = [401, 404, 408, 429, 200]
             .map(|status| {
-                let error = decode(false, status, b"private").unwrap_err();
+                let error = decode(false, status, b"private", "test").unwrap_err();
                 assert!(!error.contains("private"));
                 error
             })

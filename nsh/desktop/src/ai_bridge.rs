@@ -352,6 +352,7 @@ pub struct CloudCheckInput {
 
 #[derive(Clone, PartialEq, JsObject)]
 pub struct CloudCheckResult {
+    pub auto_fill: bool,
     pub models: Vec<String>,
     pub message: String,
 }
@@ -364,7 +365,7 @@ pub fn cancel_check(s: &mut DesktopHost) {
 }
 
 pub async fn check_cloud(this: Instance<DesktopHost>, input: CloudCheckInput) -> CloudCheckResult {
-    let failure = |message: &str| CloudCheckResult { models: Vec::new(), message: message.into() };
+    let failure = |message: &str| CloudCheckResult { auto_fill: false, models: Vec::new(), message: message.into() };
     let pending = this.with_mut(|s| {
         cancel_check(s);
         let key = match input.key_action.as_str() {
@@ -387,10 +388,11 @@ pub async fn check_cloud(this: Instance<DesktopHost>, input: CloudCheckInput) ->
         s.ai.check = None;
         if let Err(message) = s.host.finish_cloud_check(id) { return failure(message); }
         match result {
-            Ok(Ok(models)) => CloudCheckResult {
+            Ok(Ok((models, auto_fill))) => CloudCheckResult {
+                auto_fill,
                 message: match models.len() {
                     0 => "已收到聊天内容，尚未验证候选质量。",
-                    1 => "已填入唯一模型，请核对后保存。",
+                    1 if auto_fill => "已填入唯一模型，请核对后保存。",
                     _ => "请选择模型或手填模型 ID。",
                 }.into(),
                 models,

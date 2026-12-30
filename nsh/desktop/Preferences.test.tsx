@@ -1077,13 +1077,38 @@ test("cloud checks require an explicit click and keep manual model and consent i
   expect(app.value("Cloud Model")).toBe("my-deepseek");
 });
 
+test("a filtered list requires selection even when one valid model remains", async () => {
+  const app = await openPreferences({ models: ["remaining"], filtered: true });
+  await app.press("设置分类：云服务");
+  const before = app.value("Cloud Model");
+  await app.press("获取模型");
+  expect(app.value("Cloud Model")).toBe(before);
+  await app.press("选择模型");
+  await app.press("remaining");
+  expect(app.value("Cloud Model")).toBe("remaining");
+});
+
+test("five hundred models leave the settings controls in place", async () => {
+  const app = await openPreferences({ models: Array.from({ length: 500 }, (_, index) => `model-${index}`) });
+  await app.press("设置分类：云服务");
+  await app.press("获取模型");
+  expect(app.texts()).not.toContain("model-499");
+  await app.press("选择模型");
+  await app.keyboard.press("End");
+  await app.keyboard.press("Enter");
+  expect(app.value("Cloud Model")).toBe("model-499");
+  await app.press("保存 AI 设置");
+  expect(app.value("Cloud Model")).toBe("model-499");
+});
+
 test("multiple models require a choice and an endpoint edit invalidates the list", async () => {
   const app = await openPreferences({ models: ["first", "second"] });
   await app.press("设置分类：云服务");
   const before = app.value("Cloud Model");
   await app.press("获取模型");
   expect(app.value("Cloud Model")).toBe(before);
-  await app.press("选择模型 second");
+  await app.press("选择模型");
+  await app.press("second");
   expect(app.value("Cloud Model")).toBe("second");
   await app.press("获取模型");
   await app.type("Cloud Endpoint", "/new");

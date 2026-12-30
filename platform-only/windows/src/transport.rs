@@ -182,6 +182,7 @@ pub fn start_post(endpoint: &str, body: &[u8]) -> Result<AsyncRequest, Transport
         LocalEndpoint::parse(endpoint)?,
         body,
         request_headers(None)?,
+        MAX_RESPONSE_BODY_BYTES,
     )
 }
 
@@ -207,7 +208,7 @@ pub(crate) fn start_cloud_post(
     let endpoint = LocalEndpoint::parse_cloud(endpoint)?;
     #[cfg(test)]
     let endpoint = cloud_loopback::project(endpoint);
-    start_owned_request("POST", endpoint, body, request_headers(Some(key))?)
+    start_owned_request("POST", endpoint, body, request_headers(Some(key))?, MAX_RESPONSE_BODY_BYTES)
 }
 
 pub(crate) fn start_cloud_models(address: &str, key: &str) -> Result<AsyncRequest, TransportError> {
@@ -217,7 +218,7 @@ pub(crate) fn start_cloud_models(address: &str, key: &str) -> Result<AsyncReques
     endpoint.path = models[endpoint.origin().len()..].to_owned();
     #[cfg(test)]
     let endpoint = cloud_loopback::project(endpoint);
-    start_owned_request("GET", endpoint, &[], request_headers(Some(key))?)
+    start_owned_request("GET", endpoint, &[], request_headers(Some(key))?, crate::cloud_check::response_limit(true))
 }
 
 fn start_owned_request(
@@ -225,6 +226,7 @@ fn start_owned_request(
     endpoint: LocalEndpoint,
     body: &[u8],
     headers: Vec<u16>,
+    response_limit: usize,
 ) -> Result<AsyncRequest, TransportError> {
     if body.len() > MAX_REQUEST_BODY_BYTES {
         return Err(TransportError::RequestBodyTooLarge);
@@ -241,6 +243,7 @@ fn start_owned_request(
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 run_owner(
                     &owner_done_for_thread,
+                    response_limit,
                     method,
                     endpoint,
                     body,
@@ -517,6 +520,7 @@ struct Owner {
     registration_token: Option<usize>,
     status_code: Option<u32>,
     content_length: Option<usize>,
+    response_limit: usize,
     response_body: Vec<u8>,
     read_buffer: Option<Vec<u8>>,
     pending_read: Option<PendingRead>,
@@ -534,6 +538,7 @@ enum PendingRead {
 
 fn run_owner(
     completion: &OwnerCompletion,
+    response_limit: usize,
     method: &'static str,
     endpoint: LocalEndpoint,
     body: Vec<u8>,
@@ -544,6 +549,7 @@ fn run_owner(
 ) {
     let setup = Owner::setup(
         completion,
+        response_limit,
         method,
         endpoint,
         body,
@@ -565,6 +571,7 @@ fn run_owner(
 impl Owner {
     fn setup(
         completion: &OwnerCompletion,
+        response_limit: usize,
         method: &str,
         endpoint: LocalEndpoint,
         body: Vec<u8>,
@@ -608,6 +615,7 @@ impl Owner {
             registration_token: None,
             status_code: None,
             content_length: None,
+            response_limit,
             response_body: Vec::new(),
             read_buffer: None,
             pending_read: None,
@@ -862,7 +870,7 @@ impl Owner {
             self.close_request();
         } else if self
             .content_length
-            .is_some_and(|length| length > MAX_RESPONSE_BODY_BYTES)
+            .is_some_and(|length| length > self.response_limit)
         {
             self.close_with_error(TransportError::ResponseBodyTooLarge);
         } else {
@@ -871,7 +879,7 @@ impl Owner {
     }
 
     fn issue_read(&mut self) {
-        let remaining = MAX_RESPONSE_BODY_BYTES.saturating_sub(self.response_body.len());
+        let remaining = self.response_limit.saturating_sub(self.response_body.len());
         if remaining == 0 {
             self.close_with_error(TransportError::ResponseBodyTooLarge);
             return;
@@ -906,7 +914,7 @@ impl Owner {
     fn read_complete(&mut self, bytes: Vec<u8>) {
         let capacity = self.read_buffer.as_ref().map(Vec::len).unwrap_or(0);
         if bytes.len() > capacity
-            || self.response_body.len() + bytes.len() > MAX_RESPONSE_BODY_BYTES
+            || self.response_body.len() + bytes.len() > self.response_limit
         {
             self.pending_read = Some(PendingRead::CloseError);
             self.close_error = Some(TransportError::ResponseBodyTooLarge);
@@ -917,12 +925,12 @@ impl Owner {
             || self
                 .content_length
                 .is_some_and(|length| self.response_body.len() >= length)
-            || self.response_body.len() == MAX_RESPONSE_BODY_BYTES;
+            || self.response_body.len() == self.response_limit;
         self.pending_read = Some(if complete {
-            if self.response_body.len() == MAX_RESPONSE_BODY_BYTES
+            if self.response_body.len() == self.response_limit
                 && !self
                     .content_length
-                    .is_some_and(|length| length <= MAX_RESPONSE_BODY_BYTES)
+                    .is_some_and(|length| length <= self.response_limit)
             {
                 PendingRead::CloseError
             } else {
@@ -1634,6 +1642,7 @@ mod tests {
             registration_token: Some(token),
             status_code: None,
             content_length: None,
+            response_limit: MAX_RESPONSE_BODY_BYTES,
             response_body: Vec::new(),
             read_buffer: Some(vec![0; 8]),
             pending_read: None,

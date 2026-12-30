@@ -745,10 +745,15 @@ export function Preferences(props: {
               </PreferenceFormRow>;
             })}
             <Text style={secondaryStyle()}>{props.checkResult.message}</Text>
-            {props.checkResult.models.length > 1 ? props.checkResult.models.map(model =>
-              <Button accessibilityLabel={`选择模型 ${model}`} onPress={() => props.onAiDraftChange({ cloudModel: model })}>
-                <Text style={textStyle()}>{model}</Text>
-              </Button>) : null}
+            {props.checkResult.models.length && !props.checkResult.autoFill ? (
+              <Select accessibilityLabel="选择模型" testID="settings-cloud-model"
+                items={props.checkResult.models.map(value => ({ value, title: value }))}
+                value={props.aiDraft.cloudModel}
+                onChange={({ value }) => props.onAiDraftChange({ cloudModel: value })}
+                trigger={<View style={{ padding: 6, borderWidth: 1, borderColor: theme().controlBorder }}>
+                  <Text style={textStyle()}>选择模型 ▾</Text>
+                </View>} />
+            ) : null}
             <Text style={secondaryStyle()}>
               {cloudConsent()?.granted
                 ? `当前授权：${cloudConsent()?.target ?? cloudConsent()?.origin} · ${cloudConsent()?.fieldScope}`

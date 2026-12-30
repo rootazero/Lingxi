@@ -380,7 +380,7 @@ const fakeHost: WorkbenchHost = {
     if (host.params.delayedCheck === true) await new Promise<void>(resolve => { resolveCloudCheck = resolve; });
     const models = input.models && Array.isArray(host.params.models) ? host.params.models.map(String) : [];
     if (host.params.delayedCheck === true) host.post("checkCloud", { finished: true });
-    return { models, message: input.models ? (models.length ? "请选择模型" : "请直接手填模型 ID") : "已收到聊天内容" };
+    return { models, autoFill: models.length === 1 && host.params.filtered !== true, message: input.models ? (models.length ? "请选择模型" : "请直接手填模型 ID") : "已收到聊天内容" };
   },
   cancelCloudCheck: () => {
     resolveCloudCheck?.();

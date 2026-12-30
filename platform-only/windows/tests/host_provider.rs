@@ -751,7 +751,8 @@ fn settings_checks_send_only_the_explicit_draft_and_do_not_grant_access() {
         let (id, job) = host.start_cloud_check(&address, "o3", SecretUpdate::Replace("fixture-draft".into()), models).unwrap();
         let record = fixture.received();
         assert!(record.headers.contains("Authorization: Bearer fixture-draft"));
-        let result = job.wait().unwrap();
+        let (result, auto_fill) = job.wait().unwrap();
+        assert!(!auto_fill);
         assert!(host.finish_ai_request(id));
         if models {
             assert!(record.headers.starts_with("GET /team/models?version=1 "));
@@ -814,4 +815,32 @@ fn settings_checks_block_stale_keys_and_failed_local_saves_then_recover() {
     fixture.release.send(()).unwrap();
     assert!(job.wait().is_ok());
     assert_eq!(host.finish_cloud_check(id), Err("设置已在别处变化，请重新打开设置核对"));
+}
+
+#[test]
+fn settings_models_filter_echoes_before_return_and_only_list_gets_large_budget() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = TestDir::new();
+    dir.store().save_ai(&AiPreferences::default()).unwrap();
+    let mut host = host(&dir);
+    let before = fs::read(dir.0.join("config.json")).unwrap();
+    let key = "fixture-12345678";
+    let mut data = serde_json::to_vec(&json!({"data":[{"id":key},{"id":format!("x/{key}")},{"id":"safe"}]})).unwrap();
+    data.resize(1_000_000, b' ');
+    for (models, size) in [(true, 1_000_000), (true, 4 * 1024 * 1024 + 1), (false, 65537)] {
+        data.resize(size, b' ');
+        let fixture = Fixture::new(200, data.clone(), false);
+        let (id, job) = host.start_cloud_check(&fixture.origin(), "m", SecretUpdate::Replace(key.into()), models).unwrap();
+        fixture.received();
+        let result = job.wait();
+        host.finish_cloud_check(id).unwrap();
+        if size == 1_000_000 {
+            let (ids, auto_fill) = result.unwrap();
+            assert_eq!(ids, ["safe"]);
+            assert!(!auto_fill);
+        } else {
+            assert_eq!(result.unwrap_err(), "响应过长，请检查服务设置。");
+        }
+        assert!(fs::read(dir.0.join("config.json")).unwrap() == before);
+    }
 }

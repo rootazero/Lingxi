@@ -766,3 +766,52 @@ fn settings_checks_send_only_the_explicit_draft_and_do_not_grant_access() {
         assert!(host.ai_preferences().cloud_consent.is_none());
     }
 }
+
+#[test]
+fn settings_checks_block_stale_keys_and_failed_local_saves_then_recover() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = TestDir::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let mut host = host(&dir);
+    let mut initial = update(&host, "http://127.0.0.1:1234/v1/chat/completions");
+    initial.provider = ProviderPreference::Local;
+    initial.cloud_endpoint = endpoint.clone();
+    initial.cloud_key = SecretUpdate::Replace("fixture-old".into());
+    host.configure_ai(initial.clone()).unwrap();
+    let mut external = dir.store().load_ai().unwrap();
+    initial.cloud_key = SecretUpdate::Replace("fixture-new".into());
+    initial.clone().apply(&mut external).unwrap();
+    dir.store().save_ai(&external).unwrap();
+    assert!(host.start_cloud_check(&endpoint, "m", SecretUpdate::Keep, true).is_err());
+    host.configure_ai(initial.clone()).unwrap();
+    let path = dir.0.join("config.json");
+    for change_key in [true, false] {
+        if change_key {
+            initial.cloud_key = SecretUpdate::Replace("fixture-replaced".into());
+        } else {
+            initial.cloud_key = SecretUpdate::Keep;
+            initial.cloud_model = "other".into();
+        }
+        let backup = dir.0.join("backup");
+        fs::rename(&path, &backup).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(host.configure_ai(initial.clone()).is_err());
+        fs::remove_dir(&path).unwrap();
+        fs::rename(backup, &path).unwrap();
+        assert!(host.start_cloud_check(&endpoint, "m", SecretUpdate::Keep, true).is_err());
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        host.configure_ai(initial.clone()).unwrap();
+    }
+    let fixture = Fixture::on_listener(listener, 200, br#"{"data":[{"id":"one"}]}"#.to_vec(), true);
+    let (id, job) = host.start_cloud_check(&endpoint, "m", SecretUpdate::Keep, true).unwrap();
+    assert!(fixture.received().headers.contains("Authorization: Bearer fixture-replaced"));
+    focus_lost(&mut host);
+    let mut changed = dir.store().load_ai().unwrap();
+    changed.cloud_model = "changed-in-flight".into();
+    dir.store().save_ai(&changed).unwrap();
+    fixture.release.send(()).unwrap();
+    assert!(job.wait().is_ok());
+    assert_eq!(host.finish_cloud_check(id), Err("设置已在别处变化，请重新打开设置核对"));
+}

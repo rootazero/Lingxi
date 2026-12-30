@@ -130,7 +130,7 @@ pub struct WindowsHost {
     ai_admission_open: bool,
     // Transient input and engine changes cannot recover a failed cloud settings save.
     ai_cloud_save_failed: bool,
-    ai_cancellations: Vec<(u64, Box<dyn AiRequestCancellation>)>,
+    ai_cancellations: Vec<(u64, Box<dyn AiRequestCancellation>, bool)>,
     next_ai_request_id: u64,
     #[cfg(windows)]
     local_provider: crate::provider::LocalProviderState,
@@ -1514,7 +1514,7 @@ impl WindowsHost {
                 engine.invalidate_l2();
             }
         }
-        let requests_signalled = match self.signal_ai_requests() {
+        let requests_signalled = match self.signal_ai_requests(false) {
             Ok(()) => true,
             Err(error) => {
                 self.error = Some(error);
@@ -1523,7 +1523,8 @@ impl WindowsHost {
             }
         };
         self.ai_admission_open =
-            identity_advanced && requests_signalled && !self.ai_cloud_save_failed;
+            identity_advanced && requests_signalled && (!self.ai_cloud_save_failed
+                || self.ai_preferences.provider == crate::ai::ProviderPreference::Local);
     }
 
     fn invalidate_output_context(&mut self) {
@@ -1531,7 +1532,7 @@ impl WindowsHost {
         self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
         self.ai_admission_open = false;
         let identity_advanced = self.close_ai_admission();
-        if let Err(error) = self.signal_ai_requests() {
+        if let Err(error) = self.signal_ai_requests(false) {
             self.error = Some(error);
             self.error_status = "aiCancellationError";
         }
@@ -1637,16 +1638,37 @@ impl WindowsHost {
         self.ai_preferences.view()
     }
 
-    #[cfg(windows)]
-    pub fn start_cloud_check(
-        &mut self, address: &str, model: &str, key: crate::ai::SecretUpdate, models: bool,
-    ) -> Result<(u64, crate::cloud_check::CloudCheck), &'static str> {
+    #[cfg(any(windows, test))]
+    fn validate_cloud_check(&self) -> Result<(), &'static str> {
         // A settings check is independent of the candidate feature switch.
         if self.ai_cloud_save_failed {
             return Err("云端发送已暂停，请先核对并保存设置。");
         }
+        let current = &self.ai_preferences;
+        let matches = self.config_store.as_ref().and_then(|store| store.load_ai().ok())
+            .is_some_and(|saved| saved.cloud_endpoint == current.cloud_endpoint
+                && saved.cloud_model == current.cloud_model && saved.cloud_key() == current.cloud_key());
+        if !matches {
+            return Err("设置已在别处变化，请重新打开设置核对");
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub fn finish_cloud_check(&mut self, id: u64) -> Result<(), &'static str> {
+        if !self.finish_ai_request(id) {
+            return Err("检查已取消。");
+        }
+        self.validate_cloud_check()
+    }
+
+    #[cfg(windows)]
+    pub fn start_cloud_check(
+        &mut self, address: &str, model: &str, key: crate::ai::SecretUpdate, models: bool,
+    ) -> Result<(u64, crate::cloud_check::CloudCheck), &'static str> {
+        self.validate_cloud_check()?;
         let job = crate::cloud_check::CloudCheck::start(&self.ai_preferences, address, model, &key, models)?;
-        let id = self.register_ai_cancellation(Box::new(job.cancellation_handle()))
+        let id = self.register_cancellation(Box::new(job.cancellation_handle()), true)
             .map_err(|_| "无法开始检查，请重新打开设置。")?;
         Ok((id, job))
     }
@@ -1658,6 +1680,7 @@ impl WindowsHost {
         let mut next = self.ai_preferences.clone();
         let involves_cloud = self.ai_preferences.provider == crate::ai::ProviderPreference::Cloud
             || update.provider == crate::ai::ProviderPreference::Cloud;
+        let key_changed = update.cloud_key != crate::ai::SecretUpdate::Keep;
         if let Err(error) = update.apply(&mut next) {
             if involves_cloud {
                 self.ai_cloud_save_failed = true;
@@ -1688,8 +1711,12 @@ impl WindowsHost {
             return Err("AI output revision exhausted".to_owned());
         }
         if let Err(error) = store.save_ai(&next) {
-            self.ai_cloud_save_failed |= involves_cloud;
-            self.ai_admission_open = previous_admission_open && !self.ai_cloud_save_failed;
+            self.ai_cloud_save_failed |= involves_cloud || key_changed
+                || next.cloud_endpoint != self.ai_preferences.cloud_endpoint
+                || next.cloud_model != self.ai_preferences.cloud_model
+                || next.cloud_consent != self.ai_preferences.cloud_consent
+                || next.l3_auto_consent != self.ai_preferences.l3_auto_consent;
+            self.ai_admission_open = previous_admission_open && !involves_cloud;
             return Err(format!("AI settings were not saved: {error}"));
         }
         self.ai_preferences = next;
@@ -2459,18 +2486,26 @@ impl WindowsHost {
         &mut self,
         cancellation: Box<dyn AiRequestCancellation>,
     ) -> Result<u64, String> {
+        self.register_cancellation(cancellation, false)
+    }
+
+    fn register_cancellation(
+        &mut self,
+        cancellation: Box<dyn AiRequestCancellation>,
+        settings_check: bool,
+    ) -> Result<u64, String> {
         let id = self.next_ai_request_id;
         self.next_ai_request_id = id
             .checked_add(1)
             .ok_or_else(|| "AI request identity exhausted".to_owned())?;
-        self.ai_cancellations.push((id, cancellation));
+        self.ai_cancellations.push((id, cancellation, settings_check));
         Ok(id)
     }
 
     pub fn finish_ai_request(&mut self, id: u64) -> bool {
         let previous_len = self.ai_cancellations.len();
         self.ai_cancellations
-            .retain(|(request_id, _)| *request_id != id);
+            .retain(|(request_id, _, _)| *request_id != id);
         previous_len != self.ai_cancellations.len()
     }
 
@@ -2488,9 +2523,12 @@ impl WindowsHost {
         true
     }
 
-    fn signal_ai_requests(&self) -> Result<(), String> {
+    fn signal_ai_requests(&self, include_settings: bool) -> Result<(), String> {
         let mut first_error = None;
-        for (_, cancellation) in &self.ai_cancellations {
+        for (_, cancellation, settings_check) in &self.ai_cancellations {
+            if *settings_check && !include_settings {
+                continue;
+            }
             if let Err(error) = cancellation.cancel() {
                 first_error.get_or_insert(error);
             }
@@ -2499,9 +2537,9 @@ impl WindowsHost {
     }
 
     fn cancel_ai_requests_and_wait(&mut self) -> Result<(), String> {
-        self.signal_ai_requests()?;
+        self.signal_ai_requests(true)?;
         let mut first_error = None;
-        for (_, cancellation) in &self.ai_cancellations {
+        for (_, cancellation, _) in &self.ai_cancellations {
             if let Err(error) = cancellation.wait_for_completion() {
                 first_error.get_or_insert(error);
             }
@@ -3915,6 +3953,86 @@ fn digit_event(value: &str, window_start: u32, candidate_count: usize) -> Option
 
 #[cfg(test)]
 mod tests {
+    use super::{AiSettingsUpdate, ConfigStore, DesktopConfig, WindowsHost};
+    use crate::ai::{ProviderPreference, SecretUpdate};
+    use std::fs;
+
+    fn local_settings(host: &WindowsHost) -> AiSettingsUpdate {
+        let view = host.ai_preferences();
+        AiSettingsUpdate {
+            master_enabled: true,
+            l2_enabled: true,
+            l3_auto_consent: false,
+            provider: ProviderPreference::Local,
+            replacement_slots: view.replacement_slots,
+            local_endpoint: view.local_endpoint,
+            local_model: view.local_model,
+            cloud_endpoint: view.cloud_endpoint,
+            cloud_model: view.cloud_model,
+            response_speed: view.response_speed,
+            cloud_consent: view.cloud_consent,
+            cloud_key: SecretUpdate::Keep,
+        }
+    }
+
+    #[test]
+    fn cloud_check_pauses_only_cloud_on_local_save_failure() {
+        let root = std::env::temp_dir().join(format!("lingxi-check-save-{}", std::process::id()));
+        let path = root.join("config.json");
+        let store = ConfigStore::at(path.clone());
+        let mut host = WindowsHost::failed(DesktopConfig::default(), Some(store), "test", String::new());
+        let mut initial = local_settings(&host);
+        initial.cloud_key = SecretUpdate::Replace("fixture-key".into());
+        host.configure_ai(initial).unwrap();
+        let mut invalid = local_settings(&host);
+        invalid.cloud_key = SecretUpdate::Replace("wrong format".into());
+        assert!(host.configure_ai(invalid).is_err());
+        assert!(host.validate_cloud_check().is_ok() && host.ai_admission_open);
+        for replace in [true, false] {
+            let mut next = local_settings(&host);
+            if replace {
+                next.cloud_key = SecretUpdate::Replace("fixture-other".into());
+            } else {
+                next.cloud_model = "other-model".into();
+            }
+            let backup = root.join("backup");
+            fs::rename(&path, &backup).unwrap();
+            fs::create_dir(&path).unwrap();
+            assert!(host.configure_ai(next.clone()).is_err());
+            fs::remove_dir(&path).unwrap();
+            fs::rename(backup, &path).unwrap();
+            assert!(host.validate_cloud_check().is_err());
+            assert!(host.ai_admission_open);
+            host.invalidate_ai_input_context();
+            assert!(host.ai_admission_open);
+            host.configure_ai(next).unwrap();
+            assert!(host.validate_cloud_check().is_ok() && host.ai_admission_open);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cloud_check_rejects_external_credentials_model_address_or_read_failure() {
+        let root = std::env::temp_dir().join(format!("lingxi-check-disk-{}", std::process::id()));
+        let path = root.join("config.json");
+        let store = ConfigStore::at(path.clone());
+        let mut host = WindowsHost::failed(DesktopConfig::default(), Some(store.clone()), "test", String::new());
+        host.configure_ai(local_settings(&host)).unwrap();
+        assert!(host.validate_cloud_check().is_ok());
+        for change in 0..4 {
+            let mut external = host.ai_preferences.clone();
+            match change {
+                0 => external.set_cloud_key(SecretUpdate::Replace("external-key".into())),
+                1 => external.cloud_model = "other".into(),
+                2 => external.cloud_endpoint = "https://example.invalid/v1".into(),
+                _ => fs::write(&path, b"{").unwrap(),
+            }
+            if change != 3 { store.save_ai(&external).unwrap(); }
+            assert_eq!(host.validate_cloud_check(), Err("设置已在别处变化，请重新打开设置核对"));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     use super::digit_event;
 
     #[test]

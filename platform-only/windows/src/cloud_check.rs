@@ -104,6 +104,7 @@ impl CloudCheck {
     pub fn wait(self) -> Result<Vec<String>, &'static str> {
         use crate::transport::TransportError;
         let response = self.request.wait().map_err(|error| match error {
+            TransportError::Cancelled => "检查已取消。",
             TransportError::WinHttp(_, 12002) => TIMEOUT,
             TransportError::ResponseBodyTooLarge | TransportError::ResponseHeadersTooLarge => {
                 "响应过长，请检查服务设置。"

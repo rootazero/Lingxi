@@ -385,7 +385,7 @@ pub async fn check_cloud(this: Instance<DesktopHost>, input: CloudCheckInput) ->
     this.with_mut(|s| {
         if s.ai.check.as_ref().map(|pair| pair.0) != Some(id) { return failure(""); }
         s.ai.check = None;
-        if !s.host.finish_ai_request(id) { return failure(""); }
+        if let Err(message) = s.host.finish_cloud_check(id) { return failure(message); }
         match result {
             Ok(Ok(models)) => CloudCheckResult {
                 message: match models.len() {

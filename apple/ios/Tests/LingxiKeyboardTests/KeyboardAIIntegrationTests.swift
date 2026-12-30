@@ -320,6 +320,31 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         #expect(rig.local.calls == 0 && rig.credentials == 0)
     }
 
+    @Test func lookupMenuTracksContextResetAndNewOwner() throws {
+        let rig = try AIRig()
+        defer { rig.close() }
+        rig.type()
+        let first = try #require(rig.session.aiCoordinator)
+        let key = try #require(rig.root.keyboardLayout?.keys.first { $0.action == .switchToLatin })
+        #expect(rig.root.showSchemeChoices(at: CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)))
+        let menu = try #require(rig.controller.schemeChoiceMenu)
+        menu.layoutSubviews()
+        let option = try #require((menu.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityLabel == "AI 补查" })
+        rig.controller.host.replaceDocument("elsewhere")
+        rig.controller.textDidChange(nil)
+        let second = try #require(rig.session.aiCoordinator)
+        #expect(second !== first)
+        #expect(option.accessibilityTraits.contains(.notEnabled))
+        #expect(!option.accessibilityActivate())
+        #expect(rig.controller.schemeChoiceMenu === menu)
+        rig.type()
+        #expect(!option.accessibilityTraits.contains(.notEnabled))
+        #expect(option.accessibilityActivate())
+        #expect(first.lookupMessage == nil)
+        #expect(second.lookupMessage == "正在补查")
+        #expect(rig.controller.schemeChoiceMenu == nil)
+    }
+
     @Test func lookupMessageRedisplaysAndClearsOnShiftAndTrackpad() throws {
         let rig = try AIRig()
         defer { rig.close() }

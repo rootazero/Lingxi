@@ -208,6 +208,13 @@ final class CloudL2SettingsTests: XCTestCase {
         XCTAssertEqual(h.coordinator.currentL2Config, accepted)
         XCTAssertEqual(h.panel.currentFrame?.candidates, frame.candidates)
         XCTAssertEqual(h.localL2.requests.count, 1)
+        h.type("shi")
+        h.wake()
+        await h.settle { h.localL2.requests.count == 2 }
+        XCTAssertEqual(h.localL2.requests.count, 2)
+        let next = try XCTUnwrap(h.localL2.requests.last)
+        XCTAssertEqual(next.payload.normalized_pinyin, "shi hai zhe shi")
+        XCTAssertEqual(next.payload.context?.segments.map(\.text), ["你"])
         XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
     }
 

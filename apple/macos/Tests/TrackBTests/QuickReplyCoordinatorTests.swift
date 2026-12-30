@@ -324,6 +324,21 @@ final class QuickReplyCoordinatorTests: XCTestCase {
         try await waitUntil { !coordinator.isGenerating }
         XCTAssertEqual(transport.callCount, 0)
         XCTAssertFalse(presenter.failures.isEmpty)
+        XCTAssertEqual(presenter.failures.last, "云端设置无效或授权已变化，请求未发送。")
+    }
+
+    func testChangedSettingsAfterSendDiscardsReplyAndReportsTransmission() async throws {
+        let blocking = BlockingQuickReplyTransport()
+        let coordinator = makeCoordinator(transport: blocking)
+        coordinator.begin()
+        coordinator.generate(memory: "", memoryAuthorized: false)
+        try await waitUntil { blocking.callCount == 1 }
+        try settingsStore.save(CloudAISettings(model: "changed", apiKey: "test-quick-reply-key"))
+        blocking.complete()
+        try await waitUntil { !coordinator.isGenerating }
+        XCTAssertEqual(blocking.callCount, 1)
+        XCTAssertTrue(presenter.replies.isEmpty)
+        XCTAssertEqual(presenter.failures.last, "请求已发送，因设置或授权已变化，未采用返回结果。")
     }
 
     func testAuthorizedMemoryIsSent() async throws {

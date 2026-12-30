@@ -86,7 +86,7 @@ final class CloudQuickReplyServiceTests: XCTestCase {
             _ = try await service.generate(input: .init(clipboardMessage: "下午见？", userAuthorizedMemory: nil),
                                            confirmedTarget: XCTUnwrap(service.destination))
             XCTFail("stale reply returned")
-        } catch { XCTAssertEqual(error as? CloudQuickReplyError, .invalidConfiguration) }
+        } catch { XCTAssertEqual(error as? CloudQuickReplyError, .settingsChangedAfterSend) }
         XCTAssertEqual(transport.callCount, 1)
         XCTAssertEqual(settingsStore.load().model, "other")
     }

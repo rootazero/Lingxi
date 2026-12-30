@@ -33,6 +33,7 @@ public enum CloudQuickReplyError: Error, Equatable, Sendable, LocalizedError {
     case missingAPIKey
     /// endpoint/model 不合格。
     case invalidConfiguration
+    case settingsChangedAfterSend
     /// 云端响应无法解析（HTTP 200 但正文不是合法回复）。
     case invalidResponse
     /// 云端路径不可达（DNS / 连接 / TLS / 超时 / 重置 / 冷却中）。
@@ -54,7 +55,8 @@ public enum CloudQuickReplyError: Error, Equatable, Sendable, LocalizedError {
         case .memoryTooLong(let characters, let max):
             return "本次授权上传的记忆共 \(characters) 字，超过上限 \(max) 字，已拒绝发送（不做截断）。"
         case .missingAPIKey: return "未配置云端 API key（或当前为本地模式），已拒绝发送。"
-        case .invalidConfiguration: return "云端 endpoint / model 配置无效，已拒绝发送。"
+        case .invalidConfiguration: return "云端设置无效或授权已变化，请求未发送。"
+        case .settingsChangedAfterSend: return "请求已发送，因设置或授权已变化，未采用返回结果。"
         case .invalidResponse: return "云端响应无法解析。"
         case .networkUnavailable: return "云端网络不可用，请检查网络后重试。"
         case .serverError: return "云端服务暂时不可用，请稍后重试。"
@@ -283,11 +285,11 @@ public final class CloudQuickReplyService: Sendable {
         if prepared.url.absoluteString != confirmedTarget {
             throw CloudQuickReplyError.invalidConfiguration
         }
-        func checkSettings() async throws {
-            guard await savedGate(), settingsStore.load() == saved else { throw CloudQuickReplyError.invalidConfiguration }
+        func checkSettings(_ failure: CloudQuickReplyError) async throws {
+            guard await savedGate(), settingsStore.load() == saved else { throw failure }
             try Task.checkCancellation()
         }
-        try await checkSettings()
+        try await checkSettings(.invalidConfiguration)
         let data: Data
         do {
             data = try await transport.send(url: prepared.url, body: prepared.body,
@@ -312,7 +314,7 @@ public final class CloudQuickReplyService: Sendable {
             if Task.isCancelled { throw CloudQuickReplyError.cancelled }
             throw CloudQuickReplyError.invalidResponse
         }
-        try await checkSettings()
+        try await checkSettings(.settingsChangedAfterSend)
         return try Self.decodeReply(from: data)
     }
 

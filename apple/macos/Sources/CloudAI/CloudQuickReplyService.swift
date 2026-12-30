@@ -13,6 +13,7 @@
 // 本服务不持有 key，不在初始化或构造请求之外的时机读取 config.json。
 
 import Foundation
+import LingxiAIShared
 import HostSupport
 
 // MARK: - 错误
@@ -201,8 +202,8 @@ public struct CloudQuickReplyWireRequest: Encodable, Equatable, Sendable {
 
     public let model: String
     public let messages: [Message]
-    public let temperature: Double
-    public let maxTokens: Int
+    public let temperature: Double?
+    public let maxTokens: Int?
     public let stream: Bool
 }
 
@@ -265,8 +266,8 @@ public final class CloudQuickReplyService: Sendable {
                 .init(role: "system", content: CloudQuickReplyPrompt.system),
                 .init(role: "user", content: userContent)
             ],
-            temperature: 0.3,
-            maxTokens: 400,
+            temperature: configuration.usesPreset ? 0.3 : nil,
+            maxTokens: configuration.usesPreset ? 400 : nil,
             stream: false
         )
         return CloudQuickReplyPreparedRequest(
@@ -333,7 +334,7 @@ public final class CloudQuickReplyService: Sendable {
         } catch {
             throw CloudQuickReplyError.invalidResponse
         }
-        return try normalizedReply(content)
+        return try normalizedReply(CloudEndpoint.unwrapJSONFence(content))
     }
 
     static func normalizedReply(_ raw: String) throws -> String {

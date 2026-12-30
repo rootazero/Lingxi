@@ -197,6 +197,30 @@ import Testing
         #expect(try eligible("ming yue", selectedPrefix: "床前") == false)
     }
 
+    @Test func cloudFencesAndLocalCompatibility() throws {
+        let json = #"{"schema_version":1,"words":[{"text":"你","pinyin":"ni","type":"exact"}]}"#
+        let request = Self.request()
+        let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com/v1", model: "local", epoch: 1)
+        let local = try CloudL2Codec.encodeL2(request, configuration: config)
+        let outer = try #require(JSONSerialization.jsonObject(with: local) as? [String: Any])
+        #expect(Set(outer.keys) == ["model", "messages", "stream", "max_tokens", "temperature", "response_format"])
+        #expect(outer["temperature"] as? Double == 0.3)
+        #expect(outer["max_tokens"] as? Int == 512)
+        let reference = try CloudL2Codec.encodeL2(request, configuration: CloudL2Configuration(endpoint: "https://gateway.example", model: "m", epoch: 1))
+        #expect(try Self.systemPrompt(from: local) == Self.systemPrompt(from: reference))
+        for fence in ["```json", "```"] {
+            let data = try Self.response(fence + "\n" + json + "\n```")
+            _ = try CloudL2Codec.decodeL2(data, request: request)
+            if fence == "```" {
+                #expect(throws: (any Error).self) { try CloudL2Codec.decodeL2(data, request: request, local: true) }
+            } else { _ = try CloudL2Codec.decodeL2(data, request: request, local: true) }
+        }
+        for text in ["说明\n```json\n" + json + "\n```", "```json\n" + json + "\n```\n说明",
+                     "```json\n```json\n" + json + "\n```\n```", "```json\n" + json] {
+            #expect(throws: (any Error).self) { try CloudL2Codec.decodeL2(Self.response(text), request: request) }
+        }
+    }
+
     @Test func acceptsContextFreeCompleteExactPromotionWithoutQuote() throws {
         let content = #"{"schema_version":1,"words":[{"text":"无能鼠辈","pinyin":"wu neng shu bei","type":"exact"}],"decision":{"action":"promote","target":"无能鼠辈","pinyin":"wu neng shu bei","context_quote":"","model_confidence":0.9}}"#
         let decoded = try CloudL2Codec.decodeL2(
@@ -904,6 +928,41 @@ import Testing
         for incidental in ["qingaide", "zhishi", "shengzimanmiao", "yuranhaiziping",
                            "zidao", "cifan", "sihou", "renwu", "shuidiaogetou"] {
             #expect(!prompt.contains(incidental), "prompt 不应依赖单一个案 \(incidental)")
+        }
+    }
+
+    @Test func testCustomServiceUsesMinimalBody() throws {
+        let witness = KeyboardWitness(originalKeys: "nihap", scheme: .quanpin, selectedPrefix: "")
+        for model in ["deepseek-chat", "minimax-text-01", "o3", "reasoning"] {
+            let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com.example/v1", model: model, epoch: 1)
+            let data = try CloudL2Codec.encodeRank(Self.makeRequest(witness: witness), configuration: config)
+            let body = try Self.outerJSONObject(from: data)
+            #expect(Set(body.keys) == ["model", "messages", "stream"])
+            #expect(body["stream"] as? Bool == false)
+            #expect(body["model"] as? String == model)
+        }
+    }
+
+    @Test func presetParametersRemainUnchanged() throws {
+        let witness = KeyboardWitness(originalKeys: "nihap", scheme: .quanpin, selectedPrefix: "")
+        for (host, model) in [("api.deepseek.com", "deepseek-chat"), ("api.minimaxi.com", "MiniMax-Text-01")] {
+            let config = try CloudL2Configuration(endpoint: "https://" + host, model: model, epoch: 1)
+            let data = try CloudL2Codec.encodeRank(Self.makeRequest(witness: witness), configuration: config)
+            let body = try Self.outerJSONObject(from: data)
+            #expect(body["model"] as? String == model)
+            #expect(body["stream"] as? Bool == false)
+            #expect(body["temperature"] as? Double == 0.3)
+            #expect(body["max_tokens"] as? Int == 512)
+            #expect((body["messages"] as? [Any])?.count == 2)
+            if host == "api.minimaxi.com" {
+                #expect(body.count == 6)
+                #expect(body["enable_thinking"] as? Bool == false)
+                #expect(body["response_format"] == nil)
+            } else {
+                #expect(body.count == 7)
+                #expect(body["reasoning_effort"] as? String == "none")
+                #expect(body["response_format"] as? [String: String] == ["type": "json_object"])
+            }
         }
     }
 

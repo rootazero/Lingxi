@@ -851,9 +851,12 @@ public final class InputController: IMKInputController {
         return MainActor.assumeIsolated { store.cloudSuspended }
     }
 
+    static let cloudWillChange = Notification.Name("LingxiCloudWillChange")
+
     @MainActor
     static func saveCloudChange(store: LingxiConfigurationStore, _ write: () throws -> Void) throws {
         try store.withCloudWrite {
+            NotificationCenter.default.post(name: cloudWillChange, object: store)
             VoicePipeline.suspendCloud(store: store)
             for controller in cloudControllers.allObjects where controller.configStore === store {
                 if controller.currentProviderPolicy == .cloud { controller.closeCloud() }

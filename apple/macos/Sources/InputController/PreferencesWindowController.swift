@@ -154,6 +154,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 英文标点宽度（半角 / 全角）
     private let englishPunctuationPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     
+    private let checkDestination = PreferencesRowFactory.hint("")
+    private let checkedModels = NSPopUpButton(frame: .zero, pullsDown: false)
+    private(set) var cloudCheckTask: Task<Void, Never>?
+    var checkTransport = CloudL2Transport(configuration: CloudRewriteTransport.hardenedConfiguration())
     private let endpointField = NSTextField(string: "")
     private let modelField = NSTextField(string: "")
     private let apiKeyField = NSSecureTextField(string: "")
@@ -1031,7 +1035,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         explanationLabel.textColor = .secondaryLabelColor
 
         // cloud AI rewrite：字段本身与保存路径不变，只换成统一的 qingjian 风格表单行。
+        NotificationCenter.default.addObserver(self, selector: #selector(cancelCloudCheck),
+            name: InputController.cloudWillChange, object: configStore)
         endpointField.delegate = self
+        modelField.delegate = self
+        apiKeyField.delegate = self
+        checkedModels.target = self
+        checkedModels.action = #selector(chooseCheckedModel)
+        checkedModels.isHidden = true
+        checkedModels.widthAnchor.constraint(lessThanOrEqualToConstant: PreferencesLayout.controlWidth).isActive = true
+        let list = NSButton(title: "获取模型", target: self, action: #selector(fetchModels))
+        let test = NSButton(title: "测试连接", target: self, action: #selector(testConnection))
+        list.setAccessibilityIdentifier("Preferences.fetchModels")
+        test.setAccessibilityIdentifier("Preferences.testConnection")
+        let checks = NSStackView(views: [list, test])
+        checks.orientation = .horizontal
+        checkDestination.lineBreakMode = .byCharWrapping
+        checkDestination.widthAnchor.constraint(equalToConstant: PreferencesLayout.pageWidth).isActive = true
         endpointField.setAccessibilityIdentifier("Preferences.cloudEndpoint")
         modelField.setAccessibilityIdentifier("Preferences.cloudModel")
         apiKeyField.setAccessibilityIdentifier("Preferences.cloudAPIKey")
@@ -1213,10 +1233,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             modelRow,
             keyRow,
             apiKeyHint,
+            checkDestination,
+            PreferencesRowFactory.hint("点击将向相应地址发送密钥，测试连接可能少量计费。可直接手填模型 ID。"),
+            checks,
+            checkedModels,
+            cloudStatusLabel,
             saveCloudButton,
             consentButton,
-            NSButton(title: "恢复云端", target: self, action: #selector(resumeCloud)),
-            cloudStatusLabel
+            NSButton(title: "恢复云端", target: self, action: #selector(resumeCloud))
         ])
         let aiStack = NSStackView(views: [aiMasterSection, l2Section, l3Section, cloudSection])
         aiStack.orientation = .vertical
@@ -2518,6 +2542,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     
     /// 窗口关闭时恢复原始激活策略
     public func windowWillClose(_ notification: Notification) {
+        cancelCloudCheck()
         setStatisticsWindowShown(false)
         voiceHotkeyRecorder.cancelRecording()
         voiceRefreshTask?.cancel()
@@ -2534,8 +2559,83 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     public func controlTextDidChange(_ notification: Notification) {
-        guard notification.object as? NSTextField === endpointField else { return }
-        apiKeyField.stringValue = ""
+        guard let field = notification.object as? NSTextField,
+              field === endpointField || field === apiKeyField || field === modelField else { return }
+        cancelCloudCheck()
+        if field === endpointField {
+            apiKeyField.stringValue = ""
+            updateCheckDestination()
+        }
+    }
+
+    private func updateCheckDestination() {
+        guard let endpoint = try? CloudEndpoint(endpointField.stringValue) else {
+            checkDestination.stringValue = CloudServiceCheck.Failure.address.message
+            return
+        }
+        checkDestination.stringValue = "获取模型：\(endpoint.modelsURL?.absoluteString ?? "请手填模型 ID")\n测试连接：\(endpoint.consentTarget)"
+        responseSpeedHint.stringValue = Self.responseSpeedHint(for: CloudAISettings(
+            endpoint: endpointField.stringValue, model: modelField.stringValue, responseSpeed: selectedResponseSpeed()))
+    }
+
+    @objc private func cancelCloudCheck() {
+        cloudCheckTask?.cancel()
+        cloudCheckTask = nil
+        checkedModels.removeAllItems()
+        checkedModels.isHidden = true
+        showCloudStatus("", error: cloudPauseReason != nil)
+    }
+
+    @objc private func chooseCheckedModel() {
+        guard checkedModels.indexOfSelectedItem > 0, let id = checkedModels.titleOfSelectedItem else { return }
+        modelField.stringValue = id
+    }
+
+    @objc private func fetchModels() { checkCloud(.models) }
+    @objc private func testConnection() { checkCloud(.connection) }
+
+    private func checkCloud(_ action: CloudServiceCheck) {
+        cancelCloudCheck()
+        guard cloudPauseReason == nil else { return }
+        guard let endpoint = try? CloudEndpoint(endpointField.stringValue) else {
+            showCloudStatus(CloudServiceCheck.Failure.address.message, error: true)
+            return
+        }
+        let saved = settingsStore.load()
+        let draft = apiKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let same = saved == displayedCloud && (try? CloudEndpoint(saved.endpoint)) == endpoint
+        let key = draft.isEmpty && same ? saved.apiKey : draft
+        let model = modelField.stringValue
+        let request: URLRequest
+        do { request = try action.request(endpoint: endpoint, model: model, key: key) }
+        catch {
+            showCloudStatus(((error as? CloudServiceCheck.Failure) ?? .network).message, error: true)
+            return
+        }
+        showCloudStatus("正在请求…", error: false)
+        cloudCheckTask = Task { [weak self, checkTransport] in
+            guard !Task.isCancelled, self?.cloudPauseReason == nil else { return }
+            let result: Result<[String], CloudServiceCheck.Failure>
+            do { result = .success(try await checkTransport.check(action, request: request)) }
+            catch { result = .failure((error as? CloudServiceCheck.Failure) ?? .network) }
+            guard let self, !Task.isCancelled, cloudPauseReason == nil,
+                  (try? CloudEndpoint(endpointField.stringValue)) == endpoint,
+                  modelField.stringValue == model, settingsStore.load() == saved else { return }
+            switch result {
+            case .failure(let failure): showCloudStatus(failure.message, error: true)
+            case .success(let ids):
+                if action == .connection { showCloudStatus(CloudServiceCheck.success, error: false) }
+                else if ids.count == 1 {
+                    modelField.stringValue = ids[0]
+                    showCloudStatus("已填入模型 ID，请核对后保存。", error: false)
+                } else {
+                    checkedModels.addItem(withTitle: "请选择模型 ID")
+                    checkedModels.addItems(withTitles: ids)
+                    checkedModels.isHidden = false
+                    showCloudStatus("请选择或手填模型 ID。", error: false)
+                }
+            }
+        }
     }
 
     @objc private func changeCloudConsent() {
@@ -2652,6 +2752,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let saved = settingsStore.load()
             displayedCloud = saved
             modelField.stringValue = saved.model
+            updateCheckDestination()
             apiKeyField.stringValue = ""
             apiKeyField.placeholderString = PreferencesFieldSnapshot.cloudAPIKeyPlaceholder(isSet: !saved.apiKey.isEmpty)
             refreshVoiceRouteSummary()
@@ -2682,12 +2783,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func readStoredValue() {
+        cancelCloudCheck()
         let settings = settingsStore.load()
         displayedCloud = settings
         endpointField.stringValue = settings.endpoint
         modelField.stringValue = settings.model
         responseSpeedPopup.selectItem(at: AIResponseSpeed.allCases.firstIndex(of: settings.responseSpeed) ?? 0)
-        responseSpeedHint.stringValue = Self.responseSpeedHint(for: settings)
+        updateCheckDestination()
         apiKeyField.stringValue = ""
         // 单向绑定：字段值全部来自同一快照，控件不各自推导规则。
         let config = (try? configStore.load()) ?? .default
@@ -3046,6 +3148,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private static func responseSpeedHint(for settings: CloudAISettings) -> String {
+        guard (try? CloudEndpoint(settings.endpoint))?.preset != nil else { return "自定义服务使用通用参数，响应速度选项不生效。" }
         guard settings.responseSpeed == .fast else {
             return "当前为\(settings.responseSpeed.displayName)：允许模型使用更多输出预算，响应可能更慢。"
         }

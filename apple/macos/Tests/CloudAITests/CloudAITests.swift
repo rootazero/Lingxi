@@ -1,3 +1,4 @@
+import LingxiAIShared
 import Foundation
 import HostSupport
 import Testing
@@ -24,7 +25,7 @@ private final class MockURLProtocol: URLProtocol {
     }
 
     override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.absoluteString == "\(fixtureEndpoint)/chat/completions"
+        request.url?.host == "cloud-ai.invalid"
     }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -94,6 +95,40 @@ struct CloudAITests {
         return (response, Data(body.utf8))
     }
 
+    @Test func settingsCheckUsesOnlyConfirmedURLsAndSanitizedFailures() async throws {
+        let endpoint = try CloudEndpoint(fixtureEndpoint)
+        let config = CloudRewriteTransport.hardenedConfiguration()
+        config.protocolClasses = [MockURLProtocol.self]
+        let transport = CloudL2Transport(configuration: config)
+        let check = try CloudServiceCheck.connection.request(endpoint: endpoint, model: "m", key: "fixture")
+        let list = try CloudServiceCheck.models.request(endpoint: endpoint, model: "", key: "fixture")
+        #expect(list.url == endpoint.modelsURL && list.httpMethod == "GET" && list.httpBody == nil)
+        #expect(check.url == endpoint.completionsURL && check.httpMethod == "POST")
+        let payload = try #require(check.httpBody)
+        let json = try #require(JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        #expect(Set(json.keys) == ["model", "messages", "stream"])
+        #expect(json["messages"] as? [[String: String]] == [["role": "user", "content": "Reply OK"]])
+        #expect(json["stream"] as? Bool == false)
+        for (code, expected) in [(401, CloudServiceCheck.Failure.key), (403, .key), (404, .notFound),
+                                 (429, .limited), (302, .network), (0, .timeout), (200, .malformed), (201, .oversized)] {
+            MockURLProtocol.install { request in
+                #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer fixture")
+                if code == 0 { throw URLError(.timedOut) }
+                return Self.response(statusCode: code, body: String(repeating: "private", count: code == 201 ? 10000 : 1))
+            }
+            await #expect(throws: expected) { try await transport.check(.connection, request: check) }
+            #expect(!expected.message.contains("private") && !expected.message.contains("fixture") && !expected.message.contains("invalid"))
+        }
+        for (status, text) in [(404, ""), (200, #"{"data":[]}"#), (200, #"{"data":[{}]}"#)] {
+            MockURLProtocol.install { _ in Self.response(statusCode: status, body: text) }
+            await #expect(throws: CloudServiceCheck.Failure.unavailableList) { try await transport.check(.models, request: list) }
+        }
+        MockURLProtocol.install { _ in Self.response(statusCode: 200, body: #"{"data":[{"id":"b"},{"id":"a"}]}"#) }
+        #expect(try await transport.check(.models, request: list) == ["b", "a"])
+        MockURLProtocol.install { _ in Self.response(statusCode: 200, body: #"{"choices":[{"message":{"content":"OK"}}]}"#) }
+        #expect(try await transport.check(.connection, request: check).isEmpty)
+    }
+
     @Test func rewriteRejectsExternalKeyChangeAfterSend() async throws {
         await #expect(throws: CloudAIServiceError.transport("云端设置已变化")) {
             try await Self.send(rotateKey: true)
@@ -145,6 +180,7 @@ struct CloudAITests {
                 body = Data(buffer.prefix(max(0, count)))
             }
             let decoded = try JSONDecoder().decode(CloudAIRequest.self, from: body)
+            #expect(decoded.stream == false)
             #expect(decoded.model == "fixture-model")
             #expect(decoded.messages[0].role == "system")
             #expect(decoded.messages[0].content == "只返回调整后的文本，不要解释；输入内容已在本地脱敏")

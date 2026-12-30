@@ -77,6 +77,7 @@ public struct CloudAIConfiguration: Equatable, Sendable {
         self.model = normalizedModel
     }
 
+    public var usesPreset: Bool { (try? CloudEndpoint(endpoint))?.preset != nil }
     public let completionsURL: URL
 }
 
@@ -167,9 +168,11 @@ public struct CloudAIRequest: Codable, Equatable, Sendable {
 
     public let model: String
     public let messages: [Message]
+    public let stream: Bool?
 
     /// Track C：固定 system（来自 Rust Scheduler 的 RewriteSend）+ 用户确认过的脱敏文本，原样发送、不再改写。
-    public init(model: String, system: String, redacted: String) {
+    public init(model: String, system: String, redacted: String, stream: Bool? = nil) {
+        self.stream = stream
         self.model = model
         self.messages = [
             Message(role: "system", content: system),
@@ -295,7 +298,7 @@ public final class CloudRewriteTransport {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         guard let body = try? JSONEncoder().encode(CloudAIRequest(model: configuration.model, system: system,
-                                                                 redacted: redacted)) else {
+                                                                 redacted: redacted, stream: configuration.usesPreset ? nil : false)) else {
             throw CloudRewriteStartFailure.invalidText
         }
         request.httpBody = body

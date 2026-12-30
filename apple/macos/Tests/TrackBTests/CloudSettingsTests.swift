@@ -16,8 +16,87 @@ import Foundation
 @testable import InputController
 import XCTest
 
+private final class SettingsCheckProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, url.host == "gateway.example",
+              request.value(forHTTPHeaderField: "Authorization") == "Bearer draft" else {
+            XCTFail("unexpected request")
+            return
+        }
+        let body = url.lastPathComponent == "models" ? #"{"data":[{"id":"old"}]}"# : #"{"choices":[{"message":{"content":"OK"}}]}"#
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 @MainActor
 final class CloudL2SettingsTests: XCTestCase {
+
+    func testSettingsCheckDoesNotSaveOrReuseDraftAcrossAddresses() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("config.json")
+        let store = LingxiConfigurationStore(fileURL: file)
+        try CloudAISettingsStore(configStore: store).save(.init(endpoint: "https://gateway.example", model: "manual", apiKey: "saved"))
+        let initial = try Data(contentsOf: file)
+        let preferences = PreferencesWindowController(configStore: store, activeController: { nil })
+        let config = CloudRewriteTransport.hardenedConfiguration()
+        config.protocolClasses = [SettingsCheckProtocol.self]
+        preferences.checkTransport = CloudL2Transport(configuration: config)
+        preferences.select(category: .cloud)
+        let content = try XCTUnwrap(preferences.window?.contentView)
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let all = views(content)
+        func field(_ id: String) throws -> NSTextField {
+            try XCTUnwrap(all.first { $0.accessibilityIdentifier() == "Preferences." + id } as? NSTextField)
+        }
+        let endpoint = try field("cloudEndpoint")
+        let key = try field("cloudAPIKey")
+        let model = try field("cloudModel")
+        let fetch = try XCTUnwrap(all.compactMap { $0 as? NSButton }.first { $0.title == "获取模型" })
+        let test = try XCTUnwrap(all.compactMap { $0 as? NSButton }.first { $0.title == "测试连接" })
+        content.layoutSubtreeIfNeeded()
+        fetch.scrollToVisible(fetch.bounds.insetBy(dx: 0, dy: -120))
+        let bitmap = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+        content.cacheDisplay(in: content.bounds, to: bitmap)
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        if let path = ProcessInfo.processInfo.environment["LINGXI_TEST_CLOUD_SCREENSHOT"] {
+            try png.write(to: URL(fileURLWithPath: path))
+        }
+        key.stringValue = "draft"
+        test.performClick(nil)
+        await preferences.cloudCheckTask?.value
+        XCTAssertTrue(all.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("已收到聊天内容") })
+        fetch.performClick(nil)
+        let previous = try XCTUnwrap(preferences.cloudCheckTask)
+        endpoint.stringValue = "https://other.example"
+        preferences.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: endpoint))
+        await previous.value
+        XCTAssertTrue(previous.isCancelled)
+        XCTAssertTrue(key.stringValue.isEmpty)
+        XCTAssertEqual(model.stringValue, "manual")
+        fetch.performClick(nil)
+        XCTAssertNil(preferences.cloudCheckTask)
+        store.withCloudWrite {
+            key.stringValue = "draft"
+            test.performClick(nil)
+            XCTAssertNil(preferences.cloudCheckTask)
+        }
+        XCTAssertEqual(try Data(contentsOf: file), initial)
+    }
+
+    func testUnavailableModelListAllowsManualID() throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        let typedID = "Vendor/deepseek-chat:Preview"
+        try h.controller.applyCloudSettings(CloudAISettings(endpoint: "https://gateway.example/v1",
+                                                           model: "  " + typedID + "  ", apiKey: "test-key"))
+        let saved = h.persistence.settings
+        XCTAssertEqual(saved.model, typedID)
+    }
 
     func testSaveSuccessSendsExactlyOneConfigChangedV2() throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)

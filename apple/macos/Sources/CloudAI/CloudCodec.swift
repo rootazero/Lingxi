@@ -7,7 +7,7 @@ import OSLog
 // Cloud L2/L3 请求合同 codec（当前 canonical cloud scope）。
 //
 //  - 请求：标准非流式 `POST <base>/chat/completions`，body 含 model、带版本的固定 system prompt、
-//    `response_format={"type":"json_object"}` 与 JSON 编码的必要输入（witness/候选 0 基序号/脱敏 context）。
+//    预设可用的 `response_format` 与 JSON 编码的必要输入（witness/候选 0 基序号/脱敏 context）。
 //  - 证据一致性：keys / 候选文字 / selected_prefix / continuation anchor 一旦被脱敏改写即整包拒绝
 //    （证据与上行不一致）；context 使用脱敏后的版本照常发送。
 //  - 响应：严格 UTF-8 全量预检 + 自带的有界词法校验（深度/字段数/数组/字符串/总量上限、重复与未知
@@ -229,8 +229,8 @@ public enum CloudL2Codec {
     }
 
     /// Bounded raw values only; local reading proof and selectable identity belong to Rust.
-    public static func decodeL2(_ data: Data, request: AIL2Request) throws -> L2RawResponse {
-        let content = try extractOpenAIContent(data)
+    public static func decodeL2(_ data: Data, request: AIL2Request, local: Bool = false) throws -> L2RawResponse {
+        let content = try extractOpenAIContent(data, local: local)
         let bytes = Data(content.utf8)
         let invalidOptionalObjects = try CloudL2LexicalCheck.check(bytes, maxStringBytes: 4096,
             allowedTopLevel: ["schema_version", "words", "associations", "decision", "sentence_candidate"],
@@ -948,49 +948,26 @@ public enum CloudL2Codec {
                 return min(4_096, max(2_048, count * 16))
             }
         }()
-        let isMiniMaxText01 = configuration.model.lowercased().contains("minimax-text-01")
-        let modelName = configuration.model.lowercased()
-        let isKnownOpenAIReasoningModel = modelName.hasPrefix("o1") || modelName.hasPrefix("o3") ||
-            modelName.hasPrefix("o4") || modelName.contains("reasoning")
-        // DeepSeek V4 系默认开启思考：不显式关掉会把 token 预算全花在思考上，正文为空或极慢。
-        // 参考 qingjian `crates/qingjian-predict/src/config.rs`（reasoning_effort 默认 "none"）。
-        let isDeepSeekThinkingDefault = modelName.contains("deepseek")
         var fields: [String: JSONValue] = [
             "model": .string(configuration.model),
             "stream": .bool(false),
-            // MiniMax Text-01 不接受 OpenAI 的 json_object；它会返回普通 JSON，
-            // 由下面的严格内层校验负责约束。其它模型保留标准请求格式。
-            "max_tokens": .number(Double(outputTokenBudget)),
-            "temperature": .number(0.3),
             "messages": .array([
                 .object(["role": .string("system"), "content": .string(prompt)]),
                 .object(["role": .string("user"), "content": .string(userString)]),
             ]),
         ]
-        // MiniMax Text-01 不接受 OpenAI 的 json_object；它会返回普通 JSON，
-        // 由下面的严格内层校验负责约束。其它模型保留标准请求格式。
-        if !isMiniMaxText01 {
-            fields["response_format"] = .object(["type": .string("json_object")])
-        }
-        if modelName.hasPrefix("minimax") {
-            fields["enable_thinking"] = .bool(configuration.responseSpeed != .fast && !isMiniMaxText01)
-        } else if isKnownOpenAIReasoningModel {
-            let effort: String
-            switch configuration.responseSpeed {
-            case .fast: effort = "low"
-            case .balanced: effort = "medium"
-            case .deep: effort = "high"
+        if let preset = configuration.address.preset {
+            let model = configuration.model.lowercased()
+            let text01 = preset == .miniMax && model.contains("minimax-text-01")
+            fields["max_tokens"] = .number(Double(outputTokenBudget))
+            fields["temperature"] = .number(0.3)
+            if !text01 { fields["response_format"] = .object(["type": .string("json_object")]) }
+            let speed = configuration.responseSpeed
+            if preset == .miniMax && model.hasPrefix("minimax") {
+                fields["enable_thinking"] = .bool(speed != .fast && !text01)
+            } else if preset == .deepSeek && model.contains("deepseek") {
+                fields["reasoning_effort"] = .string(speed == .fast ? "none" : speed == .balanced ? "low" : "medium")
             }
-            fields["reasoning_effort"] = .string(effort)
-        } else if isDeepSeekThinkingDefault {
-            // 候选补充/置换要的是快，不是想。fast 直接关闭思考。
-            let effort: String
-            switch configuration.responseSpeed {
-            case .fast: effort = "none"
-            case .balanced: effort = "low"
-            case .deep: effort = "medium"
-            }
-            fields["reasoning_effort"] = .string(effort)
         }
         let body = JSONValue.object(fields)
         let data = try body.encodeJSONBytes()
@@ -1310,7 +1287,7 @@ public enum CloudL2Codec {
     /// 标准 OpenAI 非流式包装：严格 UTF-8 全量预检（不容错修复）+ 有界词法 + 白名单。
     /// 只取单个 `choices[0].message.content` 字符串；`refusal:null` / `tool_calls:null` 视为无，
     /// 非 null 值拒绝；标准有界 metadata 允许但不解析。
-    private static func extractOpenAIContent(_ data: Data) throws -> String {
+    private static func extractOpenAIContent(_ data: Data, local: Bool = false) throws -> String {
         guard !data.isEmpty, data.count <= CloudL2CodecLimit.maxWrapperBytes else {
             throw CloudL2CodecError.wrapperOversize
         }
@@ -1381,7 +1358,9 @@ public enum CloudL2Codec {
             normalizedContent = content
         }
         let fencedContent: String
-        if normalizedContent.hasPrefix("```json") && normalizedContent.hasSuffix("```") {
+        if !local {
+            fencedContent = CloudEndpoint.unwrapJSONFence(normalizedContent)
+        } else if normalizedContent.hasPrefix("```json") && normalizedContent.hasSuffix("```") && normalizedContent.count >= 10 {
             let start = normalizedContent.index(normalizedContent.startIndex, offsetBy: 7)
             let end = normalizedContent.index(normalizedContent.endIndex, offsetBy: -3)
             fencedContent = String(normalizedContent[start..<end]).trimmingCharacters(in: .whitespacesAndNewlines)

@@ -223,6 +223,11 @@ final class CloudQuickReplyServiceTests: XCTestCase {
         _ = try await translation.translate(request, endpoint: legacy.endpoint, approval: .init(endpoint: target),
                                             model: legacy.model, apiKey: legacy.apiKey, enabled: true, secure: false)
         XCTAssertEqual(transport.calls.map { $0.url.absoluteString }, [target])
+        for data in [try XCTUnwrap(transport.calls.first?.body), try service.makeRequest(input: input).body] {
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(Set(body.keys), ["model", "messages", "stream"])
+            XCTAssertEqual(body["stream"] as? Bool, false)
+        }
     }
 
     func testMismatchedConfirmedTargetNeverReachesTransport() async {

@@ -14,6 +14,8 @@ pub mod offline_settings;
 #[cfg(windows)]
 pub mod provider;
 pub mod resources;
+#[cfg(any(windows, test))]
+mod response_read;
 #[cfg(windows)]
 pub mod rewrite;
 #[cfg(test)]

@@ -6,6 +6,7 @@ mod cloud_loopback;
 #[cfg(test)]
 pub(crate) use cloud_loopback::with_cloud_loopback;
 
+use crate::response_read::{after_read, PendingRead};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
@@ -529,13 +530,6 @@ struct Owner {
     result_sent: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PendingRead {
-    CloseSuccess,
-    CloseError,
-    ReadAgain,
-}
-
 fn run_owner(
     completion: &OwnerCompletion,
     response_limit: usize,
@@ -822,7 +816,9 @@ impl Owner {
                     if let Some(action) = self.pending_read.take() {
                         match action {
                             PendingRead::CloseSuccess => self.close_request(),
-                            PendingRead::CloseError => self.close_request(),
+                            PendingRead::TooLarge => {
+                                self.close_with_error(TransportError::ResponseBodyTooLarge)
+                            }
                             PendingRead::ReadAgain => self.issue_read(),
                         }
                     }
@@ -880,11 +876,8 @@ impl Owner {
 
     fn issue_read(&mut self) {
         let remaining = self.response_limit.saturating_sub(self.response_body.len());
-        if remaining == 0 {
-            self.close_with_error(TransportError::ResponseBodyTooLarge);
-            return;
-        }
-        let buffer = vec![0u8; remaining.min(16 * 1024)];
+        // Without Content-Length only EOF distinguishes an exact fit from overflow.
+        let buffer = vec![0u8; remaining.clamp(1, 16 * 1024)];
         let pointer = buffer.as_ptr() as *mut c_void;
         let length = buffer.len() as u32;
         self.read_buffer = Some(buffer);
@@ -913,32 +906,20 @@ impl Owner {
 
     fn read_complete(&mut self, bytes: Vec<u8>) {
         let capacity = self.read_buffer.as_ref().map(Vec::len).unwrap_or(0);
-        if bytes.len() > capacity
-            || self.response_body.len() + bytes.len() > self.response_limit
-        {
-            self.pending_read = Some(PendingRead::CloseError);
-            self.close_error = Some(TransportError::ResponseBodyTooLarge);
-            return;
-        }
-        self.response_body.extend_from_slice(&bytes);
-        let complete = bytes.is_empty()
-            || self
-                .content_length
-                .is_some_and(|length| self.response_body.len() >= length)
-            || self.response_body.len() == self.response_limit;
-        self.pending_read = Some(if complete {
-            if self.response_body.len() == self.response_limit
-                && !self
-                    .content_length
-                    .is_some_and(|length| length <= self.response_limit)
-            {
-                PendingRead::CloseError
-            } else {
-                PendingRead::CloseSuccess
-            }
+        let action = if bytes.len() > capacity {
+            PendingRead::TooLarge
         } else {
-            PendingRead::ReadAgain
-        });
+            after_read(
+                self.response_body.len(),
+                bytes.len(),
+                self.content_length,
+                self.response_limit,
+            )
+        };
+        if action != PendingRead::TooLarge {
+            self.response_body.extend_from_slice(&bytes);
+        }
+        self.pending_read = Some(action);
     }
 
     fn query_u32(&self, query: u32) -> Result<u32, TransportError> {
@@ -1357,6 +1338,53 @@ mod tests {
         assert_eq!(response.status_code, 302);
         assert!(response.body.is_empty());
         let _ = server.join().expect("server thread");
+    }
+
+    #[test]
+    fn loopback_unknown_length_body_obeys_chat_and_model_limits() {
+        for models in [false, true] {
+            let limit = crate::cloud_check::response_limit(models);
+            for chunked in [false, true] {
+                for (length, json) in [(limit, false), (limit + 1, false), (limit + 1, true)] {
+                    let mut body = if json && models {
+                        br#"{"data":[{"id":"ok"}]}"#.to_vec()
+                    } else if json {
+                        br#"{"choices":[{"message":{"content":"ok"}}]}"#.to_vec()
+                    } else {
+                        Vec::new()
+                    };
+                    body.resize(length, if json { b' ' } else { b'x' });
+                    let mut response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n".to_vec();
+                    if chunked {
+                        response.extend_from_slice(b"Transfer-Encoding: chunked\r\n\r\n");
+                        response.extend_from_slice(format!("{length:x}\r\n").as_bytes());
+                    } else {
+                        response.extend_from_slice(b"\r\n");
+                    }
+                    response.extend_from_slice(&body);
+                    if chunked {
+                        response.extend_from_slice(b"\r\n0\r\n\r\n");
+                    }
+                    let (port, server) = loopback_server(&response, None);
+                    let address = format!("http://127.0.0.1:{port}/body");
+                    let result = start_owned_request(
+                        if models { "GET" } else { "POST" },
+                        LocalEndpoint::parse(&address).unwrap(),
+                        &[],
+                        request_headers(None).unwrap(),
+                        limit,
+                    )
+                    .unwrap()
+                    .wait();
+                    server.join().unwrap();
+                    if length == limit {
+                        assert_eq!(result.unwrap().body, body);
+                    } else {
+                        assert_eq!(result.unwrap_err(), TransportError::ResponseBodyTooLarge);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

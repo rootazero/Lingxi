@@ -20,8 +20,8 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
     /// - IMKServer/Delegate/Client 全部传 nil（init 是 IUO，nil 不会触发构造失败）。
     /// - 用隔离 config.json（临时目录 + 隔离凭据存储）的 store 覆盖默认 l2SettingsStoreInternal。
     /// - bridge 初始化会失败（无 FFI），控制器进入「bridgeError」态但仍可承载 L2 路径。
-    private func makeController(store: L2SettingsStore, gate: CloudGatekeeper? = nil) -> (InputController, RecordingBridgeForL2, TrackBCoordinator) {
-        guard let controller = InputController(server: nil, delegate: nil, client: nil) else {
+    private func makeController(store: L2SettingsStore, gate: CloudGatekeeper? = nil, injected: InputController? = nil) -> (InputController, RecordingBridgeForL2, TrackBCoordinator) {
+        guard let controller = injected ?? InputController(server: nil, delegate: nil, client: nil) else {
             XCTFail("InputController init returned nil"); fatalError()
         }
         // The IMK initializer uses the process-wide store. Isolate its failure latch across tests.
@@ -342,13 +342,18 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = directory.appendingPathComponent("config.json")
         let regularStore = LingxiConfigurationStore(fileURL: file)
+        // The endpoint persistence spy is independent of the L2 file. Seed the confirmed
+        // destination there too, so replay and recovery read the same saved destination.
+        let changedEndpoint = CloudAISettings(endpoint: "https://api.minimaxi.com/v1", model: "MiniMax-M2", apiKey: "sk-test")
+        try CloudAISettingsStore(configStore: regularStore).save(changedEndpoint)
         let failSwitch = ConsentWriteSwitch()
         let store = LingxiConfigurationStore(fileURL: file, beforeWrite: { _ in
             failSwitch.writes += 1
             if failSwitch.enabled { throw InjectedFailure.write }
         })
         let gate = CloudGatekeeper()
-        let (controller, bridge, coordinator) = makeController(store: L2SettingsStore(configStore: store), gate: gate)
+        let host = try CloudL2HostHarness(test: self, settings: .defaults, consent: nil, seed: false, existingStore: store)
+        let (controller, bridge, coordinator) = makeController(store: host.store, gate: gate, injected: host.controller)
         controller.activatePrediction(session: 1, activation: 1, clientToken: 1, secure: false)
         bridge.clearEvents()
         controller.lastPrivacyDecision = InputPrivacyDecision(aiAllowed: true, learningAllowed: true)
@@ -386,7 +391,7 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         let endpointPersistence = RecordingCloudSettingsPersistence(
             settings: CloudAISettings(endpoint: origin, model: "deepseek-chat", apiKey: "sk-test"))
         controller.replaceCloudSettingsPersistence(endpointPersistence)
-        let changedEndpoint = CloudAISettings(endpoint: "https://api.minimaxi.com/v1", model: "MiniMax-M2", apiKey: "sk-test")
+        XCTAssertEqual(endpointPersistence.settings.endpoint, origin)
         try controller.applyCloudSettings(changedEndpoint)
         XCTAssertEqual(endpointPersistence.settings.endpoint, changedEndpoint.endpoint)
         XCTAssertEqual(try Data(contentsOf: file), acceptedBytes)
@@ -430,6 +435,9 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         let file = directory.appendingPathComponent("config.json")
         let fault = ConsentWriteSwitch()
         let gate = CloudGatekeeper()
+        let origin = "https://api.deepseek.com"
+        try CloudAISettingsStore(configStore: LingxiConfigurationStore(fileURL: file)).save(
+            .init(endpoint: origin, model: "deepseek-chat", apiKey: "sk-test"))
         let store = LingxiConfigurationStore(fileURL: file, beforeWrite: { _ in
             fault.writes += 1
             if fault.enabled {
@@ -437,12 +445,11 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
                 throw InjectedFailure.write
             }
         })
-        let (controller, bridge, coordinator) = makeController(store: L2SettingsStore(configStore: store), gate: gate)
+        let host = try CloudL2HostHarness(test: self, settings: .defaults, consent: nil, seed: false, existingStore: store)
+        let (controller, bridge, coordinator) = makeController(store: host.store, gate: gate, injected: host.controller)
         controller.currentClientToken = 1
         controller.lastPrivacyDecision = InputPrivacyDecision(aiAllowed: true, learningAllowed: true)
-        let origin = "https://api.deepseek.com"
-        controller.replaceCloudSettingsPersistence(RecordingCloudSettingsPersistence(
-            settings: CloudAISettings(endpoint: origin, model: "deepseek-chat", apiKey: "sk-test")))
+
         var initial = L2Settings(aiMasterEnabled: true, l2Enabled: true, provider: .cloud)
         initial.l3AutoSentenceCorrection = true
         initial.l3AutoConsent = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: origin))

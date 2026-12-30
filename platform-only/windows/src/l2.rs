@@ -34,6 +34,7 @@ pub(crate) struct OwnedL2Wake {
     pub generation: u64,
     pub deadline_ms: u64,
     pub timer_token: u64,
+    defer_until_request: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -136,6 +137,7 @@ impl L2Adapter {
                     generation: effect.identity.generation,
                     deadline_ms: effect.arg1,
                     timer_token,
+                    defer_until_request: None,
                 });
             }
             if effect.kind == L2_OVERLAY_KIND {
@@ -199,12 +201,22 @@ impl L2Adapter {
         if action == LX_AI_L2_DISPATCHED {
             self.clear_wake();
             self.remember_effects(&copy_batch(batch)?);
+        } else if action == ffi::ai_abi::LX_AI_L2_IN_FLIGHT {
+            if let (Some(wake), Some((_, request))) = (&mut self.wake, &self.request) {
+                wake.defer_until_request = Some(request.request_id);
+            }
         }
         Ok(action)
     }
 
     pub(crate) fn pending_wake(&self) -> Option<OwnedL2Wake> {
-        self.wake.clone()
+        let wake = self.wake.as_ref()?;
+        if let Some(id) = wake.defer_until_request {
+            if self.request.as_ref().is_some_and(|(_, r)| r.request_id == id) {
+                return None;
+            }
+        }
+        Some(wake.clone())
     }
 
     pub(crate) fn clear_wake(&mut self) {

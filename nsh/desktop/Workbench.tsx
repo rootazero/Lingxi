@@ -139,7 +139,7 @@ export function Workbench(props: {
   const dictionary = signal(controller.state.dictionary);
   const dictionaryUpdates = signal<DictionaryUpdateState | null>(null);
 
-  const lookupFeedback = signal<{ generation: number; message: string; polled?: boolean } | null>(null);
+  const lookupFeedback = signal<{ generation: number; message: string; request?: string; polled?: boolean } | null>(null);
   function manualLookup() {
     if (!inputPreviewFocused() || !snapshot().preedit.length || inputState().mode !== "chinese") return;
     const generation = snapshot().generation;
@@ -150,14 +150,25 @@ export function Workbench(props: {
       lookupFeedback.set(action === 3 ? null : { generation, message: action === 0 ? "当前无法补查" : "补查失败" });
       return;
     }
-    const pending = { generation, message: "正在补查" };
-    lookupFeedback.set(pending);
-    if (action === 2) return; // The original completion refreshes the shared native status.
-    void host.manualL2(generation).then(() => refreshNativeAi()).catch(() => {
-      if (alive && inputPreviewFocused() && lookupFeedback() === pending && snapshot().generation === generation) {
-        lookupFeedback.set({ generation, message: "补查失败" });
-      }
-    });
+    const request = host.aiState().lookupRequest;
+    lookupFeedback.set({ generation, request, message: "正在补查" });
+    if (action === 1) void host.manualL2(generation, request).then(refreshNativeAi, refreshNativeAi);
+  }
+
+  function finishLookup(polled = false) {
+    const feedback = lookupFeedback();
+    if (!feedback) return;
+    if (!inputPreviewFocused() || feedback.generation !== snapshot().generation) {
+      lookupFeedback.set(null);
+    } else if (!feedback.request) {
+      if (polled) lookupFeedback.set(feedback.polled ? null : { ...feedback, polled: true });
+    } else {
+      const state = aiState();
+      const outcome = state.lookupRequest === feedback.request ? state.lookupOutcome : "unavailable";
+      if (outcome === "pending") return;
+      const message = outcome === "unchanged" ? "没有新增" : outcome === "failed" ? "补查失败" : "当前无法补查";
+      lookupFeedback.set(outcome === "displayed" ? null : { generation: feedback.generation, message, polled });
+    }
   }
 
   function releaseNativeCapture() {
@@ -360,7 +371,7 @@ export function Workbench(props: {
     inputState.set(controller.inputState());
     aiState.set(host.aiState());
     if (runAi && alive) {
-      void host.advanceAi().then(() => refreshNativeAi()).catch(() => {});
+      void host.advanceAi().then(refreshNativeAi, refreshNativeAi);
     }
     dictionary.set(controller.state.dictionary);
     dictionaryUpdates.set(controller.state.dictionaryUpdates);
@@ -368,13 +379,10 @@ export function Workbench(props: {
 
   function pollDictionaryUpdates() {
     if (!alive) return;
-    const feedback = lookupFeedback();
-    // The first poll can be immediate. Expire only after a complete poll interval.
-    if (feedback && feedback.message !== "正在补查") {
-      lookupFeedback.set(feedback.polled ? null : { ...feedback, polled: true });
-    }
     controller.pollDictionaryUpdates();
+    if (lookupFeedback()) controller.adoptSnapshot(host.snapshot());
     synchronize(false);
+    finishLookup(true);
     dictionaryTimer = setTimeout(pollDictionaryUpdates, 2000);
   }
   let dictionaryTimer = setTimeout(pollDictionaryUpdates, 0);
@@ -398,12 +406,7 @@ export function Workbench(props: {
     if (!alive) return;
     controller.adoptSnapshot(host.snapshot());
     synchronize(false);
-    const feedback = lookupFeedback();
-    if (feedback?.message !== "正在补查" || !inputPreviewFocused() || feedback.generation !== snapshot().generation) return;
-    const message = aiState().l2Status;
-    if (message !== "正在补查") {
-      lookupFeedback.set(["没有新增", "当前无法补查", "补查失败"].includes(message) ? { ...feedback, message } : null);
-    }
+    finishLookup();
   }
 
   function setCloudConsent(scope: string, granted: boolean, target: string) {

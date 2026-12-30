@@ -1108,8 +1108,8 @@ impl DesktopHost {
         self.ai.begin_manual_l2(&mut self.host, generation)
     }
     /// Only a fresh dispatch needs to start and await the shared provider path.
-    pub async fn manual_l2(this: Instance<Self>, generation: u64) -> ai_bridge::AiStateObject {
-        ai_bridge::advance(this, Some(generation)).await
+    pub async fn manual_l2(this: Instance<Self>, generation: u64, request: String) -> ai_bridge::AiStateObject {
+        ai_bridge::advance(this, Some((generation, request.parse().unwrap_or_default()))).await
     }
     /// Reports the real candidate layout count, not a provider trust decision.
     pub fn set_ai_first_row(&mut self, generation: u64, count: u32) {

@@ -27,6 +27,8 @@ pub struct AiStateObject {
     pub availability: String,
     pub cloud_target: String,
     pub l2_status: String,
+    pub lookup_request: String,
+    pub lookup_outcome: String,
     pub l3_status: String,
     pub rewrite_status: String,
     pub promoted: bool,
@@ -41,13 +43,19 @@ impl std::fmt::Debug for AiStateObject {
             .finish_non_exhaustive()
     }
 }
+struct Lookup {
+    request: u64,
+    identity: (u64, u64, u64),
+    outcome: &'static str,
+}
+
 #[derive(Default)]
 pub struct AiBridge {
     l2_status: String,
     l3_status: String,
     rewrite_status: String,
     l2_identity: Option<(u64, u64, u64)>,
-    lookup_request: Option<u64>,
+    lookup: Option<Lookup>,
     l3_identity: Option<(u64, u64, u64)>,
     last_wake: Option<((u64, u64, u64), (u64, u64, u64))>,
     check: Option<(u64, lingxi_windows::transport::AsyncCancellation)>,
@@ -65,23 +73,23 @@ impl AiBridge {
         if host.snapshot().generation != generation {
             return Some(0);
         }
-        self.l2_identity = Some(identity(host));
-        let Ok(action) = host.manual_l2() else {
-            self.lookup_request = None;
-            self.l2_status = "补查失败".into();
-            return None;
-        };
-        self.lookup_request = match action {
-            1 | 2 => host.pending_l2_request().map(|request| request.request_id),
-            _ => None,
-        };
-        self.l2_status = match action {
-            1 | 2 => "正在补查",
-            3 => "",
-            _ => "当前无法补查",
+        self.lookup = None;
+        let action = host.manual_l2().ok()?;
+        if matches!(action, 1 | 2) {
+            self.lookup = Some(Lookup {
+                request: host.pending_l2_request()?.request_id,
+                identity: identity(host),
+                outcome: "pending",
+            });
         }
-        .into();
         Some(action)
+    }
+
+    fn finish_lookup(&mut self, request: u64, outcome: &'static str) -> bool {
+        let Some(lookup) = &mut self.lookup else { return false };
+        if lookup.request != request || lookup.outcome != "pending" { return false; }
+        lookup.outcome = outcome;
+        true
     }
 
     pub fn snapshot(&mut self, host: &NativeHost) -> AiStateObject {
@@ -97,8 +105,17 @@ impl AiBridge {
         }
         if self.l2_identity.is_some_and(|id| id != identity(host)) {
             self.l2_identity = None;
-            self.lookup_request = None;
             self.l2_status = "L2：输入或配置已变化，旧请求已取消".into();
+        }
+        if let Some(lookup) = &mut self.lookup {
+            if lookup.outcome == "pending" {
+                let pending = host.pending_l2_request();
+                if lookup.identity != identity(host) || pending.as_ref().map(|r| r.request_id) != Some(lookup.request) {
+                    lookup.outcome = "unavailable";
+                } else if pending.is_some_and(|r| host.ai_now_ms() >= r.deadline_ms) {
+                    lookup.outcome = "failed";
+                }
+            }
         }
         if self.l3_identity.is_some_and(|id| id != identity(host)) {
             self.l3_identity = None;
@@ -142,6 +159,8 @@ impl AiBridge {
             availability: availability.into(),
             cloud_target: cloud_completion_endpoint(&p.cloud_endpoint).unwrap_or_default(),
             l2_status: self.l2_status.clone(),
+            lookup_request: self.lookup.as_ref().map(|l| l.request.to_string()).unwrap_or_default(),
+            lookup_outcome: self.lookup.as_ref().map_or("", |l| l.outcome).into(),
             l3_status: self.l3_status.clone(),
             rewrite_status: self.rewrite_status.clone(),
             promoted: host.l2_promotion_installed(),
@@ -241,6 +260,8 @@ fn disposed() -> AiStateObject {
         availability: "已关闭".into(),
         cloud_target: String::new(),
         l2_status: String::new(),
+        lookup_request: String::new(),
+        lookup_outcome: String::new(),
         l3_status: String::new(),
         rewrite_status: String::new(),
         promoted: false,
@@ -250,8 +271,8 @@ fn disposed() -> AiStateObject {
 }
 
 /// Follow one canonical Scheduler wake, never a second debounce/polling loop.
-pub async fn advance(this: Instance<DesktopHost>, manual_generation: Option<u64>) -> AiStateObject {
-    let manual = manual_generation.is_some();
+async fn advance_l2(this: &Instance<DesktopHost>, start: Option<(u64, u64)>) -> bool {
+    let manual = start.is_some();
     let wake = if manual {
         None
     } else {
@@ -266,16 +287,14 @@ pub async fn advance(this: Instance<DesktopHost>, manual_generation: Option<u64>
             }
             s.ai.last_wake = wake;
             s.ai.l2_identity = Some(identity(&s.host));
-            if s.ai.lookup_request.is_none() {
-                s.ai.l2_status = "L2：等待原生 Scheduler".into();
-            }
+            s.ai.l2_status = "L2：等待原生 Scheduler".into();
             wake.map(|(id, w)| (id, w, w.1.saturating_sub(s.host.ai_now_ms())))
         })
     };
     if let Some((_, _, delay)) = wake {
         timer(Duration::from_millis(delay)).await;
         if this.is_disposed() {
-            return disposed();
+            return false;
         }
     }
     if manual || wake.is_some() {
@@ -284,21 +303,25 @@ pub async fn advance(this: Instance<DesktopHost>, manual_generation: Option<u64>
             let now = s.host.ai_now_ms();
             if let Some((id, wake, _)) = wake {
                 if identity(&s.host) != id || s.host.pending_l2_wake() != Some(wake) {
+                    // A reused request temporarily hides its follow-up until delivery.
+                    if s.ai.last_wake == Some((id, wake)) { s.ai.last_wake = None; }
                     return None;
                 }
                 if s.host.fire_l2_wake(now).is_err() {
                     return None;
                 }
-            } else if Some(s.host.snapshot().generation) != manual_generation
-                || s.ai.l2_identity != Some(identity(&s.host))
-            {
-                return None;
+            } else if let Some((generation, request)) = start {
+                if s.host.snapshot().generation != generation
+                    || !s.ai.lookup.as_ref().is_some_and(|l| l.request == request
+                        && l.identity == identity(&s.host) && l.outcome == "pending")
+                    || s.host.pending_l2_request().map(|r| r.request_id) != Some(request)
+                {
+                    s.host.release_unstarted_l2_request(request);
+                    s.ai.finish_lookup(request, "unavailable");
+                    return None;
+                }
             }
             let pending = s.host.pending_l2_request()?;
-            let feedback = s.ai.lookup_request == Some(pending.request_id);
-            if manual && !feedback {
-                return None;
-            }
             let request = admission(&s.host, CLOUD_L2_FIELD_SCOPE);
             let id = identity(&s.host);
             let result = if s.host.ai_preferences().provider == ProviderPreference::Local {
@@ -308,10 +331,8 @@ pub async fn advance(this: Instance<DesktopHost>, manual_generation: Option<u64>
             };
             match result {
                 Ok(job) => {
-                    if !feedback {
-                        s.ai.lookup_request = None;
-                        s.ai.l2_status = "L2：请求中".into();
-                    }
+                    s.ai.l2_identity = Some(id);
+                    s.ai.l2_status = "L2：请求中".into();
                     Some((job, id, pending))
                 }
                 Err(e) => {
@@ -319,12 +340,8 @@ pub async fn advance(this: Instance<DesktopHost>, manual_generation: Option<u64>
                         return None;
                     }
                     let _ = s.host.fail_l2_request(&pending, now);
-                    s.ai.lookup_request = None;
-                    s.ai.l2_status = if feedback {
-                        "当前无法补查".into()
-                    } else {
-                        format!("L2：未发送（{e:?}）")
-                    };
+                    s.ai.finish_lookup(pending.request_id, "unavailable");
+                    s.ai.l2_status = format!("L2：未发送（{e:?}）");
                     None
                 }
             }
@@ -332,52 +349,44 @@ pub async fn advance(this: Instance<DesktopHost>, manual_generation: Option<u64>
         if let Some((job, id, pending)) = job {
             let completion = blocking(move || job.wait()).await;
             if this.is_disposed() {
-                return disposed();
+                return false;
             }
-            this.with_mut(|s| {
+            return this.with_mut(|s| {
                 s.revalidate_workbench_target();
                 let now = s.host.ai_now_ms();
-                let Ok(c) = completion else {
-                    if identity(&s.host) == id && s.host.fail_l2_request(&pending, now).is_ok() {
-                        s.ai.l2_status = if s.ai.lookup_request.take() == Some(pending.request_id) {
-                            "补查失败"
-                        } else {
-                            "L2：服务任务失败"
-                        }
-                        .into();
-                    }
-                    return;
+                let current = identity(&s.host) == id && s.host.pending_l2_request().as_ref() == Some(&pending);
+                let result = match completion {
+                    Ok(c) => s.host.complete_local_l2_request(c, now).map_err(|e| format!("L2：结果未应用（{e:?}）")),
+                    Err(_) => Err("L2：服务任务失败".to_owned()),
                 };
-                let current = s.host.pending_l2_request().as_ref() == Some(&pending);
-                let result = s.host.complete_local_l2_request(c, now);
-                if !current || identity(&s.host) != id {
-                    return;
+                if !current {
+                    s.ai.finish_lookup(pending.request_id, "unavailable");
+                    return false;
                 }
-                if result.is_err() {
+                if let Err(status) = result {
                     let _ = s.host.fail_l2_request(&pending, now);
+                    s.ai.finish_lookup(pending.request_id, "failed");
+                    s.ai.l2_status = status;
+                    return false;
                 }
-                let feedback = s.ai.lookup_request.take() == Some(pending.request_id);
-                s.ai.l2_status = match result {
-                    Ok(_)
-                        if feedback
-                            && !s.host.l2_promotion_installed()
-                            && !s.host.l2_overlay().is_some_and(|o| !o.token_ids.is_empty()) =>
-                    {
-                        "没有新增".into()
-                    }
-                    Ok(_) if feedback => String::new(),
-                    Err(_) if feedback => "补查失败".into(),
-                    Ok(_) => "L2：原生结果已校验".into(),
-                    Err(e) => format!("L2：结果未应用（{e:?}）"),
-                };
+                s.ai.l2_status = "L2：原生结果已校验".into();
+                let displayed = s.host.l2_promotion_installed()
+                    || s.host.l2_overlay().is_some_and(|o| !o.token_ids.is_empty());
+                s.ai.finish_lookup(pending.request_id, if displayed { "displayed" } else { "unchanged" })
+                    && s.host.pending_l2_wake().is_some()
             });
         }
     }
-    if manual {
-        return this.with_mut(|s| s.ai.snapshot(&s.host));
+    false
+}
+
+pub async fn advance(this: Instance<DesktopHost>, start: Option<(u64, u64)>) -> AiStateObject {
+    if advance_l2(&this, start).await && !this.is_disposed() {
+        advance_l2(&this, None).await;
     }
-    if this.is_disposed() {
-        return disposed();
+    if this.is_disposed() { return disposed(); }
+    if start.is_some() {
+        return this.with_mut(|s| s.ai.snapshot(&s.host));
     }
     let job = this.with_mut(|s| {
         s.revalidate_workbench_target();

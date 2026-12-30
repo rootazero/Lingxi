@@ -315,6 +315,7 @@ export type AiWord = { text: string; token: string; generation: number };
 export type RewritePreview = { original: string; replacement: string; field: string; request: string };
 export type AiState = {
   availability: string; cloudTarget: string; l2Status: string; l3Status: string; rewriteStatus: string;
+  lookupRequest: string; lookupOutcome: string;
   promoted: boolean; words: AiWord[]; preview?: RewritePreview | null;
 };
 export const cloudScopes = {

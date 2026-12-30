@@ -1818,6 +1818,15 @@ impl WindowsHost {
         Ok(self.snapshot())
     }
 
+    /// Release a rejected second stage only while the same request has no provider job.
+    pub fn release_unstarted_l2_request(&mut self, request_id: u64) {
+        let Some(request) = self.engine.as_ref().and_then(FfiHost::pending_l2_request) else { return };
+        if request.request_id != request_id { return; }
+        #[cfg(windows)]
+        if self.local_provider.started.as_ref() == Some(&request) { return; }
+        let _ = self.fail_l2_request(&request, self.ai_now_ms());
+    }
+
     /// A failed worker may finish after a same-generation replacement has started.
     pub fn fail_l2_request(
         &mut self,
@@ -4021,10 +4030,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn verified_lookup_reuses_automatic_request() {
+    fn lookup_host(case: &str) -> (WindowsHost, std::path::PathBuf) {
         use super::{InputPhase, WindowInput};
-        let root = std::env::temp_dir().join(format!("lingxi-lookup-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("lingxi-lookup-{case}-{}", std::process::id()));
         let mut host = WindowsHost::create(
             DesktopConfig::default(),
             super::HostPaths {
@@ -4034,13 +4042,72 @@ mod tests {
             },
         );
         host.configure_ai(local_settings(&host)).unwrap();
+        host.process_verified_workbench_input(WindowInput {
+            phase: InputPhase::Text, logical_key: String::new(), decoded_text: "ni".into(), ctrl: false,
+            shift: false, alt: false, meta: false, caps_lock: false, alt_gr: false, repeat: false,
+        });
+        (host, root)
+    }
+
+    #[test]
+    fn reused_lookup_defers_follow_up_until_completion() {
+        let (mut host, root) = lookup_host("deferred");
+        let generation = host.snapshot().generation;
+        host.set_l2_first_row_count(generation, 2).unwrap();
+        let (_, deadline, _) = host.pending_l2_wake().unwrap();
+        host.engine.as_mut().unwrap().advance_clock(deadline);
+        host.fire_l2_wake(host.ai_now_ms()).unwrap();
+        let original = host.pending_l2_request().unwrap();
+        let follow_up = host.pending_l2_wake().unwrap();
+        assert_eq!(host.manual_l2().unwrap(), 2);
+        assert!(host.pending_l2_wake().is_none());
+        host.engine.as_mut().unwrap().advance_clock(follow_up.1 - deadline);
+        let _ = host.fire_l2_wake(host.ai_now_ms());
+        let pending = host.pending_l2_request().map(|r| r.request_id);
+        let payload = ffi::ai_wire::l2_codec::encode_l2_result(&ai::L2Result {
+            schema_version: 1, request: original.stamp.clone(), replacement_candidates: vec![],
+            associations: vec![], sentence_candidate: None, decision: None,
+        }).unwrap();
+        host.deliver_l2_result(&payload, host.ai_now_ms()).unwrap();
+        let wake = host.pending_l2_wake();
+        let replayed = host.fire_l2_wake(host.ai_now_ms()).is_ok();
+        let replacement = host.pending_l2_request().map(|r| r.request_id);
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(pending, Some(original.request_id));
+        assert_eq!(wake, Some(follow_up));
+        assert!(replayed);
+        assert!(replacement.is_some_and(|id| id != original.request_id));
+    }
+
+    #[test]
+    fn rejected_lookup_start_releases_only_its_unstarted_request() {
+        let (mut host, root) = lookup_host("rejected");
+        assert_eq!(host.manual_l2().unwrap(), 1);
+        let original = host.pending_l2_request().unwrap();
+        let before = host.ai_admission_identity().output_epoch;
+        assert!(host.close_ai_admission());
+        assert_ne!(before, host.ai_admission_identity().output_epoch);
+        host.release_unstarted_l2_request(original.request_id);
+        let retry = host.manual_l2().unwrap();
+        let replacement = host.pending_l2_request().unwrap();
+        host.release_unstarted_l2_request(original.request_id);
+        let current = host.pending_l2_request();
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(retry, 1);
+        assert_ne!(replacement.request_id, original.request_id);
+        assert_eq!(current, Some(replacement));
+    }
+
+    #[test]
+    fn verified_lookup_reuses_automatic_request() {
+        use super::{InputPhase, WindowInput};
+        let (mut host, root) = lookup_host("automatic");
         let event = |phase, key: &str, ctrl| WindowInput {
             phase, logical_key: key.into(), decoded_text: String::new(), ctrl,
             shift: false, alt: false, meta: false, caps_lock: false, alt_gr: false, repeat: false,
         };
-        let mut input = event(InputPhase::Text, "", false);
-        input.decoded_text = "ni".into();
-        host.process_verified_workbench_input(input);
         let (_, deadline, _) = host.pending_l2_wake().unwrap();
         host.engine.as_mut().unwrap().advance_clock(deadline);
         host.fire_l2_wake(host.ai_now_ms()).unwrap();

@@ -45,6 +45,46 @@ test("reused automatic work alone completes manual feedback", async () => {
   expect(app.texts()).toContain("没有新增");
 });
 
+test("rejected reused automatic promise finishes the lookup", async () => {
+  const app = await openLookup("reject-reuse");
+  await app.press("control");
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("正在补查");
+  await app.press("fail-auto");
+  expect(app.texts()).toContain("补查失败");
+  expect(app.texts()).not.toContain("正在补查");
+});
+
+test("same generation replacement preserves the revoked lookup outcome", async () => {
+  const app = await openLookup("replace");
+  await app.press("control");
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("正在补查");
+  await app.press("finish");
+  expect(app.texts()).toContain("当前无法补查");
+});
+
+test("poll observes silent native identity loss and retains the outcome a full interval", async () => {
+  const app = await openLookup("silent");
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("正在补查");
+  await app.press("invalidate");
+  await app.press("poll");
+  expect(app.texts()).toContain("当前无法补查");
+  await app.press("poll");
+  expect(app.texts()).not.toContain("当前无法补查");
+});
+
+test("second lookup reuses the first manual promise rejection", async () => {
+  const app = await openLookup("twice");
+  await app.press("fixture-control-slash");
+  await app.press("release");
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("正在补查");
+  await app.press("fail-auto");
+  expect(app.texts()).toContain("补查失败");
+});
+
 test("native focus loss immediately dismisses lookup", async () => {
   const app = await openLookup("terminal");
   await app.press("fixture-control-slash");

@@ -116,6 +116,7 @@ function ControlledCapture(props: ControlledCaptureProps) {
         <Button onPress={() => emit("focus_lost", false, "")}><Text>blur</Text></Button>
         <Button onPress={() => failAutomatic?.()}><Text>fail-auto</Text></Button>
         <Button onPress={() => finishManual?.()}><Text>finish</Text></Button>
+        <Button onPress={() => { fixtureAi.lookupOutcome = "unavailable"; fixtureAi.l2Status = "L2：请求中"; }}><Text>invalidate</Text></Button>
         <Button onPress={() => poll?.()}><Text>poll</Text></Button>
       </If>
     </View>;
@@ -281,7 +282,7 @@ function fixtureCloudTarget(endpoint: string) {
   if (!base.endsWith("/chat/completions")) base += "/chat/completions";
   return base + (query.length ? "?" + query.join("?") : "");
 }
-let fixtureAi: AiState = { availability: "fixture AI 未联网", cloudTarget: fixtureCloudTarget(aiPreferencesState.cloudEndpoint), l2Status: "", l3Status: "", rewriteStatus: "", promoted: false, words: host.params.aiWords ? [{ text: "妮你", token: "42", generation: frame.generation }, ...(host.params.twoAiWords ? [{ text: "你妮", token: "43", generation: frame.generation }] : [])] : [], preview: null };
+let fixtureAi: AiState = { lookupRequest: "", lookupOutcome: "", availability: "fixture AI 未联网", cloudTarget: fixtureCloudTarget(aiPreferencesState.cloudEndpoint), l2Status: "", l3Status: "", rewriteStatus: "", promoted: false, words: host.params.aiWords ? [{ text: "妮你", token: "42", generation: frame.generation }, ...(host.params.twoAiWords ? [{ text: "你妮", token: "43", generation: frame.generation }] : [])] : [], preview: null };
 const fixtureAiState = () => {
   if (fixtureAi.preview && previewRevision !== outputRevision) fixtureAi = { ...fixtureAi, preview: null, rewriteStatus: "预览已失效；请重新请求" };
   return { ...fixtureAi };
@@ -385,9 +386,16 @@ const fakeHost: WorkbenchHost = {
   aiState: fixtureAiState,
   setAiFirstRow: () => {},
   advanceAi: async () => {
-    if (host.params.controlLookup === "reuse") {
+    if (host.params.controlLookup === "reuse" || host.params.controlLookup === "replace") {
       await new Promise<void>(resolve => { finishManual = resolve; });
-      fixtureAi.l2Status = "没有新增";
+      fixtureAi.lookupOutcome = host.params.controlLookup === "replace" ? "unavailable" : "unchanged";
+      fixtureAi.l2Status = host.params.controlLookup === "replace" ? "L2：请求中" : "没有新增";
+    }
+    if (host.params.controlLookup === "reject-reuse") {
+      await new Promise<void>((_, reject) => { failAutomatic = () => {
+        fixtureAi.lookupOutcome = "failed";
+        reject(new Error("reused"));
+      }; });
     }
     if (host.params.controlLookup === "pending") {
       await new Promise<void>((_, reject) => { failAutomatic = () => reject(new Error("automatic")); });
@@ -397,14 +405,27 @@ const fakeHost: WorkbenchHost = {
   },
   beginManualL2: () => {
     if (host.params.controlLookup === "unavailable") return 0;
-    if (host.params.controlLookup === "reuse") { fixtureAi.l2Status = "正在补查"; return 2; }
+    const reused = fixtureAi.lookupOutcome === "pending";
+    fixtureAi.lookupRequest = "91";
+    fixtureAi.lookupOutcome = "pending";
+    if (reused || ["reuse", "replace", "reject-reuse", "silent"].includes(String(host.params.controlLookup))) {
+      fixtureAi.l2Status = "正在补查";
+      return 2;
+    }
     return 1;
   },
   manualL2: async () => {
+    if (host.params.controlLookup === "twice") {
+      await new Promise<void>((_, reject) => { failAutomatic = () => {
+        fixtureAi.lookupOutcome = "failed";
+        reject(new Error("original"));
+      }; });
+    }
     if (host.params.controlLookup === "reuse") throw new Error("duplicate provider start");
     if (host.params.controlLookup === "pending") {
       await new Promise<void>(resolve => { finishManual = resolve; });
     }
+    fixtureAi.lookupOutcome = fixtureAi.l2Status === "没有新增" ? "unavailable" : "unchanged";
     fixtureAi.l2Status = fixtureAi.l2Status === "没有新增" ? "当前无法补查" : "没有新增";
     return fixtureAiState();
   },

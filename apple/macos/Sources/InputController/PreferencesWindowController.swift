@@ -2598,12 +2598,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             翻译：随 AI 总开关（\(state(saved.aiEnabled))），\(grant(TranslationSettingsController.isApproved(saved)))
             语音：\(state(voice.enabled))，精修：\(state(voice.refinementEnabled))，\(grant(saved.voiceCloudConsent?.authorizes(endpoint) == true))
             """) else { return }
-            func stillConfirmed() throws -> Bool {
-                try store.load() == saved && voiceSettingsStore.load() == voice
-            }
-            if try stillConfirmed() {
+            if try store.load() == saved && voiceSettingsStore.load() == voice {
                 InputController.refreshCloudMirrors(store: store, saved: saved)
-                if try stillConfirmed() {
+                guard let latest = L2SettingsStore(configStore: store).savedConfiguration() else {
+                    throw CocoaError(.fileReadUnknown)
+                }
+                let confirmed: Bool
+                do {
+                    confirmed = try latest == saved && voiceSettingsStore.load() == voice
+                } catch {
+                    InputController.refreshCloudMirrors(store: store, saved: latest)
+                    throw error
+                }
+                if confirmed {
                     guard store.resumeConfirmedCloud() else { showCloudStatus("请等待保存完成。", error: true); return }
                     InputController.reopenCloud(store: store)
                     readStoredValue()
@@ -2611,6 +2618,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                     showCloudStatus("云端暂停已解除，各用途仍须有效授权。", error: false)
                     return
                 }
+                InputController.refreshCloudMirrors(store: store, saved: latest)
             }
             readStoredValue()
             refreshVoiceControls()

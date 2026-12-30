@@ -332,6 +332,36 @@ final class CloudL2SettingsTests: XCTestCase {
         XCTAssertEqual(probe.urls.count, 1)
     }
 
+    func testRecoveryFollowsLatestLocalAIWhileCloudStaysSuspended() async throws {
+        for enabled in [false, true] {
+            let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+            let store = h.controller.configStore
+            let other = LingxiConfigurationStore(fileURL: store.directoryURL.appendingPathComponent("config.json"))
+            XCTAssertThrowsError(try InputController.saveCloudChange(store: store) { throw CocoaError(.fileWriteNoPermission) })
+            var initial = CloudL2Fixtures.local
+            initial.aiMasterEnabled = !enabled
+            try h.store.save(initial)
+            var latest = try other.load()
+            latest.aiEnabled = enabled
+            h.bridge.onConfigChanged = {
+                h.bridge.onConfigChanged = nil
+                try other.save(latest)
+            }
+            let preferences = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { h.controller })
+            preferences.confirmCloudRecovery { _ in true }
+            XCTAssertEqual(try other.load().aiEnabled, enabled)
+            XCTAssertTrue(store.cloudSuspended)
+            XCTAssertFalse(h.gate.isAdmissible())
+            XCTAssertEqual(h.controller.currentL2Configuration?.aiEnabled, enabled)
+            h.type("ni")
+            h.wake()
+            await h.quiesce()
+            XCTAssertEqual(h.localL2.requests.count, enabled ? 1 : 0)
+            XCTAssertEqual(h.bridge.l2Deliveries, enabled ? 1 : 0)
+            XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+        }
+    }
+
     func testRecoveryRejectsExternalWriteDuringMirrorRefresh() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
         let store = h.controller.configStore

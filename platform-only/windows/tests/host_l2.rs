@@ -784,3 +784,31 @@ fn provider_failure_releases_only_the_current_l2_request() {
     assert_eq!(host.output_snapshot(), before);
     assert!(host.fail_l2_request(&first, now).is_err());
 }
+
+#[test]
+fn reported_local_failure_prevents_follow_up_replay() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    for report_failure in [false, true] {
+        let dir = TestDir::new();
+        let mut host = host(&dir);
+        enable_l2(&mut host, 2);
+        host.process_key(key("ni"));
+        let (_, now, _) = host.pending_l2_wake().unwrap();
+        host.fire_l2_wake(now).unwrap();
+        let first = host.pending_l2_request().unwrap();
+        assert!(!first.payload.timing_eligible);
+        let (_, follow, _) = host.pending_l2_wake().unwrap();
+        assert_eq!(follow - now, 400);
+        if report_failure {
+            host.fail_l2_request(&first, now).unwrap();
+        }
+        host.fire_l2_wake(follow).unwrap();
+        if report_failure {
+            assert!(host.pending_l2_request().is_none());
+        } else {
+            let second = host.pending_l2_request().unwrap();
+            assert_ne!(second.request_id, first.request_id);
+            assert!(second.payload.timing_eligible);
+        }
+    }
+}

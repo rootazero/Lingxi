@@ -517,3 +517,86 @@ fn stale_timer_cannot_invalidate_a_new_manual_request() {
     );
     manual(&h.host, current.identity, 172, LX_AI_L2_DISPLAYED);
 }
+
+fn pending_local() -> (LearnHost, OwnedEffect) {
+    let (h, generation) = typed_cloud_with(LearnHost::with_dict(MISSING_WORD_TSV), b"shihaizhe");
+    reconfigure(
+        &h.host,
+        base_identity(),
+        0,
+        ai::L2ProviderMode::Local,
+        true,
+        1,
+        false,
+    );
+    assert_eq!(
+        unsafe { ffi::ai_abi::lx_host_set_first_row_count(h.host.0, generation, 2) },
+        LxStatus::Ok
+    );
+    let wake = key_input_wake(&h.host, generation, generation, 0);
+    (h, wake)
+}
+
+#[test]
+fn manual_reuse_preserves_local_follow_up() {
+    check_local_follow_up(true);
+}
+
+#[test]
+fn manual_displayed_preserves_local_follow_up() {
+    check_local_follow_up(false);
+}
+
+fn check_local_follow_up(in_flight: bool) {
+    let (h, wake) = pending_local();
+    assert_eq!(wake.arg1, 100);
+    let effects = fire(&h.host, &wake);
+    let first = only(&effects, L2_REQUEST_KIND);
+    assert!(
+        !decode_l2_request(&first.payload)
+            .unwrap()
+            .payload
+            .timing_eligible
+    );
+    let follow = only(&effects, RANK_WAKE_KIND);
+    assert_eq!(follow.arg1, 500);
+    if in_flight {
+        manual(&h.host, wake.identity, 200, LX_AI_L2_IN_FLIGHT);
+    }
+    let (status, effects) =
+        ai_host_support::deliver_exact_word(&h.host, &first, "施害者", "shi hai zhe");
+    assert_eq!(status, LxStatus::Ok);
+    assert_eq!(
+        decode_l2_overlay(&only(&effects, L2_OVERLAY_KIND).payload)
+            .unwrap()
+            .token_ids
+            .len(),
+        1
+    );
+    if !in_flight {
+        manual(&h.host, wake.identity, 450, LX_AI_L2_DISPLAYED);
+    }
+    let effects = fire(&h.host, &follow);
+    assert_eq!(requests(&effects), 1);
+    let second = only(&effects, L2_REQUEST_KIND);
+    assert_ne!(second.identity.request_id, first.identity.request_id);
+    assert!(
+        decode_l2_request(&second.payload)
+            .unwrap()
+            .payload
+            .timing_eligible
+    );
+}
+
+#[test]
+fn manual_lookup_after_automatic_cohort_cap_dispatches_once() {
+    for ((h, wake), cap) in [(pending(), 16_000), (pending_local(), 1_600)] {
+        let (id, timer, _) = wake.timer();
+        let now = cap + 31;
+        let (status, effects) = ai_process(h.host.0, id, 7, now, &timer);
+        assert_eq!(status, LxStatus::Ok);
+        assert_eq!(requests(&effects), 0);
+        manual(&h.host, id, now + 1, LX_AI_L2_DISPATCHED);
+        manual(&h.host, id, now + 2, LX_AI_L2_IN_FLIGHT);
+    }
+}

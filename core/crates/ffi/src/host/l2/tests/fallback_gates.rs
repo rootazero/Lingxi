@@ -131,3 +131,29 @@ fn first_short_cloud_request_accepts_a_context_sentence() {
     let overlay = host.inner().l2_overlay.as_ref().unwrap();
     assert_eq!(overlay.token_ids.len(), 1);
 }
+
+#[test]
+fn manual_without_pinyin_preserves_debounce() {
+    let host = Host::new();
+    let wake = cloud_wake(&host, false);
+    // Temporarily remove pinyin without advancing the retained cohort or its input stamp.
+    let empty = Host::new();
+    empty.inner().engine.reset();
+    std::mem::swap(&mut host.inner().engine, &mut empty.inner().engine);
+    assert!(host.inner().engine.l2_request_pinyin().is_none());
+    let mut action = u32::MAX;
+    let mut batch = ptr::null();
+    let status =
+        unsafe { lx_host_ai_manual_l2(host.0, &wake.identity, 1101, &mut action, &mut batch) };
+    assert_eq!(status, LxStatus::Ok);
+    assert_eq!(action, LX_AI_L2_UNAVAILABLE);
+    assert_eq!(unsafe { (*batch).effect_count }, 0);
+    std::mem::swap(&mut host.inner().engine, &mut empty.inner().engine);
+    assert_eq!(
+        fire(&host, &wake)
+            .iter()
+            .filter(|e| e.kind == crate::ai_wire::L2_REQUEST_KIND)
+            .count(),
+        1
+    );
+}

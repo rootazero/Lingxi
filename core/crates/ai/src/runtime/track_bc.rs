@@ -194,18 +194,23 @@ impl AiRuntime {
 
     /// A manual lookup echoes the retained debounce identity, including its host-owned
     /// candidate revision. It may retry after the automatic timer budget has elapsed.
+    pub fn accepts_manual_l2(&self, id: TrackBCIdentity, now_ms: u64) -> bool {
+        let state = &self.track_bc;
+        !state.secure
+            && state.local_enabled
+            && now_ms >= state.last_now_ms
+            && state.cohort.as_ref().is_some_and(|c| c.identity == id)
+    }
+
+    /// Only an issued manual request or a matching provider failure ends automatic wakes.
     pub fn take_manual_l2_wake(&mut self, id: TrackBCIdentity, now_ms: u64) -> bool {
+        if !self.accepts_manual_l2(id, now_ms) {
+            return false;
+        }
         let state = &mut self.track_bc;
         let Some(cohort) = state.cohort.as_mut() else {
             return false;
         };
-        if state.secure
-            || !state.local_enabled
-            || now_ms < state.last_now_ms
-            || cohort.identity != id
-        {
-            return false;
-        }
         state.last_now_ms = now_ms;
         cohort.started = true;
         cohort.awake = false;

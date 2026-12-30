@@ -81,7 +81,7 @@ impl LxHostInner {
             || (cloud && (!config.cloud_ready || config.cloud_policy != 2))
             || (manual
                 && (Some(id.candidate_revision) != self.ai.candidate_revision()
-                    || !self.ai.runtime.take_manual_l2_wake(id, now_ms)))
+                    || !self.ai.runtime.accepts_manual_l2(id, now_ms)))
         {
             return Ok((LX_AI_L2_UNAVAILABLE, vec![]));
         }
@@ -127,7 +127,9 @@ impl LxHostInner {
             self.invalidate_l2();
             return Ok((LX_AI_L2_UNAVAILABLE, vec![]));
         }
-        if !manual {
+        if manual {
+            self.ai.runtime.take_manual_l2_wake(id, now_ms);
+        } else {
             effects.extend(
                 self.ai
                     .runtime

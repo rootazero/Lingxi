@@ -5,6 +5,7 @@
 
 import AppKit
 import AIHostBridge
+import AIProvider
 @testable import CandidatePanelController
 import CloudAI
 import Foundation
@@ -100,17 +101,24 @@ final class CloudL2IntegrationTests: XCTestCase {
         let target = visible.candidates[Int(visible.highlight - visible.windowStart)].text
         XCTAssertEqual(target, first)
         if commitWhilePending {
+            // Replay the physical request's exact owner even if cancellation wins the provider race.
+            let request = try XCTUnwrap(h.localL2.requests.last)
+            let epoch = try XCTUnwrap(h.coordinator.idleStamp()).handle_epoch
+            let owner = try XCTUnwrap(h.bridge.batches.flatMap(\.effects).compactMap { effect -> AIRequestStamp? in
+                guard case let .l2Request(id, _, _, sent) = effect, sent.stamp == request.stamp else { return nil }
+                return AIRequestStamp(handle_epoch: epoch, identity: id)
+            }.last)
+            let late = try AIL2WireResultEncoder.delivery(h.localL2.promotion(for: request), owner: owner)
             h.type(" ")
             XCTAssertEqual(h.client.insertions.count, count + 1)
             XCTAssertEqual(h.client.insertions.last, target)
-        }
-        h.localL2.releaseCandidate()
-        await h.stack.dispatcher.drain()
-        if commitWhilePending {
+            h.localL2.releaseCandidate()
+            h.coordinator.deliverL2(late)
             XCTAssertEqual(h.client.insertions.count, count + 1)
             XCTAssertNil(h.panel.visibleSnapshot)
             XCTAssertEqual(h.bridge.l2Deliveries, 1)
         } else {
+            h.localL2.releaseCandidate()
             for _ in 0..<1000 where h.bridge.l2Deliveries < 2 { await Task.yield() }
             XCTAssertEqual(h.bridge.l2Deliveries, 2)
             XCTAssertEqual(h.bridge.l2DeliveryErrors, [])

@@ -330,15 +330,18 @@ final class cloudLocalL2Spy: AIL2LanguageModelProvider, @unchecked Sendable {
             try Task.checkCancellation()
         }
         if lock.withLock({ promote }) {
-            return .init(stamp: request.stamp, words: [.init(text: "浩浩浩",
-                normalized_syllables: ["hao", "hao", "hao"], confidence: 0.01)], associations: [],
-                decision: .init(action: .promote, target: "浩浩浩", pinyin: "hao hao hao",
-                                contextQuote: "", modelConfidence: 0.01))
+            return promotion(for: request)
         }
         if delayed {
             return .init(stamp: request.stamp, words: [.init(text: "施害者", normalized_syllables: ["shi", "hai", "zhe"])], associations: [])
         }
         return .init(stamp: request.stamp, words: [], associations: [])
+    }
+    func promotion(for request: AIL2Request) -> AIL2ProviderRawResult {
+        return .init(stamp: request.stamp, words: [.init(text: "浩浩浩",
+            normalized_syllables: ["hao", "hao", "hao"], confidence: 0.01)], associations: [],
+            decision: .init(action: .promote, target: "浩浩浩", pinyin: "hao hao hao",
+                            contextQuote: "", modelConfidence: 0.01))
     }
     private var cancelled: [UInt64] = []
     var cancelledIDs: [UInt64] { lock.withLock { cancelled } }

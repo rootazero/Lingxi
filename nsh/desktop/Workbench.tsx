@@ -168,8 +168,7 @@ export function Workbench(props: {
       if (outcome === "pending") return;
       const message = outcome === "unchanged" ? "没有新增" : outcome === "failed" ? "补查失败" : "当前无法补查";
       lookupFeedback.set(outcome === "displayed" ? null : { generation: feedback.generation, message, polled });
-      // The original snapshot is visible and its request has been consumed exactly once.
-      if (outcome === "displayed" || outcome === "unchanged") {
+      if (outcome === "unchanged") {
         void host.advanceAi().then(refreshNativeAi, refreshNativeAi);
       }
     }

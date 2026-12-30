@@ -277,6 +277,10 @@ fn disposed() -> AiStateObject {
     }
 }
 
+fn has_visible_l2(host: &NativeHost) -> bool {
+    host.l2_promotion_installed() || host.l2_overlay().is_some_and(|o| !o.token_ids.is_empty())
+}
+
 /// Follow one canonical Scheduler wake, never a second debounce/polling loop.
 async fn advance_l2(this: &Instance<DesktopHost>, start: Option<(u64, &str)>) -> bool {
     let manual = start.is_some();
@@ -314,7 +318,8 @@ async fn advance_l2(this: &Instance<DesktopHost>, start: Option<(u64, &str)>) ->
                     if s.ai.last_wake == Some((id, wake)) { s.ai.last_wake = None; }
                     return None;
                 }
-                if s.host.fire_l2_wake(now).is_err() {
+                // A result can arrive while the timer is pending. Firing would revoke its selection.
+                if has_visible_l2(&s.host) || s.host.fire_l2_wake(now).is_err() {
                     return None;
                 }
             } else if let Some((generation, key)) = start {
@@ -381,8 +386,7 @@ async fn advance_l2(this: &Instance<DesktopHost>, start: Option<(u64, &str)>) ->
                     return false;
                 }
                 s.ai.l2_status = "L2：原生结果已校验".into();
-                let displayed = s.host.l2_promotion_installed()
-                    || s.host.l2_overlay().is_some_and(|o| !o.token_ids.is_empty());
+                let displayed = has_visible_l2(&s.host);
                 s.ai.finish_lookup(id.1, pending.request_id, if displayed { "displayed" } else { "unchanged" })
                     && s.host.pending_l2_wake().is_some()
             });
@@ -394,7 +398,7 @@ async fn advance_l2(this: &Instance<DesktopHost>, start: Option<(u64, &str)>) ->
 pub async fn advance(this: Instance<DesktopHost>, start: Option<(u64, &str)>) -> AiStateObject {
     let deferred = advance_l2(&this, start).await;
     if this.is_disposed() { return disposed(); }
-    // Return the first publication before the workbench resumes the deferred wake.
+    // Publish manual feedback before other work. Only empty results resume the wake.
     if start.is_some() || deferred {
         return this.with_mut(|s| s.ai.snapshot(&s.host));
     }

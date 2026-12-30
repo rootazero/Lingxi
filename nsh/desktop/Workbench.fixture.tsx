@@ -105,7 +105,8 @@ function ControlledCapture(props: ControlledCaptureProps) {
   }
   if (host.params.injectLookup === true) {
     const emit = (phase: WindowInput["phase"], repeat = false, logicalKey = "Slash") => props.onInput({
-      input: { session: props.session, input: { phase, logicalKey, decodedText: "", ctrl: phase !== "focus_lost",
+      input: { session: props.session, input: { phase, logicalKey, decodedText: phase === "text" ? " " : "",
+        ctrl: phase !== "focus_lost" && phase !== "text" && logicalKey !== "Tab",
         shift: false, alt: false, meta: false, capsLock: false, altGr: false, repeat } },
     });
     return <View>
@@ -116,6 +117,8 @@ function ControlledCapture(props: ControlledCaptureProps) {
         <Button onPress={() => emit("key_down", false, "ControlLeft")}><Text>control</Text></Button>
         <Button onPress={() => emit("focus_lost", false, "")}><Text>blur</Text></Button>
         <Button onPress={() => failAutomatic?.()}><Text>fail-auto</Text></Button>
+        <Button onPress={() => emit("key_down", false, "Tab")}><Text>next-word</Text></Button>
+        <Button onPress={() => emit("text", false, " ")}><Text>confirm-word</Text></Button>
         <Text>{`follow-ups ${followUps()}`}</Text>
         <Button onPress={() => finishManual?.()}><Text>finish</Text></Button>
         <Button onPress={() => { fixtureAi.lookupOutcome = "unavailable"; fixtureAi.l2Status = "L2：请求中"; }}><Text>invalidate</Text></Button>
@@ -229,7 +232,7 @@ let outputHistory: string[] = [];
 let inputMode: InputMode = "chinese";
 
 function fixtureInputKey(input: WindowInput) {
-  if (input.phase === "text") return { key: "char", text: input.decodedText, shift: input.shift, ctrl: input.ctrl, alt: input.alt };
+  if (input.phase === "text") return { key: input.decodedText === " " ? " " : "char", text: input.decodedText, shift: input.shift, ctrl: input.ctrl, alt: input.alt };
   const logical: Record<string, string> = {
     Enter: "Enter", Backspace: "Backspace", Escape: "Escape", Tab: "Tab",
     ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight", ArrowUp: "ArrowUp", ArrowDown: "ArrowDown",
@@ -292,7 +295,13 @@ const fixtureAiState = () => {
 async function publishLookupWord() {
   await new Promise<void>(resolve => { finishManual = resolve; });
   fixtureAi.lookupOutcome = "displayed";
-  fixtureAi.words = [{ text: "妮你", token: "42", generation: frame.generation }];
+  if (host.params.controlLookup === "promotion-reuse") {
+    fixtureAi.promoted = true;
+    frame = { ...frame, candidates: [candidates[1], candidates[0]] };
+  } else {
+    frame = { ...frame, candidates: [candidates[0]] };
+    fixtureAi.words = [{ text: "妮你", token: "42", generation: frame.generation }];
+  }
   return fixtureAiState();
 }
 const initialVoiceState = typeof host.params.initialVoiceState === "object" && host.params.initialVoiceState !== null
@@ -394,12 +403,20 @@ const fakeHost: WorkbenchHost = {
   aiState: fixtureAiState,
   setAiFirstRow: () => {},
   advanceAi: async () => {
-    if (host.params.controlLookup === "word-reuse" || host.params.controlLookup === "word-manual") {
+    if (["word-reuse", "word-manual", "promotion-reuse"].includes(String(host.params.controlLookup))) {
       if (fixtureAi.lookupOutcome === "displayed") {
         followUps.set(followUps() + 1);
         fixtureAi.words = [];
+        if (fixtureAi.promoted) {
+          fixtureAi.promoted = false;
+          frame = { ...frame, candidates: candidates.slice(0, 8) };
+        }
         await new Promise<void>(resolve => { finishManual = resolve; });
-      } else if (host.params.controlLookup === "word-reuse") return publishLookupWord();
+      } else if (host.params.controlLookup !== "word-manual") return publishLookupWord();
+      return fixtureAiState();
+    }
+    if (host.params.controlLookup === "reuse" && fixtureAi.lookupOutcome === "unchanged") {
+      followUps.set(followUps() + 1);
       return fixtureAiState();
     }
     if (host.params.controlLookup === "reuse" || host.params.controlLookup === "replace") {
@@ -424,7 +441,7 @@ const fakeHost: WorkbenchHost = {
     const reused = fixtureAi.lookupOutcome === "pending";
     fixtureAi.lookupRequest = "91";
     fixtureAi.lookupOutcome = "pending";
-    if (reused || ["reuse", "word-reuse", "replace", "reject-reuse", "silent"].includes(String(host.params.controlLookup))) {
+    if (reused || ["reuse", "word-reuse", "promotion-reuse", "replace", "reject-reuse", "silent"].includes(String(host.params.controlLookup))) {
       fixtureAi.l2Status = "正在补查";
       return 2;
     }

@@ -43,23 +43,36 @@ test("reused automatic work alone completes manual feedback", async () => {
   expect(app.texts()).toContain("正在补查");
   await app.press("finish");
   expect(app.texts()).toContain("没有新增");
+  expect(app.texts()).toContain("follow-ups 1");
+  await app.press("poll");
+  expect(app.texts()).toContain("follow-ups 1");
 });
 
-for (const mode of ["word-reuse", "word-manual"]) {
-  test(`${mode} shows the original word before exactly one empty follow-up`, async () => {
-    const app = await openLookup(mode);
-    if (mode === "word-reuse") await app.press("control");
-    await app.press("fixture-control-slash");
-    expect(app.texts()).toContain("正在补查");
-    await app.press("finish");
-    expect(app.shows("AI 候选 妮你")).toBe(true);
-    expect(app.texts()).not.toContain("正在补查");
-    expect(app.texts()).toContain("follow-ups 1");
-    await app.press("finish");
-    await app.press("poll");
-    expect(app.shows("AI 候选 妮你")).toBe(false);
-    expect(app.texts()).toContain("follow-ups 1");
-  });
+for (const mode of ["word-reuse", "word-manual", "promotion-reuse"]) {
+  for (const confirm of ["click", "space"]) {
+    test(`${mode} keeps the displayed candidate selectable by ${confirm}`, async () => {
+      const app = await openLookup(mode);
+      if (mode !== "word-manual") await app.press("control");
+      await app.press("fixture-control-slash");
+      expect(app.texts()).toContain("正在补查");
+      await app.press("finish");
+      const promoted = mode === "promotion-reuse";
+      const label = promoted ? "AI 推荐 · 候选 1 你号" : "AI 候选 妮你";
+      expect(app.shows(label)).toBe(true);
+      expect(app.texts()).not.toContain("正在补查");
+      expect(app.texts()).toContain("follow-ups 0");
+      await app.press("finish");
+      await app.press("poll");
+      expect(app.shows(label)).toBe(true);
+      expect(app.texts()).toContain("follow-ups 0");
+      if (confirm === "click") await app.press(label);
+      else {
+        if (!promoted) await app.press("next-word");
+        await app.press("confirm-word");
+      }
+      expect(app.texts()).toContain(promoted ? "已提交：你号" : "已提交：妮你");
+    });
+  }
 }
 
 test("rejected reused automatic promise finishes the lookup", async () => {

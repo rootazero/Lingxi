@@ -95,6 +95,8 @@
 
 2026-12-31 修订：最后发布的候选帧仍含已撤销的提升时，空格和按展示下标选词只刷新 L1，不提交。新帧发布后恢复选择。撤销提升时，用户导航到的其他候选按原始下标恢复高亮并保留选择意图，视口仍能显示该候选时保持起点。提升槽回到 L1 默认首项，不转移明确选择意图。
 
+2026-12-31 修订：Workbench 在后续自动唤醒到期时，若当前已有可见提升或补充，保留该结果供选择，不派发后续请求。原请求无新增时仍可推进既有的后续唤醒。
+
 ## 7. 开放 OpenAI 兼容服务
 
 覆盖现有 AI 服务设置、测试连接、候选、改写、翻译、语音文本处理和快捷回复中共用此接口的调用点。逐端检查设置、保存、授权、请求构造与最终发送。Apple 共享的 OfficialCloudProvider、macOS 的 CloudCodec、CloudGatekeeper、CloudRewriteTransport、iOS 的 IOSCloudSettings 和 Windows 的 ai、provider、transport 都需核对。Windows 已支持第三方 HTTPS 主机，保留现有配置。尚无对应云功能的宿主不因本次变更默认联网。

@@ -361,9 +361,10 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     }
 
     private func dispatch(_ effect: IOSAIEffect) throws(IOSAICoordinatorError) {
+        // Rust has already revoked the previous selection tokens, even if decoding fails.
+        clearPublication()
         let request: AIL2Request
         do { request = try AIL2WireCodec.decodeL2Request(effect.payload) } catch { throw .wire }
-        clearPublication()
         let token = UUID()
         task?.cancel()
         work = (token, request, effect, nil)
@@ -397,13 +398,18 @@ public enum IOSAIKeyboardInvalidation: Sendable {
                 lookupMessage = publication?.tokenIDs.isEmpty != false && promotion == nil ? "没有新增" : nil
             }
             replaceWakes(pendingWakes.filter { $0.eventKind != 28 })
-            if let wake = work.followUp, self.work == nil, rankWake == wake.identity, admitted() {
-                try send(kind: wake.eventKind, id: wake.identity, payload: wake.payload)
+        } catch let error as IOSHostError { failAndCancel(.bridge(error)); return }
+        catch let error as IOSAICoordinatorError { failAndCancel(error, restoreView: true, token: token); return }
+        catch { failAndCancel(.wire); return }
+
+        if let wake = work.followUp, self.work == nil, rankWake == wake.identity, admitted() {
+            do { try send(kind: wake.eventKind, id: wake.identity, payload: wake.payload) }
+            catch {
+                // A failed wake before replacement leaves the completed publication selectable.
+                if self.work != nil { failAndCancel(error) }
             }
-            scheduleDidChange?()
-        } catch let error as IOSHostError { failAndCancel(.bridge(error)) }
-        catch let error as IOSAICoordinatorError { failAndCancel(error, restoreView: true, token: token) }
-        catch { failAndCancel(.wire) }
+        }
+        scheduleDidChange?()
     }
 
     private func providerFailed(_ error: IOSAIProviderError, token: UUID) {

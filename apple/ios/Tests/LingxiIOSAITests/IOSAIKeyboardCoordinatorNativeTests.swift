@@ -29,6 +29,7 @@ import Testing
     var batches: [IOSAIBatch] = []
     var deliveries: [IOSAIResult] = []
     var failDelivery = false
+    var failFollowUp = false
     var events: [IOSAIEvent] = []
     init(_ host: RustFFIEngine) { self.host = host }
     func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
@@ -43,6 +44,7 @@ import Testing
     }
     func processAI(_ event: IOSAIEvent) throws(IOSHostError) -> IOSAIBatch {
         events.append(event)
+        if event.kind == 7 && failFollowUp { throw .invalidFrame("followUp") }
         let batch = try host.processAI(event)
         batches.append(batch)
         return batch
@@ -64,7 +66,8 @@ import Testing
     var requests: [IOSAIEffect] { batches.flatMap(\.effects).filter { $0.kind == 27 } }
 }
 
-@MainActor private final class FailingSnapshotEngine: RecordedAIEngine, IOSRustPromotionEngine {
+@MainActor private final class PromotionEngine: RecordedAIEngine, IOSRustPromotionEngine {
+    var failSnapshot = false
     func restoreL1View(generation: UInt64) throws(IOSHostError) -> IOSFrame {
         try host.restoreL1View(generation: generation)
     }
@@ -75,8 +78,9 @@ import Testing
         try host.applyPromotion(generation: generation, displayRevision: displayRevision, stableID: stableID)
     }
     func promotionSnapshot(generation: UInt64) throws(IOSHostError) -> L2PromotionSnapshot {
-        _ = try host.promotionSnapshot(generation: generation)
-        throw .invalidFrame("promotionSnapshot")
+        let snapshot = try host.promotionSnapshot(generation: generation)
+        if failSnapshot { throw .invalidFrame("promotionSnapshot") }
+        return snapshot
     }
     func selectPromotionTarget(generation: UInt64, displayRevision: UInt64, stableID: UInt64,
                                selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
@@ -100,13 +104,14 @@ import Testing
     let coordinator: IOSAIKeyboardCoordinator
     var frame: IOSFrame
     init(provider: String = "local", changes: [String: Any] = [:], learningPath: String? = nil,
-         initialReset: Bool = true, fullAccess: Bool = true, failSnapshot: Bool = false) throws {
+         initialReset: Bool = true, fullAccess: Bool = true, failSnapshot: Bool = false, promote: Bool = false) throws {
         self.fullAccess = fullAccess
         let path = try #require(ProcessInfo.processInfo.environment["LINGXI_IOS_TEST_DICTIONARY"])
         let config = try configuration(changes.merging(["provider": provider, "behavior_revision": 19]) { old, _ in old })
         let host = try RustFFIEngine(configuration: .init(
             dictionaryPath: path, learningDirectoryPath: learningPath, configuration: config))
-        engine = failSnapshot ? FailingSnapshotEngine(host) : RecordedAIEngine(host)
+        engine = failSnapshot || promote ? PromotionEngine(host) : RecordedAIEngine(host)
+        (engine as? PromotionEngine)?.failSnapshot = failSnapshot
         frame = try engine.process(initialReset ? .reset(nowMs: facts.now) : .moveSelection(delta: 0, nowMs: facts.now))
         transport = OfflineTransport(response: try wrapped(local.response))
         let facts = facts
@@ -222,6 +227,57 @@ import Testing
             #expect(rig.coordinator.lookupMessage == nil)
             #expect(rig.coordinator.task == nil)
         }
+    }
+
+    @Test(arguments: [false, true])
+    func failedDeferredWakePreservesPublishedSelection(promote: Bool) async throws {
+        let rig = try CoordinatorRig(promote: promote)
+        defer { rig.local.release(); try? rig.close() }
+        try rig.typeHao()
+        if promote {
+            for _ in 0..<2 { try rig.typeHao() }
+            rig.local.response = #"{"schema_version":1,"words":[{"text":"浩浩浩","pinyin":"hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"浩浩浩","pinyin":"hao hao hao","context_quote":"","model_confidence":0.01}}"#
+            rig.coordinator.projectionDidChange = { [weak rig] frame in
+                rig?.facts.current = context(epoch: 42, session: 42, activation: 42, generation: frame.generation, fullAccess: true)
+            }
+        }
+        if promote { try rig.coordinator.setFirstRowCount(1, generation: rig.frame.generation) }
+        else { _ = try rig.measure() }
+        try rig.wake()
+        let original = try #require(rig.coordinator.task)
+        for _ in 0..<1000 where rig.local.continuation == nil { await Task.yield() }
+        try #require(rig.local.continuation != nil)
+        rig.coordinator.manualLookup()
+        #expect(rig.coordinator.lookupMessage == "正在补查")
+        let followUp = try #require(rig.coordinator.pendingWakes.first { $0.eventKind == 7 })
+        rig.facts.now = followUp.deadlineMs
+        try rig.coordinator.advance(nowMs: rig.facts.now)
+        var installed = false
+        rig.coordinator.publicationDidChange = { [weak coordinator = rig.coordinator] in
+            if promote ? coordinator?.promotion != nil : coordinator?.publication?.tokenIDs.isEmpty == false {
+                installed = true
+            }
+        }
+        rig.engine.failFollowUp = true
+        rig.local.release()
+        await original.value
+        #expect(installed)
+        #expect(rig.engine.events.last?.payload == followUp.payload)
+        #expect(rig.coordinator.lookupMessage == nil)
+        #expect(rig.coordinator.lastError == nil)
+        #expect(rig.coordinator.task == nil)
+        let selected: IOSFrame
+        if promote {
+            let snapshot = try #require(rig.coordinator.promotion)
+            #expect(rig.coordinator.promotionFrame?.candidates.first?.text == "浩浩浩")
+            selected = try rig.coordinator.selectPromotionTarget(stableID: snapshot.promotedStableID,
+                displayRevision: snapshot.displayRevision, generation: snapshot.frameGeneration, selectionIntent: .explicit)
+        } else {
+            let overlay = try #require(rig.coordinator.publication)
+            let token = try #require(overlay.tokenIDs.first)
+            selected = try rig.coordinator.selectL2Candidate(tokenID: token, generation: overlay.frameGeneration, selectionIntent: .explicit)
+        }
+        #expect(selected.commit == (promote ? "浩浩浩" : "浩"))
     }
 
     @Test func manualReuseDefersLocalFollowUpUntilOriginalFinishes() async throws {

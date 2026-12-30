@@ -57,6 +57,7 @@ exclude = [
     "LxVoiceHost", "LxVoiceEnvelope", "LX_VOICE_API_VERSION", "LX_VOICE_MAX_PAYLOAD_BYTES",
     "LX_VOICE_MAX_RESPONSE_BYTES", "lx_voice_create", "lx_voice_destroy",
     "lx_voice_process", "lx_voice_deliver",
+    "LX_AI_L2_UNAVAILABLE", "LX_AI_L2_DISPATCHED", "LX_AI_L2_IN_FLIGHT", "LX_AI_L2_DISPLAYED", "lx_host_ai_manual_l2",
     "lx_host_ai_process", "lx_host_ai_deliver", "lx_host_ai_snapshot",
     "lx_host_select_candidate_v2", "lx_host_select_candidate_v2_with_intent",
     "CONFIG_CHANGED_V2", "CANDIDATE_CHANGED_V2", "ORDER_INSTALL_V2", "SELECT_CANDIDATE_V2",

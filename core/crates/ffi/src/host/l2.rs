@@ -1,4 +1,5 @@
 //! Bounded kind=27 input seam and atomic L2 publication. Never reads host documents.
+mod fallback;
 use super::LxHostInner;
 use crate::ai_host::contracts::{PublicationError, publish_l2};
 use crate::ai_wire::l2_overlay::L2OverlayView;
@@ -7,7 +8,7 @@ use ai::l2_contract::{BoundedLocalCandidate, L2Result};
 use ai::{
     CandidateId, CandidateItem, CandidateKind, CandidateSnapshot, CompositionRevision,
     ContextRevision, Generation, L2Overlay, L2OverlayAnchor, L2OverlayConfig, L2OverlayHighlight,
-    L2RankingInput, SchedulerEffect,
+    L2RankingInput,
 };
 use format::ai_contract::{CandidateSource, L2CandidateClaim, ProofKind, digest};
 
@@ -47,124 +48,6 @@ fn promotion_target_is_supplement_only(candidate: &L2CandidateClaim, target: &st
 }
 
 impl LxHostInner {
-    /// 唯一生产入口：Rust debounce 到期后取本地快照，不消费旧 Rank/Continuation。
-    pub(crate) fn start_cloud_l2(
-        &mut self,
-        id: ai::TrackBCIdentity,
-        now_ms: u64,
-    ) -> Result<Vec<ai::SchedulerEffect>, LxStatus> {
-        if self.is_wubi86() {
-            return Ok(Vec::new());
-        }
-        use ai::l2_contract::{AssociationMode, L2ProviderRequest, L2RequestStamp, context_digest};
-        let config = self
-            .ai
-            .runtime
-            .track_b_v2_config()
-            .cloned()
-            .ok_or(LxStatus::StaleResult)?;
-        if !config.ai_enabled {
-            return Ok(Vec::new());
-        }
-        let normalized_pinyin = self
-            .engine
-            .l2_request_pinyin()
-            .ok_or(LxStatus::StaleResult)?;
-        let local = self.engine.l2_registration_stamp();
-        // 生产不再有 `continuation_enabled` feature 开关：该 flag 恒为 false，会丢掉已授权的
-        // L2 语义上下文。`l2_request_context()` 只返回经授权、有界的 overlay 上下文，
-        // 不读文档、不落盘。
-        let context = self.ai.runtime.l2_request_context();
-
-        // AssociationMode 的语义：
-        // - Enabled: context 存在
-        // - DisabledWithoutContext: context 不存在；exact/correction 仍可用
-        // 有界延续由独立 timing_eligible 控制，不能用 context 推断停顿资格。
-        let mode = if context.is_some() {
-            AssociationMode::Enabled
-        } else {
-            AssociationMode::DisabledWithoutContext
-        };
-        let stamp = L2RequestStamp {
-            schema_version: 1,
-            request_id: 1,
-            session_id: id.session_id,
-            activation_id: id.activation_token,
-            generation: local.generation,
-            config_revision: config.config_revision,
-            privacy_revision: config.consent_revision,
-            composition_revision: local.composition_revision,
-            raw_key_digest: local.raw_key_digest,
-            normalized_key_digest: local.normalized_key_digest,
-            remaining_key_span: local.remaining_key_span,
-            selected_prefix_digest: digest(b""),
-            l1_revision: id.candidate_revision,
-            l1_candidate_digest: [1; 32],
-            engine_instance: local.engine_instance,
-            dictionary_epoch: local.dictionary_epoch,
-            scheme: local.scheme.clone(),
-            association_mode: mode,
-            context_revision: local.context_revision,
-            context_digest: context_digest(context.as_ref())
-                .map_err(|_| LxStatus::InvalidArgument)?,
-        };
-        let selected_prefix = self
-            .engine
-            .frame()
-            .preedit
-            .iter()
-            .filter(|s| s.kind == engine::PreeditKind::Committed)
-            .map(|s| s.text.as_str())
-            .collect::<String>();
-        // Timing eligibility is a scheduler decision, independent of context
-        // capability. It is retained in the provider payload for validation.
-        let decoded_syllables = normalized_pinyin.split_whitespace().count();
-        let timing_eligible = now_ms.saturating_sub(
-            self.ai
-                .runtime
-                .track_bc_cohort_created_ms()
-                .unwrap_or(now_ms),
-        ) >= ai::L2_FOLLOW_UP_WAKE_MS
-            || decoded_syllables > ai::L2_SHORT_SYLLABLE_LIMIT;
-        let payload = L2ProviderRequest {
-            schema_version: 1,
-            scheme: local.scheme,
-            normalized_pinyin,
-            selected_prefix,
-            remaining_key_digest: local.normalized_key_digest,
-            association_mode: mode,
-            context,
-            l1_preview: Vec::new(),
-            timing_eligible,
-        };
-        let privacy = if config.mode == ai::L2ProviderMode::Cloud {
-            ai::L2Privacy::Cloud
-        } else {
-            ai::L2Privacy::Local
-        };
-        let input = self.bind_l2_dispatch(crate::ai_wire::L2DispatchEnvelope {
-            privacy: if privacy == ai::L2Privacy::Cloud {
-                1
-            } else {
-                0
-            },
-            stamp,
-            payload,
-        })?;
-        let mut effects = self.ai.runtime.dispatch_l2_ready(now_ms, input, privacy);
-        if effects
-            .iter()
-            .any(|effect| matches!(effect, SchedulerEffect::L2Request { .. }))
-        {
-            effects.extend(
-                self.ai
-                    .runtime
-                    .consume_track_bc_wake(id, now_ms, !timing_eligible),
-            );
-        }
-        Ok(effects)
-    }
-
     /// 当前 Engine L2 注册 stamp 的 context revision（只读对账，不推进任何状态）。
     pub(crate) fn l2_context_revision(&self) -> u64 {
         self.engine.l2_registration_stamp().context_revision

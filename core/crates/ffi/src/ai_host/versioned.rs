@@ -29,7 +29,20 @@ pub(super) fn process(
             if !inner.ai.runtime.accepts_track_bc_event(&guard, now) {
                 return Ok(vec![]);
             }
-            let changed = inner.ai.runtime.track_b_v2_config() != Some(&config);
+            let previous = inner.ai.runtime.track_b_v2_config();
+            let changed = previous != Some(&config);
+            // A provider change can retain the same host identity and L1 frame.
+            // Revoke its request and selections before accepting any late callback.
+            if changed
+                && previous.is_some_and(|old| {
+                    old.mode != config.mode
+                        || !config.ai_enabled
+                        || old.mode == ai::L2ProviderMode::Cloud
+                        || old.local_model_identity != config.local_model_identity
+                })
+            {
+                inner.invalidate_l2();
+            }
             let effects =
                 inner
                     .ai
@@ -37,7 +50,7 @@ pub(super) fn process(
                     .process_track_b_v2(id, TrackBEventV2::ConfigChanged(config), now);
             if changed {
                 // Revoking an installed view invalidates L2 through candidate geometry.
-                // Unrelated legacy V2 config changes must not cancel a cloud request slot.
+                // A legacy local preference alone need not revoke the independent L2 view.
                 inner.revoke_v2_view();
                 inner.ai.published_v2 = None;
                 inner.ai.frozen_v2 = None;

@@ -13,6 +13,14 @@
 
 #define LX_AI_INPUT_DELETE 2
 
+#define LX_AI_L2_UNAVAILABLE 0
+
+#define LX_AI_L2_DISPATCHED 1
+
+#define LX_AI_L2_IN_FLIGHT 2
+
+#define LX_AI_L2_DISPLAYED 3
+
 /**
  * Version 1 public L2 input boundary. The host supplies the copied L1 frame context;
  * Core derives the TrackBC input identity from accepted state and stamps candidate revision.
@@ -145,6 +153,20 @@ LxStatus lx_host_clear_expression_memory(lx_host *host);
 LxStatus lx_host_ai_process_input(lx_host *host,
                                   const struct LxAiInput *input,
                                   const struct LxAiBatch **out_batch);
+
+/**
+ * Echo the current debounce RankWake identity, with monotonic time in ms.
+ * On Ok, read LX_AI_L2_* from out_action and consume the usual borrowed batch.
+ * A provider refusal echoes the issued request identity in Reset(ProviderFailure).
+ * # Safety
+ * The live handle is exclusively owned. Identity is a readable copy, and the
+ * two non-overlapping output pointers are writable for this call.
+ */
+LxStatus lx_host_ai_manual_l2(lx_host *host,
+                              const struct LxAiIdentity *identity,
+                              uint64_t now_ms,
+                              uint32_t *out_action,
+                              const struct LxAiBatch **out_batch);
 
 /**
  * `lx_host_ai_process`：处理一条 Track B/C 事件，发布一个 borrowed batch。

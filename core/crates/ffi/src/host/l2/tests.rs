@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
 mod exact_promotion;
+mod fallback_gates;
 mod large_baseline;
 mod mixed_input;
 mod navigation_stability;
@@ -3695,7 +3696,11 @@ fn sentence_fixture_with_timing(timing_eligible: bool) -> (Host, L2Result) {
         .min(2) as u32;
     let generation = host.inner().generation;
     host.inner().set_first_row_count(generation, count).unwrap();
-    let result = L2Result {
+    (host, sentence_result(stamp))
+}
+
+fn sentence_result(stamp: L2RequestStamp) -> L2Result {
+    L2Result {
         schema_version: 1,
         request: stamp.clone(),
         replacement_candidates: vec![],
@@ -3713,8 +3718,7 @@ fn sentence_fixture_with_timing(timing_eligible: bool) -> (Host, L2Result) {
             },
             terminal: true,
         }),
-    };
-    (host, result)
+    }
 }
 
 #[test]

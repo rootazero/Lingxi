@@ -314,6 +314,20 @@ pub(crate) unsafe fn process_impl(
             return status;
         }
     };
+    // A request-bound provider failure is terminal for just that request. A stale
+    // failure cannot cancel a same-generation retry or reset the current L1 view.
+    if matches!(
+        decoded.payload,
+        TrackBCEventPayload::Reset {
+            reason: ai::Reason::ProviderFailure
+        }
+    ) && decoded.identity.request_id != 0
+    {
+        if !inner.fail_l2_request(decoded.identity, decoded.now_ms) {
+            return LxStatus::StaleResult;
+        }
+        return publish_to_batch(inner, vec![], out_batch);
+    }
     // Err 不得污染 last_identity；成功 mixed 导航显式返回完整 next 身份，
     // 不能根据前后值是否相等推断身份归属（此前可能已有同值的过期 ack）。
     match run_event(inner, decoded) {
@@ -759,7 +773,7 @@ pub(crate) unsafe fn snapshot_impl(
 
 /// 把 runtime 返回的 `Vec<SchedulerEffect>` 过滤后写进 batch store；成功时回填
 /// `*out_batch` 为新 batch 头指针，失败则保持 out_batch 为 NULL（已在入口写）。
-fn publish_to_batch(
+pub(crate) fn publish_to_batch(
     inner: &mut LxHostInner,
     effects: Vec<SchedulerEffect>,
     out_batch: *mut *const LxAiBatch,

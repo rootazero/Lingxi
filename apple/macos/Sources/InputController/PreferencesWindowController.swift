@@ -40,8 +40,8 @@ final class VoicePreferencesHotkeyRecorder: NSButton {
     }
 
     func cancelRecording() {
-        isRecording = false
         title = hotkey.displayName
+        isRecording = false
     }
 
     override func resignFirstResponder() -> Bool {
@@ -82,9 +82,22 @@ final class VoicePreferencesHotkeyRecorder: NSButton {
             || (flags.contains(.command) && flags.contains(.option) && [36, 53].contains(keyCode))
         guard candidate.isValid, !reserved else { return false }
         hotkey = candidate
-        onChange?(candidate)
         cancelRecording()
+        onChange?(candidate)
         return true
+    }
+}
+
+extension LingxiConfiguration.LookupShortcut {
+    var hotkey: VoiceHotkey { VoiceHotkey(keyCode: keyCode, modifiers: modifiers) }
+    func matches(_ event: NSEvent) -> Bool {
+        event.keyCode == keyCode && UInt64(event.modifierFlags.intersection([.control, .option, .command, .shift, .function]).rawValue) == modifiers && isUsable
+    }
+    var isUsable: Bool {
+        let flags = NSEvent.ModifierFlags(rawValue: UInt(modifiers))
+        return keyCode < 128 && hotkey.isValid && !flags.isDisjoint(with: [.command, .control, .option])
+            && flags.isSubset(of: [.command, .control, .option, .shift])
+            && !(keyCode == 47 && flags == .control)
     }
 }
 
@@ -128,6 +141,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// The process hotkey owner can pause/resume its existing monitor while recording.
     public var onVoiceHotkeyRecordingChange: ((Bool) -> Void)?
     private let voiceEnabledButton = NSButton(checkboxWithTitle: "启用语音输入", target: nil, action: nil)
+    private let lookupRecorder = VoicePreferencesHotkeyRecorder()
+    private let lookupStatus = NSTextField(wrappingLabelWithString: "")
     private let voiceHotkeyRecorder = VoicePreferencesHotkeyRecorder()
     private let voiceHotkeyStatusLabel = NSTextField(wrappingLabelWithString: "")
     private let voiceOverlayDismissDelayPopup = NSPopUpButton()
@@ -1217,8 +1232,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             responseSpeedRow,
             responseSpeedHint
         ])
+        lookupRecorder.setAccessibilityIdentifier("Preferences.manualL2Hotkey")
+        lookupRecorder.setAccessibilityLabel("录制 AI 补查快捷键")
+        lookupRecorder.onChange = { [weak self] in self?.saveLookupShortcut($0) }
+        lookupRecorder.onRecordingChange = { [weak self] recording in
+            if !recording { self?.refreshLookupShortcut((try? self?.configStore.load())?.manualL2Hotkey) }
+            self?.voicePipeline?.setHotkeyRecording(recording)
+            self?.onVoiceHotkeyRecordingChange?(recording)
+        }
+        let disableLookup = NSButton(title: "关闭快捷键", target: self, action: #selector(disableLookupShortcut))
+        let lookupRow = NSStackView(views: [NSTextField(labelWithString: "AI 补查"), lookupRecorder, disableLookup])
         let l2Section = PreferencesRowFactory.section(title: "候选增强（L2）", rows: [
             l2EnabledCheckbox,
+            lookupRow,
+            lookupStatus,
             modeRow,
             tailRow,
             saveL2Button,
@@ -1664,6 +1691,26 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     // MARK: - Voice preferences
 
+    @objc private func disableLookupShortcut() { saveLookupShortcut(nil) }
+
+    private func saveLookupShortcut(_ hotkey: VoiceHotkey?) {
+        let shortcut = hotkey.map { LingxiConfiguration.LookupShortcut(keyCode: $0.keyCode, modifiers: $0.modifiers) }
+        defer { refreshLookupShortcut((try? configStore.load())?.manualL2Hotkey) }
+        if let shortcut, !shortcut.isUsable || shortcut.hotkey == ((try? voiceSettingsStore.load()) ?? voiceSettings).hotkey {
+            lookupStatus.stringValue = "请使用带修饰键的组合，避开 ⌃. 和语音快捷键。"
+            return
+        }
+        do {
+            _ = try updateConfiguration { $0.manualL2Hotkey = shortcut }
+            lookupStatus.stringValue = hotkey == nil ? "快捷键已关闭，仍可使用输入法菜单。" : "快捷键已保存。"
+        } catch { lookupStatus.stringValue = "保存失败，原快捷键未更改。" }
+    }
+
+    private func refreshLookupShortcut(_ shortcut: LingxiConfiguration.LookupShortcut?) {
+        if let shortcut, shortcut.isUsable { lookupRecorder.hotkey = shortcut.hotkey }
+        else { lookupRecorder.title = "已关闭，点击录制" }
+    }
+
     private func makeVoiceSection() -> NSStackView {
         voiceEnabledButton.target = self
         voiceEnabledButton.action = #selector(voiceSettingsChanged(_:))
@@ -1675,6 +1722,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         voiceHotkeyRecorder.onChange = { [weak self] hotkey in
             guard let self else { return }
+            if (try? self.configStore.load())?.manualL2Hotkey?.hotkey == hotkey {
+                self.voiceHotkeyRecorder.hotkey = self.voiceSettings.hotkey
+                self.voiceHotkeyStatusLabel.stringValue = "与 AI 补查快捷键冲突，请换一个组合。"
+                return
+            }
             self.voiceSettings.hotkey = hotkey
             self.saveVoiceSettings()
         }
@@ -2803,6 +2855,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         // 单向绑定：字段值全部来自同一快照，控件不各自推导规则。
         let config = (try? configStore.load()) ?? .default
         let fieldValues = PreferencesFieldSnapshot(configuration: config)
+        refreshLookupShortcut(config.manualL2Hotkey)
         apiKeyField.placeholderString = fieldValues.cloudAPIKeyPlaceholder
         pinyinCheckbox.state = fieldValues.showPinyinInCandidates ? .on : .off
         refreshInputSettingsControls()

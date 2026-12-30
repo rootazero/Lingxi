@@ -179,6 +179,12 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
         batches.append(batch)
         return batch
     }
+    func manualL2(_ identity: AIIdentity, now_ms: UInt64) throws -> (action: UInt32, batch: OwnedAIBatch) {
+        let result = try inner.manualL2(identity, now_ms: now_ms)
+        batches.append(result.batch)
+        return result
+    }
+
     func deliverL2(_ result: AIL2ResultDelivery, now_ms: UInt64) throws -> OwnedAIBatch {
         l2Deliveries += 1
         do {

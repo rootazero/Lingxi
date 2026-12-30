@@ -252,6 +252,50 @@ public final class TrackBCoordinator {
     /// 由 `InputController` 在激活时注入（绑定当次客户端对象）。
     var userHistoryEvidenceVerifier: ((AIUtf16Span, String) -> Bool)?
     private var shown: UInt64?
+    private var rankWake: AIIdentity?
+    private var lookupFeedbackOwner: AIRequestStamp?
+    var lookupFeedback: ((String?) -> Void)?
+
+    var canLookup: Bool {
+        guard let rankWake, host != nil, !cloudSecure, currentL2Config?.aiEnabled == true,
+              rankWake.generation == generation, rankWake.input_epoch == inputEpoch,
+              rankWake.composition_revision == compositionRevision else { return false }
+        if currentL2Config?.mode == .local { return localAIAllowed }
+        guard let cloudPolicy else { return false }
+        return cloudPolicy.aiEnabled && cloudPolicy.privacyAllowsAI && !cloudPolicy.secureInputActive
+            && cloudPolicy.targetConfigured && cloudPolicy.consentGranted && cloudPolicy.configuration != nil
+    }
+
+    func dismissLookup() {
+        lookupFeedbackOwner = nil
+        lookupFeedback?(nil)
+        lookupFeedback = nil
+    }
+
+    @discardableResult
+    func manualLookup() -> Bool {
+        guard canLookup, let rankWake else { return false }
+        do {
+            let now = clock()
+            let result = try bridge.manualL2(rankWake, now_ms: now)
+            switch result.action {
+            case 1, 2:
+                if result.action == 1 { handle(result.batch, now: now, trusted: true) }
+                lookupFeedbackOwner = pendingL2?.owner
+                lookupFeedback?(pendingL2 == nil ? "当前无法补查" : "正在补查")
+            case 3: dismissLookup()
+            default: lookupFeedback?("当前无法补查"); return false
+            }
+            return true
+        } catch { lookupFeedback?("补查失败"); return false }
+    }
+
+    private func finishLookup(_ owner: AIRequestStamp, message: String?) {
+        guard lookupFeedbackOwner == owner else { return }
+        lookupFeedbackOwner = nil
+        lookupFeedback?(message)
+    }
+
     private var pendingL2: (owner: AIRequestStamp, stamp: AIL2RequestStamp, deferFollowUp: Bool, deadline: UInt64)?
     // Can outlive the visible request during ordinary phonetic input.
     private var historyRequestOwner: AIRequestStamp?
@@ -599,6 +643,7 @@ public final class TrackBCoordinator {
         } catch {
             Self.log.error("[Coordinator] deliverL2 BRIDGE_THROW error=\(String(describing: error), privacy: .public)")
             // RustAIHostBridge 仅在原生投递成功后解码返回批次，此时请求槽已释放。
+            finishLookup(result.owner, message: "补查失败")
             if error is AIL2WireError || error is AIWireError {
                 if pendingL2?.owner == result.owner { reset(reason: .providerFailure) }
             } else {
@@ -823,6 +868,7 @@ public final class TrackBCoordinator {
                    Mirror(reflecting: effect).children.first?.label ?? String(describing: effect))
             switch effect {
             case let .rankWake(id, kind, deadline, payload):
+                if trusted, kind == AITimerKind.debounce.rawValue { rankWake = id }
                 schedule(id, kind: kind, deadline: deadline, token: payload.timer_token)
             case let .rankRequest(id, _, _, payload):
                 let config = frozenRequestConfig()
@@ -955,7 +1001,10 @@ public final class TrackBCoordinator {
                 pendingL2 = nil
                 // 仅提升、无补充的结果也可能在 Rust 留下待发布的投影。
                 l2Overlay = overlay.candidates.isEmpty && overlay.tokenIDs.isEmpty ? nil : overlay
-                if publisher?.publishL2Overlay(overlay) != true {
+                if publisher?.publishL2Overlay(overlay) == true {
+                    finishLookup(pending.owner, message: l2Overlay == nil ? "没有新增" : nil)
+                } else {
+                    finishLookup(pending.owner, message: "补查失败")
                     // 发布失败只终结本次 L2；不得降级成 L1 下标选择或重置 L1。
                     l2Overlay = nil
                     publisher?.clearL2Overlay()
@@ -1043,6 +1092,8 @@ public final class TrackBCoordinator {
     /// 只丢弃本地可见的 L2 状态，不取消已在飞行中的网络请求。
     /// 用于「输入继续推进」这类不应否决已发请求的场景；结果仍由身份校验拦截。
     func discardPendingL2Surface() {
+        rankWake = nil
+        dismissLookup()
         deferredL2FollowUp = nil
         pendingL2 = nil
         l2Overlay = nil
@@ -1056,6 +1107,8 @@ public final class TrackBCoordinator {
     }
 
     private func freezePendingForNavigation() {
+        rankWake = nil
+        dismissLookup()
         historyRequestOwner = nil
         provider.invalidate()
         deferredL2FollowUp = nil
@@ -1066,6 +1119,7 @@ public final class TrackBCoordinator {
     public func rejectL2(_ owner: AIRequestStamp) {
         if historyRequestOwner == owner { historyRequestOwner = nil }
         guard pendingL2?.owner == owner else { return }
+        finishLookup(owner, message: "补查失败")
         provider.cancel(owner)
         deferredL2FollowUp = nil
         pendingL2 = nil

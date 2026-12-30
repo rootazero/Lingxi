@@ -184,6 +184,74 @@ public final class CandidatePanelController {
     var postCandidateAnnouncement: (@MainActor (NSWindow, String) -> Void)?
     private var lastCandidateAnnouncementLabel: String?
     private var panel: CandidatePanel?
+    private let lookupLabel = NSTextField(labelWithString: "")
+    private var originalFrame: NSRect?
+
+    public func showLookupFeedback(_ message: String?) {
+        guard let message, let panel, let anchor = lastAnchor,
+              let screen = anchor.targetScreen ?? panel.screen ?? NSScreen.main else {
+            dismissLookupFeedback()
+            return
+        }
+        showLookupFeedback(message, visible: screen.visibleFrame, cursor: anchor.cursorRect)
+    }
+
+    func showLookupFeedback(_ message: String, visible: NSRect, cursor: NSRect) {
+        guard let panel, let content = panel.contentView else { return }
+        if let postCandidateAnnouncement { postCandidateAnnouncement(panel, message) }
+        else {
+            NSAccessibility.post(element: listView, notification: .announcementRequested, userInfo: [
+                .announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue
+            ])
+        }
+        let base = originalFrame ?? panel.frame
+        let width: CGFloat = 104, height: CGFloat = 24
+        let x = min(max(visible.minX, floor(base.midX - width / 2)), visible.maxX - width)
+        let y = base.maxY <= cursor.minY ? base.minY - height : base.maxY
+        let options = [NSRect(x: x, y: y, width: width, height: height),
+                       NSRect(x: base.maxX, y: base.midY - height / 2, width: width, height: height),
+                       NSRect(x: base.minX - width, y: base.midY - height / 2, width: width, height: height)]
+        guard let region = options.first(where: {
+            visible.contains($0) && ($0.maxY <= cursor.minY || $0.minY >= cursor.maxY)
+        }) else { dismissLookupFeedback(); return }
+        let outer = base.union(region)
+        originalFrame = base
+        if outer != panel.frame { panel.setFrame(outer, display: false) }
+        listView.frame = base.offsetBy(dx: -panel.frame.minX, dy: -panel.frame.minY)
+        lookupLabel.stringValue = message
+        lookupLabel.alignment = .center
+        lookupLabel.font = .systemFont(ofSize: 13)
+        lookupLabel.textColor = theme.textColor
+        lookupLabel.wantsLayer = true
+        lookupLabel.layer?.backgroundColor = theme.panelFill.cgColor
+        lookupLabel.layer?.cornerRadius = 10
+        lookupLabel.frame = region.offsetBy(dx: -panel.frame.minX, dy: -panel.frame.minY).insetBy(dx: 0, dy: 2)
+        if lookupLabel.superview == nil { content.addSubview(lookupLabel) }
+        lookupLabel.layer?.removeAllAnimations()
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.beginTime = CACurrentMediaTime() + 1.6
+        fade.duration = 0.2
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.lookupLabel.layer?.animation(forKey: "lookup") == nil else { return }
+                self.dismissLookupFeedback()
+            }
+        }
+        lookupLabel.layer?.add(fade, forKey: "lookup")
+        CATransaction.commit()
+    }
+
+    private func dismissLookupFeedback() {
+        guard let originalFrame else { return }
+        self.originalFrame = nil
+        lookupLabel.layer?.removeAllAnimations()
+        lookupLabel.removeFromSuperview()
+        panel?.setFrame(originalFrame, display: false)
+        listView.frame = NSRect(origin: .zero, size: originalFrame.size)
+    }
     private let listViewStorage = CandidateListView()
     private var lastFrame: FrameSnapshot?
     /// 最近一次 ``show(frame:viewport:visible:numberMetrics:cursorRect:targetScreen:)``
@@ -769,6 +837,7 @@ public final class CandidatePanelController {
     /// 默认结束组合；偏好窗口暂时夺取焦点时传 `preserveComposition: true`，
     /// 仍使旧 click/AX 失效，但不提前读取下一组合的偏好。
     public func hide(preserveComposition: Bool = false) {
+        dismissLookupFeedback()
         lastCandidateAnnouncementLabel = nil
         clearVisibleLayout()
         discardSupplements()
@@ -910,6 +979,7 @@ public final class CandidatePanelController {
             listView.enforceScreenWidthLimit = true
             listView.screenWidthLimit = width
         }
+        dismissLookupFeedback()
         let size = listView.measuredSize()
         panel.setContentSize(size)
         listView.frame = NSRect(origin: .zero, size: size)
@@ -983,7 +1053,9 @@ public final class CandidatePanelController {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-        panel.contentView = listView
+        let content = NSView(frame: panel.frame)
+        panel.contentView = content
+        content.addSubview(listView)
         return panel
     }
 

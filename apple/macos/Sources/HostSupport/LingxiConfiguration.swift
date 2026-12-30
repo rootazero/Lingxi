@@ -102,6 +102,16 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var fuzzyIanIang: Bool = false
     public var fuzzyUanUang: Bool = false
     public var inputModeSwitchKey: String = "shift"
+
+    public struct LookupShortcut: Codable, Equatable, Sendable {
+        public var keyCode: UInt16
+        public var modifiers: UInt64
+        public init(keyCode: UInt16, modifiers: UInt64) {
+            self.keyCode = keyCode
+            self.modifiers = modifiers
+        }
+    }
+    public var manualL2Hotkey: LookupShortcut? = .init(keyCode: 44, modifiers: 1 << 18)
     private var persistedInputScheme: String = "quanpin"
     private var persistedShuangpinScheme: String = "xiaohe"
     /// Runtime projection; preserve unsupported persisted values until an explicit selection.
@@ -210,7 +220,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
 
     fileprivate enum CodingKeys: String, CodingKey, CaseIterable {
         case lastSuccessfulNonWubiScheme
-        case version, showPinyinInCandidates, inputModeSwitchKey, inputScheme, inputMethod, shuangpinScheme
+        case version, showPinyinInCandidates, manualL2Hotkey, inputModeSwitchKey, inputScheme, inputMethod, shuangpinScheme
         case schemaVersion, scheme // Read-only iOS migration aliases.
         case jianpinEnabled, chinesePunctuationMode, englishPunctuationMode
         case smartPunctuationEnabled, halfwidthPunctuationWindowMs
@@ -245,6 +255,9 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
                                                    debugDescription: "Unsupported configuration version")
         }
         showPinyinInCandidates = try c.decodeIfPresent(Bool.self, forKey: .showPinyinInCandidates) ?? false
+        if c.contains(.manualL2Hotkey) {
+            manualL2Hotkey = try? c.decode(LookupShortcut.self, forKey: .manualL2Hotkey)
+        }
         inputModeSwitchKey = try c.decodeIfPresent(String.self, forKey: .inputModeSwitchKey) ?? "shift"
         let fallback = try c.decodeIfPresent(String.self, forKey: .lastSuccessfulNonWubiScheme)
         persistedLastSuccessfulNonWubiScheme = fallback.flatMap { scheme in
@@ -389,6 +402,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(version, forKey: .version)
         try c.encode(showPinyinInCandidates, forKey: .showPinyinInCandidates)
+        try c.encode(manualL2Hotkey, forKey: .manualL2Hotkey)
         try c.encode(inputModeSwitchKey, forKey: .inputModeSwitchKey)
         try c.encodeIfPresent(lastSuccessfulNonWubiScheme, forKey: .lastSuccessfulNonWubiScheme)
         try c.encode(persistedInputScheme, forKey: .inputScheme)

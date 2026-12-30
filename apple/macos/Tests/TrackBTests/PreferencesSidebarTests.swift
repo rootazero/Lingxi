@@ -329,6 +329,53 @@ final class PreferencesSidebarTests: XCTestCase {
     }
 
     @MainActor
+    func testManualLookupShortcutRecordingConflictDisableAndPreservation() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("config.json")
+        let store = LingxiConfigurationStore(fileURL: file)
+        try Data(#"{"futureWindowsField":3,"manualL2Hotkey":"invalid"}"#.utf8).write(to: file)
+        XCTAssertNil(try store.load().manualL2Hotkey)
+        try store.save(.default)
+        let voice = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice-settings.json"))
+        let controller = PreferencesWindowController(configStore: store, activeController: { nil }, presentation: .headless,
+            voiceSettingsStore: voice, speechModelController: SpeechModelController(assetInventory: PreferencesSpeechInventory()))
+        controller.show(category: .cloud)
+        let root = try XCTUnwrap(controller.window?.contentView)
+        let views = descendants(of: root)
+        let recorder = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "Preferences.manualL2Hotkey" } as? VoicePreferencesHotkeyRecorder)
+        let disable = try XCTUnwrap(views.compactMap { $0 as? NSButton }.first { $0.title == "关闭快捷键" })
+        let ctrl = NSEvent.ModifierFlags.control.rawValue
+        XCTAssertEqual(recorder.title, "⌃/")
+        if let output = ProcessInfo.processInfo.environment["LINGXI_LOOKUP_SCREENSHOTS"] {
+            controller.window?.appearance = NSAppearance(named: output.hasSuffix("dark") ? .darkAqua : .aqua)
+            root.layoutSubtreeIfNeeded()
+            let rep = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: root.bounds))
+            root.cacheDisplay(in: root.bounds, to: rep)
+            try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: output).appendingPathComponent("preferences.png"))
+        }
+        _ = recorder.record(keyCode: 47, modifiers: ctrl)
+        XCTAssertEqual(try store.load().manualL2Hotkey?.keyCode, 44)
+        XCTAssertEqual(recorder.title, "⌃/")
+        _ = recorder.record(keyCode: 40, modifiers: ctrl)
+        XCTAssertEqual(try store.load().manualL2Hotkey?.keyCode, 40)
+        controller.show(category: .voice)
+        let voiceRecorder = try XCTUnwrap(descendants(of: root).first { $0.accessibilityIdentifier() == "Preferences.voiceHotkey" } as? VoicePreferencesHotkeyRecorder)
+        _ = voiceRecorder.record(keyCode: 40, modifiers: ctrl)
+        XCTAssertEqual(controller.voiceSettings.hotkey, .functionGlobe)
+        _ = voiceRecorder.record(keyCode: 41, modifiers: ctrl)
+        controller.show(category: .cloud)
+        _ = recorder.record(keyCode: 41, modifiers: ctrl)
+        XCTAssertEqual(try store.load().manualL2Hotkey?.keyCode, 40)
+        disable.performClick(nil)
+        XCTAssertNil(try store.load().manualL2Hotkey)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertEqual(json["futureWindowsField"] as? Int, 3)
+        XCTAssertTrue(json["manualL2Hotkey"] is NSNull)
+    }
+
+    @MainActor
     func testCloudSaveRefreshesKeyPlaceholderAndMissingConsentReason() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

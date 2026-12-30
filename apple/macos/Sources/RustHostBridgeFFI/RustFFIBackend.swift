@@ -1099,6 +1099,15 @@ private enum AIABILimit {
 }
 
 extension RustFFIBackend {
+    public func aiManualL2(_ identity: AITransportIdentity, nowMs: UInt64) throws -> (action: UInt32, batch: AITransportBatch) {
+        guard let handle else { throw Self.destroyed() }
+        var id = Self.native(identity)
+        var action = UInt32.max
+        var out: UnsafePointer<LxAiBatch>?
+        let status = lx_host_ai_manual_l2(handle, &id, nowMs, &action, &out)
+        return (action, try Self.copyBatch(status: UInt32(status), out, stage: BridgeStage.event))
+    }
+
     /// 处理一条 AI 事件；`nowMs` 写入 native `event.now_ms`。返回前 owned-copy 全部借用。
     public func aiProcess(_ event: AITransportEvent, nowMs: UInt64) throws -> AITransportBatch {
         guard event.flags == 0, event.payload.count <= AIABILimit.eventPayloadBytes else {

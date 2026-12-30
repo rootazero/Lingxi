@@ -1121,6 +1121,15 @@ public final class InputController: IMKInputController {
             menu.addItem(item)
         }
         menu.addItem(.separator())
+        nonisolated(unsafe) let controller = self
+        let lookup = NSMenuItem(title: "AI 补查当前输入", action: nil, keyEquivalent: "")
+        if MainActor.assumeIsolated({ controller.canLookup }) {
+            lookup.target = self
+            lookup.action = #selector(lookupCurrentInput(_:))
+        } else {
+            lookup.isEnabled = false
+        }
+        menu.addItem(lookup)
         let aiAdjustment = NSMenuItem(
             title: "AI 改写所选文本…",
             action: #selector(adjustSelectedText(_:)),
@@ -1149,6 +1158,22 @@ public final class InputController: IMKInputController {
         preferences.target = self
         menu.addItem(preferences)
         return menu
+    }
+
+    @MainActor private var canLookup: Bool {
+        inputMode == .chinese && !isWubiActive && !secureInputProvider()
+            && hostContext.sync { session?.hasComposition == true } && trackB?.canLookup == true
+    }
+
+    @MainActor private func lookupCurrentComposition() -> Bool {
+        guard canLookup, let trackB else { return false }
+        trackB.lookupFeedback = { [weak panel] message in panel?.showLookupFeedback(message) }
+        return trackB.manualLookup()
+    }
+
+    @objc private func lookupCurrentInput(_ sender: Any?) {
+        nonisolated(unsafe) let controller = self
+        _ = MainActor.assumeIsolated { controller.lookupCurrentComposition() }
     }
 
     @objc private func selectChineseMode(_ sender: Any?) {
@@ -2430,6 +2455,15 @@ public final class InputController: IMKInputController {
     }
 
     private func routeInputEvent(_ event: NSEvent, client sender: Any?, probeRoute: ((String) -> Void)?) -> Bool {
+        if event.type == .keyDown {
+            nonisolated(unsafe) let controller = self
+            if config.manualL2Hotkey?.matches(event) == true, let client = sender as? any IMKTextInput,
+               hostContext.sync({ session?.client === client }) {
+                modifierUsedInChord = true
+                return MainActor.assumeIsolated { controller.lookupCurrentComposition() }
+            }
+            if let trackB { MainActor.assumeIsolated { trackB.dismissLookup() } }
+        }
         if event.type == .keyDown, isWubiActive, secureInputProvider() {
             hideWubiPrivacySelection()
         }

@@ -3,6 +3,7 @@
 // 云端 L2 Task 3：生产生命周期与唯一 cloud slot。全部经真实 InputController / TrackBCoordinator /
 // Rust AI 桥接与生产 `makePredictionStack`；网络只到 URLProtocol 桩，key 只在内存替身。
 
+import AppKit
 import AIHostBridge
 @testable import CandidatePanelController
 import CloudAI
@@ -14,6 +15,122 @@ import XCTest
 
 @MainActor
 final class CloudL2IntegrationTests: XCTestCase {
+
+    private func lookup(_ h: CloudL2HostHarness) throws -> Bool {
+        let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .control,
+            timestamp: 0, windowNumber: 0, context: nil, characters: "ä", charactersIgnoringModifiers: "ä",
+            isARepeat: false, keyCode: 44))
+        return h.controller.handle(event, client: h.client)
+    }
+
+    func testManualLookupPhysicalKeyMatching() throws {
+        let shortcut = try XCTUnwrap(LingxiConfiguration.default.manualL2Hotkey)
+        let keys = try [UInt16(45), 34, 4, 0, 31, 44].map { code in
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: 0, context: nil, characters: "/", charactersIgnoringModifiers: "/", isARepeat: false, keyCode: code))
+        }
+        XCTAssertFalse(keys.contains(where: shortcut.matches))
+        if ProcessInfo.processInfo.environment["LINGXI_MEASURE_LOOKUP"] == "1" {
+            for _ in 0..<5 {
+                for enabled in [false, true] {
+                    let key = enabled ? shortcut : nil
+                    var handled = 0
+                    let start = DispatchTime.now().uptimeNanoseconds
+                    for _ in 0..<20_000 {
+                        for event in keys where key?.matches(event) == true { handled += 1 }
+                    }
+                    let elapsed = DispatchTime.now().uptimeNanoseconds - start
+                    XCTAssertEqual(handled, 0)
+                    print("LOOKUP_MATCH enabled=\(enabled) keys=120000 ns=\(elapsed)")
+                }
+            }
+        }
+    }
+
+    func testManualLookupKeepsSelectionAndFocus() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        XCTAssertFalse(try lookup(h))
+        h.type("ni")
+        let client = h.client
+        let selectedText = client.document
+        let marked = client.markedText
+        let selection = client.selectedRange()
+        let frame = try XCTUnwrap(h.panel.currentFrame)
+        let focus = NSApp.keyWindow
+        let menu = try XCTUnwrap(h.controller.menu())
+        menu.update()
+        XCTAssertEqual(client.markedText, marked)
+        XCTAssertEqual(h.panel.currentFrame, frame)
+        XCTAssertTrue(menu.item(withTitle: "AI 补查当前输入")?.isEnabled == true)
+        XCTAssertTrue(try lookup(h))
+        XCTAssertTrue(try lookup(h))
+        await h.quiesce()
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1)
+        h.wake()
+        await h.quiesce()
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1)
+        XCTAssertEqual(client.document, selectedText)
+        XCTAssertEqual(client.markedText, marked)
+        XCTAssertEqual(client.selectedRange(), selection)
+        XCTAssertEqual(h.panel.currentFrame, frame)
+        XCTAssertTrue(NSApp.keyWindow === focus)
+    }
+
+    func testLocalModeNeverSendsCloud() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: CloudL2Fixtures.consent)
+        h.type("ni")
+        XCTAssertTrue(try lookup(h))
+        await h.quiesce()
+        XCTAssertEqual(h.localL2.requests.count, 1)
+        h.wake()
+        await h.quiesce()
+        let cloudPosts = cloudHostStubProtocol.recorded.count
+        XCTAssertEqual(cloudPosts, 0)
+        XCTAssertEqual(h.localL2.requests.count, 1)
+    }
+
+    func testManualMenuAndAutomaticReuse() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: CloudL2Fixtures.consent)
+        h.localL2.holdExactCandidate()
+        defer { h.localL2.releaseCandidate() }
+        h.type("ni")
+        let original = h.panel.currentFrame
+        let marked = h.client.markedText
+        let menu = try XCTUnwrap(h.controller.menu())
+        let item = try XCTUnwrap(menu.item(withTitle: "AI 补查当前输入"))
+        let close = Timer(timeInterval: 0.04, target: menu, selector: #selector(NSMenu.cancelTracking), userInfo: nil, repeats: false)
+        RunLoop.main.add(close, forMode: .eventTracking)
+        menu.popUp(positioning: nil, at: NSPoint(x: 100, y: 100), in: nil)
+        XCTAssertEqual(h.panel.currentFrame, original)
+        XCTAssertEqual(h.client.markedText, marked)
+        h.wake()
+        await h.quiesce()
+        XCTAssertEqual(h.localL2.requests.count, 1)
+        menu.performActionForItem(at: menu.index(of: item))
+        XCTAssertTrue(try lookup(h))
+        h.localL2.releaseCandidate()
+        await h.quiesce()
+        XCTAssertEqual(h.localL2.requests.count, 1)
+        XCTAssertEqual(h.client.markedText, marked)
+        XCTAssertEqual(h.panel.currentFrame?.candidates, original?.candidates)
+        XCTAssertEqual(h.panel.currentFrame?.highlight, original?.highlight)
+        XCTAssertEqual(h.panel.currentFrame?.windowStart, original?.windowStart)
+    }
+
+    func testDisabledAndInvalidLookupKeysArePassedThrough() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: CloudL2Fixtures.consent)
+        h.type("ni")
+        let frame = h.panel.currentFrame
+        for key: LingxiConfiguration.LookupShortcut? in [nil, .init(keyCode: 47, modifiers: 1 << 18),
+            .init(keyCode: 44, modifiers: 0), .init(keyCode: 44, modifiers: 1 << 17)] {
+            h.controller.config.manualL2Hotkey = key
+            XCTAssertFalse(try lookup(h))
+            XCTAssertEqual(h.panel.currentFrame, frame)
+        }
+        h.wake()
+        await h.quiesce()
+        XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+    }
 
     func testSecureInputSeedFailureReportsAnErrorInsteadOfCrashingTheTestProcess() throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud,
@@ -128,6 +245,37 @@ final class CloudL2IntegrationTests: XCTestCase {
         await h.settle { h.bridge.l2Deliveries == 1 }
         XCTAssertEqual(h.bridge.l2DeliveryErrors, [], "L2 provider result must decode through real FFI")
     }
+    func testManualLookupValidatesRendersAndCommitsOnce() async throws {
+        try await verifyRecentHistoryAndSelection(scheme: HostConfig.schemeQuanpin, keys: "shihaizhe", manual: true)
+    }
+
+    func testManualFailureAnnouncedButAutomaticFailureSilent() async throws {
+        for manual in [false, true] {
+            let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+            h.type("ni")
+            var messages: [String] = []
+            h.panel.postCandidateAnnouncement = { _, text in messages.append(text) }
+            if manual { XCTAssertTrue(try lookup(h)) }
+            h.wake()
+            await h.quiesce()
+            XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1)
+            XCTAssertEqual(messages, manual ? ["正在补查", "补查失败"] : [])
+        }
+    }
+
+    func testManualLookupWithoutModelPassesShortcutToApplication() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        var policy = try XCTUnwrap(h.coordinator.cloudPolicy)
+        policy.configuration = nil
+        h.coordinator.updateCloudPolicy(policy)
+        h.type("ni")
+        XCTAssertFalse(try lookup(h))
+        h.wake()
+        await h.quiesce()
+        XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+        XCTAssertTrue(h.localL2.requests.isEmpty)
+    }
+
     func testVerifiedRecentHistoryReachesProviderAndSelectionOnce() async throws {
         try await verifyRecentHistoryAndSelection(scheme: HostConfig.schemeQuanpin, keys: "shihaizhe")
     }
@@ -142,7 +290,7 @@ final class CloudL2IntegrationTests: XCTestCase {
     }
 
     private func verifyRecentHistoryAndSelection(scheme: UInt32, keys: String,
-                                                  moveBeforeSelection: Bool = false) async throws {
+                                                  moveBeforeSelection: Bool = false, manual: Bool = false) async throws {
         let body = Data(#"{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"{\"schema_version\":1,\"words\":[{\"text\":\"施害者\",\"pinyin\":\"shi hai zhe\",\"type\":\"exact\",\"confidence\":0.9}],\"associations\":[]}"}}]}"#.utf8)
         let dictionaryURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("lingxi-l2-exact-context-\(UUID().uuidString).tsv")
@@ -160,6 +308,7 @@ final class CloudL2IntegrationTests: XCTestCase {
         XCTAssertLessThanOrEqual(baseLayout.size.width, 280)
         XCTAssertTrue(h.panel.l2Supplements.isEmpty)
         XCTAssertEqual(cloudHostStubProtocol.recorded.count, 0)
+        if manual { XCTAssertTrue(try lookup(h)) }
         h.wake()
         await h.settle { h.bridge.l2Deliveries == 1 }
         XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1, "Debounce must dispatch one controlled provider request")

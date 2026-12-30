@@ -64,7 +64,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     }
 
     public func manualLookup() {
-        lookupToken = nil
+        dismissLookupMessage()
         guard canLookup, let rankWake else { lookupMessage = "当前无法补查"; return }
         do {
             let result = try engine.manualL2(rankWake, nowMs: clock())
@@ -88,6 +88,11 @@ public enum IOSAIKeyboardInvalidation: Sendable {
 
     private func clearLookup() {
         rankWake = nil
+        dismissLookupMessage()
+    }
+
+    public func dismissLookupMessage() {
+        guard lookupMessage != nil else { return }
         lookupToken = nil
         lookupMessage = nil
     }

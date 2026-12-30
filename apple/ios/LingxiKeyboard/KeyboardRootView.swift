@@ -85,7 +85,8 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             CATransaction.begin()
             CATransaction.setCompletionBlock { [weak self] in
                 MainActor.assumeIsolated {
-                    guard let self, self.lookupMessage == lookupMessage else { return }
+                    guard let self, self.lookupMessage == lookupMessage,
+                          self.lookupLabel.layer.animation(forKey: "lookup") == nil else { return }
                     self.lookupLabel.isHidden = true
                     self.setNeedsDisplay()
                 }
@@ -408,6 +409,8 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
                 guard let self, self.spaceContact == id, let held = self.contacts[id],
                       held.epoch == self.router.engineEpoch, self.router.acceptsText else { return }
                 self.trackpadX = held.last.x
+                self.router.dismissLookupMessage()
+                self.lookupMessage = nil
                 self.bubbles[held.bubble].isHidden = true
                 UISelectionFeedbackGenerator().selectionChanged()
                 self.setNeedsDisplay()
@@ -751,15 +754,22 @@ private final class KeyboardDrawingSurface: UIView {
 final class KeyboardSchemeMenu: UIView {
     private let onChoose: (IOSInputScheme?) -> Bool
     private var pressedIndex: Int?
-    var onLookup: (() -> Void)?
+    var onLookup: (() -> Bool)?
+    var lookupEnabled = false {
+        didSet {
+            guard oldValue != lookupEnabled else { return }
+            (accessibilityElements as? [UIAccessibilityElement])?.first {
+                $0.accessibilityIdentifier == "keyboard.scheme.lookup"
+            }?.accessibilityTraits = lookupEnabled ? .button : [.button, .notEnabled]
+            setNeedsDisplay()
+        }
+    }
     var labels: [String] { IOSInputScheme.allCases.map(\.displayName) + ["AI 补查", "取消"] }
 
     @discardableResult
     fileprivate func activate(_ index: Int) -> Bool {
         if index == 9 {
-            guard let onLookup, choose(nil) else { return false }
-            onLookup()
-            return true
+            return onLookup?() ?? false
         }
         return choose(IOSInputScheme.allCases.indices.contains(index) ? IOSInputScheme.allCases[index] : nil)
     }
@@ -798,7 +808,7 @@ final class KeyboardSchemeMenu: UIView {
             let suffix = index == 9 ? "lookup" : index == 10 ? "cancel" : IOSInputScheme.allCases[index].protocolKey
             element.accessibilityLabel = labels[index]
             element.accessibilityIdentifier = "keyboard.scheme.\(suffix)"
-            element.accessibilityTraits = index == 9 && onLookup == nil ? [.button, .notEnabled] : .button
+            element.accessibilityTraits = index == 9 && !lookupEnabled ? [.button, .notEnabled] : .button
             element.accessibilityFrameInContainerSpace = frame
             return element
         }
@@ -819,7 +829,7 @@ final class KeyboardSchemeMenu: UIView {
             UIBezierPath(roundedRect: frame, cornerRadius: 8).fill()
             let font = UIFont.systemFont(ofSize: 15)
             (labels[index] as NSString).draw(in: frame.insetBy(dx: 2, dy: max(0, (frame.height - font.lineHeight) / 2)),
-                withAttributes: [.font: font, .foregroundColor: index == 9 && onLookup == nil ? UIColor.tertiaryLabel : UIColor.label, .paragraphStyle: paragraph])
+                withAttributes: [.font: font, .foregroundColor: index == 9 && !lookupEnabled ? UIColor.tertiaryLabel : UIColor.label, .paragraphStyle: paragraph])
         }
     }
 

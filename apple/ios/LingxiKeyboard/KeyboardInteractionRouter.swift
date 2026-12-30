@@ -131,9 +131,12 @@ final class KeyboardInteractionRouter {
         }
     }
 
+    func dismissLookupMessage() { session.aiCoordinator?.dismissLookupMessage() }
+
     @discardableResult
     func activate(_ activation: KeyboardActivation) -> Bool {
         guard isActive else { return false }
+        dismissLookupMessage()
         lastError = nil
         if activation != .key(.space) { session.cancelSpacePair() }
         if activation != .key(.shift) { suppressAutomaticShift = false }
@@ -314,6 +317,7 @@ final class KeyboardInteractionRouter {
 
     func beginShift() {
         guard isActive && session.isActive else { return }
+        dismissLookupMessage()
         heldShiftUsed = false
         inputState = inputState.replacing(shiftHeld: true)
         onChange()
@@ -349,6 +353,7 @@ final class KeyboardInteractionRouter {
     func acceptScrollOffset(_ offset: Double) { candidateScrollOffset = offset }
 
     func showInputModeList(from view: UIView, with event: UIEvent) {
+        dismissLookupMessage()
         guard isActive else { return }
         inputModeActions.showList(view, event)
     }

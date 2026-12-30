@@ -298,6 +298,58 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         }
     }
 
+    @Test(arguments: [true, false])
+    func lookupMenuRechecksAdmissionBeforeDismissal(_ renderFirst: Bool) throws {
+        let rig = try AIRig()
+        defer { rig.close() }
+        rig.type()
+        let key = try #require(rig.root.keyboardLayout?.keys.first { $0.action == .switchToLatin })
+        #expect(rig.root.showSchemeChoices(at: CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)))
+        let menu = try #require(rig.controller.schemeChoiceMenu)
+        menu.layoutSubviews()
+        let option = try #require((menu.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityLabel == "AI 补查" })
+        #expect(!option.accessibilityTraits.contains(.notEnabled))
+        rig.controller.host.isSecureTextEntry = true
+        if renderFirst {
+            rig.render()
+            #expect(option.accessibilityTraits.contains(.notEnabled))
+        }
+        #expect(!option.accessibilityActivate())
+        #expect(option.accessibilityTraits.contains(.notEnabled))
+        #expect(rig.controller.schemeChoiceMenu === menu)
+        #expect(rig.local.calls == 0 && rig.credentials == 0)
+    }
+
+    @Test func lookupMessageRedisplaysAndClearsOnShiftAndTrackpad() throws {
+        let rig = try AIRig()
+        defer { rig.close() }
+        rig.type()
+        let owner = try #require(rig.session.aiCoordinator)
+        owner.manualLookup()
+        rig.render()
+        let label = try #require(rig.root.subviews.compactMap { $0 as? UILabel }.first { $0.text == "正在补查" })
+        label.isHidden = true
+        rig.render()
+        #expect(label.isHidden)
+        owner.manualLookup()
+        rig.render()
+        #expect(!label.isHidden)
+        #expect(rig.router.activate(.key(.shift)))
+        #expect(rig.root.lookupMessage == nil)
+        owner.manualLookup()
+        let clock = ManualRepeatScheduler()
+        let root = KeyboardRootView(router: rig.router, scheduleDeleteRepeat: clock.schedule)
+        let layout = try #require(rig.root.keyboardLayout)
+        root.render(layout: layout, frame: try #require(rig.session.frame), tokens: rig.session.candidateTokens)
+        root.lookupMessage = owner.lookupMessage
+        #expect(root.lookupMessage == "正在补查")
+        let space = try #require(layout.keys.first { $0.action == .space }).hitFrame.cgRect
+        root.beginTouch(id: 1, at: CGPoint(x: space.midX, y: space.midY))
+        clock.fire()
+        #expect(root.lookupMessage == nil && owner.lookupMessage == nil)
+        root.cancelTouches()
+    }
+
     @Test func lookupMenuPreservesCompositionPageAndHighlight() async throws {
         let rig = try AIRig()
         defer { rig.close() }

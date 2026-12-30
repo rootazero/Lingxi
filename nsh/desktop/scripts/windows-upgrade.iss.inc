@@ -127,7 +127,7 @@ begin
   ExtractTemporaryFile('lingxi-install-manifest.json');
 #ifdef LingxiWithTsf
   if IsAdminInstallMode then ExtractTemporaryFile('windows-tsf-delete.ps1');
-  if LingxiInstallMode = limUpgradeTsf then ExtractTemporaryFile('windows-tsf-retirement.ps1');
+  if IsAdminInstallMode then ExtractTemporaryFile('windows-tsf-retirement.ps1');
 #endif
   case LingxiRunUpgradePhase('begin') of
     0: LingxiUpgradeActive := True;
@@ -149,6 +149,7 @@ begin
 #ifdef LingxiWithTsf
     if IsAdminInstallMode then
     begin
+      LingxiRecordTsfGeneration();
       if LingxiInstallMode = limUpgradeTsf then
       begin
         if LingxiRunUpgradePhase('activate-tsf') <> 0 then

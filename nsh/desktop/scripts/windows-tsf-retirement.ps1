@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][guid]$Clsid,
     [Parameter(Mandatory)][guid]$Profile,
     [string]$Dll,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$Unregistered
 )
 
 $ErrorActionPreference = 'Stop'
@@ -63,8 +64,24 @@ try {
     try {
         if ($Operation -eq 'retire') {
             # Setup/uninstall already holds the lifecycle lock when recording a retirement.
+            if ($Unregistered) {
+                if (!$Uninstall -or $Dll) { throw 'Expected unregistered uninstall without a DLL argument.' }
+                $generation = Get-LingxiUnregisteredGeneration $registry $root $AppId $Clsid
+                $Dll = Join-Path $root "tsf\versions\$generation\lingxi_windows_tsf.dll"
+                if (Remove-LingxiReleasedDll $Dll) {
+                    foreach ($directory in (Split-Path $Dll), (Join-Path $root 'tsf\versions'), (Join-Path $root 'tsf')) {
+                        Assert-LingxiMachinePath $directory
+                        if ([IO.Directory]::Exists($directory) -and
+                            -not [IO.Directory]::EnumerateFileSystemEntries($directory).GetEnumerator().MoveNext()) {
+                            [IO.Directory]::Delete($directory)
+                        }
+                    }
+                    exit 0
+                }
+                # A mapped image needs the same deferred retirement as a registered DLL.
+            }
             if (-not (Test-LingxiTsfPath $root $Dll)) { throw 'Invalid retirement path.' }
-            if ($Uninstall) {
+            if ($Uninstall -and !$Unregistered) {
                 $binding = Get-LingxiTsfBinding $registry $root $Clsid $Profile -ForRemoval
                 if ($binding.Dll -ine $Dll) { throw 'The registered DLL changed during uninstall.' }
             }

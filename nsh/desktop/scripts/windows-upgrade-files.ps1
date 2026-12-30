@@ -136,6 +136,11 @@ function Save-InstalledPackage {
     if ($null -ne (Get-LocalAttributes $backup)) { return 31 }
     $values = @(Read-UninstallRecord)
     $binding = $null
+    $previousGeneration = $null
+    if ($newDll -and !$ExistingTsf -and 'LingxiTsfGeneration' -in $values.Name) {
+        try { $previousGeneration = Get-LingxiUnregisteredGeneration $registry $root $AppId $Clsid }
+        catch { [Console]::Error.WriteLine("Keeping unverified previous DLL: $($_.Exception.Message)") }
+    }
     if ($ExistingTsf) { $binding = Get-LingxiTsfBinding $registry $root $Clsid $Profile }
     if ($binding -and $binding.Owner -cne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
         throw 'The TSF binding belongs to a different account.'
@@ -186,6 +191,7 @@ function Save-InstalledPackage {
         }
         Write-Journal ([pscustomobject]@{
             Files = $files; NewDirectories = @($newDirs | Sort-Object -Unique); Uninstall = $values
+            PreviousGeneration = $previousGeneration
             Binding = $binding; NewDll = $newDll; Categories = @{ Stage = 'idle' }
         })
     } catch {
@@ -395,15 +401,27 @@ try {
                     if ($binding.Dll -ine $newDll -or $binding.Icon -ine (Join-Path $root 'lingxi.exe')) { throw 'The published TSF binding changed before commit.' }
                     Invoke-CategoryHelper verify
                     $previous = $saved.Binding.Dll
+                } elseif ($newDll) {
+                    $saved = Import-Clixml -LiteralPath $journal
+                    $recorded = @($saved.Uninstall | Where-Object Name -eq 'LingxiTsfGeneration')
+                    $old = $saved.PreviousGeneration
+                    if ($old -is [string] -and $old -cmatch '^[0-9a-f]{32}\z' -and $old -cne $TsfGeneration -and
+                        $recorded.Count -eq 1 -and $recorded[0].Kind -ceq 'String' -and $recorded[0].Value -ceq $old) {
+                        $previous = Join-Path $root "tsf\versions\$old\lingxi_windows_tsf.dll"
+                    } elseif ($old) { [Console]::Error.WriteLine('Keeping previous DLL: inconsistent uninstall record.') }
                 }
                 $retired = "$backup.committed-$([Guid]::NewGuid().ToString('N'))"
                 [IO.Directory]::Move($backup, $retired)
                 $cleanupFailed = $false
                 if ($previous) {
-                    & (Join-Path $PSScriptRoot 'windows-tsf-retirement.ps1') -Operation retire -AppId $AppId `
-                        -InstallRoot $root -Clsid $Clsid -Profile $Profile -Dll $previous
-                    $cleanupFailed = $LASTEXITCODE -ne 0
-                    if ($cleanupFailed) { [Console]::Error.WriteLine("The previous DLL was retained: $previous") }
+                    try {
+                        & (Join-Path $PSScriptRoot 'windows-tsf-retirement.ps1') -Operation retire -AppId $AppId `
+                            -InstallRoot $root -Clsid $Clsid -Profile $Profile -Dll $previous
+                        if ($LASTEXITCODE -ne 0) { throw "Retirement failed ($LASTEXITCODE)." }
+                    } catch {
+                        [Console]::Error.WriteLine("The previous DLL was retained: $previous. $($_.Exception.Message)")
+                        $cleanupFailed = $ExistingTsf
+                    }
                 }
                 try { Remove-Item -LiteralPath $retired -Recurse -Force }
                 catch { [Console]::Error.WriteLine("Upgrade committed, but its retired backup could not be removed: $retired") }

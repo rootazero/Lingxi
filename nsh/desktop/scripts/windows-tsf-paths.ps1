@@ -119,3 +119,34 @@ function Update-LingxiTsfPointers($Registry, [string]$Root, [string]$NewDll, $Pr
         if ($server) { $server.Dispose() }
     }
 }
+
+# With no binding, only the machine uninstall record can identify the installed generation.
+function Get-LingxiUnregisteredGeneration($Registry, [string]$Root, [string]$AppId, [guid]$Clsid) {
+    $id = $Clsid.ToString('B')
+    foreach ($path in "Software\Classes\CLSID\$id", "Software\Microsoft\CTF\TIP\$id") {
+        $key = $Registry.OpenSubKey($path)
+        if ($key) { $key.Dispose(); throw 'Unexpected TSF registration.' }
+    }
+    $record = $Registry.OpenSubKey("Software\Microsoft\Windows\CurrentVersion\Uninstall\${AppId}_is1")
+    if (!$record) { throw 'Missing machine uninstall record.' }
+    try {
+        foreach ($name in 'InstallLocation','Inno Setup: App Path','UninstallString','LingxiTsfGeneration') {
+            if ($record.GetValueKind($name) -ne 'String') { throw "Unexpected uninstall record type: $name" }
+        }
+        if ($record.GetValue('InstallLocation').TrimEnd('\') -ine $Root -or
+            $record.GetValue('Inno Setup: App Path').TrimEnd('\') -ine $Root -or
+            $record.GetValue('UninstallString') -notmatch '^"([^"\r\n]+)"\z') { throw 'Invalid machine uninstall record.' }
+        $exe = $Matches[1]
+        if ([IO.Path]::GetDirectoryName($exe) -ine $Root -or [IO.Path]::GetFileName($exe) -notmatch '^unins[0-9]+\.exe\z') {
+            throw 'Unexpected machine uninstaller.'
+        }
+        foreach ($file in $exe, [IO.Path]::ChangeExtension($exe, '.dat')) {
+            Assert-LingxiMachinePath $file
+            if (![IO.File]::Exists($file) -or !(Get-Item -LiteralPath $file).Length) { throw 'Missing machine uninstaller.' }
+        }
+        $generation = $record.GetValue('LingxiTsfGeneration')
+        if ($generation -cnotmatch '^[0-9a-f]{32}\z') { throw 'Invalid recorded TSF generation.' }
+        Assert-LingxiMachinePath (Join-Path $Root "tsf\versions\$generation\lingxi_windows_tsf.dll")
+        $generation
+    } finally { $record.Dispose() }
+}

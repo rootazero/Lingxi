@@ -316,12 +316,19 @@ final class cloudLocalL2Spy: AIL2LanguageModelProvider, @unchecked Sendable {
     func promoteHao() { lock.withLock { promote = true } }
     private var hold = false
     func holdExactCandidate() { lock.withLock { hold = true } }
+    var isHoldingCandidate: Bool { lock.withLock { pending != nil } }
     func releaseCandidate() {
         lock.withLock { hold = false; pending?.resume(); pending = nil }
     }
     var requests: [AIL2Request] { lock.withLock { recorded } }
     func run(_ request: AIL2Request) async throws -> AIL2ProviderRawResult {
         let delayed = lock.withLock { recorded.append(request); return hold }
+        if delayed {
+            await withCheckedContinuation { continuation in
+                lock.withLock { if hold { pending = continuation } else { continuation.resume() } }
+            }
+            try Task.checkCancellation()
+        }
         if lock.withLock({ promote }) {
             return .init(stamp: request.stamp, words: [.init(text: "浩浩浩",
                 normalized_syllables: ["hao", "hao", "hao"], confidence: 0.01)], associations: [],
@@ -329,10 +336,6 @@ final class cloudLocalL2Spy: AIL2LanguageModelProvider, @unchecked Sendable {
                                 contextQuote: "", modelConfidence: 0.01))
         }
         if delayed {
-            await withCheckedContinuation { continuation in
-                lock.withLock { if hold { pending = continuation } else { continuation.resume() } }
-            }
-            try Task.checkCancellation()
             return .init(stamp: request.stamp, words: [.init(text: "施害者", normalized_syllables: ["shi", "hai", "zhe"])], associations: [])
         }
         return .init(stamp: request.stamp, words: [], associations: [])

@@ -3896,7 +3896,7 @@ public final class InputController: IMKInputController {
         if revoked, let previous, previous.aiPromotedIndices.contains(previous.highlight) {
             hostContext.sync { selectionIntentTracker.invalidate() }
         }
-        displayCandidates(frame: frame, client: client, showsComposition: true, preserveExpandedWindow: revoked)
+        displayCandidates(frame: frame, client: client, showsComposition: true, preserveRestoredWindow: revoked)
         let generation = hostContext.sync { lastAppliedGeneration }
         guard MainActor.assumeIsolated({ panel.visibleSnapshot?.generation }) == generation else { return nil }
         return TrackBPublication(frameGeneration: generation)
@@ -4512,7 +4512,7 @@ public final class InputController: IMKInputController {
 
     /// 候选入口统一建立真实布局；查询不触及文档，导航结果也不再次进入 apply。
     private func displayCandidates(frame: FrameSnapshot, client: any IMKTextInput, showsComposition: Bool,
-                                   preserveExpandedWindow: Bool = false) {
+                                   preserveRestoredWindow: Bool = false) {
         let panel = self.panel
         // Bug fix (2026-10-21): 只要有内容（候选词或拼音输入）就显示面板。
         // 参考 qingjian: 即使没有候选词，只要有 preedit 就应该显示面板，让用户看到自己输入的拼音。
@@ -4614,11 +4614,11 @@ public final class InputController: IMKInputController {
             CandidatePanelDebugTrace.write("[display.measure] packing=\(String(describing: values.packing)) expanded=\(expanded) total=\(total)")
             let result: CandidateNavigationResult? = try hostContext.sync {
                 let measure = Self.measure(using: values)
-                if preserveExpandedWindow && expanded {
-                    // 先按 Rust 恢复的窗口重排。起点不再是行首或高亮移出时再定位。
+                if preserveRestoredWindow {
+                    // 优先接受 Rust 恢复的窗口，避免同窗口 setView 冻结后续请求。
                     let plan = CandidateNavigationPlan(start: frame.windowStart, highlight: frame.highlight)
                     do {
-                        return try navigation.accept(frame: frame, plan: plan, expanded: true, measure: measure)
+                        return try navigation.accept(frame: frame, plan: plan, expanded: expanded, measure: measure)
                     } catch CandidateNavigationError.invalidSlice { }
                 }
                 return try navigation.reconcile(highlight: frame.highlight, snapshot: snapshot, expanded: expanded,

@@ -55,6 +55,72 @@ final class CloudL2IntegrationTests: XCTestCase {
         try control(h, down: false)
     }
 
+    func testDeferredWakeRestoresVisibleL1BeforeSecondReply() async throws {
+        try await verifyDeferredPromotion(commitWhilePending: true)
+    }
+
+    func testDeferredWakeKeepsSecondReplyEligible() async throws {
+        try await verifyDeferredPromotion(commitWhilePending: false)
+    }
+
+    private func verifyDeferredPromotion(commitWhilePending: Bool) async throws {
+        let preferences = CandidateLayoutPreferences(orientation: commitWhilePending ? .vertical : .horizontal, horizontalWidth: 398)
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences }, presentation: .offscreen)
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local,
+            consent: CloudL2Fixtures.consent, seed: false, panel: panel)
+        h.clock.now = InputController.monotonicMilliseconds()
+        try h.seedOwnContext()
+        let count = h.client.insertions.count
+        h.localL2.promoteHao()
+        h.localL2.holdExactCandidate()
+        defer { h.localL2.releaseCandidate() }
+        h.type("haohaohao")
+        let original = try XCTUnwrap(h.panel.currentFrame)
+        let first = try XCTUnwrap(original.candidates.first?.text)
+        XCTAssertTrue(h.host.setFirstRowCount(generation: original.generation, firstRowCount: 1))
+        h.wake()
+        for _ in 0..<1000 where !h.localL2.isHoldingCandidate { await Task.yield() }
+        XCTAssertTrue(h.localL2.isHoldingCandidate)
+        XCTAssertEqual(h.localL2.requests.count, 1)
+        XCTAssertTrue(try lookup(h))
+        var displayed: FrameSnapshot?
+        h.coordinator.lookupFeedback = { [weak h] _ in displayed = h?.panel.currentFrame }
+        h.wake()
+        XCTAssertEqual(h.localL2.requests.count, 1)
+        h.localL2.releaseCandidate()
+        h.localL2.holdExactCandidate()
+        for _ in 0..<1000 where !h.localL2.isHoldingCandidate { await Task.yield() }
+        XCTAssertTrue(h.localL2.isHoldingCandidate)
+        XCTAssertEqual(displayed?.candidates.first?.text, "浩浩浩")
+        XCTAssertNotNil(displayed?.promotionSnapshot)
+        XCTAssertEqual(h.localL2.requests.count, 2)
+        let visible = try XCTUnwrap(h.panel.currentFrame)
+        XCTAssertNil(visible.promotionSnapshot)
+        XCTAssertFalse(try XCTUnwrap(h.panel.visibleSnapshot).isPromotionProjection)
+        let target = visible.candidates[Int(visible.highlight - visible.windowStart)].text
+        XCTAssertEqual(target, first)
+        if commitWhilePending {
+            h.type(" ")
+            XCTAssertEqual(h.client.insertions.count, count + 1)
+            XCTAssertEqual(h.client.insertions.last, target)
+        }
+        h.localL2.releaseCandidate()
+        await h.stack.dispatcher.drain()
+        if commitWhilePending {
+            XCTAssertEqual(h.client.insertions.count, count + 1)
+            XCTAssertNil(h.panel.visibleSnapshot)
+            XCTAssertEqual(h.bridge.l2Deliveries, 1)
+        } else {
+            for _ in 0..<1000 where h.bridge.l2Deliveries < 2 { await Task.yield() }
+            XCTAssertEqual(h.bridge.l2Deliveries, 2)
+            XCTAssertEqual(h.bridge.l2DeliveryErrors, [])
+            XCTAssertTrue(try XCTUnwrap(h.panel.visibleSnapshot).isPromotionProjection)
+            XCTAssertEqual(h.panel.currentFrame?.candidates.first?.text, "浩浩浩")
+            XCTAssertNotEqual(displayed?.promotionSnapshot?.displayRevision, h.panel.currentFrame?.promotionSnapshot?.displayRevision)
+            XCTAssertEqual(h.client.insertions.count, count)
+        }
+    }
+
     func testModeSwitchRestoresPromotedComposition() async throws {
         try await verifyPromotionRecovery(switchLanguage: true)
     }

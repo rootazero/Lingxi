@@ -919,6 +919,14 @@ public final class TrackBCoordinator {
                 guard trusted else {
                     dx("untrusted"); continue
                 }
+                // Rust 在派发时已撤销旧提升。复用同代次恢复路径，不清除新请求。
+                if l2Overlay != nil {
+                    l2Overlay = nil
+                    publisher?.clearL2Overlay()
+                }
+                if publisher?.currentV2Publication() == nil {
+                    publisher?.clearV2Order(.superseded)
+                }
                 guard let config = currentL2Config else {
                     dx("no-config"); continue
                 }

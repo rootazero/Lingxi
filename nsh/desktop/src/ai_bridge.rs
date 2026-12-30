@@ -381,11 +381,10 @@ async fn advance_l2(this: &Instance<DesktopHost>, start: Option<(u64, u64)>) -> 
 }
 
 pub async fn advance(this: Instance<DesktopHost>, start: Option<(u64, u64)>) -> AiStateObject {
-    if advance_l2(&this, start).await && !this.is_disposed() {
-        advance_l2(&this, None).await;
-    }
+    let deferred = advance_l2(&this, start).await;
     if this.is_disposed() { return disposed(); }
-    if start.is_some() {
+    // Return the first publication before the workbench resumes the deferred wake.
+    if start.is_some() || deferred {
         return this.with_mut(|s| s.ai.snapshot(&s.host));
     }
     let job = this.with_mut(|s| {

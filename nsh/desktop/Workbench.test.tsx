@@ -45,6 +45,23 @@ test("reused automatic work alone completes manual feedback", async () => {
   expect(app.texts()).toContain("没有新增");
 });
 
+for (const mode of ["word-reuse", "word-manual"]) {
+  test(`${mode} shows the original word before exactly one empty follow-up`, async () => {
+    const app = await openLookup(mode);
+    if (mode === "word-reuse") await app.press("control");
+    await app.press("fixture-control-slash");
+    expect(app.texts()).toContain("正在补查");
+    await app.press("finish");
+    expect(app.shows("AI 候选 妮你")).toBe(true);
+    expect(app.texts()).not.toContain("正在补查");
+    expect(app.texts()).toContain("follow-ups 1");
+    await app.press("finish");
+    await app.press("poll");
+    expect(app.shows("AI 候选 妮你")).toBe(false);
+    expect(app.texts()).toContain("follow-ups 1");
+  });
+}
+
 test("rejected reused automatic promise finishes the lookup", async () => {
   const app = await openLookup("reject-reuse");
   await app.press("control");

@@ -76,14 +76,21 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
     }
 }
 
-/// Only restoration fails; every request, projection, frame and selection is real native work.
-@MainActor private final class RestorationFailureEngine: IOSRustPromotionEngine {
+/// Optionally fail restoration; every request, projection, frame and selection is real native work.
+@MainActor private final class RecordingEngine: IOSRustPromotionEngine {
     let native: RustFFIEngine
     var events: [IOSInputEvent] = []
     var restores = 0
-    init(_ native: RustFFIEngine) { self.native = native }
+    var spaceIntent: IOSSelectionIntent?
+    var restored: IOSFrame?
+    let failRestoration: Bool
+    init(_ native: RustFFIEngine, failRestoration: Bool) {
+        self.native = native
+        self.failRestoration = failRestoration
+    }
     func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
         events.append(event)
+        if case .space = event { spaceIntent = selectionIntent }
         return try native.process(event, selectionIntent: selectionIntent)
     }
     func setScheme(_ scheme: IOSInputScheme) throws(IOSHostError) -> IOSFrame { try native.setScheme(scheme) }
@@ -111,7 +118,10 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
     }
     func restoreL1View(generation: UInt64) throws(IOSHostError) -> IOSFrame {
         restores += 1
-        throw .invalidFrame("injected restoration failure")
+        if failRestoration { throw .invalidFrame("injected restoration failure") }
+        let frame = try native.restoreL1View(generation: generation)
+        restored = frame
+        return frame
     }
 }
 
@@ -134,10 +144,10 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
     var credentials = 0
     var creations = 0
     var native: RustFFIEngine?
-    var restorationEngine: RestorationFailureEngine?
+    var restorationEngine: RecordingEngine?
     let directory: URL
     let configurationReads = ConfigurationReads()
-    init(changes: [String: Any] = [:], failRestoration: Bool = false, fallback: Bool = false) throws {
+    init(changes: [String: Any] = [:], failRestoration: Bool = false, record: Bool = false, fallback: Bool = false) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var values: [String: Any] = ["schemaVersion": IOSConfiguration.currentSchemaVersion,
@@ -162,8 +172,8 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
             self.creations += 1
             let engine = try RustFFIEngine(configuration: config)
             self.native = engine
-            if failRestoration {
-                let wrapped = RestorationFailureEngine(engine)
+            if failRestoration || record {
+                let wrapped = RecordingEngine(engine, failRestoration: failRestoration)
                 self.restorationEngine = wrapped
                 return wrapped
             }
@@ -886,6 +896,53 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
             #expect(rig.session.engineEpoch > epoch)
             #expect(rig.session.aiCoordinator !== owner)
         }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func revokedNavigationRestoresVisibleChoiceAndIntent(_ promoted: Bool, _ nativeOnly: Bool) async throws {
+        let rig = try AIRig(record: true); defer { rig.close() }
+        rig.local.response = reviewedPromotionResponse
+        rig.type()
+        let baseline = try #require(rig.session.frame)
+        let index = promoted ? 0 : 1
+        let expected = try #require(baseline.candidates.first { $0.absoluteIndex == UInt32(index) }).text
+        try await rig.publish()
+        #expect(rig.router.activate(.key(.tab)))
+        try rig.session.perform(.tab(reverse: promoted), nowMs: rig.now)
+        rig.render()
+        let old = try #require(rig.root.keyboardLayout?.candidateStrip.cells.first(where: { $0.isHighlighted }))
+        #expect(old.candidate.text == (promoted ? "浩浩浩浩" : expected))
+        let recorder = try #require(rig.restorationEngine)
+        if nativeOnly {
+            // Native invalidation before the host has republished its navigated frame.
+            let generation = try #require(rig.session.frame?.generation)
+            let epoch = rig.session.engineEpoch
+            let id = IOSAIIdentity(sessionID: epoch, generation: generation + 1, requestID: 0, cohortID: 0,
+                clientToken: epoch, activationToken: epoch, inputEpoch: generation + 1,
+                compositionRevision: generation, contextRevision: try recorder.aiSnapshot().identity.contextRevision,
+                candidateRevision: 0, publicationRevision: 1, anchorRevision: 1, frameGeneration: generation,
+                transactionID: 0, applyNonce: 0)
+            _ = try recorder.processAI(.init(identity: id, kind: 19, nowMs: rig.now,
+                payload: Data([1, 0, 0, 0, 3, 0, 0, 0])))
+            #expect(try !recorder.promotionReadiness(generation: generation).isInstalled)
+            #expect(rig.router.activate(.key(.space)))
+            #expect(rig.session.frame?.generation == generation)
+            #expect(!rig.controller.host.writes.contains("insert"))
+            #expect(rig.session.frame?.highlight == UInt32(index))
+        } else {
+            rig.controller.host.isSecureTextEntry = true
+            rig.session.ai?.refreshPlatformContext()
+            rig.render()
+            #expect(recorder.restored?.highlight == UInt32(index))
+        }
+        let visible = try #require(rig.root.keyboardLayout?.candidateStrip.cells.first(where: { $0.isHighlighted }))
+        #expect(visible.candidate.text == expected)
+        #expect(!visible.candidate.isAI)
+        #expect(rig.router.activate(.key(.space)))
+        #expect(recorder.spaceIntent == (promoted ? .passive : .explicit))
+        #expect(rig.controller.host.textView.text == visible.candidate.text)
+        #expect(rig.controller.host.textView.text == expected)
+        #expect(rig.controller.host.writes.filter { $0 == "insert" }.count == 1)
     }
 
     @Test(arguments: ["touch", "accessibility", "oldL1", "space", "enter", "tab"])

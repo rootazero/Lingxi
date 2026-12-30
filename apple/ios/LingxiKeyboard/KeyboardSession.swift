@@ -183,6 +183,14 @@ final class KeyboardSession {
         do { try receive(selected) } catch { throw .engine(error) }
     }
 
+    func willRevokePromotion() {
+        guard let projection = aiCoordinator?.promotion, let displayed = aiCoordinator?.promotionFrame else { return }
+        let index = Int(displayed.highlight)
+        if !projection.slots.indices.contains(index) || projection.slots[index].aiPromoted {
+            selectionNavigated = false
+        }
+    }
+
     func receiveAIProjection(_ next: IOSFrame, restoringL1: Bool = false) {
         guard frame?.auxiliary.active != true else { return }
         do { try receive(next, writesText: false, allowsSameGeneration: restoringL1) }
@@ -287,10 +295,26 @@ final class KeyboardSession {
         }
         let previous = frame
         let intent: IOSSelectionIntent
-        if case .space = event { intent = selectionNavigated ? .explicit : .passive }
-        else { intent = .passive }
-        do { try receive(engine.process(event, selectionIntent: intent)) }
-        catch { selectionNavigated = false; throw .engine(error) }
+        switch event {
+        case .space: intent = selectionNavigated ? .explicit : .passive
+        case .select: intent = .explicit
+        default: intent = .passive
+        }
+        do {
+            let next = try engine.process(event, selectionIntent: intent)
+            switch event {
+            case .space, .select:
+                if next.sessionID == previous?.sessionID, next.generation == previous?.generation,
+                   next.commit?.isEmpty != false, previous?.candidates.isEmpty == false, previous?.auxiliary.active == false {
+                    willRevokePromotion()
+                    try receive(next, writesText: false, allowsSameGeneration: true)
+                    ai?.observe(event)
+                    return
+                }
+            default: break
+            }
+            try receive(next)
+        } catch { selectionNavigated = false; throw .engine(error) }
         switch event {
         case .moveSelection, .movePage:
             if frame?.highlight != previous?.highlight || frame?.windowStart != previous?.windowStart {
@@ -376,10 +400,7 @@ final class KeyboardSession {
             return
         }
         inputPolicy.clear()
-        selectionNavigated = false
-        do { try receive(engine.process(.select(index: candidate.identity.absoluteIndex, nowMs: nowMs), selectionIntent: .explicit)) }
-        catch { throw .engine(error) }
-        ai?.observe(.select(index: candidate.identity.absoluteIndex, nowMs: nowMs))
+        try process(.select(index: candidate.identity.absoluteIndex, nowMs: nowMs), engine: engine)
     }
 
     private func isCurrent(_ candidate: KeyboardCandidateToken) -> Bool {

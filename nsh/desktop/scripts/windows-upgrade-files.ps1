@@ -137,9 +137,11 @@ function Save-InstalledPackage {
     $values = @(Read-UninstallRecord)
     $binding = $null
     $previousGeneration = $null
-    if ($newDll -and !$ExistingTsf -and 'LingxiTsfGeneration' -in $values.Name) {
-        try { $previousGeneration = Get-LingxiUnregisteredGeneration $registry $root $AppId $Clsid }
-        catch { [Console]::Error.WriteLine("Keeping unverified previous DLL: $($_.Exception.Message)") }
+    if ($newDll -and !$ExistingTsf) {
+        if ('LingxiTsfGeneration' -in $values.Name) {
+            try { $previousGeneration = Get-LingxiUnregisteredGeneration $registry $root $AppId $Clsid }
+            catch { [Console]::Error.WriteLine("Keeping unverified previous DLL: $($_.Exception.Message)") }
+        } else { [Console]::Error.WriteLine('Keeping previous DLL: no recorded generation.') }
     }
     if ($ExistingTsf) { $binding = Get-LingxiTsfBinding $registry $root $Clsid $Profile }
     if ($binding -and $binding.Owner -cne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
@@ -402,13 +404,17 @@ try {
                     Invoke-CategoryHelper verify
                     $previous = $saved.Binding.Dll
                 } elseif ($newDll) {
-                    $saved = Import-Clixml -LiteralPath $journal
-                    $recorded = @($saved.Uninstall | Where-Object Name -eq 'LingxiTsfGeneration')
-                    $old = $saved.PreviousGeneration
-                    if ($old -is [string] -and $old -cmatch '^[0-9a-f]{32}\z' -and $old -cne $TsfGeneration -and
-                        $recorded.Count -eq 1 -and $recorded[0].Kind -ceq 'String' -and $recorded[0].Value -ceq $old) {
-                        $previous = Join-Path $root "tsf\versions\$old\lingxi_windows_tsf.dll"
-                    } elseif ($old) { [Console]::Error.WriteLine('Keeping previous DLL: inconsistent uninstall record.') }
+                    try {
+                        $saved = Import-Clixml -LiteralPath $journal
+                        $recorded = @($saved.Uninstall | Where-Object Name -eq 'LingxiTsfGeneration')
+                        $old = $saved.PreviousGeneration
+                        if ($old -is [string] -and $old -cmatch '^[0-9a-f]{32}\z' -and $old -cne $TsfGeneration -and
+                            $recorded.Count -eq 1 -and $recorded[0].Kind -ceq 'String' -and $recorded[0].Value -ceq $old) {
+                            $previous = Join-Path $root "tsf\versions\$old\lingxi_windows_tsf.dll"
+                        } elseif ($old) { [Console]::Error.WriteLine('Keeping previous DLL: inconsistent uninstall record.') }
+                    } catch {
+                        [Console]::Error.WriteLine("Keeping previous DLL: $($_.Exception.Message)")
+                    }
                 }
                 $retired = "$backup.committed-$([Guid]::NewGuid().ToString('N'))"
                 [IO.Directory]::Move($backup, $retired)

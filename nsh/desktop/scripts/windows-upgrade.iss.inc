@@ -12,6 +12,9 @@ begin
 end;
 
 #ifdef LingxiWithTsf
+function LingxiGetFileAttributes(Path: String): Integer;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
 function LingxiKeepDesktopShortcut(): Boolean;
 var
   Shell, Shortcut: Variant;
@@ -160,7 +163,33 @@ begin
 #endif
     if LingxiUpgradeActive then
     begin
-      CommitResult := LingxiRunUpgradePhase('commit');
+      try
+        CommitResult := LingxiRunUpgradePhase('commit');
+      except
+        Log(GetExceptionMessage);
+        CommitResult := 32;
+      end;
+#ifdef LingxiWithTsf
+      if (CommitResult <> 0) and (CommitResult <> 33) and IsAdminInstallMode and (LingxiInstallMode = limUpgradeDesktop) then
+      begin
+        { Directory.Move is the commit point. An inaccessible directory does not prove a commit. }
+        if LingxiGetFileAttributes(LingxiUpgradeRoot + '.lingxi-upgrade-recovery') = -1 then
+        begin
+          if DLLGetLastError <> 2 then
+          begin
+            LingxiTsfRollbackIncomplete := True;
+            RaiseException(LingxiRecoveryMessage());
+          end;
+          LingxiUpgradeActive := False;
+          Log('Lingxi upgrade committed before the helper failed. Keeping the new keyboard and files.');
+          SuppressibleMsgBox('Lingxi was updated, but Setup could not confirm final cleanup. See the Setup log.', mbInformation, MB_OK, IDOK);
+          Exit;
+        end;
+        LingxiRollbackTsf(True, True);
+        if not LingxiTsfRollbackIncomplete then
+          RaiseException('Lingxi could not finish the update. Setup will try to restore the previous installation.');
+      end;
+#endif
       if (CommitResult <> 0) and (CommitResult <> 33) then RaiseException(LingxiRecoveryMessage());
       LingxiUpgradeActive := False;
       if CommitResult = 33 then

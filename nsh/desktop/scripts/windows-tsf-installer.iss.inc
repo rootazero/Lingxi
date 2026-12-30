@@ -133,6 +133,14 @@ begin
     RaiseException('Could not record the installed Lingxi keyboard DLL.');
 end;
 
+procedure LingxiRollbackTsf(Registered, MayHaveAdded: Boolean);
+begin
+  LingxiTsfRollbackIncomplete := True;
+  if MayHaveAdded and not LingxiAccount('remove', True) then Exit;
+  if (Registered or RegKeyExists(HKLM64, LingxiTip)) and not LingxiProfiles('remove') then Exit;
+  LingxiTsfRollbackIncomplete := not RegDeleteKeyIncludingSubkeys(HKLM64, LingxiClsid);
+end;
+
 procedure LingxiInstallTsf();
 var
   DllPath: String;
@@ -157,12 +165,7 @@ begin
       MayHaveAdded := True;
       if not LingxiAccount('add', True) then RaiseException('Windows could not add the Lingxi keyboard to the initiating account.');
     except
-      if MayHaveAdded and not LingxiAccount('remove', True) then
-        LingxiTsfRollbackIncomplete := True;
-      if not LingxiTsfRollbackIncomplete and (Registered or RegKeyExists(HKLM64, LingxiTip)) then
-        LingxiTsfRollbackIncomplete := not LingxiProfiles('remove');
-      if not LingxiTsfRollbackIncomplete then
-        LingxiTsfRollbackIncomplete := not RegDeleteKeyIncludingSubkeys(HKLM64, LingxiClsid);
+      LingxiRollbackTsf(Registered, MayHaveAdded);
       if LingxiTsfRollbackIncomplete then
         RaiseException('Could not roll back the Lingxi profile. Do not delete the installed files.');
       RaiseException(GetExceptionMessage);

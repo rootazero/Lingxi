@@ -1111,7 +1111,12 @@ test("multiple models require a choice and an endpoint edit invalidates the list
   await app.press("second");
   expect(app.value("Cloud Model")).toBe("second");
   await app.press("获取模型");
+  expect(app.shows("选择模型")).toBe(true);
+  await app.press("选择模型");
+  expect(app.shows("first")).toBe(true);
+  await app.keyboard.press("Escape");
   await app.type("Cloud Endpoint", "/new");
+  expect(app.shows("选择模型")).toBe(false);
   expect(app.texts()).not.toContain("first");
 });
 

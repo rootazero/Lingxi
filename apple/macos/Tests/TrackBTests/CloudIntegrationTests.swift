@@ -105,19 +105,29 @@ final class CloudL2IntegrationTests: XCTestCase {
 
     func testManualUnavailablePassesThroughAndRevokesHistory() throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
-        h.type("ni")
-        let policy = try XCTUnwrap(h.coordinator.cloudPolicy)
-        var unavailable = policy
-        unavailable.configuration = nil
-        h.coordinator.updateCloudPolicy(unavailable)
+        h.type("n")
+        let window = try XCTUnwrap(h.panel.listView.window)
+        let content = try XCTUnwrap(window.contentView)
+        let screen = try XCTUnwrap(NSScreen.main)
+        window.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY))
+        func labels() -> [String] { content.subviews.compactMap { ($0 as? NSTextField)?.stringValue } }
+        let pass = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 2, windowNumber: 0, context: nil, characters: "v", charactersIgnoringModifiers: "v",
+            isARepeat: false, keyCode: 9))
         var messages: [String] = []
         h.panel.postCandidateAnnouncement = { _, message in messages.append(message) }
-        try control(h, down: true)
-        XCTAssertFalse(try lookup(h))
-        h.coordinator.updateCloudPolicy(policy)
-        XCTAssertFalse(h.coordinator.canLookup)
-        try control(h, down: false)
-        XCTAssertEqual(messages, ["当前无法补查"])
+        XCTAssertTrue(h.coordinator.canLookup)
+        for count in 1...2 {
+            try control(h, down: true)
+            XCTAssertFalse(try lookup(h))
+            XCTAssertEqual(h.bridge.manualActions, [0])
+            XCTAssertFalse(h.coordinator.canLookup)
+            try control(h, down: false)
+            XCTAssertEqual(messages, Array(repeating: "当前无法补查", count: count))
+            XCTAssertEqual(labels(), ["当前无法补查"])
+            XCTAssertFalse(h.controller.handle(pass, client: h.client))
+            XCTAssertTrue(labels().isEmpty)
+        }
     }
 
     func testManualRepeatEndsOnFreshSlashWithoutKeyUp() throws {

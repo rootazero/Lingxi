@@ -275,21 +275,19 @@ public final class TrackBCoordinator {
     }
 
     @discardableResult
-    func manualLookup() -> Bool {
+    func manualLookup() throws -> Bool {
         guard canLookup, let rankWake else { return false }
-        do {
-            let now = clock()
-            let result = try bridge.manualL2(rankWake, now_ms: now)
-            switch result.action {
-            case 1, 2:
-                if result.action == 1 { handle(result.batch, now: now, trusted: true) }
-                lookupFeedbackOwner = pendingL2?.owner
-                lookupFeedback?(pendingL2 == nil ? "当前无法补查" : "正在补查")
-            case 3: dismissLookup()
-            default: lookupFeedback?("当前无法补查"); return false
-            }
-            return true
-        } catch { lookupFeedback?("补查失败"); return false }
+        let now = clock()
+        let result = try bridge.manualL2(rankWake, now_ms: now)
+        switch result.action {
+        case 1, 2:
+            if result.action == 1 { handle(result.batch, now: now, trusted: true) }
+            lookupFeedbackOwner = pendingL2?.owner
+            lookupFeedback?(pendingL2 == nil ? "当前无法补查" : "正在补查")
+        case 3: dismissLookup()
+        default: return false
+        }
+        return true
     }
 
     private func finishLookup(_ owner: AIRequestStamp, message: String?) {
@@ -1007,11 +1005,14 @@ public final class TrackBCoordinator {
                 case .displayed: finishLookup(pending.owner, message: nil)
                 case .unchanged: finishLookup(pending.owner, message: "没有新增")
                 case .failed:
-                    finishLookup(pending.owner, message: "补查失败")
+                    let feedback = lookupFeedbackOwner == pending.owner ? lookupFeedback : nil
+                    lookupFeedback = nil
                     // 发布失败只终结本次 L2；不得降级成 L1 下标选择或重置 L1。
                     l2Overlay = nil
                     publisher?.clearL2Overlay()
                     reset(reason: .providerFailure)
+                    lookupFeedback = feedback
+                    feedback?("补查失败")
                 }
             case let .l3Auto(id, effect):
                 guard let host, id.session_id == host.session, id.activation_token == host.activation,

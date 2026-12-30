@@ -138,9 +138,9 @@ final class CloudCoordinatorTests: XCTestCase {
             f.armDeferredReplacement()
             var messages: [String?] = []
             f.coordinator.lookupFeedback = { messages.append($0) }
-            XCTAssertTrue(f.coordinator.manualLookup(), name)
+            XCTAssertTrue(try f.coordinator.manualLookup(), name)
             f.coordinator.deliverL2(try f.delivery(at: 0))
-            XCTAssertEqual(Array(messages.prefix(2)), ["正在补查", expected], name)
+            XCTAssertEqual(messages, ["正在补查", expected], name)
         }
     }
 

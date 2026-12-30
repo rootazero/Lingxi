@@ -148,6 +148,7 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
     private(set) var events: [AIEvent] = []
     private(set) var batches: [OwnedAIBatch] = []
     var onConfigChanged: (() throws -> Void)?
+    private(set) var manualActions: [UInt32] = []
     private(set) var l2Deliveries = 0
     private(set) var l2ValidationNanoseconds: [UInt64] = []
     private(set) var l2DeliveryErrors: [String] = []
@@ -181,6 +182,7 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
     }
     func manualL2(_ identity: AIIdentity, now_ms: UInt64) throws -> (action: UInt32, batch: OwnedAIBatch) {
         let result = try inner.manualL2(identity, now_ms: now_ms)
+        manualActions.append(result.action)
         batches.append(result.batch)
         return result
     }

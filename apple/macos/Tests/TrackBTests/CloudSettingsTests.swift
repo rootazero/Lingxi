@@ -208,6 +208,53 @@ final class CloudL2SettingsTests: XCTestCase {
         XCTAssertEqual(reads.withLock { $0 }, 0)
     }
 
+    func testLocalPolicyDropsL3GrantAndRevocationPreservesCandidateAndHistory() async throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("local-l3")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let dictionary = directory.appendingPathComponent("fixture.tsv")
+        try Data("你\tni\t100\n诗\tshi\t90\n海\thai\t80\n折\tzhe\t70\n施\tshi\t1\n害\thai\t1\n者\tzhe\t1\n".utf8).write(to: dictionary)
+        var settings = CloudL2Fixtures.cloud
+        settings.l3AutoSentenceCorrection = true
+        let grant = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: "https://api.deepseek.com"))
+        settings.l3AutoConsent = grant
+        let h = try CloudL2HostHarness(test: self, settings: settings, consent: CloudL2Fixtures.consent, seed: false,
+                                       dictionaryPath: dictionary.path)
+        XCTAssertEqual(h.coordinator.cloudPolicy?.l3AutoConsent, grant)
+        XCTAssertEqual(h.coordinator.publishedCloudFacts?.l3AutoConsent, grant)
+        settings.provider = .local
+        try h.controller.applyL2Settings(settings, consent: nil)
+        XCTAssertEqual(try h.controller.configStore.load().l3AutoConsent, grant)
+        XCTAssertNil(h.coordinator.cloudPolicy?.l3AutoConsent)
+        XCTAssertNil(h.coordinator.publishedCloudFacts?.l3AutoConsent)
+        try h.seedOwnContext()
+        h.localL2.holdExactCandidate()
+        defer { h.localL2.releaseCandidate() }
+        h.type("shihaizhe")
+        h.wake()
+        await h.settle { h.localL2.requests.count == 1 }
+        h.localL2.releaseCandidate()
+        await h.settle { h.bridge.l2Deliveries > 0 }
+        XCTAssertEqual(h.panel.l2Supplements.first?.text, "施害者")
+        let accepted = try XCTUnwrap(h.coordinator.currentL2Config)
+        settings.l3AutoSentenceCorrection = false
+        settings.l3AutoConsent = nil
+        try h.controller.applyL2Settings(settings, consent: nil)
+        XCTAssertNil(try h.controller.configStore.load().l3AutoConsent)
+        XCTAssertNil(h.coordinator.cloudPolicy?.l3AutoConsent)
+        XCTAssertNil(h.coordinator.publishedCloudFacts?.l3AutoConsent)
+        XCTAssertEqual(h.coordinator.cloudPolicy?.l3AutoSentenceCorrection, false)
+        XCTAssertEqual(h.coordinator.publishedCloudFacts?.l3AutoSentenceCorrection, false)
+        XCTAssertEqual(h.coordinator.currentL2Config, accepted)
+        XCTAssertEqual(h.panel.l2Supplements.first?.text, "施害者")
+        h.type("shi")
+        h.wake()
+        await h.settle { h.localL2.requests.count == 2 }
+        XCTAssertEqual(h.localL2.requests.count, 2)
+        XCTAssertEqual(h.localL2.requests.last?.payload.normalized_pinyin, "shi hai zhe shi")
+        XCTAssertEqual(h.localL2.requests.last?.payload.context?.segments.map(\.text), ["你"])
+        XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+    }
+
     func testL3PolicyUsesLastActivationAndImmediatelyReflectsRevocation() throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
         var settings = CloudL2Fixtures.cloud

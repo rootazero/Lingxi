@@ -177,8 +177,8 @@ extension InputController {
             origin: l3Origin ?? "", fieldScope: CloudGatekeeper.requiredScope,
             consentGranted: l2Policy == .cloud,
             configuration: configuration,
-            l3AutoSentenceCorrection: l3Settings.l3AutoCorrectionEffective(forOrigin: normalizedEndpoint),
-            l3AutoConsent: l3Settings.l3AutoConsent,
+            l3AutoSentenceCorrection: config.mode == .cloud && l3Settings.l3AutoCorrectionEffective(forOrigin: normalizedEndpoint),
+            l3AutoConsent: config.mode == .cloud ? l3Settings.l3AutoConsent : nil,
             // 缺隐私判定时必须 fail-closed：没有可信的主机判定就不能声称允许 AI。
             privacyAllowsAI: lastPrivacyDecision?.aiAllowed ?? false)
 

@@ -30,6 +30,14 @@ import Testing
     var deliveries: [IOSAIResult] = []
     var failDelivery = false
     var failFollowUp = false
+    var corruptRequest = false
+    private func received(_ batch: IOSAIBatch) -> IOSAIBatch {
+        guard corruptRequest else { return batch }
+        return .init(identity: batch.identity, effects: batch.effects.map { effect in
+            guard effect.kind == 27 else { return effect }
+            return .init(identity: effect.identity, kind: effect.kind, arg0: effect.arg0, arg1: effect.arg1, payload: Data())
+        })
+    }
     var events: [IOSAIEvent] = []
     init(_ host: RustFFIEngine) { self.host = host }
     func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
@@ -40,14 +48,15 @@ import Testing
     func persist() throws(IOSHostError) { try host.persist() }
     func destroy() { host.destroy() }
     func manualL2(_ identity: IOSAIIdentity, nowMs: UInt64) throws(IOSHostError) -> (action: UInt32, batch: IOSAIBatch) {
-        try host.manualL2(identity, nowMs: nowMs)
+        let result = try host.manualL2(identity, nowMs: nowMs)
+        return (result.action, received(result.batch))
     }
     func processAI(_ event: IOSAIEvent) throws(IOSHostError) -> IOSAIBatch {
         events.append(event)
         if event.kind == 7 && failFollowUp { throw .invalidFrame("followUp") }
         let batch = try host.processAI(event)
         batches.append(batch)
-        return batch
+        return received(batch)
     }
     func deliverAI(_ result: IOSAIResult, nowMs: UInt64) throws(IOSHostError) -> IOSAIBatch {
         deliveries.append(result)
@@ -278,6 +287,48 @@ import Testing
             selected = try rig.coordinator.selectL2Candidate(tokenID: token, generation: overlay.frameGeneration, selectionIntent: .explicit)
         }
         #expect(selected.commit == (promote ? "浩浩浩" : "浩"))
+    }
+
+    @Test(arguments: [false, true])
+    func malformedRequestReleasesNativeLookup(deferred: Bool) async throws {
+        let rig = try CoordinatorRig()
+        defer { rig.local.release(); try? rig.close() }
+        try rig.typeHao()
+        _ = try rig.measure()
+        if deferred {
+            try rig.wake()
+            let original = try #require(rig.coordinator.task)
+            for _ in 0..<1000 where rig.local.continuation == nil { await Task.yield() }
+            try #require(rig.local.continuation != nil)
+            rig.coordinator.manualLookup()
+            let wake = try #require(rig.coordinator.pendingWakes.first { $0.eventKind == 7 })
+            rig.facts.now = wake.deadlineMs
+            try rig.coordinator.advance(nowMs: rig.facts.now)
+            var token: UInt64?
+            rig.coordinator.publicationDidChange = { [weak coordinator = rig.coordinator] in
+                if let first = coordinator?.publication?.tokenIDs.first { token = first }
+            }
+            rig.engine.corruptRequest = true
+            rig.local.release()
+            await original.value
+            let old = try #require(token)
+            #expect(throws: IOSHostError.ffi(.init(stage: 5, code: 4, recoverable: true, userVisible: true, detail: ""))) {
+                try rig.engine.selectL2Candidate(tokenID: old, generation: rig.frame.generation, selectionIntent: .explicit)
+            }
+            let replacement = try #require(rig.engine.requests.last)
+            #expect(rig.engine.events.last?.identity == replacement.identity)
+        } else {
+            rig.engine.corruptRequest = true
+            rig.coordinator.manualLookup()
+            #expect(rig.coordinator.lookupMessage == "补查失败")
+        }
+        #expect(rig.engine.events.filter { $0.kind == 19 }.count == 1)
+        #expect(rig.coordinator.lastError == .wire)
+        #expect(rig.coordinator.publication == nil && rig.coordinator.requestDeadlineMs == nil)
+        rig.engine.corruptRequest = false
+        rig.coordinator.manualLookup()
+        #expect(rig.coordinator.lookupMessage == "正在补查")
+        #expect(rig.coordinator.task != nil)
     }
 
     @Test func manualReuseDefersLocalFollowUpUntilOriginalFinishes() async throws {

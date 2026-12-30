@@ -73,6 +73,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
                 if result.action == 1 {
                     replaceWakes([])
                     try consume(result.batch)
+                    guard work != nil else { lookupMessage = "补查失败"; return }
                 }
                 lookupToken = work?.token
                 lookupMessage = lookupToken == nil ? "当前无法补查" : "正在补查"
@@ -364,7 +365,11 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         // Rust has already revoked the previous selection tokens, even if decoding fails.
         clearPublication()
         let request: AIL2Request
-        do { request = try AIL2WireCodec.decodeL2Request(effect.payload) } catch { throw .wire }
+        do { request = try AIL2WireCodec.decodeL2Request(effect.payload) } catch {
+            // Kind 27 already owns a native slot, before Swift can create work.
+            failAndCancel(.wire, requestIdentity: effect.identity)
+            return
+        }
         let token = UUID()
         task?.cancel()
         work = (token, request, effect, nil)
@@ -417,12 +422,13 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         failAndCancel(.provider(error))
     }
 
-    private func failAndCancel(_ error: IOSAICoordinatorError, restoreView: Bool = false, token: UUID? = nil) {
+    private func failAndCancel(_ error: IOSAICoordinatorError, restoreView: Bool = false, token: UUID? = nil,
+                               requestIdentity: IOSAIIdentity? = nil) {
         if let lookupToken, lookupToken == (token ?? work?.token) {
             self.lookupToken = nil
             lookupMessage = error == .provider(.missingCredential) ? "当前无法补查" : "补查失败"
         }
-        let requestIdentity = work?.effect.identity
+        let requestIdentity = requestIdentity ?? work?.effect.identity
         fail(error)
         guard active, let frame else { return }
         do {

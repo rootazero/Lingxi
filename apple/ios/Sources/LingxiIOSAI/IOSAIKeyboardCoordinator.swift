@@ -150,13 +150,16 @@ public enum IOSAIKeyboardInvalidation: Sendable {
             } else {
                 try send(kind: 19, id: id, payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(3)))
             }
-            if hadProjection, let native = engine as? any IOSRustPromotionEngine {
-                let restored = try native.restoreL1View(generation: frame.generation)
-                self.frame = restored
-                projectionDidChange?(restored)
-            }
+            if hadProjection { try restoreL1(frame) }
             try refreshContext(id: lifecycleIdentity(self.frame ?? frame))
         }
+    }
+
+    private func restoreL1(_ frame: IOSFrame) throws(IOSHostError) {
+        guard let native = engine as? any IOSRustPromotionEngine else { return }
+        let restored = try native.restoreL1View(generation: frame.generation)
+        self.frame = restored
+        projectionDidChange?(restored)
     }
 
     public func setFirstRowCount(_ count: UInt32, generation: UInt64) throws(IOSAICoordinatorError) {
@@ -288,9 +291,8 @@ public enum IOSAIKeyboardInvalidation: Sendable {
                         if ready.canApply {
                             let applied = try native.applyPromotion(generation: ready.frameGeneration,
                                 displayRevision: ready.displayRevision, stableID: ready.stableID)
-                            let snapshot = try native.promotionSnapshot(generation: applied.generation)
                             frame = applied
-                            promotion = snapshot
+                            promotion = try native.promotionSnapshot(generation: applied.generation)
                             promotionFrame = applied
                             publication = overlay.rebindingFrameGeneration(applied.generation)
                             projectionDidChange?(applied)
@@ -331,14 +333,14 @@ public enum IOSAIKeyboardInvalidation: Sendable {
             let payload = IOSAIKeyboardWire.u32(4) + IOSAIKeyboardWire.u32(5) + (try AIL2WireResultEncoder.encodeRaw(raw))
             let batch = try engine.deliverAI(.init(identity: work.effect.identity, status: 0, kind: 5,
                 errorCode: 0, payload: payload), nowMs: clock())
-            // DELIVER owns the staged overlay. aiSnapshot() would discard it.
-            try consume(batch)
+            // Rust 已接受结果。此后的发布失败只能按生命周期撤销展示。
             self.work = nil
             task = nil
+            try consume(batch)
             replaceWakes(pendingWakes.filter { $0.eventKind != 28 })
             scheduleDidChange?()
         } catch let error as IOSHostError { failAndCancel(.bridge(error)) }
-        catch let error as IOSAICoordinatorError { failAndCancel(error) }
+        catch let error as IOSAICoordinatorError { failAndCancel(error, restoreView: true) }
         catch { failAndCancel(.wire) }
     }
 
@@ -347,12 +349,16 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         failAndCancel(.provider(error))
     }
 
-    private func failAndCancel(_ error: IOSAICoordinatorError) {
+    private func failAndCancel(_ error: IOSAICoordinatorError, restoreView: Bool = false) {
         let requestIdentity = work?.effect.identity
         fail(error)
         guard active, let frame else { return }
-        do { try send(kind: 19, id: requestIdentity ?? lifecycleIdentity(frame), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(8))) }
-        catch { lastError = error }
+        do {
+            try send(kind: 19, id: requestIdentity ?? lifecycleIdentity(frame), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(8)))
+            if restoreView { try restoreL1(frame) }
+        } catch let error as IOSHostError { lastError = .bridge(error) }
+        catch let error as IOSAICoordinatorError { lastError = error }
+        catch { lastError = .wire }
     }
 
     private func clearWork() {

@@ -24,10 +24,11 @@ import Testing
 }
 
 /// Records owned ABI traffic, but forwards every operation to ONE real handle.
-@MainActor private final class RecordedAIEngine: IOSRustAIEngine {
+@MainActor private class RecordedAIEngine: IOSRustAIEngine {
     let host: RustFFIEngine
     var batches: [IOSAIBatch] = []
     var deliveries: [IOSAIResult] = []
+    var failDelivery = false
     var events: [IOSAIEvent] = []
     init(_ host: RustFFIEngine) { self.host = host }
     func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
@@ -45,6 +46,7 @@ import Testing
     }
     func deliverAI(_ result: IOSAIResult, nowMs: UInt64) throws(IOSHostError) -> IOSAIBatch {
         deliveries.append(result)
+        if failDelivery { throw .invalidFrame("deliverAI") }
         let batch = try host.deliverAI(result, nowMs: nowMs)
         batches.append(batch)
         return batch
@@ -57,6 +59,27 @@ import Testing
         try host.selectL2Candidate(tokenID: tokenID, generation: generation, selectionIntent: selectionIntent)
     }
     var requests: [IOSAIEffect] { batches.flatMap(\.effects).filter { $0.kind == 27 } }
+}
+
+@MainActor private final class FailingSnapshotEngine: RecordedAIEngine, IOSRustPromotionEngine {
+    func restoreL1View(generation: UInt64) throws(IOSHostError) -> IOSFrame {
+        try host.restoreL1View(generation: generation)
+    }
+    func promotionReadiness(generation: UInt64) throws(IOSHostError) -> L2PromotionReadiness {
+        try host.promotionReadiness(generation: generation)
+    }
+    func applyPromotion(generation: UInt64, displayRevision: UInt64, stableID: UInt64) throws(IOSHostError) -> IOSFrame {
+        try host.applyPromotion(generation: generation, displayRevision: displayRevision, stableID: stableID)
+    }
+    func promotionSnapshot(generation: UInt64) throws(IOSHostError) -> L2PromotionSnapshot {
+        _ = try host.promotionSnapshot(generation: generation)
+        throw .invalidFrame("promotionSnapshot")
+    }
+    func selectPromotionTarget(generation: UInt64, displayRevision: UInt64, stableID: UInt64,
+                               selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
+        try host.selectPromotionTarget(generation: generation, displayRevision: displayRevision,
+                                       stableID: stableID, selectionIntent: selectionIntent)
+    }
 }
 
 @MainActor private final class CoordinatorReader {
@@ -74,12 +97,13 @@ import Testing
     let coordinator: IOSAIKeyboardCoordinator
     var frame: IOSFrame
     init(provider: String = "local", changes: [String: Any] = [:], learningPath: String? = nil,
-         initialReset: Bool = true, fullAccess: Bool = true) throws {
+         initialReset: Bool = true, fullAccess: Bool = true, failSnapshot: Bool = false) throws {
         self.fullAccess = fullAccess
         let path = try #require(ProcessInfo.processInfo.environment["LINGXI_IOS_TEST_DICTIONARY"])
         let config = try configuration(changes.merging(["provider": provider, "behavior_revision": 19]) { old, _ in old })
-        engine = RecordedAIEngine(try RustFFIEngine(configuration: .init(
-            dictionaryPath: path, learningDirectoryPath: learningPath, configuration: config)))
+        let host = try RustFFIEngine(configuration: .init(
+            dictionaryPath: path, learningDirectoryPath: learningPath, configuration: config))
+        engine = failSnapshot ? FailingSnapshotEngine(host) : RecordedAIEngine(host)
         frame = try engine.process(initialReset ? .reset(nowMs: facts.now) : .moveSelection(delta: 0, nowMs: facts.now))
         transport = OfflineTransport(response: try wrapped(local.response))
         let facts = facts
@@ -166,6 +190,47 @@ import Testing
 }
 
 @Suite(.serialized) @MainActor struct IOSAIKeyboardCoordinatorNativeTests {
+    @Test func failedDeliveryReleasesOnlyTheRequest() async throws {
+        let rig = try CoordinatorRig()
+        defer { try? rig.close() }
+        rig.engine.failDelivery = true
+        rig.local.suspended = false
+        try rig.typeHao()
+        _ = try rig.measure()
+        let identity = try #require(rig.coordinator.pendingWakes.first?.identity)
+        try rig.wake()
+        let work = try #require(rig.coordinator.task)
+        await work.value
+        let request = try #require(rig.engine.requests.first)
+        #expect(rig.coordinator.lastError == .bridge(.invalidFrame("deliverAI")))
+        #expect(rig.engine.events.last?.kind == 19 && rig.engine.events.last?.identity == request.identity)
+        #expect(try rig.engine.host.manualL2ForTesting(identity, nowMs: rig.facts.now) == 1) // DISPATCHED
+    }
+
+    @Test func failedPromotionSnapshotRestoresL1() async throws {
+        let rig = try CoordinatorRig(failSnapshot: true)
+        defer { try? rig.close() }
+        rig.local.response = #"{"schema_version":1,"words":[{"text":"浩浩浩浩","pinyin":"hao hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"浩浩浩浩","pinyin":"hao hao hao hao","context_quote":"","model_confidence":0.01}}"#
+        rig.local.suspended = false
+        for _ in 0..<4 { try rig.typeHao() }
+        let original = rig.frame
+        try rig.coordinator.setFirstRowCount(1, generation: original.generation)
+        var restored: IOSFrame?
+        rig.coordinator.projectionDidChange = { restored = $0 }
+        let identity = try #require(rig.coordinator.pendingWakes.first?.identity)
+        try rig.wake()
+        let work = try #require(rig.coordinator.task)
+        await work.value
+        #expect(rig.engine.deliveries.count == 1)
+        #expect(rig.coordinator.lastError == .bridge(.invalidFrame("promotionSnapshot")))
+        #expect(rig.coordinator.publication == nil && rig.coordinator.requestDeadlineMs == nil)
+        #expect(rig.engine.events.last?.kind == 19 && rig.engine.events.last?.identity.requestID == 0)
+        #expect(restored?.candidates == original.candidates)
+        #expect(try rig.engine.host.manualL2ForTesting(identity, nowMs: rig.facts.now) != 3) // DISPLAYED
+        let selected = try rig.engine.process(.space(nowMs: rig.facts.now + 1))
+        #expect(selected.commit == original.candidates.first?.text)
+    }
+
     @Test func measurementKeepsInFlightRequest() async throws {
         let rig = try CoordinatorRig()
         defer { try? rig.close() }

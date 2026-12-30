@@ -598,7 +598,12 @@ public final class TrackBCoordinator {
             }
         } catch {
             Self.log.error("[Coordinator] deliverL2 BRIDGE_THROW error=\(String(describing: error), privacy: .public)")
-            rejectL2(result.owner)
+            // RustAIHostBridge 仅在原生投递成功后解码返回批次，此时请求槽已释放。
+            if error is AIL2WireError || error is AIWireError {
+                if pendingL2?.owner == result.owner { reset(reason: .providerFailure) }
+            } else {
+                rejectL2(result.owner)
+            }
             reject(error)
         }
     }
@@ -948,13 +953,8 @@ public final class TrackBCoordinator {
                 }
                 // 原子终结：同一个 L2 请求只允许生效一次，重复/迟到结果不再匹配。
                 pendingL2 = nil
-                guard !overlay.candidates.isEmpty || !overlay.tokenIDs.isEmpty else {
-                    // Promote-only completion must reach the host readiness authority too.
-                    l2Overlay = nil
-                    if publisher?.publishL2Overlay(overlay) != true { publisher?.clearL2Overlay() }
-                    continue
-                }
-                l2Overlay = overlay
+                // 仅提升、无补充的结果也可能在 Rust 留下待发布的投影。
+                l2Overlay = overlay.candidates.isEmpty && overlay.tokenIDs.isEmpty ? nil : overlay
                 if publisher?.publishL2Overlay(overlay) != true {
                     // 发布失败只终结本次 L2；不得降级成 L1 下标选择或重置 L1。
                     l2Overlay = nil

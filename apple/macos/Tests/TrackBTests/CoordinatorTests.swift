@@ -113,6 +113,30 @@ final class CloudCoordinatorTests: XCTestCase {
         XCTAssertEqual(f.bridge.replacementTimerEvents.count, 1)
     }
 
+    func testPostDeliveryDecodeFailureResetsLifecycle() throws {
+        let f = try CoordinatorFixture(acceptsL2: true, withCandidate: true)
+        f.bridge.truncateDeliveredOverlay = true
+        f.coordinator.deliverL2(try f.delivery(at: 0))
+        XCTAssertEqual(f.bridge.l2.map(\.owner), [f.owner])
+        XCTAssertNil(f.coordinator.l2Overlay)
+        guard case let .reset(id, .providerFailure) = f.bridge.events.last else {
+            return XCTFail("accepted result must be withdrawn")
+        }
+        XCTAssertNotEqual(f.owner.identity.request_id, 0)
+        XCTAssertEqual(id.request_id, 0)
+    }
+
+    func testRefusedPromotionOnlyPublicationResetsLifecycle() throws {
+        let f = try CoordinatorFixture(acceptsL2: false, withCandidate: false)
+        f.coordinator.deliverL2(try f.delivery(at: 0))
+        XCTAssertEqual(f.bridge.l2.map(\.owner), [f.owner])
+        XCTAssertNil(f.coordinator.l2Overlay)
+        guard case let .reset(id, .providerFailure) = f.bridge.events.last else {
+            return XCTFail("refused promotion must be withdrawn even without supplements")
+        }
+        XCTAssertEqual(id.request_id, 0)
+    }
+
     func testDeferredLocalFollowUpDoesNotReplayAfterRefusalOrRevocation() throws {
         let refused = try CoordinatorFixture(acceptsL2: true, withCandidate: false, timingEligible: false)
         refused.armDeferredReplacement()
@@ -553,6 +577,7 @@ private final class ProviderCoordinatorBridge: AIHostBridgeProtocol {
     /// 非 nil 时 `deliverL2` 返回一个真实的 kind 28 overlay effect（模拟 Rust 已校验的投影）。
     var overlay: AIL2ValidatedOverlay?
     var rejectL2 = false
+    var truncateDeliveredOverlay = false
     func process(_ event: AIEvent, now_ms: UInt64) throws -> OwnedAIBatch {
         events.append(event)
         if let replacement, case let .timer(id, .debounce, deadline, token) = event,
@@ -568,6 +593,7 @@ private final class ProviderCoordinatorBridge: AIHostBridgeProtocol {
     func deliverL2(_ result: AIL2ResultDelivery, now_ms: UInt64) throws -> OwnedAIBatch {
         l2.append(result)
         if rejectL2 { throw CancellationError() }
+        if truncateDeliveredOverlay { _ = try AIL2WireCodec.decodeOverlay(Data()) }
         guard let overlay else { return .init(identity: result.owner.identity, effects: []) }
         return .init(identity: result.owner.identity,
                      effects: [.l2Overlay(identity: result.owner.identity, payload: overlay)])

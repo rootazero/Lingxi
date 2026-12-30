@@ -2148,7 +2148,8 @@ public final class InputController: IMKInputController {
             l2VerifiedFeedbackReceipt = nil
         }
         l2FeedbackOwner = feedbackOwner
-        if cloudSettingsFault, currentL2Config == nil {
+        let saved = l2SettingsStoreInternal.savedConfiguration()
+        if cloudSettingsFault, currentL2Config == nil, saved == nil {
             // A failed first save has no accepted local snapshot to replay.
             lastSecureForTrackB = secure
             coordinator.activate(session: session, activation: activation, client: clientToken,
@@ -2157,8 +2158,8 @@ public final class InputController: IMKInputController {
             return
         }
         // Task 6：设置从 ``L2SettingsStore`` 取（默认 / 迁移 / 损坏回退均由 store 负责）。
-        let loaded = l2SettingsStoreInternal.load()
-        let consent = l2SettingsStoreInternal.loadConsent()
+        let loaded = saved?.l2Settings ?? .defaults
+        let consent = saved?.candidateConsent
         NSLog("[Lingxi DEBUG] loaded settings: aiMaster=%d l2=%d l2Prov=%@ slots=%d", loaded.aiMasterEnabled, loaded.l2Enabled, String(describing: loaded.provider), loaded.l2ReplacementSlots)
         NSLog("[Lingxi DEBUG] consent: granted=%d origin=%@ fieldScope=%@", consent?.granted ?? false, consent?.origin ?? "nil", consent?.fieldScope ?? "nil")
         os_log(.info, log: logger, "[IC] loaded settings: aiMaster=%{public}@ l2=%{public}@ l2Prov=%{public}@ l2Assoc=%{public}@ slots=%{public}d",

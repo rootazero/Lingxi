@@ -347,6 +347,7 @@ final class CloudL2HostHarness {
          personalExpressions: String? = nil, sessionConfiguration: URLSessionConfiguration? = nil,
          selectionThreshold: Int = LingxiConfiguration.defaultSelectionThreshold,
          scheme: UInt32 = HostConfig.schemeQuanpin,
+         existingStore: LingxiConfigurationStore? = nil,
          beforeWrite: (@Sendable (LingxiConfiguration) throws -> Void)? = nil,
          secureInputProvider: @escaping @Sendable () -> Bool = { false }) throws {
         cloudHostStubProtocol.reset(behavior)
@@ -366,10 +367,10 @@ final class CloudL2HostHarness {
                               backend: try RustFFIBackend(config: config,
                                 englishPath: temp.appendingPathComponent("none-en").path,
                                 emojiPath: temp.appendingPathComponent("none-emoji").path))
-        let configStore = LingxiConfigurationStore(fileURL: temp.appendingPathComponent("config.json"), beforeWrite: beforeWrite)
+        let configStore = existingStore ?? LingxiConfigurationStore(fileURL: temp.appendingPathComponent("config.json"), beforeWrite: beforeWrite)
         var configuration = LingxiConfiguration.default
         configuration.selectionThreshold = selectionThreshold
-        try configStore.save(configuration)
+        if existingStore == nil { try configStore.save(configuration) }
         // The harness types directly through the host, bypassing controller key admission.
         try host.setSelectionThreshold(UInt32(selectionThreshold))
         controller = InputController(bridge: host, panel: panel, client: client, configStore: configStore,
@@ -384,7 +385,7 @@ final class CloudL2HostHarness {
             model: "test-model",
             apiKey: key ?? ""
         )
-        try! settingsStore.save(initialSettings)
+        if existingStore == nil { try settingsStore.save(initialSettings) }
         persistence = MemoryCloudPersistence(store: settingsStore)
         stack = InputController.makePredictionStack(ai: bridge, handleEpoch: epoch, local: local,
             settingsStore: settingsStore,
@@ -392,8 +393,10 @@ final class CloudL2HostHarness {
             timers: timers,
             clock: { clock.now }, localL2: localL2)
         store = L2SettingsStore(configStore: configStore)
-        try store.save(settings)
-        if let consent { try store.saveConsent(consent) }
+        if existingStore == nil {
+            try store.save(settings)
+            if let consent { try store.saveConsent(consent) }
+        }
         controller.replaceL2SettingsStore(store)
         controller.replaceCloudSettingsPersistence(persistence)
         controller.attachTrackBForTesting(stack.coordinator, clientToken: 3)

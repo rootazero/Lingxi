@@ -146,6 +146,10 @@ public final class L2SettingsStore: @unchecked Sendable {
         self.configStore = configStore
     }
 
+    public func savedConfiguration() -> LingxiConfiguration? {
+        try? configStore.loadIfPresent()
+    }
+
     public func load(defaults: UserDefaults = .standard) -> L2Settings {
         do {
             return try configStore.load().l2Settings

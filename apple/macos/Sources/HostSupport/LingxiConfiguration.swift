@@ -686,8 +686,12 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
     }
 
     public func load() throws -> LingxiConfiguration {
+        try loadIfPresent() ?? .default
+    }
+
+    func loadIfPresent() throws -> LingxiConfiguration? {
         lock.lock(); defer { lock.unlock() }
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return .default }
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
         return try JSONDecoder().decode(LingxiConfiguration.self, from: Data(contentsOf: fileURL))
     }
 

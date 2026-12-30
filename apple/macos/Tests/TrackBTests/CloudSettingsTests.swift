@@ -93,6 +93,33 @@ final class CloudL2SettingsTests: XCTestCase {
         XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
     }
 
+    func testNewControllerUsesSavedLocalAfterVoiceConsentFailure() async throws {
+        let first = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: nil,
+            beforeWrite: { if $0.voiceCloudConsent != nil { throw CocoaError(.fileWriteNoPermission) } })
+        let store = first.controller.configStore
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { first.controller })
+        preferences.saveVoiceConsent(confirmed: try store.load())
+        XCTAssertTrue(store.cloudSuspended)
+        let second = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: nil, existingStore: store)
+        XCTAssertEqual(second.controller.currentL2Configuration?.mode, .local)
+        second.type("ni")
+        second.wake()
+        await second.quiesce()
+        XCTAssertEqual(second.localL2.requests.count, 1)
+        XCTAssertEqual(second.bridge.l2Deliveries, 1)
+        XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+        second.type(" ")
+        try first.controller.applyL2Settings(CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        XCTAssertTrue(store.cloudSuspended)
+        XCTAssertFalse(second.gate.isAdmissible())
+        preferences.confirmCloudRecovery { _ in true }
+        XCTAssertFalse(store.cloudSuspended)
+        second.type("ni")
+        second.wake()
+        await second.settle { !cloudHostStubProtocol.recorded.isEmpty }
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1)
+    }
+
     func testVoiceControlsPreserveLocalRequestCandidateAndContext() async throws {
         let directory = try ConfigTestSupport.makeTemporaryDirectory("local-voice-controls")
         defer { try? FileManager.default.removeItem(at: directory) }

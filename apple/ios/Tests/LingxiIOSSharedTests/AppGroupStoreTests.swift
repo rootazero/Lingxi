@@ -260,7 +260,7 @@ struct AppGroupStoreTests {
     @Test func pinyinSaveRetainsPortableSchemeUnknownValuesAndClearsAPIKey() throws {
         defer { try? files.removeItem(at: directory) }
         let url = directory.appendingPathComponent("config.json")
-        let original = #"{"version":1,"inputScheme":"ziranma","cloudApiKey":"reserved","page_size":6,"future":{"items":[1,null,"value"]},"futureNull":null}"#
+        let original = #"{"version":1,"inputScheme":"ziranma","cloudApiKey":"reserved","page_size":6,"manualL2Hotkey":{"keyCode":44,"modifiers":262144},"future":{"items":[1,null,"value"]},"futureNull":null}"#
         try Data(original.utf8).write(to: url)
         let store = AppGroupStore(sharedDirectoryURL: directory)
         let loaded = try store.load()
@@ -278,6 +278,7 @@ struct AppGroupStoreTests {
         #expect(object["page_size"] as? Int == 6)
         #expect(object["cloudApiKey"] == nil)
         #expect(object["futureNull"] is NSNull)
+        #expect(object["manualL2Hotkey"] as? [String: Int] == ["keyCode": 44, "modifiers": 262144])
         #expect(((object["future"] as? [String: Any])?["items"] as? [Any])?.count == 3)
         #expect((object["future"] as? NSDictionary) == (["items": [1, NSNull(), "value"]] as NSDictionary))
     }

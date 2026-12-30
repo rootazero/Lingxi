@@ -7,6 +7,7 @@ import AIHostBridge
 import AppKit
 import os
 import LingxiVoiceHost
+import RustHostBridge
 import TranslationContracts
 import CloudAI
 import CandidatePanelController
@@ -122,6 +123,62 @@ final class CloudL2SettingsTests: XCTestCase {
         await h.quiesce()
         XCTAssertTrue(h.bridge.batches.flatMap(\.effects).contains { if case .l2Request = $0 { return true }; return false })
         XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+    }
+
+    func testWubiFallbackUsesMemoryAndDefersPhoneticPreferenceUntilDeactivation() async throws {
+        for preferred in [true, false] {
+            let directory = try ConfigTestSupport.makeTemporaryDirectory("wubi-fallback")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let reads = OSAllocatedUnfairLock(initialState: 0)
+            let writes = OSAllocatedUnfairLock(initialState: 0)
+            let file = directory.appendingPathComponent("config.json")
+            let store = LingxiConfigurationStore(fileURL: file, beforeRead: { reads.withLock { $0 += 1 } },
+                beforeWrite: { _ in writes.withLock { $0 += 1 } })
+            let other = LingxiConfigurationStore(fileURL: file)
+            try L2SettingsStore(configStore: store).save(CloudL2Fixtures.local)
+            var initial = try other.load()
+            initial.inputScheme = preferred ? "wubi" : "quanpin"
+            initial.lastSuccessfulNonWubiScheme = preferred ? "quanpin" : "xiaohe"
+            try other.save(initial)
+            let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: nil, seed: false,
+                                           previousScheme: HostConfig.schemeWubi86, existingStore: store)
+            XCTAssertTrue(h.controller.isWubiActive)
+            reads.withLock { $0 = 0 }
+            writes.withLock { $0 = 0 }
+            h.type("ni")
+            XCTAssertEqual(reads.withLock { $0 }, 0)
+            XCTAssertEqual(writes.withLock { $0 }, 0)
+            XCTAssertFalse(h.controller.isWubiActive)
+            XCTAssertEqual(h.controller.config.lastSuccessfulNonWubiScheme, "quanpin")
+            XCTAssertEqual(try other.load().lastSuccessfulNonWubiScheme, initial.lastSuccessfulNonWubiScheme)
+            XCTAssertNotNil(h.panel.currentFrame)
+            h.wake()
+            await h.quiesce()
+            XCTAssertEqual(h.localL2.requests.count, 1)
+            XCTAssertEqual(h.bridge.l2Deliveries, 1)
+            var changed = try other.load()
+            changed.cloudModel = "outside-editor"
+            try other.save(changed)
+            h.controller.deactivateServer(h.client)
+            changed.lastSuccessfulNonWubiScheme = "quanpin"
+            XCTAssertEqual(try other.load(), changed)
+            XCTAssertEqual(writes.withLock { $0 }, preferred ? 0 : 1)
+        }
+    }
+
+    func testWubiFallbackWithoutSavedConfigurationKeepsFaultedPredictionDisabled() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("wubi-missing")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: nil, seed: false,
+                                       previousScheme: HostConfig.schemeWubi86, existingStore: store)
+        XCTAssertThrowsError(try InputController.saveCloudChange(store: store) { throw CocoaError(.fileWriteNoPermission) })
+        h.type("ni")
+        XCTAssertFalse(h.controller.isWubiActive)
+        XCTAssertNil(h.controller.currentL2Configuration)
+        XCTAssertNil(h.coordinator.cloudPolicy)
+        XCTAssertEqual(h.bridge.configChangedV2Count, 0)
+        XCTAssertNotNil(h.panel.currentFrame)
     }
 
     func testPrivacyAndSecureChangesDuringTypingDoNotLoadConfiguration() throws {

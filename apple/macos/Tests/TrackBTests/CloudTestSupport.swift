@@ -347,6 +347,7 @@ final class CloudL2HostHarness {
          personalExpressions: String? = nil, sessionConfiguration: URLSessionConfiguration? = nil,
          selectionThreshold: Int = LingxiConfiguration.defaultSelectionThreshold,
          scheme: UInt32 = HostConfig.schemeQuanpin,
+         previousScheme: UInt32? = nil,
          existingStore: LingxiConfigurationStore? = nil,
          beforeWrite: (@Sendable (LingxiConfiguration) throws -> Void)? = nil,
          secureInputProvider: @escaping @Sendable () -> Bool = { false }) throws {
@@ -363,7 +364,10 @@ final class CloudL2HostHarness {
         test?.addTeardownBlock { try? FileManager.default.removeItem(at: temp) }
         let config = HostConfig(dictPath: dictionaryPath ?? root.appendingPathComponent("core/assets/sample/sample.tsv").path,
                                 learnDir: learn.path, pageSize: 45, scheme: scheme)
-        host = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,
+        // A dictionary replacement can leave the controller on the previous scheme until the next key.
+        var previous = config
+        previous.scheme = previousScheme ?? scheme
+        host = RustHostBridge(config: previous, queue: HostExecutionContext.shared.queue,
                               backend: try RustFFIBackend(config: config,
                                 englishPath: temp.appendingPathComponent("none-en").path,
                                 emojiPath: temp.appendingPathComponent("none-emoji").path))

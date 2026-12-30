@@ -110,6 +110,7 @@ public final class InputController: IMKInputController {
     let secureInputProvider: @Sendable () -> Bool
     private var effectiveSchemeCode: UInt32 = HostConfig.schemeQuanpin
     private var lastSuccessfulPhoneticScheme: String?
+    private var pendingPhoneticScheme: String?
     private(set) var wubiFallbackReason: WubiFallbackReason?
     enum WubiFallbackReason { case tableUnavailable, readinessFailed, schemeRejected }
 
@@ -573,6 +574,7 @@ public final class InputController: IMKInputController {
     }
 
     func recordSuccessfulPhoneticScheme(_ scheme: String, in stored: inout LingxiConfiguration) {
+        pendingPhoneticScheme = nil
         lastSuccessfulPhoneticScheme = scheme
         guard stored.lastSuccessfulNonWubiScheme != scheme else { return }
         var updated = stored
@@ -585,7 +587,13 @@ public final class InputController: IMKInputController {
         }
     }
 
-    func reconcileWubiScheme(_ stored: LingxiConfiguration, client: (any IMKTextInput)?) {
+    private func persistPendingPhoneticScheme() {
+        guard let scheme = pendingPhoneticScheme,
+              var latest = L2SettingsStore(configStore: configStore).savedConfiguration() else { return }
+        recordSuccessfulPhoneticScheme(scheme, in: &latest)
+    }
+
+    func reconcileWubiScheme(_ stored: LingxiConfiguration, client: (any IMKTextInput)?, fromKeyDown: Bool = false) {
         let preferred = stored.inputMethod == .wubi
         guard preferred || isWubiActive, let bridge else { return }
         nonisolated(unsafe) let controller = self
@@ -646,11 +654,19 @@ public final class InputController: IMKInputController {
         }
         if !isWubiActive {
             if !preferred {
-                var updated = stored
-                recordSuccessfulPhoneticScheme(stored.inputScheme, in: &updated)
-                config = updated
+                if fromKeyDown {
+                    lastSuccessfulPhoneticScheme = stored.inputScheme
+                    if configMirrorLoaded, stored.lastSuccessfulNonWubiScheme != stored.inputScheme {
+                        config.lastSuccessfulNonWubiScheme = stored.inputScheme
+                        pendingPhoneticScheme = stored.inputScheme
+                    }
+                } else {
+                    var updated = stored
+                    recordSuccessfulPhoneticScheme(stored.inputScheme, in: &updated)
+                    config = updated
+                }
             }
-            if let client { activatePrediction(client: client) }
+            if fromKeyDown, let client { activatePrediction(client: client, useMirror: true) }
         }
     }
 
@@ -2050,6 +2066,7 @@ public final class InputController: IMKInputController {
         }
         guard let client = senderClient else { return }
         dictionaryUnavailableNotified = false
+        persistPendingPhoneticScheme()
         // 先回读输入模式配置（切换键/标点）：偏好窗口在别的实例上保存后，本实例下次激活生效。
         refreshInputModeSettings()
         let historyEnabled = config.clipboardHistoryEnabled
@@ -2095,7 +2112,7 @@ public final class InputController: IMKInputController {
     }
 
     /// AI 激活：身份取自当前会话；配置默认关闭。
-    private func activatePrediction(client: any IMKTextInput) {
+    private func activatePrediction(client: any IMKTextInput, useMirror: Bool = false) {
         guard !isWubiActive, trackB != nil else { return }
         let (sessionId, activation) = hostContext.sync { (session?.sessionId ?? 0, currentActivation) }
         let clientToken = UInt64(UInt(bitPattern: ObjectIdentifier(client as AnyObject).hashValue)) | 1
@@ -2108,7 +2125,7 @@ public final class InputController: IMKInputController {
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated {
             controller.activatePrediction(session: max(sessionId, 1), activation: max(activation, 1),
-                           clientToken: clientToken, secure: secure)
+                           clientToken: clientToken, secure: secure, useMirror: useMirror)
         }
     }
 
@@ -2122,7 +2139,7 @@ public final class InputController: IMKInputController {
     /// 激活 Track B 的可测入口：读 L2 设置/许可 → activate → 下推 V2 配置 → 刷新 cloud 镜像。
     /// `updateL2Config` 的 `now_ms` 取协调器同一时钟（cloud 截止时间以此为发起时刻）。
     @MainActor
-    func activatePrediction(session: UInt64, activation: UInt64, clientToken: UInt64, secure: Bool) {
+    func activatePrediction(session: UInt64, activation: UInt64, clientToken: UInt64, secure: Bool, useMirror: Bool = false) {
         NSLog("[Lingxi DEBUG] activatePrediction called - session:%llu activation:%llu client:%llu secure:%d", session, activation, clientToken, secure)
         guard !isWubiActive, let coordinator = trackB else {
             NSLog("[Lingxi DEBUG] trackB is nil, returning")
@@ -2154,9 +2171,9 @@ public final class InputController: IMKInputController {
             l2VerifiedFeedbackReceipt = nil
         }
         l2FeedbackOwner = feedbackOwner
-        let saved = l2SettingsStoreInternal.savedConfiguration()
-        if cloudSettingsFault, currentL2Config == nil, saved == nil {
-            // A failed first save has no accepted local snapshot to replay.
+        let saved = useMirror ? (configMirrorLoaded ? self.config : nil) : l2SettingsStoreInternal.savedConfiguration()
+        // A missing file also produces a disabled in-memory default. Never publish it as an accepted first save.
+        if cloudSettingsFault, currentL2Config == nil, saved == nil || (useMirror && saved?.aiEnabled == false) {
             lastSecureForTrackB = secure
             coordinator.activate(session: session, activation: activation, client: clientToken,
                                  legacyConfig: TrackBConfig.disabled, secure: secure)
@@ -2176,7 +2193,7 @@ public final class InputController: IMKInputController {
                loaded.l2ReplacementSlots)
         os_log(.info, log: logger, "[IC] consent: granted=%{public}@",
                String(describing: consent?.granted))
-        let cloud = cloudSettingsPersistence.loadSettings()
+        let cloud = useMirror ? CloudAISettings(saved ?? .default) : cloudSettingsPersistence.loadSettings()
         currentCloudSettings = cloud
         currentL2Consent = consent
         if let saved { config = saved }
@@ -2238,6 +2255,7 @@ public final class InputController: IMKInputController {
     /// 固定顺序（§5）：发 Reset → 忽略返回帧 → 清 marked text → 隐藏面板 → 持久化。
     /// 全程**不做隐式提交**。
     public override func deactivateServer(_ sender: Any!) {
+        persistPendingPhoneticScheme()
         if Self.inputRouteProbeEnabled { Self.inputRouteProbeLog.notice("deactivate") }
         nonisolated(unsafe) let utilityController = self
         MainActor.assumeIsolated {
@@ -2460,7 +2478,7 @@ public final class InputController: IMKInputController {
         guard event.type == .keyDown else { return false }
         let senderClient = sender as? any IMKTextInput
         if let senderClient, hostContext.sync({ session?.client === senderClient }) {
-            reconcileWubiScheme(config, client: senderClient)
+            reconcileWubiScheme(config, client: senderClient, fromKeyDown: true)
         }
         if !isWubiActive, auxiliaryActive, event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
            let text = event.characters, text.utf8.count == 1, let key = text.utf8.first,

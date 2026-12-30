@@ -3751,6 +3751,7 @@ impl WindowsHost {
                 candidate.source == ffi::abi::LX_CAND_SOURCE_STATIC
                     && candidate.kind != ffi::abi::LX_CAND_KIND_PERSONAL_EXPRESSION
             });
+        let was_navigated = self.selection_navigated;
         let selection_intent = match &event {
             HostEvent::Select(_) => LX_SELECTION_INTENT_EXPLICIT,
             HostEvent::Space if self.selection_navigated => LX_SELECTION_INTENT_EXPLICIT,
@@ -3851,7 +3852,17 @@ impl WindowsHost {
                 if !self.pending_adoption_failed {
                     self.error = None;
                 }
-                if is_navigation {
+                // Only a revoked projection republishes the same composition on selection.
+                let refresh = selected_index.is_some() && had_candidates
+                    && !frame.raw_input.is_empty() && frame.generation == self.frame.generation
+                    && frame.commit.is_empty() && utility_commit.is_none()
+                    && !self.frame.auxiliary_active;
+                #[cfg(windows)]
+                let refresh = refresh && !use_utilities;
+                if refresh {
+                    // Both promotion layouts put the promoted target at absolute index zero.
+                    self.selection_navigated = was_navigated && self.frame.highlight != 0;
+                } else if is_navigation {
                     self.selection_navigated = had_candidates && !frame.candidates.is_empty();
                 }
                 if let Some(text) = utility_commit {
@@ -3914,7 +3925,7 @@ impl WindowsHost {
                         self.error = Some("native output capacity exhausted".to_owned());
                         self.error_status = "engineError";
                     }
-                } else if selected_index.is_some() && !frame.raw_input.is_empty() {
+                } else if !refresh && selected_index.is_some() && !frame.raw_input.is_empty() {
                     self.partial_output_trusted &= candidate_trusted;
                     self.partial_expression_admitted &= candidate_admitted;
                 } else if matches!(event, HostEvent::Backspace)
@@ -3932,7 +3943,7 @@ impl WindowsHost {
                     self.partial_expression_admitted = true;
                 }
                 self.frame = frame;
-                if schedule_l2 && composition_allowed && self.ai_workbench_allowed() {
+                if !refresh && schedule_l2 && composition_allowed && self.ai_workbench_allowed() {
                     if let Some((kind, arg0)) = l2_input {
                         if let Some(engine) = self.engine.as_mut() {
                             if let Err(message) = engine.refresh_l2_input_scope() {
@@ -4031,22 +4042,127 @@ mod tests {
     }
 
     fn lookup_host(case: &str) -> (WindowsHost, std::path::PathBuf) {
+        lookup_host_with_input(case, "ni", None)
+    }
+
+    fn lookup_host_with_input(case: &str, keys: &str, dictionary: Option<&str>) -> (WindowsHost, std::path::PathBuf) {
         use super::{InputPhase, WindowInput};
         let root = std::env::temp_dir().join(format!("lingxi-lookup-{case}-{}", std::process::id()));
+        let mut resources = crate::test_resources::resources();
+        if let Some(rows) = dictionary {
+            fs::create_dir_all(&root).unwrap();
+            resources.base = root.join("base.lx");
+            dict::Dictionary::parse_tsv(rows).unwrap().save(&resources.base, 1).unwrap();
+        }
         let mut host = WindowsHost::create(
             DesktopConfig::default(),
             super::HostPaths {
-                resources: crate::test_resources::resources(),
+                resources,
                 learning_dir: root.join("learning"),
                 config: ConfigStore::at(root.join("config.json")),
             },
         );
         host.configure_ai(local_settings(&host)).unwrap();
         host.process_verified_workbench_input(WindowInput {
-            phase: InputPhase::Text, logical_key: String::new(), decoded_text: "ni".into(), ctrl: false,
+            phase: InputPhase::Text, logical_key: String::new(), decoded_text: keys.into(), ctrl: false,
             shift: false, alt: false, meta: false, caps_lock: false, alt_gr: false, repeat: false,
         });
         (host, root)
+    }
+
+    #[test]
+    fn revoked_projection_preserves_ordinary_choice() {
+        verify_revoked_projection("ordinary");
+    }
+
+    #[test]
+    fn revoked_projection_drops_promoted_intent() {
+        verify_revoked_projection("promoted");
+    }
+
+    #[test]
+    fn revoked_projection_refreshes_punctuation_without_error() {
+        verify_revoked_projection("punctuation");
+    }
+
+    fn install_test_promotion(host: &mut WindowsHost) {
+        use format::ai_contract::{CandidateSource, L2CandidateClaim, ProofKind, ValidatedL2Candidate};
+        let stamp = host.pending_l2_request().unwrap().stamp;
+        let mut claim = L2CandidateClaim {
+            text: "号号号".into(), typed_syllables: vec!["hao".into(); 3],
+            normalized_syllables: vec!["hao".into(); 3], continuation_syllables: vec![],
+            key_span: stamp.remaining_key_span, proof_digest: [0; 32], proof_kind: ProofKind::Exact,
+            source: CandidateSource::L2Candidate,
+        };
+        claim.proof_digest = claim.digest_for(&stamp.registration_stamp());
+        let payload = ffi::ai_wire::l2_codec::encode_l2_result(&ai::L2Result {
+            schema_version: 1, request: stamp.clone(), associations: vec![], sentence_candidate: None,
+            replacement_candidates: vec![ValidatedL2Candidate::from_wire(claim).unwrap()],
+            decision: Some(ai::DecisionClaim {
+                action: ai::DECISION_ACTION_PROMOTE, target: "号号号".into(), pinyin: "hao hao hao".into(),
+                span: Some(stamp.remaining_key_span), quote: String::new(), model_confidence_bits: 1.0_f32.to_bits(),
+            }),
+        }).unwrap();
+        let shown = host.deliver_l2_result(&payload, host.ai_now_ms()).unwrap();
+        assert!(host.l2_promotion_installed());
+        assert_eq!(shown.candidates[0].text, "号号号");
+    }
+
+    fn verify_revoked_projection(case: &str) {
+        use super::{InputPhase, WindowInput};
+        // Full static words make a real L1 commit eligible for trusted output.
+        let rows = "好\thao\t8000\n号\thao\t2000\n好好好\thao hao hao\t9000\n好好号\thao hao hao\t8000\n";
+        let (mut host, root) = lookup_host_with_input(case, "haohaohao", Some(rows));
+        let baseline = host.snapshot();
+        host.set_l2_first_row_count(baseline.generation, 2).unwrap();
+        let (_, deadline, _) = host.pending_l2_wake().unwrap();
+        host.engine.as_mut().unwrap().advance_clock(deadline);
+        host.fire_l2_wake(host.ai_now_ms()).unwrap();
+        install_test_promotion(&mut host);
+        let input = |phase, key: &str, text: &str| WindowInput {
+            phase, logical_key: key.into(), decoded_text: text.into(), ctrl: false,
+            shift: false, alt: false, meta: false, caps_lock: false, alt_gr: false, repeat: false,
+        };
+        let punctuation = case == "punctuation";
+        let ordinary = case == "ordinary";
+        if punctuation {
+            let (_, wake, _) = host.pending_l2_wake().unwrap();
+            host.engine.as_mut().unwrap().advance_clock(wake - deadline);
+            host.fire_l2_wake(host.ai_now_ms()).unwrap();
+        } else {
+            for key in ["ArrowRight", if ordinary { "ArrowRight" } else { "ArrowLeft" }] {
+                host.process_verified_workbench_input(input(InputPhase::KeyDown, key, ""));
+                host.process_verified_workbench_input(input(InputPhase::KeyUp, key, ""));
+            }
+            assert!(host.selection_navigated);
+            assert_eq!(host.frame.highlight, if ordinary { 2 } else { 0 });
+            let mut settings = local_settings(&host);
+            settings.l2_enabled = false;
+            host.configure_ai(settings).unwrap();
+        }
+        assert!(!host.l2_promotion_installed());
+        let expected = baseline.candidates[usize::from(ordinary)].text.clone();
+        let generation = host.frame.generation;
+        let key = if punctuation { "," } else { " " };
+        let refreshed = host.process_verified_workbench_input(input(InputPhase::Text, key, key));
+        let partial = (host.partial_output_trusted, host.partial_expression_admitted);
+        assert!(host.output_snapshot().text.is_empty());
+        assert_eq!(refreshed.generation, generation);
+        assert!(refreshed.commit.is_empty());
+        let visible = &refreshed.candidates[(refreshed.highlight - refreshed.window_start) as usize].text;
+        assert_eq!(visible, &expected);
+        let committed = host.process_verified_workbench_input(input(InputPhase::Text, " ", " "));
+        let intent = host.engine.as_ref().unwrap().last_selection_intent;
+        let output = host.output_snapshot();
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+        assert!(refreshed.error.is_empty(), "{} {}", refreshed.status, refreshed.error);
+        assert!(committed.error.is_empty(), "{}", committed.error);
+        assert_eq!(&output.text, visible);
+        assert_eq!(&committed.commit, visible);
+        assert_eq!(intent, Some(if ordinary { ffi::LX_SELECTION_INTENT_EXPLICIT } else { ffi::LX_SELECTION_INTENT_PASSIVE }));
+        assert_eq!(partial, (true, true));
+        assert!(output.spans[0].trusted);
     }
 
     #[test]

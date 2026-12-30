@@ -53,6 +53,8 @@ pub(crate) enum HostEvent {
 pub(crate) struct FfiHost {
     handle: NonNull<LxHost>,
     started: Instant,
+    #[cfg(test)]
+    pub(crate) last_selection_intent: Option<u32>,
     learning_enabled: bool,
     learning_write_disabled: bool,
     selection_threshold: u32,
@@ -228,6 +230,8 @@ impl FfiHost {
         let mut host = Self {
             handle,
             started: Instant::now(),
+            #[cfg(test)]
+            last_selection_intent: None,
             learning_enabled,
             // Rejected temporary handles must never publish learning on Drop.
             learning_write_disabled: true,
@@ -520,6 +524,10 @@ impl FfiHost {
         event: HostEvent,
         selection_intent: u32,
     ) -> Result<DesktopSnapshot, String> {
+        #[cfg(test)]
+        {
+            self.last_selection_intent = Some(selection_intent);
+        }
         let (kind, arg0, arg1) = match event {
             HostEvent::Char(character) => (LX_EV_CHAR, u64::from(character), 0),
             HostEvent::Backspace => (LX_EV_BACKSPACE, 0, 0),

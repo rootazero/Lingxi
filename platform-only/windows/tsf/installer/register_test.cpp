@@ -12,7 +12,17 @@ struct FakeCategories {
   mutable unsigned reads = 0;
   unsigned fail_read = 0;
   unsigned fail_read_from = 0;
+  bool cache_first = false;
+  mutable unsigned cached = 0;
+  bool ignore_remove = false;
+
   HRESULT read(unsigned &out) const {
+    if (!reads) cached = mask;
+    const HRESULT hr = read_fresh(out);
+    if (SUCCEEDED(hr) && cache_first) out = cached;
+    return hr;
+  }
+  HRESULT read_fresh(unsigned &out) const {
     if (++reads == fail_read || (fail_read_from && reads >= fail_read_from)) return E_FAIL;
     out = mask;
     return S_OK;
@@ -25,7 +35,7 @@ struct FakeCategories {
   HRESULT remove(unsigned i) const {
     removed += static_cast<char>('0' + i);
     if (i == fail_remove) return E_ACCESSDENIED;
-    mask &= ~(1u << i);
+    if (!ignore_remove) mask &= ~(1u << i);
     return S_OK;
   }
 };
@@ -85,6 +95,28 @@ int main() {
   check(synchronize(upgraded, 1, added) == S_OK && added == 6 && upgraded.mask == 7 &&
         synchronize(upgraded, 7, added) == S_OK && !added && restore(upgraded, 6) == S_OK &&
         upgraded.mask == 1 && upgraded.removed == "21", "sync, repeat, restore");
+  FakeCategories cached_install{0};
+  cached_install.cache_first = true;
+  check(install(cached_install, [] { return S_OK; }) == S_OK && cached_install.mask == 7,
+        "install verifies beyond the first process snapshot");
+  FakeCategories cached_sync{1};
+  cached_sync.cache_first = true;
+  check(synchronize(cached_sync, 1, added) == S_OK && added == 6 && cached_sync.mask == 7,
+        "sync verifies new capabilities despite cached enumeration");
+  FakeCategories cached_restore{7};
+  cached_restore.cache_first = true;
+  check(restore(cached_restore, 6) == S_OK && cached_restore.mask == 1 && cached_restore.removed == "21",
+        "restore verifies removal despite cached enumeration");
+  FakeCategories cached_remove{7};
+  cached_remove.cache_first = true;
+  FakeRegistrations cached_registry;
+  check(uninstall(cached_remove, cached_registry) == S_OK && !cached_remove.mask &&
+        !cached_registry.has_profile && !cached_registry.has_service, "remove verifies beyond the first process snapshot");
+  FakeCategories cached_rollback{1, 2};
+  cached_rollback.cache_first = true;
+  cached_rollback.ignore_remove = true;
+  check(FAILED(synchronize(cached_rollback, 1, added)) && added == 2 && cached_rollback.mask == 3,
+        "cached original mask cannot prove a failed sync rollback clean");
   FakeCategories changed{3};
   check(FAILED(synchronize(changed, 1, added)) && !added && changed.mask == 3 && changed.removed.empty(),
         "snapshot race leaves foreign additions untouched");

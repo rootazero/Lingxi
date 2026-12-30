@@ -205,6 +205,18 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         return try snapshot(frame, handle: handle)
     }
 
+    #if DEBUG
+    // 原生协调器测试在同一私有句柄上核对手动补查的实际裁决。
+    func manualL2ForTesting(_ identity: IOSAIIdentity, nowMs: UInt64) throws(IOSHostError) -> UInt32 {
+        var id = identity.native
+        var action = UInt32.max
+        var batch: UnsafePointer<LxAiBatch>?
+        let status = lx_host_ai_manual_l2(try liveHandle(), &id, nowMs, &action, &batch)
+        _ = try IOSAICodec.copyBatch(status: status, batch, stage: UInt32(LX_STAGE_EVENT))
+        return action
+    }
+    #endif
+
     public func processAI(_ event: IOSAIEvent) throws(IOSHostError) -> IOSAIBatch {
         let handle = try liveHandle()
         guard event.payload.count <= IOSAICodec.eventPayloadBytes else {

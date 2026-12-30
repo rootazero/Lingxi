@@ -2,7 +2,7 @@
 import Foundation
 import LingxiAIShared
 import LingxiIOSLayout
-import LingxiIOSRustBridge
+@testable import LingxiIOSRustBridge
 import LingxiIOSShared
 import Testing
 @testable import LingxiIOSAI
@@ -166,6 +166,28 @@ import Testing
 }
 
 @Suite(.serialized) @MainActor struct IOSAIKeyboardCoordinatorNativeTests {
+    @Test func measurementKeepsInFlightRequest() async throws {
+        let rig = try CoordinatorRig()
+        defer { try? rig.close() }
+        try rig.typeHao()
+        let identity = try #require(rig.coordinator.pendingWakes.first?.identity)
+        try rig.wake()
+        await settle { rig.local.continuation != nil }
+        let work = try #require(rig.coordinator.task)
+        let deadline = try #require(rig.coordinator.requestDeadlineMs)
+        for count: UInt32 in [2, 3] {
+            try rig.coordinator.setFirstRowCount(count, generation: rig.frame.generation)
+            #expect(rig.coordinator.requestDeadlineMs == deadline)
+            #expect(!work.isCancelled)
+            #expect(try rig.engine.host.manualL2ForTesting(identity, nowMs: rig.facts.now) == 2) // IN_FLIGHT
+        }
+        rig.local.release()
+        await work.value
+        #expect(rig.engine.requests.count == 1 && rig.local.calls == 1)
+        #expect(rig.coordinator.publication != nil)
+        #expect(rig.coordinator.requestDeadlineMs == nil)
+    }
+
     @Test("Configured empty frame can activate and the first real key arms Rust")
     func initialEmptyFrame() throws {
         let rig = try CoordinatorRig(initialReset: false)

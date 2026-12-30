@@ -162,9 +162,8 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     public func setFirstRowCount(_ count: UInt32, generation: UInt64) throws(IOSAICoordinatorError) {
         guard active, frame?.generation == generation else { throw .staleSelection }
         try protect { try engine.setFirstRowCount(count, generation: generation) }
-        // Native installed projections do not depend on row count (host/l2.rs).
+        // Rust only discards a stale publication. Keep the provider task and its deadline.
         if promotion == nil && (measurement?.generation != generation || measurement?.count != count) {
-            clearWork()
             clearPublication()
         }
         measurement = (generation, count)

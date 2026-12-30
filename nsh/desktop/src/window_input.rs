@@ -42,15 +42,14 @@ impl Normalizer {
     ) -> (bool, Vec<WindowInputObject>) {
         let repeat = message != 0x101 && message != 0x105 && bits & (1 << 30) != 0;
         let count = ((bits as usize) & 0xffff).max(1);
+        let extended = bits & (1 << 24) != 0;
+        // Set 1 scan code for the physical slash key, independent of the current layout.
+        let slash = !extended && (bits >> 16) & 0xff == 0x35;
         if matches!(message, 0x100 | 0x101 | 0x104 | 0x105) {
             self.high_surrogate = None;
             self.command_char = None;
             let down = matches!(message, 0x100 | 0x104);
-            let extended = bits & (1 << 24) != 0;
-            // Set 1 scan code for the physical slash key, independent of the current layout.
-            let slash = !extended && (bits >> 16) & 0xff == 0x35;
             if slash && repeat && self.lookup_held {
-                self.command_char = Some(u16::from(b'/'));
                 return (true, Vec::new());
             }
             let lookup = slash && !repeat && modifiers.ctrl
@@ -105,9 +104,7 @@ impl Normalizer {
             let command = matches!(key, 0x08 | 0x09 | 0x0d | 0x1b | 0x21 | 0x22 | 0x25..=0x28);
             let consume =
                 message == 0x100 && (lookup || (command && !modifiers.ctrl && !modifiers.alt && !modifiers.meta));
-            if consume && lookup {
-                self.command_char = Some(u16::from(b'/'));
-            } else if consume && matches!(key, 0x08 | 0x09 | 0x0d | 0x1b) {
+            if consume && !lookup && matches!(key, 0x08 | 0x09 | 0x0d | 0x1b) {
                 self.command_char = Some(key as u16);
             }
             return (
@@ -127,6 +124,9 @@ impl Normalizer {
                 self.clear();
             }
             return (false, Vec::new());
+        }
+        if self.lookup_held && slash {
+            return (true, Vec::new());
         }
         if self
             .command_char

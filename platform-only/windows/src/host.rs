@@ -3975,6 +3975,31 @@ mod tests {
     }
 
     #[test]
+    fn cloud_check_immediately_accepts_saved_deepseek_model() {
+        for (address, expected) in [
+            ("https://api.deepseek.com", "deepseek-flash"),
+            ("https://gateway.example/v1", "deepseek-chat"),
+        ] {
+            let root = std::env::temp_dir().join(format!("lingxi-check-model-{}", std::process::id()));
+            let path = root.join("config.json");
+            let store = ConfigStore::at(path.clone());
+            let mut host = WindowsHost::failed(DesktopConfig::default(), Some(store.clone()), "test", String::new());
+            let mut next = local_settings(&host);
+            next.cloud_endpoint = address.into();
+            next.cloud_model = "deepseek-chat".into();
+            let saved = host.configure_ai(next).unwrap();
+            let check = host.validate_cloud_check();
+            let json: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            let loaded = store.load_ai().unwrap();
+            fs::remove_dir_all(root).unwrap();
+            assert_eq!(check, Ok(()));
+            assert_eq!(saved.cloud_model, expected);
+            assert_eq!(json["cloudModel"], expected);
+            assert_eq!(loaded.cloud_model, expected);
+        }
+    }
+
+    #[test]
     fn cloud_check_pauses_only_cloud_when_local_save_cannot_finish() {
         struct FailedWait;
         impl crate::ai::AiRequestCancellation for FailedWait {

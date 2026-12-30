@@ -85,6 +85,14 @@ impl Default for AiPreferences {
 }
 
 impl AiPreferences {
+    fn migrate_deepseek_model(&mut self) {
+        if self.cloud_model == "deepseek-chat"
+            && cloud_origin(&self.cloud_endpoint).as_deref() == Some("https://api.deepseek.com")
+        {
+            self.cloud_model = DEFAULT_CLOUD_MODEL.to_owned();
+        }
+    }
+
     pub fn from_json(value: &Value) -> Result<Self, AiConfigError> {
         let object = value.as_object().ok_or(AiConfigError::InvalidShape)?;
         let mut result = Self::default();
@@ -107,11 +115,7 @@ impl AiPreferences {
         result.local_model = optional_string(object, "localModel", &result.local_model)?;
         result.cloud_endpoint = optional_string(object, "cloudEndpoint", &result.cloud_endpoint)?;
         result.cloud_model = optional_string(object, "cloudModel", &result.cloud_model)?;
-        if cloud_origin(&result.cloud_endpoint).as_deref() == Some("https://api.deepseek.com")
-            && result.cloud_model == "deepseek-chat"
-        {
-            result.cloud_model = DEFAULT_CLOUD_MODEL.to_owned();
-        }
+        result.migrate_deepseek_model();
         if let Some(value) = object
             .get("ai_response_speed")
             .filter(|value| !value.is_null())
@@ -491,6 +495,7 @@ impl AiSettingsUpdate {
             != cloud_completion_endpoint(&self.cloud_endpoint);
         preferences.cloud_endpoint = self.cloud_endpoint.trim_matches(' ').to_owned();
         preferences.cloud_model = self.cloud_model.trim().to_owned();
+        preferences.migrate_deepseek_model();
         preferences.response_speed = self.response_speed;
         preferences.cloud_consent = if target_changed {
             None

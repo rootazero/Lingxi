@@ -129,6 +129,31 @@ struct CloudAITests {
         #expect(try await transport.check(.connection, request: check).isEmpty)
     }
 
+    @Test func connectionSuccessStillRequiresASeparateCandidateResponse() async throws {
+        let endpoint = try CloudEndpoint(fixtureEndpoint)
+        let config = CloudRewriteTransport.hardenedConfiguration()
+        config.protocolClasses = [MockURLProtocol.self]
+        let transport = CloudL2Transport(configuration: config)
+        let check = try CloudServiceCheck.connection.request(endpoint: endpoint, model: "m", key: "fixture")
+        MockURLProtocol.install { _ in Self.response(statusCode: 200, body: #"{"choices":[{"message":{"content":"OK"}}]}"#) }
+        #expect(try await transport.check(.connection, request: check).isEmpty)
+
+        let request = CloudL2CodecRawResponseTests.request()
+        let settings = try CloudL2Configuration(endpoint: fixtureEndpoint, model: "m", epoch: 1)
+        let body = try CloudL2Codec.encodeL2(request, configuration: settings)
+        MockURLProtocol.install { wire in
+            #expect(wire.url == endpoint.completionsURL && wire.httpMethod == "POST")
+            let content = #"{"schema_version":1,"words":[{"text":"你","pinyin":"ni","type":"exact"}]}"#
+            let data = try JSONSerialization.data(withJSONObject: ["choices": [[
+                "index": 0, "finish_reason": "stop", "message": ["role": "assistant", "content": "```json\n" + content + "\n```"]
+            ]]])
+            return Self.response(statusCode: 200, body: String(decoding: data, as: UTF8.self))
+        }
+        let bytes = try await transport.send(url: endpoint.completionsURL, body: body, apiKey: "fixture")
+        let result = try CloudL2Codec.decodeL2(bytes, request: request)
+        #expect(result.words.map(\.text) == ["你"])
+    }
+
     @Test func rewriteRejectsExternalKeyChangeAfterSend() async throws {
         await #expect(throws: CloudAIServiceError.transport("云端设置已变化")) {
             try await Self.send(rotateKey: true)

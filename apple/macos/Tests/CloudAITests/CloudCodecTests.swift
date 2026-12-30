@@ -83,11 +83,11 @@ import Testing
     private static let configuration = try! CloudL2Configuration(
         endpoint: "https://api.deepseek.com/v1", model: "m", epoch: 1)
 
-    private static func request(normalizedPinyin: String = "ni",
-                                context: AIL2ContextRecord? = nil,
-                                selectedPrefix: String = "",
-                                timingEligible: Bool = false,
-                                l1: [String] = []) -> AIL2Request {
+    static func request(normalizedPinyin: String = "ni",
+                        context: AIL2ContextRecord? = nil,
+                        selectedPrefix: String = "",
+                        timingEligible: Bool = false,
+                        l1: [String] = []) -> AIL2Request {
         let digest = [UInt8](repeating: 1, count: 32)
         let stamp = AIL2RequestStamp(
             schema_version: 1, request_id: 9, session_id: 1, activation_id: 4,

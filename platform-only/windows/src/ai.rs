@@ -669,7 +669,7 @@ fn optional_secret(
     })
 }
 
-fn valid_model(model: &str) -> bool {
+pub(crate) fn valid_model(model: &str) -> bool {
     !model.is_empty() && model.len() <= MAX_MODEL_BYTES && !model.chars().any(char::is_control)
 }
 
@@ -692,6 +692,43 @@ fn legacy_cloud_target(endpoint: &str) -> Option<String> {
         base if base.ends_with("/v1") => format!("{origin}{base}/chat/completions"),
         _ => format!("{origin}{path}"),
     })
+}
+
+#[cfg(any(windows, test))]
+#[derive(PartialEq, Eq)]
+pub(crate) enum CloudPreset {
+    DeepSeek,
+    MiniMax,
+}
+
+#[cfg(any(windows, test))]
+impl AiPreferences {
+    pub(crate) fn cloud_preset(&self) -> Option<CloudPreset> {
+        match LocalEndpoint::parse_cloud(&self.cloud_endpoint).ok()?.host.as_str() {
+            "api.deepseek.com" => Some(CloudPreset::DeepSeek),
+            "api.minimaxi.com" => Some(CloudPreset::MiniMax),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn cloud_body(&self, messages: Value, tokens: usize) -> Value {
+        let mut body = serde_json::json!({"model":self.cloud_model,"messages":messages,"stream":false});
+        if self.cloud_preset().is_some() {
+            body["temperature"] = Value::from(0);
+            body["max_tokens"] = Value::from(tokens);
+        }
+        body
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn unwrap_json_fence(content: &str) -> &str {
+    let text = content.trim();
+    let Some((first, rest)) = text.split_once('\n') else { return content };
+    if !matches!(first.trim_end_matches('\r'), "```" | "```json") {
+        return content;
+    }
+    rest.strip_suffix("\n```").map(str::trim).unwrap_or(content)
 }
 
 pub fn cloud_completion_endpoint(endpoint: &str) -> Option<String> {
@@ -767,6 +804,27 @@ fn local_origin(endpoint: &str) -> String {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn chat_parameters_and_fences_are_scoped_to_cloud() {
+        let mut prefs = AiPreferences::default();
+        let messages = serde_json::json!([{"role":"user","content":"hello"}]);
+        for model in ["deepseek-chat", "minimax-text-01", "o3", "reasoning"] {
+            prefs.cloud_endpoint = "https://api.deepseek.com.example/v1".into();
+            prefs.cloud_model = model.into();
+            assert_eq!(prefs.cloud_body(messages.clone(), 1024), serde_json::json!({"model":model,"messages":messages,"stream":false}));
+        }
+        for host in ["API.MINIMAXI.COM", "api.deepseek.com"] {
+            prefs.cloud_endpoint = format!("https://{host}:8443/team");
+            assert_eq!(prefs.cloud_body(messages.clone(), 1024), serde_json::json!({"model":"reasoning","messages":messages,"stream":false,"temperature":0,"max_tokens":1024}));
+        }
+        for text in ["```json\n{}\n```", "```\n{}\n```"] {
+            assert_eq!(unwrap_json_fence(text), "{}");
+        }
+        for text in ["说明\n```json\n{}\n```", "```json\n{}\n```\n说明", "```json\n```json\n{}\n```\n```", "```json\n{}"] {
+            assert!(serde_json::from_str::<Value>(unwrap_json_fence(text)).is_err());
+        }
+    }
 
     #[test]
     fn default_and_retired_official_deepseek_model_use_flash() {

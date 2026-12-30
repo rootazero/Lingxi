@@ -194,6 +194,11 @@ fn read_request(stream: &mut TcpStream) -> RecordedRequest {
         assert!(bytes.len() <= 32 * 1024);
         if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
             let headers = String::from_utf8(bytes[..end].to_vec()).unwrap();
+            if headers.starts_with("GET ") {
+                assert!(!headers.lines().any(|line| line.to_ascii_lowercase().starts_with("content-length:") && line.split_once(':').unwrap().1.trim() != "0"));
+                assert_eq!(bytes.len(), end + 4);
+                return RecordedRequest { headers, body: Value::Null };
+            }
             let length = headers
                 .lines()
                 .find_map(|line| {
@@ -358,6 +363,9 @@ fn saved_protocol_publishes_real_kind28_tokens_and_commits_once_with_one_and_two
             .contains("authorization:"));
         assert_eq!(record.body["model"], "fixture-local-model");
         assert_eq!(record.body["stream"], false);
+        assert_eq!(record.body["temperature"], 0);
+        assert_eq!(record.body["max_tokens"], 512);
+        assert_eq!(record.body.as_object().unwrap().len(), 5);
         let user: Value =
             serde_json::from_str(record.body["messages"][1]["content"].as_str().unwrap()).unwrap();
         assert_eq!(user["normalized_pinyin"], "ni");
@@ -725,4 +733,36 @@ fn opaque_completion_cannot_transfer_to_another_real_host() {
     no_tokens(&other);
     host.complete_local_l2_request(completion, now).unwrap();
     assert_eq!(host.l2_overlay().unwrap().token_ids.len(), 2);
+}
+
+#[test]
+fn settings_checks_send_only_the_explicit_draft_and_do_not_grant_access() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = TestDir::new();
+    dir.store().save_ai(&AiPreferences::default()).unwrap();
+    let mut host = host(&dir);
+    let before = fs::read(dir.0.join("config.json")).unwrap();
+    for models in [true, false] {
+        let data = if models { json!({"data":[{"id":"one"},{"id":"two"}]}) }
+            else { json!({"choices":[{"message":{"content":"ok"}}]}) };
+        let fixture = Fixture::new(200, data.to_string().into_bytes(), false);
+        let address = format!("{}/team?version=1", fixture.origin());
+        assert!(host.start_cloud_check(&address, "o3", SecretUpdate::Keep, models).is_err());
+        let (id, job) = host.start_cloud_check(&address, "o3", SecretUpdate::Replace("fixture-draft".into()), models).unwrap();
+        let record = fixture.received();
+        assert!(record.headers.contains("Authorization: Bearer fixture-draft"));
+        let result = job.wait().unwrap();
+        assert!(host.finish_ai_request(id));
+        if models {
+            assert!(record.headers.starts_with("GET /team/models?version=1 "));
+            assert_eq!(result, ["one", "two"]);
+        } else {
+            assert!(record.headers.starts_with("POST /team/chat/completions?version=1 "));
+            assert_eq!(record.body, json!({"model":"o3","stream":false,"messages":[{"role":"user","content":"Reply OK"}]}));
+            assert!(result.is_empty());
+        }
+        assert!(fs::read(dir.0.join("config.json")).unwrap() == before);
+        assert!(!host.ai_preferences().has_cloud_key);
+        assert!(host.ai_preferences().cloud_consent.is_none());
+    }
 }

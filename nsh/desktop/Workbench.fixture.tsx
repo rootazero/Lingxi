@@ -323,6 +323,7 @@ const auxiliaryBindings: Partial<WorkbenchHost> = {
   removeAuxiliaryDictionary: () => auxiliaryResult(),
 };
 
+let resolveCloudCheck: (() => void) | undefined;
 const fakeHost: WorkbenchHost = {
   openMicrophoneSettings: () => ({
     opened: false,
@@ -369,6 +370,21 @@ const fakeHost: WorkbenchHost = {
     if (!word || generation !== frame.generation) return { ...frame };
     fixtureAi = { ...fixtureAi, words: [] };
     return commitFrame(word.text);
+  },
+  cloudCheckTarget: (endpoint, models) => {
+    const chat = fixtureCloudTarget(endpoint);
+    return models ? chat.replace("/chat/completions", "/models") : chat;
+  },
+  checkCloud: async input => {
+    host.post("checkCloud", { models: input.models, model: input.model, replacement: input.keyAction === "replace" });
+    if (host.params.delayedCheck === true) await new Promise<void>(resolve => { resolveCloudCheck = resolve; });
+    const models = input.models && Array.isArray(host.params.models) ? host.params.models.map(String) : [];
+    if (host.params.delayedCheck === true) host.post("checkCloud", { finished: true });
+    return { models, message: input.models ? (models.length ? "请选择模型" : "请直接手填模型 ID") : "已收到聊天内容" };
+  },
+  cancelCloudCheck: () => {
+    resolveCloudCheck?.();
+    resolveCloudCheck = undefined;
   },
   startRewrite: async () => {
     if (host.params.rewritePreview) {

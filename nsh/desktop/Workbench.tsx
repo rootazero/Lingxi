@@ -15,6 +15,7 @@ import type {
   AiPreferences,
   AiProvider,
   AiSettingsDraft,
+  CloudCheckResult,
   AiSettingsUpdate,
   AiWord,
   DictionaryRole,
@@ -70,6 +71,34 @@ export function Workbench(props: {
   const settings = signal(props.settings);
   const aiPreferences = signal<AiPreferences>(host.aiPreferences());
   const aiDraft = signal<AiSettingsDraft>(aiSettingsDraft(aiPreferences()));
+  const checkResult = signal<CloudCheckResult>({ models: [], message: "" });
+  const checking = signal(false);
+  let checkRevision = 0;
+  function cancelCloudCheck() {
+    checkRevision++;
+    if (checking()) host.cancelCloudCheck();
+    checking.set(false);
+    checkResult.set({ models: [], message: "" });
+  }
+
+  async function checkCloud(models: boolean) {
+    if (checking()) return;
+    const draft = aiDraft();
+    const revision = ++checkRevision;
+    checking.set(true);
+    checkResult.set({ models: [], message: "正在检查…" });
+    try {
+      const result = await host.checkCloud({ models, endpoint: draft.cloudEndpoint, model: draft.cloudModel,
+        keyAction: draft.cloudKeyAction, key: draft.cloudKey });
+      if (!alive || revision !== checkRevision) return;
+      if (models && result.models.length === 1) aiDraft.set({ ...aiDraft(), cloudModel: result.models[0] });
+      checkResult.set(result);
+    } catch {
+      if (alive && revision === checkRevision) checkResult.set({ models: [], message: "检查失败，请稍后重试。" });
+    } finally {
+      if (alive && revision === checkRevision) checking.set(false);
+    }
+  }
   const aiSaveStatus = signal<{ saved: boolean; message: string; scope?: "master" | "l2" | "l3" | "all" }>({ saved: false, message: "" });
   const aiState = signal(host.aiState());
   const aiBridgeError = signal("");
@@ -136,6 +165,7 @@ export function Workbench(props: {
 
   let releaseKeymap = () => {};
   cleanup(() => {
+    cancelCloudCheck();
     alive = false;
     clearTimeout(dictionaryTimer);
     setPreviewFocused(false);
@@ -206,6 +236,7 @@ export function Workbench(props: {
   let nextPickerToken = 0;
 
   function updateAiDraft(patch: Partial<AiSettingsDraft>) {
+    if (patch.cloudEndpoint !== undefined || patch.cloudKey !== undefined || patch.cloudModel !== undefined) cancelCloudCheck();
     const resetKey = patch.cloudEndpoint !== undefined && patch.cloudEndpoint !== aiDraft().cloudEndpoint;
     aiDraft.set({ ...aiDraft(), ...patch, ...(resetKey ? { cloudKey: "", cloudKeyAction: "keep" as const } : {}) });
     if (patch.masterEnabled !== undefined) saveAiSettings("master");
@@ -213,6 +244,7 @@ export function Workbench(props: {
   }
 
   function saveAiSettings(scope: "master" | "l2" | "l3" | "all") {
+    cancelCloudCheck();
     const currentDraft = aiDraft();
     const saved = aiPreferences();
     // Saving L2 must not send unsaved endpoint or credential edits to the native store.
@@ -342,6 +374,7 @@ export function Workbench(props: {
   }
 
   function setCloudConsent(scope: string, granted: boolean, target: string) {
+    cancelCloudCheck();
     const result = host.setCloudConsent(scope, granted, target);
     aiPreferences.set(result.preferences);
     aiDraft.set(aiSettingsDraft(result.preferences));
@@ -505,6 +538,7 @@ export function Workbench(props: {
   }
 
   function reloadConfig() {
+    cancelCloudCheck();
     invalidatePickerContext();
     const result = host.reloadConfig();
     settings.set(result.settings);
@@ -540,6 +574,7 @@ export function Workbench(props: {
     setPreviewFocused(false);
     inputPreviewOpen.set(false);
     controller.flushPersistence();
+    cancelCloudCheck();
     alive = false;
     clearTimeout(dictionaryTimer);
     host.cancelRewrite();
@@ -620,6 +655,10 @@ export function Workbench(props: {
         aiPreferences={aiPreferences()}
         aiState={aiState()}
         aiDraft={aiDraft()}
+        checkTarget={models => host.cloudCheckTarget(aiDraft().cloudEndpoint, models)}
+        checkResult={checkResult()}
+        checking={checking()}
+        onCheckCloud={checkCloud}
         aiSaveStatus={aiSaveStatus()}
         dictionary={dictionaryInfo()}
         dictionaryUpdates={dictionaryUpdates()}

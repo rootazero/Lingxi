@@ -46,6 +46,9 @@ class FakeHost implements WorkbenchHost {
   async advanceAi() { return this.aiState(); }
   setCloudConsent() { return { preferences: this.ai, saved: true, error: "" }; }
   selectAi() { return this.frame; }
+  cloudCheckTarget() { return ""; }
+  async checkCloud() { return { models: [], message: "" }; }
+  cancelCloudCheck() {}
   async startRewrite() { return this.aiState(); }
   confirmRewrite() { return this.aiState(); }
   cancelRewrite() { return this.aiState(); }

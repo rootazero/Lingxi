@@ -173,7 +173,8 @@ impl Drop for AsyncRequest {
 }
 
 pub fn start_post(endpoint: &str, body: &[u8]) -> Result<AsyncRequest, TransportError> {
-    start_owned_post(
+    start_owned_request(
+        "POST",
         LocalEndpoint::parse(endpoint)?,
         body,
         request_headers(None)?,
@@ -202,10 +203,21 @@ pub(crate) fn start_cloud_post(
     let endpoint = LocalEndpoint::parse_cloud(endpoint)?;
     #[cfg(test)]
     let endpoint = cloud_loopback::project(endpoint);
-    start_owned_post(endpoint, body, request_headers(Some(key))?)
+    start_owned_request("POST", endpoint, body, request_headers(Some(key))?)
 }
 
-fn start_owned_post(
+pub(crate) fn start_cloud_models(address: &str, key: &str) -> Result<AsyncRequest, TransportError> {
+    let mut endpoint = LocalEndpoint::parse_cloud(address)?;
+    let models = crate::ai::cloud_models_endpoint(address)
+        .ok_or(TransportError::Endpoint(EndpointError::EmptyPath))?;
+    endpoint.path = models[endpoint.origin().len()..].to_owned();
+    #[cfg(test)]
+    let endpoint = cloud_loopback::project(endpoint);
+    start_owned_request("GET", endpoint, &[], request_headers(Some(key))?)
+}
+
+fn start_owned_request(
+    method: &'static str,
     endpoint: LocalEndpoint,
     body: &[u8],
     headers: Vec<u16>,
@@ -224,6 +236,7 @@ fn start_owned_post(
         .spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 run_owner(
+                    method,
                     endpoint,
                     body,
                     headers,
@@ -515,6 +528,7 @@ enum PendingRead {
 }
 
 fn run_owner(
+    method: &'static str,
     endpoint: LocalEndpoint,
     body: Vec<u8>,
     headers: Vec<u16>,
@@ -523,6 +537,7 @@ fn run_owner(
     result_tx: Sender<Result<HttpResponse, TransportError>>,
 ) {
     let setup = Owner::setup(
+        method,
         endpoint,
         body,
         headers,
@@ -542,6 +557,7 @@ fn run_owner(
 
 impl Owner {
     fn setup(
+        method: &str,
         endpoint: LocalEndpoint,
         body: Vec<u8>,
         headers: Vec<u16>,
@@ -557,7 +573,7 @@ impl Owner {
             endpoint.host.clone()
         };
         let host = wide(&server_name);
-        let method = wide("POST");
+        let method = wide(method);
         let path = wide(&endpoint.path);
         let session = unsafe {
             WinHttpOpen(

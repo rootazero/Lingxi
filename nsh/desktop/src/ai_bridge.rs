@@ -49,6 +49,7 @@ pub struct AiBridge {
     l2_identity: Option<(u64, u64, u64)>,
     l3_identity: Option<(u64, u64, u64)>,
     last_wake: Option<((u64, u64, u64), (u64, u64, u64))>,
+    check: Option<(u64, lingxi_windows::transport::AsyncCancellation)>,
     rewrite_cancel: Option<RewriteCancellation>,
     preview: Option<RewritePreview>,
     preview_identity: Option<(u64, u64, u64)>,
@@ -340,6 +341,66 @@ pub async fn advance(this: Instance<DesktopHost>) -> AiStateObject {
     }
     this.with_mut(|s| s.ai.snapshot(&s.host))
 }
+#[derive(Clone, PartialEq, JsObject)]
+pub struct CloudCheckInput {
+    pub endpoint: String,
+    pub model: String,
+    pub models: bool,
+    pub key_action: String,
+    pub key: String,
+}
+
+#[derive(Clone, PartialEq, JsObject)]
+pub struct CloudCheckResult {
+    pub models: Vec<String>,
+    pub message: String,
+}
+
+pub fn cancel_check(s: &mut DesktopHost) {
+    if let Some((id, handle)) = s.ai.check.take() {
+        let _ = handle.cancel();
+        s.host.finish_ai_request(id);
+    }
+}
+
+pub async fn check_cloud(this: Instance<DesktopHost>, input: CloudCheckInput) -> CloudCheckResult {
+    let failure = |message: &str| CloudCheckResult { models: Vec::new(), message: message.into() };
+    let pending = this.with_mut(|s| {
+        cancel_check(s);
+        let key = match input.key_action.as_str() {
+            "keep" => SecretUpdate::Keep,
+            "replace" => SecretUpdate::Replace(input.key),
+            _ => return Err("请填写当前地址的密钥。"),
+        };
+        let (id, job) = s.host.start_cloud_check(&input.endpoint, &input.model, key, input.models)?;
+        s.ai.check = Some((id, job.cancellation_handle()));
+        Ok((id, job))
+    });
+    let (id, job) = match pending {
+        Ok(pair) => pair,
+        Err(message) => return failure(message),
+    };
+    let result = blocking(move || job.wait()).await;
+    if this.is_disposed() { return failure(""); }
+    this.with_mut(|s| {
+        if s.ai.check.as_ref().map(|pair| pair.0) != Some(id) { return failure(""); }
+        s.ai.check = None;
+        if !s.host.finish_ai_request(id) { return failure(""); }
+        match result {
+            Ok(Ok(models)) => CloudCheckResult {
+                message: match models.len() {
+                    0 => "已收到聊天内容，尚未验证候选质量。",
+                    1 => "已填入唯一模型，请核对后保存。",
+                    _ => "请选择模型或手填模型 ID。",
+                }.into(),
+                models,
+            },
+            Ok(Err(message)) => failure(message),
+            Err(_) => failure("检查失败，请稍后重试。"),
+        }
+    })
+}
+
 pub async fn rewrite(this: Instance<DesktopHost>) -> AiStateObject {
     let pending = this.with_mut(|s| {
         s.revalidate_workbench_target();

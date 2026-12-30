@@ -1029,6 +1029,19 @@ impl DesktopHost {
         self.host.ai_preferences().into()
     }
 
+    /// Resolve the destination with the same parser used by WinHTTP.
+    pub fn cloud_check_target(&self, endpoint: String, models: bool) -> String {
+        use lingxi_windows::ai::{cloud_completion_endpoint, cloud_models_endpoint};
+        if models { cloud_models_endpoint(&endpoint) } else { cloud_completion_endpoint(&endpoint) }
+            .unwrap_or_default()
+    }
+    pub async fn check_cloud(this: Instance<Self>, input: ai_bridge::CloudCheckInput) -> ai_bridge::CloudCheckResult {
+        ai_bridge::check_cloud(this, input).await
+    }
+    pub fn cancel_cloud_check(&mut self) {
+        ai_bridge::cancel_check(self);
+    }
+
     /// Saves AI settings through the native config store; the API key is write-only.
     pub fn configure_ai(&mut self, update: AiSettingsUpdateObject) -> AiSettingsResultObject {
         let provider = match update.provider.as_str() {

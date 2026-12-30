@@ -215,8 +215,9 @@ pub(crate) fn encode_request(
 ) -> Result<Vec<u8>, RewriteError> {
     let user = json!({"schema_version":1,"request_kind":"explicit_rewrite","intent":request.intent.wire_value(),
         "provider_scope":CLOUD_REWRITE_SCOPE,"expected_text":request.expected_text,"expected_utf8_digest":request.expected_utf8_digest});
-    let bytes = serde_json::to_vec(&json!({"model":preferences.cloud_model,"stream":false,"temperature":0,"max_tokens":2048,
-        "messages":[{"role":"system","content":SYSTEM},{"role":"user","content":user.to_string()}]})).map_err(|_| RewriteError::RequestTooLarge)?;
+    let messages = json!([{"role":"system","content":SYSTEM},{"role":"user","content":user.to_string()}]);
+    let bytes = serde_json::to_vec(&preferences.cloud_body(messages, 2048))
+        .map_err(|_| RewriteError::RequestTooLarge)?;
     if bytes.len() > REQUEST_LIMIT {
         return Err(RewriteError::RequestTooLarge);
     }
@@ -259,7 +260,7 @@ fn decode_response(request: &RewriteRequest, bytes: &[u8]) -> Result<Option<Stri
     {
         return Err(RewriteError::MalformedResponse);
     }
-    let response: WireResponse = serde_json::from_str(&choice.message.content)
+    let response: WireResponse = serde_json::from_str(crate::ai::unwrap_json_fence(&choice.message.content))
         .map_err(|_| RewriteError::MalformedResponse)?;
     let (schema, kind, digest, replacement) = match response {
         WireResponse::Abstain {

@@ -12,6 +12,7 @@ import type {
   AiPreferences,
   AiState,
   AiSettingsDraft,
+  CloudCheckResult,
   DictionaryEntry,
   AuxiliarySettings,
   AuxiliaryImportOptions,
@@ -92,6 +93,10 @@ export function Preferences(props: {
   aiPreferences: AiPreferences;
   aiState: AiState;
   aiDraft: AiSettingsDraft;
+  checkTarget: (models: boolean) => string;
+  checkResult: CloudCheckResult;
+  checking: boolean;
+  onCheckCloud: (models: boolean) => void;
   aiSaveStatus: { saved: boolean; message: string; scope?: "master" | "l2" | "l3" | "all" };
   dictionary: DesktopInfo | null;
   supplementalSources: SupplementalSources;
@@ -692,7 +697,7 @@ export function Preferences(props: {
                 () => props.onAiDraftChange({ responseSpeed })))}
           </View>
         </PreferenceFormRow>
-        <Text style={secondaryStyle()}>仅影响云端候选增强。极速减少输出预算，并在模型支持时减少或关闭思考。</Text>
+        <Text style={secondaryStyle()}>仅影响已知预设的云端候选增强。自定义服务使用通用参数，响应速度选项不生效。</Text>
           <AiSaveFeedback scope="master" />
         </PreferenceSection>
         <PreferenceSection title="候选增强（L2）">
@@ -728,6 +733,22 @@ export function Preferences(props: {
               <Button disabled={!draft().hasCloudKey} accessibilityLabel="清除已保存的 API key" onPress={() => props.onAiDraftChange({ cloudKey: "", cloudKeyAction: "clear" })}><Text style={textStyle()}>清除 API key</Text></Button>
               <Text style={secondaryStyle()}>{draft().cloudKeyAction === "clear" ? "保存后清除密钥" : `密钥：${draft().hasCloudKey ? "已配置（不回显）" : "未配置"}`}</Text>
             </View>
+            <Text style={secondaryStyle()}>点击将向相应地址发送密钥，测试连接可能少量计费。可直接手填模型 ID。</Text>
+            {([true, false] as const).map(models => {
+              const label = models ? "获取模型" : "测试连接";
+              return <PreferenceFormRow label={models ? "模型列表地址" : "聊天接口地址"}>
+                <View style={{ gap: 4, flexShrink: 1 }}>
+                  <Text style={secondaryStyle()}>{props.checkTarget(models) || "请检查服务地址"}</Text>
+                  <Button disabled={props.checking || !props.checkTarget(models)} accessibilityLabel={label}
+                    onPress={() => props.onCheckCloud(models)}><Text style={textStyle()}>{label}</Text></Button>
+                </View>
+              </PreferenceFormRow>;
+            })}
+            <Text style={secondaryStyle()}>{props.checkResult.message}</Text>
+            {props.checkResult.models.length > 1 ? props.checkResult.models.map(model =>
+              <Button accessibilityLabel={`选择模型 ${model}`} onPress={() => props.onAiDraftChange({ cloudModel: model })}>
+                <Text style={textStyle()}>{model}</Text>
+              </Button>) : null}
             <Text style={secondaryStyle()}>
               {cloudConsent()?.granted
                 ? `当前授权：${cloudConsent()?.target ?? cloudConsent()?.origin} · ${cloudConsent()?.fieldScope}`

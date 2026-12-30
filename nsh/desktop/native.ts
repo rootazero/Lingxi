@@ -171,6 +171,7 @@ export type AiSettingsDraft = Omit<AiPreferences, "provider"> & {
   cloudKey: string;
 };
 export type AiSettingsUpdate = Omit<AiSettingsDraft, "hasCloudKey" | "cloudConsent">;
+export type CloudCheckResult = { models: string[]; message: string };
 export type AiSettingsResult = {
   preferences: AiPreferences;
   saved: boolean;

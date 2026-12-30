@@ -1,4 +1,6 @@
 pub mod ai;
+#[cfg(any(windows, test))]
+pub mod cloud_check;
 pub mod config;
 pub mod desktop;
 pub mod dictionary_library;

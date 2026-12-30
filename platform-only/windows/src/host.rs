@@ -1637,6 +1637,20 @@ impl WindowsHost {
         self.ai_preferences.view()
     }
 
+    #[cfg(windows)]
+    pub fn start_cloud_check(
+        &mut self, address: &str, model: &str, key: crate::ai::SecretUpdate, models: bool,
+    ) -> Result<(u64, crate::cloud_check::CloudCheck), &'static str> {
+        // A settings check is independent of the candidate feature switch.
+        if self.ai_cloud_save_failed {
+            return Err("云端发送已暂停，请先核对并保存设置。");
+        }
+        let job = crate::cloud_check::CloudCheck::start(&self.ai_preferences, address, model, &key, models)?;
+        let id = self.register_ai_cancellation(Box::new(job.cancellation_handle()))
+            .map_err(|_| "无法开始检查，请重新打开设置。")?;
+        Ok((id, job))
+    }
+
     pub fn configure_ai(&mut self, update: AiSettingsUpdate) -> Result<AiPreferencesView, String> {
         #[cfg(windows)]
         self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));

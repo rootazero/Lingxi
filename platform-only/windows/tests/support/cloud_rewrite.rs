@@ -49,6 +49,7 @@ fn rewrite_real_preview_requires_explicit_confirmation_and_single_undo() {
         Err(RewriteError::AlreadyStarted)
     ));
     let (headers, body) = server.received();
+    assert_eq!(body, json!({"model":"synthetic-l3-model","stream":false,"messages":body["messages"]}));
     assert!(headers.contains(&format!("Authorization: Bearer {}", super::CANARY)));
     assert!(!body.to_string().contains(super::CANARY));
     assert!(!body.to_string().contains(&server.endpoint));

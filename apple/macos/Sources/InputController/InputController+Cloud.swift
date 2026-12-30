@@ -334,10 +334,10 @@ extension InputController {
     func refreshSavedCloudSettings(_ saved: LingxiConfiguration) {
         let refreshLocalTranslation = saved.provider == .local && (config.provider != .local || config.aiEnabled != saved.aiEnabled)
         config = saved
-        let cloud = cloudSettingsPersistence.loadSettings()
+        let cloud = CloudAISettings(saved)
         currentCloudSettings = cloud
-        let settings = l2SettingsStoreInternal.load()
-        currentL2Consent = l2SettingsStoreInternal.loadConsent()
+        let settings = saved.l2Settings
+        currentL2Consent = saved.candidateConsent
         currentProviderPolicy = settings.provider
         if refreshLocalTranslation { refreshTranslationSettings() }
         func snapshot() -> L2ConfigV2 {

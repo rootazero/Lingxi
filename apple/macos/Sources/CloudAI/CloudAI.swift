@@ -86,6 +86,11 @@ public struct CloudAISettings: Codable, Equatable, Sendable {
     public let apiKey: String
     public let responseSpeed: AIResponseSpeed
 
+    public init(_ config: LingxiConfiguration) {
+        self.init(endpoint: config.cloudEndpoint, model: config.cloudModel,
+                  apiKey: config.cloudApiKey ?? "", responseSpeed: config.aiResponseSpeed)
+    }
+
     public init(endpoint: String = CloudAIConfiguration.defaultEndpoint,
                 model: String = CloudAIConfiguration.defaultModel,
                 apiKey: String = "",
@@ -126,14 +131,7 @@ public final class CloudAISettingsStore: @unchecked Sendable {
 
     public func load() -> CloudAISettings {
         do {
-            let config = try configStore.load()
-            
-            return CloudAISettings(
-                endpoint: config.cloudEndpoint,
-                model: config.cloudModel,
-                apiKey: config.cloudApiKey ?? "",
-                responseSpeed: config.aiResponseSpeed
-            )
+            return CloudAISettings(try configStore.load())
         } catch {
             // 加载失败，返回默认值
             return CloudAISettings()

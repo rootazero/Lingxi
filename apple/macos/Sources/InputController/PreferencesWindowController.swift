@@ -2598,19 +2598,26 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             翻译：随 AI 总开关（\(state(saved.aiEnabled))），\(grant(TranslationSettingsController.isApproved(saved)))
             语音：\(state(voice.enabled))，精修：\(state(voice.refinementEnabled))，\(grant(saved.voiceCloudConsent?.authorizes(endpoint) == true))
             """) else { return }
-            guard try store.load() == saved, try voiceSettingsStore.load() == voice else {
-                readStoredValue()
-                refreshVoiceControls()
-                showCloudStatus("设置已变化，请重新核对后确认。", error: true)
-                return
+            func stillConfirmed() throws -> Bool {
+                try store.load() == saved && voiceSettingsStore.load() == voice
             }
-            InputController.refreshCloudMirrors(store: store, saved: saved)
-            guard store.resumeConfirmedCloud() else { showCloudStatus("请等待保存完成。", error: true); return }
-            InputController.reopenCloud(store: store)
+            if try stillConfirmed() {
+                InputController.refreshCloudMirrors(store: store, saved: saved)
+                if try stillConfirmed() {
+                    guard store.resumeConfirmedCloud() else { showCloudStatus("请等待保存完成。", error: true); return }
+                    InputController.reopenCloud(store: store)
+                    readStoredValue()
+                    refreshVoiceControls()
+                    showCloudStatus("云端暂停已解除，各用途仍须有效授权。", error: false)
+                    return
+                }
+            }
             readStoredValue()
             refreshVoiceControls()
-            showCloudStatus("云端暂停已解除，各用途仍须有效授权。", error: false)
+            showCloudStatus("设置已变化，请重新核对后确认。", error: true)
         } catch {
+            readStoredValue()
+            refreshVoiceControls()
             showCloudStatus("无法核对已保存的云端或语音设置，请修复后重试。", error: true)
         }
     }

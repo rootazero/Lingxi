@@ -115,6 +115,23 @@ public struct L2Consent: Equatable, Sendable {
 }
 
 extension LingxiConfiguration {
+    public var l2Settings: L2Settings {
+        let slots = L2Settings.normalizedReplacementSlots(l2ReplacementSlots)
+        return L2Settings(
+            schemaVersion: L2Settings.currentSchemaVersion,
+            aiMasterEnabled: aiEnabled,
+            l2Enabled: l2Enabled,
+            provider: provider,
+            // 联想入口已下线：旧配置里的 true 不得回流。
+            l2AssociationEnabled: false,
+            l2ReplacementSlots: slots,
+            l3AutoSentenceCorrection: l3AutoSentenceCorrection,
+            l3AutoConsent: l3AutoConsent,
+            behaviorRevision: behaviorRevision,
+            aiResponseSpeed: aiResponseSpeed
+        )
+    }
+
     public var candidateConsent: L2Consent? {
         l2Consent.map { L2Consent(origin: $0.origin, target: $0.target, policyRevision: $0.policyRevision,
                                   fieldScope: $0.fieldScope, granted: $0.granted) }
@@ -131,21 +148,7 @@ public final class L2SettingsStore: @unchecked Sendable {
 
     public func load(defaults: UserDefaults = .standard) -> L2Settings {
         do {
-            let config = try configStore.load()
-            let slots = L2Settings.normalizedReplacementSlots(config.l2ReplacementSlots)
-            return L2Settings(
-                schemaVersion: L2Settings.currentSchemaVersion,
-                aiMasterEnabled: config.aiEnabled,
-                l2Enabled: config.l2Enabled,
-                provider: config.provider,
-                // 联想入口已下线：旧配置里的 true 不得回流。
-                l2AssociationEnabled: false,
-                l2ReplacementSlots: slots,
-                l3AutoSentenceCorrection: config.l3AutoSentenceCorrection,
-                l3AutoConsent: config.l3AutoConsent,
-                behaviorRevision: config.behaviorRevision,
-                aiResponseSpeed: config.aiResponseSpeed
-            )
+            return try configStore.load().l2Settings
         } catch {
             logger.error("Failed to load config: \(error.localizedDescription) — using defaults")
             return .defaults

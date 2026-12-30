@@ -147,6 +147,7 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
     let inner: RustAIHostBridge
     private(set) var events: [AIEvent] = []
     private(set) var batches: [OwnedAIBatch] = []
+    var onConfigChanged: (() throws -> Void)?
     private(set) var l2Deliveries = 0
     private(set) var l2ValidationNanoseconds: [UInt64] = []
     private(set) var l2DeliveryErrors: [String] = []
@@ -165,6 +166,7 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
 
     func process(_ event: AIEvent, now_ms: UInt64) throws -> OwnedAIBatch {
         events.append(event)
+        if case .configChangedV2 = event { try onConfigChanged?() }
         let batch = try inner.process(event, now_ms: now_ms)
         batches.append(batch)
         return batch

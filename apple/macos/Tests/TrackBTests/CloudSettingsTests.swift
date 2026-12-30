@@ -173,6 +173,35 @@ final class CloudL2SettingsTests: XCTestCase {
         XCTAssertEqual(probe.urls.count, 1)
     }
 
+    func testRecoveryRejectsExternalWriteDuringMirrorRefresh() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        let store = h.controller.configStore
+        let other = LingxiConfigurationStore(fileURL: store.directoryURL.appendingPathComponent("config.json"))
+        let saved = try store.load()
+        XCTAssertThrowsError(try InputController.saveCloudChange(store: store) { throw CocoaError(.fileWriteNoPermission) })
+        h.bridge.onConfigChanged = {
+            var changed = saved
+            changed.cloudModel = "outside-editor"
+            changed.l2Consent = nil
+            changed.aiEnabled = false
+            try other.save(changed)
+        }
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { h.controller })
+        preferences.confirmCloudRecovery { _ in true }
+        h.bridge.onConfigChanged = nil
+        XCTAssertEqual(try other.load().cloudModel, "outside-editor")
+        XCTAssertTrue(store.cloudSuspended)
+        XCTAssertFalse(h.gate.isAdmissible())
+        h.controller.refreshSavedCloudSettings(saved)
+        XCTAssertEqual(h.controller.currentCloudSettings?.model, saved.cloudModel)
+        XCTAssertEqual(h.controller.currentL2Consent, saved.candidateConsent)
+        XCTAssertEqual(h.controller.currentL2Configuration?.aiEnabled, true)
+        h.type("ni")
+        h.wake()
+        await h.quiesce()
+        XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+    }
+
     func testFailedL2ThenChangeEndpointRefreshesPublisher() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
         let store = h.controller.configStore

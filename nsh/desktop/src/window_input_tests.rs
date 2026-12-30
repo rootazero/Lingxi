@@ -19,6 +19,26 @@ fn manual_lookup_matches_the_physical_slash_and_control_only() {
 }
 
 #[test]
+fn manual_lookup_repeat_keeps_the_original_consumption_until_release() {
+    let mut input = Normalizer::default();
+    let ctrl = Modifiers { ctrl: true, ..Default::default() };
+    let slash = 0x35 << 16;
+    let repeat = slash | (1 << 30);
+    assert!(!input.message(DOWN, 0xbf, slash, Modifiers::default()).0);
+    assert!(!input.message(DOWN, 0xbf, repeat, ctrl).0);
+    input.message(UP, 0xbf, slash, ctrl);
+    let (consumed, events) = input.message(DOWN, 0xbf, slash | 3, ctrl);
+    assert!(consumed);
+    assert_eq!(events.len(), 1);
+    assert!(input.message(DOWN, 0xbf, repeat, Modifiers::default()).0);
+    assert!(input.message(DOWN, 0xbf, repeat, ctrl).1.is_empty());
+    input.message(UP, 0xbf, slash, Modifiers::default());
+    assert!(input.message(DOWN, 0xbf, slash, ctrl).0);
+    input.clear();
+    assert!(!input.message(DOWN, 0xbf, repeat, ctrl).0);
+}
+
+#[test]
 fn window_input_decodes_utf16_pair_and_actual_char_repeat_count() {
     let mut input = Normalizer::default();
     assert!(

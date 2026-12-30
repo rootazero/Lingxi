@@ -29,6 +29,7 @@ struct Modifiers {
 struct Normalizer {
     high_surrogate: Option<u16>,
     command_char: Option<u16>,
+    lookup_held: bool,
 }
 
 impl Normalizer {
@@ -47,8 +48,15 @@ impl Normalizer {
             let down = matches!(message, 0x100 | 0x104);
             let extended = bits & (1 << 24) != 0;
             // Set 1 scan code for the physical slash key, independent of the current layout.
-            let lookup = !extended && (bits >> 16) & 0xff == 0x35 && modifiers.ctrl
+            let slash = !extended && (bits >> 16) & 0xff == 0x35;
+            if slash && repeat && self.lookup_held {
+                return (true, Vec::new());
+            }
+            let lookup = slash && !repeat && modifiers.ctrl
                 && !modifiers.shift && !modifiers.alt && !modifiers.meta;
+            if slash && !repeat {
+                self.lookup_held = message == 0x100 && lookup;
+            }
             let logical = match key {
                 _ if lookup => "Slash",
                 0x10 => {
@@ -107,7 +115,7 @@ impl Normalizer {
                     String::new(),
                     repeat,
                     false,
-                    if down { count } else { 1 },
+                    if down && !lookup { count } else { 1 },
                 ),
             );
         }
@@ -156,6 +164,7 @@ impl Normalizer {
     }
 
     fn clear(&mut self) {
+        self.lookup_held = false;
         self.high_surrogate = None;
         self.command_char = None;
     }

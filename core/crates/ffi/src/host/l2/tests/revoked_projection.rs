@@ -134,3 +134,45 @@ fn still_published_promotion_is_selectable() {
         }
     }
 }
+
+fn verify_restored_target(token: bool, delta: i16) {
+    let host = promoted_host(token);
+    let baseline = baseline_texts(&host);
+    let (_, request, _) = dispatch_initial_local_l2(&host, activate_local_l2(&host, 2));
+    install(&host, &request);
+    let navigate = |delta| DecodedEvent::MoveSelection { delta, now_ms: 960 };
+    assert_eq!(process(&host, navigate(delta)), "");
+    let selected = highlighted(&host);
+    let expected = if delta == 0 { &baseline[0] } else { &selected };
+    if delta == 1 {
+        assert_eq!(expected, &baseline[0]);
+    }
+    let old_start = host.inner().window_start;
+    host.inner().clear_l2_projection();
+    assert_eq!(process(&host, navigate(0)), "");
+    assert_eq!(highlighted(&host), *expected);
+    let base = baseline.iter().position(|text| text == expected).unwrap() as u32;
+    assert_eq!(host.inner().window_start, old_start.min(base));
+    assert_eq!(
+        process(&host, DecodedEvent::Space { now_ms: 970 }),
+        *expected
+    );
+}
+
+#[test]
+fn revoked_l1_keeps_navigated_target() {
+    verify_restored_target(false, 1);
+    verify_restored_target(false, 2);
+}
+
+#[test]
+fn revoked_token_keeps_navigated_target() {
+    verify_restored_target(true, 1);
+    verify_restored_target(true, 2);
+}
+
+#[test]
+fn revoked_first_slot_returns_to_baseline_default() {
+    verify_restored_target(false, 0);
+    verify_restored_target(true, 0);
+}

@@ -63,11 +63,38 @@ final class CloudL2IntegrationTests: XCTestCase {
         try await verifyPromotionRecovery(switchLanguage: false)
     }
 
-    private func verifyPromotionRecovery(switchLanguage: Bool) async throws {
-        let vertical = CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 398)
-        let panel = CandidatePanelController(preferences: vertical, readPreferences: { vertical }, presentation: .offscreen)
+    func testModeSwitchKeepsNavigatedPromotionCandidate() async throws {
+        try await verifyPromotionRecovery(switchLanguage: true, navigate: true)
+    }
+
+    func testHistoryInvalidationKeepsNavigatedPromotionCandidate() async throws {
+        try await verifyPromotionRecovery(switchLanguage: false, navigate: true)
+    }
+
+    func testHistoryInvalidationClearsIntentOnPromotedSlot() async throws {
+        try await verifyPromotionRecovery(switchLanguage: false, navigate: true, returnToAI: true)
+    }
+
+    func testHistoryInvalidationKeepsExpandedViewport() async throws {
+        try await verifyPromotionRecovery(switchLanguage: false, navigate: true, horizontal: true)
+    }
+
+    private func verifyPromotionRecovery(switchLanguage: Bool, navigate: Bool = false,
+                                         returnToAI: Bool = false, horizontal: Bool = false) async throws {
+        let preferences = CandidateLayoutPreferences(orientation: horizontal ? .horizontal : .vertical, horizontalWidth: 398)
+        let panel = CandidatePanelController(preferences: preferences, readPreferences: { preferences }, presentation: .offscreen)
+        // 多行完整词，避免末行的单字选择只确认部分拼音。
+        let dictionary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".tsv")
+        if horizontal {
+            let words = ["好", "号", "豪", "耗"].flatMap { prefix in
+                ["好", "号", "豪", "耗", "浩"].map { prefix + $0 + "好\thao hao hao\t1000" }
+            }
+            try (["你\tni\t9000", "好\thao\t8000", "浩\thao\t400"] + words)
+                .joined(separator: "\n").write(to: dictionary, atomically: true, encoding: .utf8)
+            addTeardownBlock { try? FileManager.default.removeItem(at: dictionary) }
+        }
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local,
-            consent: CloudL2Fixtures.consent, seed: false, panel: panel)
+            consent: CloudL2Fixtures.consent, seed: false, dictionaryPath: horizontal ? dictionary.path : nil, panel: panel)
         // 与控制器提交给 Rust 的 L1 事件使用同一时间基准。
         h.clock.now = InputController.monotonicMilliseconds()
         try h.seedOwnContext()
@@ -85,6 +112,40 @@ final class CloudL2IntegrationTests: XCTestCase {
         let projection = try XCTUnwrap(h.panel.visibleSnapshot)
         XCTAssertTrue(projection.isPromotionProjection)
         XCTAssertEqual(projection.aiPromotedIndices, [0])
+        func press(_ code: UInt16, _ text: String) throws {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: code))
+            XCTAssertTrue(h.controller.handle(event, client: h.client))
+        }
+        func highlighted(_ displayed: FrameSnapshot) -> String {
+            displayed.candidates[Int(displayed.highlight - displayed.windowStart)].text
+        }
+        var expected = first
+        var expandedStart: UInt32?
+        if navigate {
+            if horizontal {
+                try press(125, "\u{f701}")
+                XCTAssertTrue(panel.isExpanded)
+                try press(125, "\u{f701}")
+                try press(125, "\u{f701}")
+                let viewport = try XCTUnwrap(panel.currentViewport)
+                XCTAssertGreaterThan(viewport.highlight, try XCTUnwrap(viewport.rows.first?.end))
+                expandedStart = viewport.start
+            } else {
+                try press(124, "\u{f703}")
+            }
+            let shown = try XCTUnwrap(panel.currentFrame)
+            XCTAssertGreaterThan(shown.highlight, 0)
+            expected = highlighted(shown)
+            if !horizontal { XCTAssertEqual(expected, first) }
+            if returnToAI {
+                try press(123, "\u{f702}")
+                XCTAssertEqual(highlighted(try XCTUnwrap(panel.currentFrame)), "浩浩浩")
+                expected = first
+            }
+            XCTAssertEqual(h.controller.selectionIntentTracker.intent(for: .keyboard), .explicit)
+        }
         if switchLanguage {
             h.controller.setUtilityInputMode(.english)
             XCTAssertEqual(h.panel.visibleSnapshot?.isPromotionProjection, false)
@@ -97,9 +158,16 @@ final class CloudL2IntegrationTests: XCTestCase {
         XCTAssertEqual(h.panel.visibleSnapshot?.isPromotionProjection, false)
         XCTAssertEqual(restored.candidates.first?.text, first)
         XCTAssertEqual(h.client.markedText, marked)
+        XCTAssertEqual(highlighted(restored), expected)
+        if let expandedStart {
+            XCTAssertTrue(panel.isExpanded)
+            XCTAssertEqual(panel.currentViewport?.start, expandedStart)
+        }
+        XCTAssertEqual(h.controller.selectionIntentTracker.intent(for: .keyboard),
+                       navigate && !returnToAI ? .explicit : .passive)
         h.type(" ")
         XCTAssertEqual(h.client.insertions.count, insertions + 1)
-        XCTAssertEqual(h.client.insertions.last, first)
+        XCTAssertEqual(h.client.insertions.last, expected)
     }
 
     func testManualModeSwitchCancelsRequestWithAndWithoutHistory() async throws {

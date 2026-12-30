@@ -3805,6 +3805,8 @@ public final class InputController: IMKInputController {
                   snapshot.frameGeneration == frame.generation,
                   snapshot.displayRevision == readiness.displayRevision,
                   snapshot.slots.contains(where: { $0.aiPromoted }) else { return nil }
+            // 提升与原帧同代次，但横排不能复用提升前的 L1 视口。
+            navigation?.invalidateCandidates()
             return (frame, session?.client)
         }
         guard let (frame, client) = args, client != nil else { return nil }
@@ -3888,8 +3890,13 @@ public final class InputController: IMKInputController {
             return true
         }
         guard accepted else { return nil }
-        displayCandidates(frame: frame, client: client, showsComposition: true)
         let panel = self.panel
+        let previous = MainActor.assumeIsolated { panel.visibleSnapshot }
+        let revoked = previous?.isPromotionProjection == true && frame.promotionSnapshot == nil
+        if revoked, let previous, previous.aiPromotedIndices.contains(previous.highlight) {
+            hostContext.sync { selectionIntentTracker.invalidate() }
+        }
+        displayCandidates(frame: frame, client: client, showsComposition: true, preserveExpandedWindow: revoked)
         let generation = hostContext.sync { lastAppliedGeneration }
         guard MainActor.assumeIsolated({ panel.visibleSnapshot?.generation }) == generation else { return nil }
         return TrackBPublication(frameGeneration: generation)
@@ -4504,7 +4511,8 @@ public final class InputController: IMKInputController {
     }
 
     /// 候选入口统一建立真实布局；查询不触及文档，导航结果也不再次进入 apply。
-    private func displayCandidates(frame: FrameSnapshot, client: any IMKTextInput, showsComposition: Bool) {
+    private func displayCandidates(frame: FrameSnapshot, client: any IMKTextInput, showsComposition: Bool,
+                                   preserveExpandedWindow: Bool = false) {
         let panel = self.panel
         // Bug fix (2026-10-21): 只要有内容（候选词或拼音输入）就显示面板。
         // 参考 qingjian: 即使没有候选词，只要有 preedit 就应该显示面板，让用户看到自己输入的拼音。
@@ -4604,9 +4612,17 @@ public final class InputController: IMKInputController {
             let snapshot = visibleSnapshot(frame: frame, indices: [])
             let expanded = MainActor.assumeIsolated { panel.isExpanded }
             CandidatePanelDebugTrace.write("[display.measure] packing=\(String(describing: values.packing)) expanded=\(expanded) total=\(total)")
-            let result = try hostContext.sync {
-                try navigation.reconcile(highlight: frame.highlight, snapshot: snapshot, expanded: expanded,
-                                         measure: Self.measure(using: values))
+            let result: CandidateNavigationResult? = try hostContext.sync {
+                let measure = Self.measure(using: values)
+                if preserveExpandedWindow && expanded {
+                    // 先按 Rust 恢复的窗口重排。起点不再是行首或高亮移出时再定位。
+                    let plan = CandidateNavigationPlan(start: frame.windowStart, highlight: frame.highlight)
+                    do {
+                        return try navigation.accept(frame: frame, plan: plan, expanded: true, measure: measure)
+                    } catch CandidateNavigationError.invalidSlice { }
+                }
+                return try navigation.reconcile(highlight: frame.highlight, snapshot: snapshot, expanded: expanded,
+                                                measure: measure)
             }
             guard let result else { throw CandidateNavigationError.invalidSlice }
             CandidatePanelDebugTrace.write("[display.result] rows=\(result.viewport.rows.count) items=\(result.viewport.items.count) expanded=\(expanded)")

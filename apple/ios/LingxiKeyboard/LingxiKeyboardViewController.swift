@@ -205,6 +205,14 @@ class LingxiKeyboardViewController: UIInputViewController {
             UIAccessibility.post(notification: .layoutChanged, argument: self.rootView)
             return true
         }
+        if let owner = session?.aiCoordinator, owner.canLookup {
+            menu.onLookup = { [weak self, weak owner] in
+                guard let self, let owner, self.session?.aiCoordinator === owner else { return }
+                self.session?.ai?.refreshPlatformContext()
+                guard self.session?.aiCoordinator === owner else { return }
+                owner.manualLookup()
+            }
+        }
         menu.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         schemeChoiceMenu = menu
         root.addSubview(menu)
@@ -331,6 +339,7 @@ class LingxiKeyboardViewController: UIInputViewController {
             processOnly: configurationSaveDiagnostic, noRetry: maintenanceDiagnostic,
             error: sessionError ?? router.lastError, inactive: session.isActive ? nil : activationDiagnostic,
             auxiliary: auxiliaryDiagnostic)
+        root.lookupMessage = session.aiCoordinator?.lookupMessage
         root.statusMessage = status?.explanation
         root.statusSummary = status?.visibleText
         // Measure canonical L1 at rest, never the scrolled/expanded/AI-modified row.

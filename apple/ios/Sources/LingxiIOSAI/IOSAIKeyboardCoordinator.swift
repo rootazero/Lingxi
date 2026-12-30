@@ -54,6 +54,37 @@ public enum IOSAIKeyboardInvalidation: Sendable {
             generation: work?.request.generation ?? frame.generation,
             secureInput: live.secureInput, fullAccess: live.fullAccess)
     }
+    private var rankWake: IOSAIIdentity?
+    public private(set) var lookupMessage: String? {
+        didSet { if oldValue != lookupMessage { publicationDidChange?() } }
+    }
+    public var canLookup: Bool {
+        admitted() && rankWake != nil && frame?.preedit.isEmpty == false && frame?.windowStart == 0
+    }
+
+    public func manualLookup() {
+        guard canLookup, let rankWake else { lookupMessage = "当前无法补查"; return }
+        do {
+            let result = try engine.manualL2(rankWake, nowMs: clock())
+            switch result.action {
+            case 1, 2: // 已派发或复用在途。只有派发才消费剩余的自动唤醒。
+                lookupMessage = "正在补查"
+                if result.action == 1 {
+                    replaceWakes([])
+                    try consume(result.batch)
+                }
+            case 3: lookupMessage = nil
+            default: lookupMessage = "当前无法补查"
+            }
+        } catch let error as IOSAICoordinatorError { failAndCancel(error) }
+        catch { lookupMessage = "补查失败" }
+    }
+
+    private func clearLookup() {
+        rankWake = nil
+        lookupMessage = nil
+    }
+
     private var active = false
     private var frame: IOSFrame?
     private var contextRevision: UInt64 = 0
@@ -95,6 +126,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     /// Owner calls Track A FIRST, then updates its live facts, then observes the owned frame.
     public func observe(_ event: IOSInputEvent, frame: IOSFrame) throws(IOSAICoordinatorError) {
         guard active else { throw .invalidLifecycle }
+        clearLookup()
         clearWork()
         replaceWakes([])
         // Native view navigation rebinds an installed stable projection, never ordinal Swift targets.
@@ -136,6 +168,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     public func invalidate(_ reason: IOSAIKeyboardInvalidation, frame: IOSFrame) throws(IOSAICoordinatorError) {
         guard active else { throw .invalidLifecycle }
         if case .scheme = reason { try deactivate(); return }
+        clearLookup()
         let hadProjection = promotion != nil
         clearWork()
         clearPublication()
@@ -199,6 +232,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         clearWork()
         clearPublication()
         replaceWakes([])
+        clearLookup()
         frame = selected
         // A successful native commit must still reach receive(), even if AI cleanup fails afterwards.
         do { try send(kind: 19, id: lifecycleIdentity(selected), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(3))) }
@@ -216,6 +250,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
             stableID: stableID, selectionIntent: selectionIntent) }
         catch { fail(.bridge(error)); throw .bridge(error) }
         clearWork(); clearPublication(); replaceWakes([])
+        clearLookup()
         frame = selected
         do { try send(kind: 19, id: lifecycleIdentity(selected), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(3))) }
         catch { fail(error) }
@@ -226,6 +261,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     public func deactivate() throws(IOSAICoordinatorError) {
         guard active else { return }
         active = false
+        clearLookup()
         defer { identity = nil }
         clearWork()
         clearPublication()
@@ -272,6 +308,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
             switch effect.kind {
             case 1:
                 let wake = try IOSAIKeyboardWire.debounce(effect)
+                rankWake = wake.identity
                 replaceWakes(pendingWakes.filter { $0.eventKind != 7 } + [wake])
             case 29:
                 let decoded: AIL2Wake
@@ -337,6 +374,9 @@ public enum IOSAIKeyboardInvalidation: Sendable {
             self.work = nil
             task = nil
             try consume(batch)
+            if lookupMessage == "正在补查" {
+                lookupMessage = publication?.tokenIDs.isEmpty != false && promotion == nil ? "没有新增" : nil
+            }
             replaceWakes(pendingWakes.filter { $0.eventKind != 28 })
             scheduleDidChange?()
         } catch let error as IOSHostError { failAndCancel(.bridge(error)) }
@@ -350,6 +390,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     }
 
     private func failAndCancel(_ error: IOSAICoordinatorError, restoreView: Bool = false) {
+        if lookupMessage == "正在补查" { lookupMessage = "补查失败" }
         let requestIdentity = work?.effect.identity
         fail(error)
         guard active, let frame else { return }

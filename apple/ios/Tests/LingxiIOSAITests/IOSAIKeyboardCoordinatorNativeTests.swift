@@ -38,6 +38,9 @@ import Testing
     func maintain(nowMs: UInt64) throws(IOSHostError) -> IOSFrame? { try host.maintain(nowMs: nowMs) }
     func persist() throws(IOSHostError) { try host.persist() }
     func destroy() { host.destroy() }
+    func manualL2(_ identity: IOSAIIdentity, nowMs: UInt64) throws(IOSHostError) -> (action: UInt32, batch: IOSAIBatch) {
+        try host.manualL2(identity, nowMs: nowMs)
+    }
     func processAI(_ event: IOSAIEvent) throws(IOSHostError) -> IOSAIBatch {
         events.append(event)
         let batch = try host.processAI(event)
@@ -190,6 +193,37 @@ import Testing
 }
 
 @Suite(.serialized) @MainActor struct IOSAIKeyboardCoordinatorNativeTests {
+    @Test(arguments: ["dispatch", "reuse", "empty", "failure", "automatic", "key", "page", "deactivate"])
+    func manualLookupFeedback(_ action: String) async throws {
+        let rig = try CoordinatorRig()
+        defer { try? rig.close() }
+        try rig.typeHao()
+        _ = try rig.measure()
+        if action == "empty" { rig.local.response = #"{"schema_version":1,"words":[]}"# }
+        if ["failure", "automatic"].contains(action) { rig.engine.failDelivery = true }
+        if action != "dispatch" { try rig.wake() }
+        if action != "automatic" {
+            rig.coordinator.manualLookup()
+            rig.coordinator.manualLookup()
+            #expect(rig.coordinator.lookupMessage == "正在补查")
+        }
+        let work = try #require(rig.coordinator.task)
+        await settle { rig.local.continuation != nil }
+        let invalidated = ["key", "page", "deactivate"].contains(action)
+        if invalidated { try rig.invalidate(action) }
+        rig.local.release()
+        await work.value
+        #expect(rig.local.calls == 1)
+        #expect(rig.coordinator.lookupMessage == (action == "failure" ? "补查失败" : action == "empty" ? "没有新增" : nil))
+        if invalidated { #expect(!rig.coordinator.canLookup || action == "key") }
+        if action == "reuse" {
+            #expect(rig.coordinator.publication != nil)
+            rig.coordinator.manualLookup()
+            #expect(rig.coordinator.lookupMessage == nil)
+            #expect(rig.coordinator.task == nil)
+        }
+    }
+
     @Test func failedDeliveryReleasesOnlyTheRequest() async throws {
         let rig = try CoordinatorRig()
         defer { try? rig.close() }
@@ -204,7 +238,7 @@ import Testing
         let request = try #require(rig.engine.requests.first)
         #expect(rig.coordinator.lastError == .bridge(.invalidFrame("deliverAI")))
         #expect(rig.engine.events.last?.kind == 19 && rig.engine.events.last?.identity == request.identity)
-        #expect(try rig.engine.host.manualL2ForTesting(identity, nowMs: rig.facts.now) == 1) // DISPATCHED
+        #expect(try rig.engine.host.manualL2(identity, nowMs: rig.facts.now).action == 1) // DISPATCHED
     }
 
     @Test func failedPromotionSnapshotRestoresL1() async throws {
@@ -226,7 +260,7 @@ import Testing
         #expect(rig.coordinator.publication == nil && rig.coordinator.requestDeadlineMs == nil)
         #expect(rig.engine.events.last?.kind == 19 && rig.engine.events.last?.identity.requestID == 0)
         #expect(restored?.candidates == original.candidates)
-        #expect(try rig.engine.host.manualL2ForTesting(identity, nowMs: rig.facts.now) != 3) // DISPLAYED
+        #expect(try rig.engine.host.manualL2(identity, nowMs: rig.facts.now).action != 3) // DISPLAYED
         let selected = try rig.engine.process(.space(nowMs: rig.facts.now + 1))
         #expect(selected.commit == original.candidates.first?.text)
     }
@@ -244,7 +278,7 @@ import Testing
             try rig.coordinator.setFirstRowCount(count, generation: rig.frame.generation)
             #expect(rig.coordinator.requestDeadlineMs == deadline)
             #expect(!work.isCancelled)
-            #expect(try rig.engine.host.manualL2ForTesting(identity, nowMs: rig.facts.now) == 2) // IN_FLIGHT
+            #expect(try rig.engine.host.manualL2(identity, nowMs: rig.facts.now).action == 2) // IN_FLIGHT
         }
         rig.local.release()
         await work.value

@@ -90,6 +90,9 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
     func maintain(nowMs: UInt64) throws(IOSHostError) -> IOSFrame? { try native.maintain(nowMs: nowMs) }
     func persist() throws(IOSHostError) { try native.persist() }
     func destroy() { native.destroy() }
+    func manualL2(_ identity: IOSAIIdentity, nowMs: UInt64) throws(IOSHostError) -> (action: UInt32, batch: IOSAIBatch) {
+        try native.manualL2(identity, nowMs: nowMs)
+    }
     func processAI(_ event: IOSAIEvent) throws(IOSHostError) -> IOSAIBatch { try native.processAI(event) }
     func deliverAI(_ result: IOSAIResult, nowMs: UInt64) throws(IOSHostError) -> IOSAIBatch { try native.deliverAI(result, nowMs: nowMs) }
     func aiSnapshot() throws(IOSHostError) -> IOSAIBatch { try native.aiSnapshot() }
@@ -244,6 +247,92 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
 }
 
 @MainActor struct KeyboardAIIntegrationTests {
+    @Test func lookupFitsNarrowKeyboard() throws {
+        let rig = try AIRig()
+        defer { rig.close() }
+        rig.type()
+        let root = rig.root
+        root.removeFromSuperview()
+        root.onTraitsChange = {}
+        root.frame = CGRect(x: 0, y: 0, width: 320, height: 300)
+        rig.controller.fixtureTraits = keyboardTraits(width: 320, height: 300)
+        rig.render()
+        let key = try #require(root.keyboardLayout?.keys.first { $0.action == .switchToLatin })
+        #expect(root.showSchemeChoices(at: CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)))
+        let menu = try #require(rig.controller.schemeChoiceMenu)
+        menu.layoutSubviews()
+        let options = try #require(menu.accessibilityElements as? [UIAccessibilityElement])
+        for option in options.suffix(2) {
+            let frame = option.accessibilityFrameInContainerSpace
+            let text = try #require(option.accessibilityLabel) as NSString
+            #expect(frame.height == options[0].accessibilityFrameInContainerSpace.height)
+            #expect(text.size(withAttributes: [.font: UIFont.systemFont(ofSize: 15)]).width <= frame.width - 4)
+        }
+        #expect(!options[9].accessibilityFrameInContainerSpace.intersects(options[10].accessibilityFrameInContainerSpace))
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            root.traitOverrides.userInterfaceStyle = style
+            menu.traitOverrides.userInterfaceStyle = style
+            root.updateTraitsIfNeeded()
+            menu.updateTraitsIfNeeded()
+            #expect(root.traitCollection.userInterfaceStyle == style)
+            let name = style == .light ? "light" : "dark"
+            for (index, message) in [nil, "正在补查", "当前无法补查", "没有新增", "补查失败"].enumerated() {
+                menu.isHidden = index != 0
+                root.lookupMessage = message
+                root.setNeedsDisplay()
+                menu.setNeedsDisplay()
+                root.layoutIfNeeded()
+                let image = UIGraphicsImageRenderer(size: root.bounds.size).image { context in
+                    traits.performAsCurrent {
+                        UIColor.systemGray4.setFill()
+                        context.fill(root.bounds)
+                        root.layer.displayIfNeeded()
+                        menu.layer.displayIfNeeded()
+                        root.layer.render(in: context.cgContext)
+                    }
+                }
+                let data = try #require(image.pngData())
+                Attachment.record(data, named: "lookup-\(name)-\(index).png")
+            }
+        }
+    }
+
+    @Test func lookupMenuPreservesCompositionPageAndHighlight() async throws {
+        let rig = try AIRig()
+        defer { rig.close() }
+        rig.type()
+        let controller = rig.controller
+        let root = rig.root
+        let session = rig.session
+        let frame = try #require(session.frame)
+        let document = controller.host.textView.text
+        func unchanged() {
+            #expect(session.frame?.generation == frame.generation)
+            #expect(session.frame?.displayPinyin == frame.displayPinyin)
+            #expect(session.frame?.windowStart == frame.windowStart)
+            #expect(session.frame?.highlight == frame.highlight)
+            #expect(session.frame?.candidates == frame.candidates)
+            #expect(controller.host.textView.text == document)
+        }
+        for action in ["取消", "AI 补查"] {
+            let key = try #require(root.keyboardLayout?.keys.first { $0.action == .switchToLatin })
+            #expect(root.showSchemeChoices(at: CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)))
+            unchanged()
+            let menu = try #require(controller.schemeChoiceMenu)
+            menu.layoutSubviews()
+            let options = try #require(menu.accessibilityElements as? [UIAccessibilityElement])
+            let option = try #require(options.first { $0.accessibilityLabel == action })
+            #expect(option.accessibilityActivate())
+            #expect(controller.schemeChoiceMenu == nil)
+            unchanged()
+        }
+        for _ in 0..<100 where rig.local.calls == 0 { await Task.yield() }
+        #expect(rig.local.calls == 1)
+        #expect(rig.cloud.operations.isEmpty)
+        unchanged()
+    }
+
     @Test(arguments: ["cloudAIoff", "cloudActive", "localNoFull"], ["space", "select"])
     func ordinaryPipelineReadsConfigurationOnlyAtActivation(_ mode: String, _ acceptance: String) async throws {
         var changes: [String: Any] = [:]

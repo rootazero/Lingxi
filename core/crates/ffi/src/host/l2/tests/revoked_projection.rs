@@ -24,6 +24,12 @@ fn promoted_host(token: bool) -> Host {
 }
 
 fn install(host: &Host, request: &DispatchedL2Request) {
+    assert_eq!(deliver_promotion(host, request, 950), LxStatus::Ok);
+    apply_pending(host);
+    assert_eq!(highlighted(host), TARGET);
+}
+
+fn deliver_promotion(host: &Host, request: &DispatchedL2Request, now_ms: u64) -> LxStatus {
     let stamp = &request.stamp;
     let pinyin = "hao hao hao";
     let response = L2ProviderResponse {
@@ -44,13 +50,8 @@ fn install(host: &Host, request: &DispatchedL2Request) {
         .unwrap();
     let generation = host.inner().generation;
     host.inner().set_first_row_count(generation, 2).unwrap();
-    assert_eq!(
-        host.deliver_with_identity_at(validated.as_result(), request.identity, 950)
-            .0,
-        LxStatus::Ok
-    );
-    apply_pending(host);
-    assert_eq!(highlighted(host), TARGET);
+    host.deliver_with_identity_at(validated.as_result(), request.identity, now_ms)
+        .0
 }
 
 fn highlighted(host: &Host) -> String {
@@ -175,4 +176,58 @@ fn revoked_token_keeps_navigated_target() {
 fn revoked_first_slot_returns_to_baseline_default() {
     verify_restored_target(false, 0);
     verify_restored_target(true, 0);
+}
+
+#[test]
+fn zero_delta_republishes_revoked_view_without_cancelling_follow_up() {
+    let host = promoted_host(false);
+    let (key, request, follow) = dispatch_initial_local_l2(&host, activate_local_l2(&host, 2));
+    install(&host, &request);
+    // Set up a navigated view without emitting the separate user navigation event
+    // that would already have cancelled the scheduled follow-up.
+    host.inner().page_size = 3;
+    assert!(host.inner().move_selection(2).unwrap());
+    host.inner().publish().unwrap();
+    let target = highlighted(&host);
+    assert_eq!(target, "号号号");
+    let second = dispatch_follow_up(&host, key, &request, follow);
+    let generation = host.inner().generation;
+    let epoch = host.inner().navigation_epoch;
+    assert_eq!(
+        process(
+            &host,
+            DecodedEvent::MoveSelection {
+                delta: 0,
+                now_ms: 1301
+            }
+        ),
+        ""
+    );
+    assert_eq!(host.inner().generation, generation);
+    assert_eq!(highlighted(&host), target);
+    assert_eq!(deliver_promotion(&host, &second, 1320), LxStatus::Ok);
+    apply_pending(&host);
+    assert_eq!(highlighted(&host), TARGET);
+    assert_eq!(host.inner().navigation_epoch, epoch);
+}
+
+#[test]
+fn zero_delta_without_revocation_still_cancels_follow_up() {
+    let host = promoted_host(false);
+    let (_, _, second) = dispatch_local_l2_follow_up(&host, activate_local_l2(&host, 2));
+    assert_eq!(
+        process(
+            &host,
+            DecodedEvent::MoveSelection {
+                delta: 0,
+                now_ms: 1301
+            }
+        ),
+        ""
+    );
+    assert_eq!(
+        deliver_promotion(&host, &second, 1320),
+        LxStatus::StaleResult
+    );
+    assert!(!host.inner().promotion_pending());
 }

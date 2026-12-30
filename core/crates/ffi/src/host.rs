@@ -1923,6 +1923,14 @@ fn process_decoded(
                 .freeze(&inner.engine, &Frame::default(), generation, 0, 0);
             Ok(frame)
         }
+        DecodedEvent::Space { .. }
+        | DecodedEvent::Select { .. }
+        | DecodedEvent::MoveSelection { delta: 0, .. }
+            if inner.published_projection && !inner.projection_active() =>
+        {
+            // 旧槽位不再有效。只重发 L1，不按旧下标选词，也不冻结刚派发的后续请求。
+            inner.publish()
+        }
         DecodedEvent::MoveSelection { delta, .. } => {
             // 任意导航都冻结迟到的 apply（即使本次没有真正移动）。
             inner.utilities.freeze_inline();
@@ -1947,12 +1955,6 @@ fn process_decoded(
                 inner.generation = inner.generation.wrapping_add(1);
                 inner.rebind_projection_generation();
             }
-            inner.publish()
-        }
-        DecodedEvent::Space { .. } | DecodedEvent::Select { .. }
-            if inner.published_projection && !inner.projection_active() =>
-        {
-            // 旧槽位可能映射到另一个词，甚至超出 L1 范围。先重新发布，再接受选择。
             inner.publish()
         }
         DecodedEvent::Enter { .. } if inner.mixed_v2_active => Err(LxStatus::StaleResult),

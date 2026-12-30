@@ -1070,15 +1070,18 @@ public final class InputController: IMKInputController {
                 })
             controller.trackBPublisher = publisher
             let cBox = MainActorWeakBox<TrackCCoordinator>()
-            let cloud = TrackCCloudSender(makeTransport: { [weak controller] frozen in
-                guard let controller, !controller.cloudSettingsFault, !controller.secureInputProvider(),
-                      let saved = try? controller.configStore.load(), saved.aiEnabled, saved.provider == .cloud,
-                      !saved.privacyMode else { throw CloudRewriteStartFailure.gateClosed }
-                return CloudRewriteTransport(configuration: frozen, settingsStore: settingsStore)
+            let cloud = TrackCCloudSender(makeTransport: { frozen in
+                CloudRewriteTransport(configuration: frozen, settingsStore: settingsStore)
             }, deliver: { cBox.value?.deliver($0) })
             let trackC = TrackCCoordinator(bridge: ai, trackB: coordinator, handleEpoch: epoch,
-                sender: TrackCPolicyRouter.port(policy: { Self.trackCPolicy() }, mock: Self.mockSender(cBox),
-                                                cloud: cloud),
+                sender: TrackCPolicyRouter.port(policy: { [weak controller] in
+                    let policy = Self.trackCPolicy()
+                    guard policy == .cloud else { return policy }
+                    guard let controller, !controller.cloudSettingsFault, !controller.secureInputProvider(),
+                          let saved = try? controller.configStore.load(), saved.aiEnabled, saved.provider == .cloud,
+                          !saved.privacyMode else { return .disabled }
+                    return .cloud
+                }, mock: Self.mockSender(cBox), cloud: cloud),
                 clock: { DispatchTime.now().uptimeNanoseconds / 1_000_000 })
             cBox.value = trackC
             let cHost = TrackCInputHost(controller: controller)

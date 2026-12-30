@@ -49,7 +49,9 @@ public final class TrackCCloudSender {
         do {
             let task = try transport.start(system: request.payload.system, redacted: request.payload.redacted,
                                            gate: gate) { [weak self] result in
-                Task { @MainActor in self?.finish(stamp, result) }
+                Task { @MainActor in
+                    self?.finish(stamp, gate() ? result : .failure(.transport("改写条件已变化")))
+                }
             }
             inflight[stamp.identity.transaction_id] = (stamp, transport, task)
             return true
@@ -96,7 +98,7 @@ public enum TrackCPolicyRouter {
         TrackCSendPort(
             start: { request, gate in
                 switch policy() {
-                case .cloud: return cloud.port.start(request, gate)
+                case .cloud: return cloud.port.start(request) { gate() && policy() == .cloud }
                 case .mockOnly: return mock.start(request, gate)
                 case .disabled: return false
                 }

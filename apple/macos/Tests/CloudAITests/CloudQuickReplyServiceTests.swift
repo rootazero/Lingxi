@@ -8,7 +8,8 @@
 // - transport 注入 fake，不触网。
 
 import Foundation
-import HostSupport
+@testable import HostSupport
+import os
 import TranslationContracts
 import XCTest
 @testable import CloudAI
@@ -22,6 +23,7 @@ final class QuickReplyTransportStub: CloudQuickReplyTransporting, CloudTranslati
     }
 
     private let lock = NSLock()
+    var onSend: (@Sendable () throws -> Void)?
     private var callsStorage: [Call] = []
     private var responseStorage: Result<Data, Error> = .failure(CloudQuickReplyError.invalidResponse)
 
@@ -43,6 +45,7 @@ final class QuickReplyTransportStub: CloudQuickReplyTransporting, CloudTranslati
                                      timeoutInterval: timeoutInterval))
             return responseStorage
         }
+        try onSend?()
         return try response.get()
     }
 }
@@ -73,6 +76,40 @@ final class CloudQuickReplyServiceTests: XCTestCase {
         configStore = nil
         try? FileManager.default.removeItem(at: tempDir)
         super.tearDown()
+    }
+
+    func testQuickReplyRejectsExternalModelChangeAfterSend() async throws {
+        let writer = CloudAISettingsStore(configStore: .init(fileURL: tempDir.appendingPathComponent("config.json")))
+        transport.stub(response: Self.openAIResponse("好"))
+        transport.onSend = { try writer.save(.init(model: "other", apiKey: "test-quick-reply-key")) }
+        do {
+            _ = try await service.generate(input: .init(clipboardMessage: "下午见？", userAuthorizedMemory: nil),
+                                           confirmedTarget: XCTUnwrap(service.destination))
+            XCTFail("stale reply returned")
+        } catch { XCTAssertEqual(error as? CloudQuickReplyError, .invalidConfiguration) }
+        XCTAssertEqual(transport.callCount, 1)
+        XCTAssertEqual(settingsStore.load().model, "other")
+    }
+
+    func testQuickReplyUsesOneSnapshotForBodyAndFinalComparison() async throws {
+        let file = tempDir.appendingPathComponent("config.json")
+        let writer = CloudAISettingsStore(configStore: .init(fileURL: file))
+        let initial = writer.load()
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let store = LingxiConfigurationStore(fileURL: file, beforeRead: {
+            let index = reads.withLock { $0 += 1; return $0 }
+            if index == 2 { try! writer.save(.init(model: "intermediate", apiKey: "different")) }
+            if index == 3 { try! writer.save(initial) }
+        }, beforeWrite: nil)
+        let checked = CloudQuickReplyService(transport: transport, settingsStore: .init(configStore: store))
+        transport.stub(response: Self.openAIResponse("好"))
+        do {
+            _ = try await checked.generate(input: .init(clipboardMessage: "下午见？", userAuthorizedMemory: nil),
+                                            confirmedTarget: XCTUnwrap(service.destination))
+            XCTFail("an intermediate configuration reached transport")
+        } catch { XCTAssertEqual(error as? CloudQuickReplyError, .invalidConfiguration) }
+        XCTAssertEqual(transport.callCount, 0)
+        XCTAssertEqual(reads.withLock { $0 }, 2)
     }
 
     // MARK: - 本地拒绝

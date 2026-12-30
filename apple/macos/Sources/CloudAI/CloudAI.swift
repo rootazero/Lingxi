@@ -300,8 +300,12 @@ public final class CloudRewriteTransport {
         }
         request.httpBody = body
         let task = session.dataTask(with: request)
-        delegate.register(task, completion: completion)
-        guard gate(), settingsStore.load() == settings else {
+        let unchanged: @Sendable () -> Bool = { [settingsStore] in settingsStore.load() == settings }
+        delegate.register(task) { result in
+            if case .success = result, !unchanged() { completion(.failure(.transport("云端设置已变化"))) }
+            else { completion(result) }
+        }
+        guard gate(), unchanged() else {
             delegate.remove(task)
             throw CloudRewriteStartFailure.gateClosed
         }

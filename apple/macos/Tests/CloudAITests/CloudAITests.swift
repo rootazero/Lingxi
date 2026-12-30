@@ -58,11 +58,18 @@ struct CloudAITests {
         try CloudAIConfiguration(endpoint: fixtureEndpoint, model: "fixture-model")
     }
 
-    private static func send(_ text: String = "测试") async throws -> String {
+    private static func send(_ text: String = "测试", rotateKey: Bool = false) async throws -> String {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = CloudAISettingsStore(configStore: LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json")))
         try store.save(CloudAISettings(endpoint: fixtureEndpoint, model: "fixture-model", apiKey: "fixture-key"))
+        if rotateKey {
+            let writer = CloudAISettingsStore(configStore: .init(fileURL: directory.appendingPathComponent("config.json")))
+            MockURLProtocol.install { _ in
+                try writer.save(.init(endpoint: fixtureEndpoint, model: "fixture-model", apiKey: "rotated"))
+                return response(statusCode: 200, body: #"{"choices":[{"message":{"role":"assistant","content":"旧改写"}}]}"#)
+            }
+        }
         let session = CloudRewriteTransport.hardenedConfiguration()
         session.protocolClasses = [MockURLProtocol.self]
         let transport = CloudRewriteTransport(configuration: try configuration(), settingsStore: store, sessionConfiguration: session)
@@ -85,6 +92,12 @@ struct CloudAITests {
             headerFields: statusCode == 302 ? ["Location": "https://cloud-ai.invalid/evil"] : nil
         )!
         return (response, Data(body.utf8))
+    }
+
+    @Test func rewriteRejectsExternalKeyChangeAfterSend() async throws {
+        await #expect(throws: CloudAIServiceError.transport("云端设置已变化")) {
+            try await Self.send(rotateKey: true)
+        }
     }
 
     @Test func configurationRequiresHTTPSAndBuildsCompletionsURL() throws {

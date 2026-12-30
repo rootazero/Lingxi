@@ -236,6 +236,10 @@ public final class CloudQuickReplyService: Sendable {
 
     /// 构造请求：先本地校验剪贴板，再读 config.json 的 key；任一步失败都不触网。
     public func makeRequest(input: CloudQuickReplyInput) throws -> CloudQuickReplyPreparedRequest {
+        try makeRequest(input: input, saved: nil)
+    }
+
+    private func makeRequest(input: CloudQuickReplyInput, saved: CloudAISettings?) throws -> CloudQuickReplyPreparedRequest {
         _ = try CloudQuickReplyPolicy.validatedClipboard(input.clipboardMessage)
         // 记忆长度在请求层再严格校验一次（>上限抛 memoryTooLong，不截断）。
         _ = try CloudQuickReplyPolicy.validatedMemory(input.userAuthorizedMemory, authorized: true)
@@ -243,7 +247,7 @@ public final class CloudQuickReplyService: Sendable {
             // 记忆的敏感判定单独报错，不与剪贴板错误混淆。
             throw CloudQuickReplyError.sensitiveMemory
         }
-        let settings = settingsStore.load()
+        let settings = saved ?? settingsStore.load()
         let apiKey = settings.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty else { throw CloudQuickReplyError.missingAPIKey }
         let configuration: CloudAIConfiguration
@@ -275,12 +279,15 @@ public final class CloudQuickReplyService: Sendable {
                          savedGate: @MainActor @Sendable () -> Bool = { true }) async throws -> String {
         try Task.checkCancellation()
         let saved = settingsStore.load()
-        let prepared = try makeRequest(input: input)
+        let prepared = try makeRequest(input: input, saved: saved)
         if prepared.url.absoluteString != confirmedTarget {
             throw CloudQuickReplyError.invalidConfiguration
         }
-        guard await savedGate(), settingsStore.load() == saved else { throw CloudQuickReplyError.invalidConfiguration }
-        try Task.checkCancellation()
+        func checkSettings() async throws {
+            guard await savedGate(), settingsStore.load() == saved else { throw CloudQuickReplyError.invalidConfiguration }
+            try Task.checkCancellation()
+        }
+        try await checkSettings()
         let data: Data
         do {
             data = try await transport.send(url: prepared.url, body: prepared.body,
@@ -305,7 +312,7 @@ public final class CloudQuickReplyService: Sendable {
             if Task.isCancelled { throw CloudQuickReplyError.cancelled }
             throw CloudQuickReplyError.invalidResponse
         }
-        try Task.checkCancellation()
+        try await checkSettings()
         return try Self.decodeReply(from: data)
     }
 

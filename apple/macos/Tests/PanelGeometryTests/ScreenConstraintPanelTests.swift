@@ -57,6 +57,27 @@ final class ScreenConstraintPanelTests: XCTestCase {
         XCTAssertNil(panel.listView.window)
     }
 
+    func testLookupBackgroundResolvesInPanelAppearanceAfterSwitch() throws {
+        let saved = NSApp.appearance
+        defer { NSApp.appearance = saved }
+        let light = try XCTUnwrap(NSAppearance(named: .aqua))
+        NSApp.appearance = light
+        let panel = panel()
+        defer { panel.hide() }
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        panel.show(frame: frame(texts: ["你", "拟"]), cursorRect: .zero, targetScreen: nil, visible: visible(2))
+        let window = try XCTUnwrap(panel.listView.window)
+        let content = try XCTUnwrap(window.contentView)
+        let visible = window.frame.insetBy(dx: -180, dy: -80)
+        light.performAsCurrentDrawingAppearance {
+            panel.showLookupFeedback("正在补查", visible: visible, cursor: .zero)
+        }
+        let label = try XCTUnwrap(content.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "正在补查" })
+        let background = try XCTUnwrap(label.layer?.backgroundColor)
+        let color = try XCTUnwrap(NSColor(cgColor: background)?.usingColorSpace(.sRGB))
+        XCTAssertLessThan(color.brightnessComponent, 0.5)
+    }
+
     func testLookupFeedbackPreservesEveryScreenCoordinate() throws {
         let saved = NSApp.appearance
         defer { NSApp.appearance = saved }

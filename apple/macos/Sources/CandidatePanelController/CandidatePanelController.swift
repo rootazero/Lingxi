@@ -229,7 +229,9 @@ public final class CandidatePanelController {
         lookupLabel.font = .systemFont(ofSize: 13)
         lookupLabel.textColor = theme.textColor
         lookupLabel.wantsLayer = true
-        lookupLabel.layer?.backgroundColor = theme.panelFill.cgColor
+        panel.effectiveAppearance.performAsCurrentDrawingAppearance {
+            lookupLabel.layer?.backgroundColor = theme.panelFill.cgColor
+        }
         lookupLabel.layer?.cornerRadius = 10
         lookupLabel.frame = region.offsetBy(dx: -panel.frame.minX, dy: -panel.frame.minY).insetBy(dx: 0, dy: 2)
         if lookupLabel.superview == nil { content.addSubview(lookupLabel) }

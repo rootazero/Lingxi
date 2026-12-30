@@ -24,10 +24,12 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         guard let controller = injected ?? InputController(server: nil, delegate: nil, client: nil) else {
             XCTFail("InputController init returned nil"); fatalError()
         }
-        // The IMK initializer uses the process-wide store. Isolate its failure latch across tests.
-        addTeardownBlock { @MainActor in
-            let preferences = PreferencesWindowController(configStore: .shared, presentsWindows: false, activeController: { nil })
-            preferences.confirmCloudRecovery { _ in true }
+        // The isolated IMK store may have no file to confirm. Clear only the test's process-wide latch.
+        if controller.configStore === LingxiConfigurationStore.shared {
+            addTeardownBlock { @MainActor in
+                _ = LingxiConfigurationStore.shared.resumeConfirmedCloud()
+                XCTAssertFalse(LingxiConfigurationStore.shared.cloudSuspended, "Unexpected pause leaked across isolated tests")
+            }
         }
         // 1) 注入隔离 store。
         controller.replaceL2SettingsStore(store)
@@ -303,7 +305,9 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
                                              beforeWrite: { _ in
             if fault.enabled { throw InjectedFailure.write }
         })
-        let (controller, _, _) = makeController(store: L2SettingsStore(configStore: store))
+        let host = try CloudL2HostHarness(test: self, settings: .defaults, consent: nil, seed: false, existingStore: store)
+        let (controller, _, _) = makeController(store: host.store, injected: host.controller)
+        XCTAssertTrue(controller.configStore === store)
         let initialEndpoint = "https://api.deepseek.com"
         let editedEndpoint = "https://api.minimaxi.com"
         let cloudStore = CloudAISettingsStore(configStore: store)

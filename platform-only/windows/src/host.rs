@@ -1690,35 +1690,33 @@ impl WindowsHost {
             }
             return Err(error.settings_message().to_owned());
         }
+        let touches_cloud = involves_cloud || key_changed
+            || next.cloud_endpoint != self.ai_preferences.cloud_endpoint
+            || next.cloud_model != self.ai_preferences.cloud_model
+            || next.cloud_consent != self.ai_preferences.cloud_consent
+            || next.l3_auto_consent != self.ai_preferences.l3_auto_consent;
+        let save_failed = |host: &mut Self, error: String| {
+            host.ai_cloud_save_failed |= touches_cloud;
+            host.ai_admission_open = previous_admission_open && !involves_cloud;
+            error
+        };
         let next_config_revision = self
             .ai_config_revision
             .checked_add(1)
-            .ok_or_else(|| "AI configuration revision exhausted".to_owned())?;
+            .ok_or_else(|| save_failed(self, "AI configuration revision exhausted".to_owned()))?;
         let store = self
             .config_store
             .clone()
-            .ok_or_else(|| "configuration path is unavailable".to_owned())?;
+            .ok_or_else(|| save_failed(self, "configuration path is unavailable".to_owned()))?;
         self.output.revoke_proof();
         let identity_advanced = self.close_ai_admission();
-        if let Err(error) = self.cancel_ai_requests_and_wait() {
-            self.ai_cloud_save_failed |= involves_cloud;
-            self.ai_admission_open = previous_admission_open && !self.ai_cloud_save_failed;
-            return Err(error);
-        }
+        self.cancel_ai_requests_and_wait().map_err(|error| save_failed(self, error))?;
         if !identity_advanced {
-            self.ai_cloud_save_failed |= involves_cloud;
-            self.ai_admission_open = previous_admission_open && !self.ai_cloud_save_failed;
-            return Err("AI output revision exhausted".to_owned());
+            return Err(save_failed(self, "AI output revision exhausted".to_owned()));
         }
-        if let Err(error) = store.save_ai(&next) {
-            self.ai_cloud_save_failed |= involves_cloud || key_changed
-                || next.cloud_endpoint != self.ai_preferences.cloud_endpoint
-                || next.cloud_model != self.ai_preferences.cloud_model
-                || next.cloud_consent != self.ai_preferences.cloud_consent
-                || next.l3_auto_consent != self.ai_preferences.l3_auto_consent;
-            self.ai_admission_open = previous_admission_open && !involves_cloud;
-            return Err(format!("AI settings were not saved: {error}"));
-        }
+        store.save_ai(&next).map_err(|error| {
+            save_failed(self, format!("AI settings were not saved: {error}"))
+        })?;
         self.ai_preferences = next;
         self.ai_config_revision = next_config_revision;
         if let Some(engine) = self.engine.as_mut() {
@@ -1727,6 +1725,7 @@ impl WindowsHost {
                 self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled,
                 &self.ai_preferences,
             ) {
+                self.ai_cloud_save_failed |= touches_cloud;
                 self.error = Some(error.clone());
                 self.error_status = "aiError";
                 return Err(error);
@@ -3972,6 +3971,49 @@ mod tests {
             response_speed: view.response_speed,
             cloud_consent: view.cloud_consent,
             cloud_key: SecretUpdate::Keep,
+        }
+    }
+
+    #[test]
+    fn cloud_check_pauses_only_cloud_when_local_save_cannot_finish() {
+        struct FailedWait;
+        impl crate::ai::AiRequestCancellation for FailedWait {
+            fn cancel(&self) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn wait_for_completion(&self) -> Result<(), String> {
+                Err("wait failed".into())
+            }
+        }
+
+        for reason in [
+            "wait failed",
+            "AI configuration revision exhausted",
+            "AI output revision exhausted",
+            "configuration path is unavailable",
+        ] {
+            let root = std::env::temp_dir().join(format!("lingxi-check-early-{}", std::process::id()));
+            let store = ConfigStore::at(root.join("config.json"));
+            let mut host = WindowsHost::failed(DesktopConfig::default(), Some(store), "test", String::new());
+            host.configure_ai(local_settings(&host)).unwrap();
+            assert!(host.validate_cloud_check().is_ok() && host.ai_admission_open);
+            match reason {
+                "wait failed" => {
+                    host.register_ai_cancellation(Box::new(FailedWait)).unwrap();
+                }
+                "AI configuration revision exhausted" => host.ai_config_revision = u64::MAX,
+                "AI output revision exhausted" => host.ai_output_epoch = u64::MAX,
+                _ => host.config_store = None,
+            }
+            let mut next = local_settings(&host);
+            next.cloud_model = "other-model".into();
+            let error = host.configure_ai(next).err();
+            let check = host.validate_cloud_check();
+            fs::remove_dir_all(root).unwrap();
+            assert_eq!(error.as_deref(), Some(reason));
+            assert_eq!(check, Err("云端发送已暂停，请先核对并保存设置。"), "{reason}");
+            assert!(host.ai_admission_open, "{reason}");
         }
     }
 

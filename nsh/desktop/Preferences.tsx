@@ -745,11 +745,18 @@ export function Preferences(props: {
               </PreferenceFormRow>;
             })}
             <Text style={secondaryStyle()}>{props.checkResult.message}</Text>
-            {props.checkResult.models.length && !props.checkResult.autoFill ? (
+            {props.checkResult.models.length > 0 && !props.checkResult.autoFill ? (
               <Select accessibilityLabel="选择模型" testID="settings-cloud-model"
                 items={props.checkResult.models.map(value => ({ value, title: value }))}
-                value={props.aiDraft.cloudModel}
-                onChange={({ value }) => props.onAiDraftChange({ cloudModel: value })}
+                value={draft().cloudModel}
+                popupStyle={{ padding: 4, backgroundColor: theme().settingsBackground, borderWidth: 1,
+                  borderColor: theme().controlBorder, borderRadius: 6 }}
+                itemClass="focus:bg-blue-100 dark:focus:bg-blue-950"
+                itemStyle={{ minHeight: 28, paddingHorizontal: 8, borderRadius: 4 }}
+                renderItem={item => <Text style={textStyle()}>{item.title}</Text>}
+                onChange={({ value }) => {
+                  if (value !== null && props.checkResult.models.includes(value)) props.onAiDraftChange({ cloudModel: value });
+                }}
                 trigger={<View style={{ padding: 6, borderWidth: 1, borderColor: theme().controlBorder }}>
                   <Text style={textStyle()}>选择模型 ▾</Text>
                 </View>} />

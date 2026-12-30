@@ -259,6 +259,77 @@ struct SettingsTests {
         #expect(key.text == "draft" && key.window === window)
     }
 
+    @Test(.serialized, arguments: [("cloudAPIKey", true), ("cloudEndpoint", true), ("cloudEndpoint", false),
+                                  ("cloudModel", true), ("cloudModel", false)])
+    func cloudSelectionKeepsPendingKeyBeforeEndingEditing(field: String, canSave: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let target = "https://gateway.example/choices/v1"
+        let original = field == "cloudModel" ? target : "https://gateway.example"
+        try store.save(IOSConfiguration().withCloudSettings(endpoint: original, model: "original", apiKey: "saved"))
+        let before = try store.load()
+        let owner = SettingsRuntimeOwner(configuration: before)
+        owner.shouldSave = false
+        let model = SettingsModel(store: store, runtimeOwner: canSave ? nil : owner)
+        let controller = SettingsCategoryViewController(category: .cloud, model: model)
+        controller.checkTransport = IOSBoundedURLSessionTransport(protocolClasses: [CloudCheckProtocol.self])
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let old = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; old?.makeKeyAndVisible() }
+        controller.view.layoutIfNeeded()
+        let views = allSubviews(of: controller.view)
+        func textField(_ id: String) throws -> UITextField {
+            try #require(views.first { $0.accessibilityIdentifier == id } as? UITextField)
+        }
+        let address = try textField("cloudEndpoint")
+        let name = try textField("cloudModel")
+        let key = try textField("cloudAPIKey")
+        let active = try textField(field)
+        let list = try #require(views.first { $0.accessibilityIdentifier == "cloud.models" } as? UIButton)
+        let status = try #require(views.first { $0.accessibilityIdentifier == "cloud.checkStatus" } as? UILabel)
+        try #require(active.becomeFirstResponder() && active.isFirstResponder)
+        address.text = target
+        address.sendActions(for: .editingChanged)
+        name.text = "pending"
+        name.sendActions(for: .editingChanged)
+        key.text = "draft"
+        key.sendActions(for: .editingChanged)
+        list.sendActions(for: .touchUpInside)
+        await controller.checkTask?.value
+        try #require(status.text == "请选择或手填模型 ID。")
+        try #require(active.isFirstResponder && key.text == "draft")
+        let action = try #require(views.compactMap { ($0 as? UIButton)?.menu }.flatMap(\.children).first { $0.title == "chosen" } as? UIAction)
+        UIButton(primaryAction: action).sendActions(for: .primaryActionTriggered)
+        let after = try store.load()
+        #expect(after == before) // Includes the private cloudKeyTarget binding.
+        #expect(owner.saveCount == 0)
+        #expect(active.isFirstResponder)
+        #expect(address.window === window && address.text == target)
+        #expect(name.window === window && name.text == "pending")
+        #expect(key.window === window && key.text == "draft")
+        #expect(status.window === window && status.text?.contains("核对") == true)
+
+        // Discard the key explicitly, then exercise the real save or injected failure.
+        key.text = ""
+        if active !== key {
+            active.resignFirstResponder()
+            if canSave {
+                let saved = try store.load()
+                #expect(saved.cloudEndpoint == "https://gateway.example/choices/v1/chat/completions")
+                #expect(saved.cloudModel == (active === name ? "pending" : "original"))
+                #expect(saved.cloudApiKey == (active === name ? "saved" : nil))
+            } else {
+                #expect(owner.saveCount == 1)
+                #expect(try store.load() == before)
+            }
+        }
+    }
+
     @Test func cloudCheckRejectsDifferentDraftTarget() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

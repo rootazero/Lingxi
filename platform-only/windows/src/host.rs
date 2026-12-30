@@ -1796,6 +1796,14 @@ impl WindowsHost {
         self.engine.as_ref().and_then(FfiHost::pending_l2_request)
     }
 
+    /// The workbench can reuse a fired wake without manufacturing a new identity.
+    pub fn manual_l2(&mut self) -> Result<u32, String> {
+        if !self.ai_workbench_allowed() || self.frame.preedit.is_empty() || self.frame.window_start != 0 {
+            return Ok(ffi::ai_abi::LX_AI_L2_UNAVAILABLE);
+        }
+        self.engine.as_mut().ok_or_else(|| "engine is unavailable".to_owned())?.manual_l2()
+    }
+
     pub fn fire_l2_wake(&mut self, now_ms: u64) -> Result<DesktopSnapshot, String> {
         if !self.ai_workbench_allowed() { return Err("此目标不允许 AI".into()); }
         let engine = self

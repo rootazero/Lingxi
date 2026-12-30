@@ -46,7 +46,11 @@ impl Normalizer {
             self.command_char = None;
             let down = matches!(message, 0x100 | 0x104);
             let extended = bits & (1 << 24) != 0;
+            // Set 1 scan code for the physical slash key, independent of the current layout.
+            let lookup = !extended && (bits >> 16) & 0xff == 0x35 && modifiers.ctrl
+                && !modifiers.shift && !modifiers.alt && !modifiers.meta;
             let logical = match key {
+                _ if lookup => "Slash",
                 0x10 => {
                     if (bits >> 16) & 0xff == 0x36 {
                         "ShiftRight"
@@ -91,7 +95,7 @@ impl Normalizer {
             };
             let command = matches!(key, 0x08 | 0x09 | 0x0d | 0x1b | 0x21 | 0x22 | 0x25..=0x28);
             let consume =
-                message == 0x100 && command && !modifiers.ctrl && !modifiers.alt && !modifiers.meta;
+                message == 0x100 && (lookup || (command && !modifiers.ctrl && !modifiers.alt && !modifiers.meta));
             if consume && matches!(key, 0x08 | 0x09 | 0x0d | 0x1b) {
                 self.command_char = Some(key as u16);
             }

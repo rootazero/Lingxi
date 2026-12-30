@@ -182,6 +182,80 @@ fn enable_l2(host: &mut WindowsHost, slots: u8) {
 }
 
 #[test]
+fn manual_l2_uses_current_wake_without_moving_selection_or_dispatching_twice() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 1);
+    assert_eq!(host.manual_l2().unwrap(), 0);
+    let frame = host.process_key(key("ni"));
+    host.set_l2_first_row_count(frame.generation, 2).unwrap();
+    let (_, deadline, _) = host.pending_l2_wake().unwrap();
+    assert_eq!(host.manual_l2().unwrap(), 1);
+    let request = host.pending_l2_request().unwrap();
+    assert_eq!(host.manual_l2().unwrap(), 2);
+    assert!(host.fire_l2_wake(deadline).is_err());
+    assert_eq!(host.pending_l2_request(), Some(request.clone()));
+    assert_eq!(host.snapshot(), frame);
+    let result = valid_result(&host, "你妮", "ni");
+    host.deliver_l2_result(&result, request.deadline_ms - 1).unwrap();
+    assert_eq!(host.manual_l2().unwrap(), 3);
+    assert!(host.pending_l2_request().is_none());
+    let overlay = host.l2_overlay().unwrap();
+    assert_eq!(overlay.token_ids.len(), 1);
+    assert_eq!(host.snapshot(), frame);
+    host.process_key(key("h"));
+    assert!(host.l2_overlay().is_none());
+    assert!(host.fail_l2_request(&request, deadline).is_err());
+}
+
+#[test]
+fn manual_l2_keeps_a_browsed_page_and_a_partially_selected_prefix() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 1);
+    host.process_key(key("nihao"));
+    let mut frame = host.move_page(1);
+    assert!(frame.window_start > 0);
+    assert_eq!(host.manual_l2().unwrap(), 0);
+    assert_eq!(host.snapshot(), frame);
+    frame = host.move_page(-1);
+    loop {
+        if let Some(index) = frame.candidates.iter().position(|c| c.text == "你" && c.key_span == 2) {
+            frame = host.select(frame.window_start + index as u32);
+            break;
+        }
+        assert!(frame.has_more);
+        frame = host.move_page(1);
+    }
+    assert!(frame.commit.is_empty());
+    assert!(frame.preedit.iter().any(|segment| segment.text == "你"));
+    let before = host.output_snapshot();
+    let _ = host.manual_l2().unwrap();
+    assert_eq!(host.snapshot(), frame);
+    assert_eq!(host.output_snapshot(), before);
+}
+
+#[test]
+fn manual_l2_reuses_automatic_request_and_allows_retry_after_failure() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 1);
+    host.process_key(key("ni"));
+    let (_, deadline, _) = host.pending_l2_wake().unwrap();
+    // Manual entry samples the live monotonic clock, so don't advance Rust into the future.
+    std::thread::sleep(std::time::Duration::from_millis(deadline.saturating_sub(host.ai_now_ms())));
+    host.fire_l2_wake(host.ai_now_ms()).unwrap();
+    let request = host.pending_l2_request().unwrap();
+    assert_eq!(host.manual_l2().unwrap(), 2);
+    host.fail_l2_request(&request, host.ai_now_ms()).unwrap();
+    assert_eq!(host.manual_l2().unwrap(), 1);
+    assert_ne!(host.pending_l2_request(), Some(request));
+}
+
+#[test]
 fn persisted_provider_is_applied_on_create_and_reload_without_fallback() {
     let _guard = TEST_LOCK.lock().unwrap();
     let dir = TestDir::new();
@@ -723,6 +797,7 @@ fn native_inputs_keep_scope_until_focus_loss_then_reactivate_once() {
     let (second_generation, _, _) = host.pending_l2_wake().unwrap();
     assert_eq!(second_generation, first_generation + 1);
     host.process_input(native_input(InputPhase::FocusLost, ""));
+    assert_eq!(host.manual_l2().unwrap(), 0);
     assert!(host.pending_l2_wake().is_none());
     assert!(host.pending_l2_request().is_none());
     host.process_input(native_input(InputPhase::Text, "a"));
@@ -748,6 +823,7 @@ fn focus_loss_rejects_retained_versioned_request_result_and_old_wake() {
     let request = host.pending_l2_request().unwrap();
     let payload = valid_result(&host, "你妮", "ni");
     host.process_input(native_input(InputPhase::FocusLost, ""));
+    assert_eq!(host.manual_l2().unwrap(), 0);
     assert!(host.pending_l2_wake().is_none());
     assert!(host.pending_l2_request().is_none());
     assert!(host

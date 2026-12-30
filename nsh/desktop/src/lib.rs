@@ -1100,7 +1100,11 @@ impl DesktopHost {
     }
     /// No host borrow or FFI handle crosses the await/worker boundary.
     pub async fn advance_ai(this: Instance<Self>) -> ai_bridge::AiStateObject {
-        ai_bridge::advance(this).await
+        ai_bridge::advance(this, None).await
+    }
+    /// Use the current workbench composition and the same provider admission path.
+    pub async fn manual_l2(this: Instance<Self>, generation: u64) -> ai_bridge::AiStateObject {
+        ai_bridge::advance(this, Some(generation)).await
     }
     /// Reports the real candidate layout count, not a provider trust decision.
     pub fn set_ai_first_row(&mut self, generation: u64, count: u32) {

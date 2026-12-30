@@ -1,5 +1,48 @@
 import { expect, open, test } from "nsh/test";
 
+test("automatic bridge failure keeps L1 available without manual feedback", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 560,
+    host: { params: { controlledCapture: true, unavailableCaptureSessions: [1], rejectAutomatic: true } },
+  });
+  await app.press("拼音输入框");
+  await app.keyboard.press("a");
+  expect(app.texts()).toContain("编码：nihaoa");
+  expect(app.texts()).not.toContain("原生 AI 任务未完成；L1 仍可使用");
+  expect(app.texts()).not.toContain("补查失败");
+});
+
+test("captured physical Control Slash keeps focus and the current page", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 560, host: { params: { controlledCapture: true, injectLookup: true, observeFocusLost: true } },
+  });
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("没有新增");
+  expect(app.texts()).toContain("编码：nihao");
+  expect(app.texts()).toContain("你好");
+  expect(app.texts()).toContain("focusLost calls: 0");
+});
+
+test("manual lookup preserves the focused composition and leaves ordinary keys available", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 360, host: { params: { controlledCapture: true, unavailableCaptureSessions: [1], observeKeys: true, observeFocusLost: true } },
+  });
+  await app.press("拼音输入框");
+  // The unavailable capture already released its owner once before fallback bound the keys.
+  expect(app.texts()).toContain("focusLost calls: 1");
+  expect(app.shows("AI 补查")).toBe(true);
+  await app.press("AI 补查");
+  expect(app.texts()).toContain("没有新增");
+  expect(app.texts()).toContain("编码：nihao");
+  await app.keyboard.press("ctrl+/");
+  expect(app.texts()).toContain("当前无法补查");
+  expect(app.texts()).toContain("focusLost calls: 1");
+  expect(app.texts()).toContain("processKey calls: 0");
+  await app.keyboard.press("a");
+  expect(app.texts()).not.toContain("当前无法补查");
+  expect(app.texts()).toContain("编码：nihaoa");
+});
+
 test("Workbench refreshes the mounted Dictionary summary after a live base switch", async () => {
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 700, host: { params: { dictionaryLibrary: {

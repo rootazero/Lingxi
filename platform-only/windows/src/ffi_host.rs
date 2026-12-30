@@ -412,6 +412,10 @@ impl FfiHost {
         self.l2.pending_wake()
     }
 
+    pub(crate) fn manual_l2(&mut self) -> Result<u32, String> {
+        self.l2.manual_l2(self.handle.as_ptr(), self.now_ms())
+    }
+
     pub(crate) fn fire_l2_wake(&mut self, now_ms: u64) -> Result<(), String> {
         let wake = self
             .l2

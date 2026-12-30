@@ -53,7 +53,7 @@ const keys = [
   "backspace", "enter", "escape", "tab", "space",
   "up", "down", "left", "right", "pageup", "pagedown",
   "shift+tab", "shift+enter", "shift+space",
-  "ctrl+a", "alt+a",
+  "ctrl+a", "alt+a", "ctrl+/",
 ];
 
 export function Workbench(props: {
@@ -139,7 +139,27 @@ export function Workbench(props: {
   const dictionary = signal(controller.state.dictionary);
   const dictionaryUpdates = signal<DictionaryUpdateState | null>(null);
 
+  const lookupFeedback = signal<{ generation: number; message: string } | null>(null);
+  function lookupFailed(generation: number) {
+    const feedback = lookupFeedback();
+    if (alive && inputPreviewFocused() && feedback?.generation === generation && snapshot().generation === generation
+      && (!feedback.message || feedback.message === "正在补查")) {
+      lookupFeedback.set({ generation, message: "补查失败" });
+    }
+  }
+  function manualLookup() {
+    if (!inputPreviewFocused() || !snapshot().preedit.length || inputState().mode !== "chinese") return;
+    const generation = snapshot().generation;
+    const displayed = aiState().promoted || aiState().words.some(word => word.generation === generation);
+    lookupFeedback.set(displayed ? null : { generation, message: "正在补查" });
+    void host.manualL2(generation).then(() => {
+      if (!alive || !inputPreviewFocused() || snapshot().generation !== generation) return;
+      refreshNativeAi();
+    }).catch(() => lookupFailed(generation));
+  }
+
   function releaseNativeCapture() {
+    lookupFeedback.set(null);
     highlightedAi.set(null);
     captureGeneration += 1;
     releaseKeymap();
@@ -177,6 +197,8 @@ export function Workbench(props: {
     releaseKeymap();
     if (!inputPreviewOpen() || !inputPreviewFocused() || captureRequested() || captureEnabled()) return;
     const unbind = keys.map((keystroke) => keymap.bind(keystroke, (event) => {
+      if (keystroke === "ctrl+/") { manualLookup(); return; }
+      lookupFeedback.set(null);
       highlightedAi.set(null);
       controller.key(event.keystroke);
       synchronize();
@@ -336,9 +358,8 @@ export function Workbench(props: {
     inputState.set(controller.inputState());
     aiState.set(host.aiState());
     if (runAi && alive) {
-      void host.advanceAi().then(() => refreshNativeAi()).catch(() => {
-        if (alive) aiBridgeError.set("原生 AI 任务未完成；L1 仍可使用");
-      });
+      const generation = snapshot().generation;
+      void host.advanceAi().then(() => refreshNativeAi()).catch(() => lookupFailed(generation));
     }
     dictionary.set(controller.state.dictionary);
     dictionaryUpdates.set(controller.state.dictionaryUpdates);
@@ -346,6 +367,8 @@ export function Workbench(props: {
 
   function pollDictionaryUpdates() {
     if (!alive) return;
+    const feedback = lookupFeedback();
+    if (feedback?.message) lookupFeedback.set(feedback.message === "正在补查" ? { ...feedback, message: "" } : null);
     controller.pollDictionaryUpdates();
     synchronize(false);
     dictionaryTimer = setTimeout(pollDictionaryUpdates, 2000);
@@ -371,6 +394,12 @@ export function Workbench(props: {
     if (!alive) return;
     controller.adoptSnapshot(host.snapshot());
     synchronize(false);
+    const feedback = lookupFeedback();
+    if (!feedback || !inputPreviewFocused() || feedback.generation !== snapshot().generation) return;
+    const message = aiState().l2Status;
+    if (message !== "正在补查") {
+      lookupFeedback.set(["没有新增", "当前无法补查", "补查失败"].includes(message) ? { ...feedback, message } : null);
+    }
   }
 
   function setCloudConsent(scope: string, granted: boolean, target: string) {
@@ -391,6 +420,12 @@ export function Workbench(props: {
 
   function handleInput(input: { phase: string; logicalKey: string; decodedText: string; shift: boolean; ctrl: boolean; alt: boolean; meta: boolean; capsLock: boolean; altGr: boolean; repeat: boolean }) {
     const nativeInput = { ...input, phase: input.phase as WindowInput["phase"] };
+    if (input.phase === "key_down" && input.logicalKey === "Slash" && input.ctrl && !input.shift && !input.alt && !input.meta) {
+      controller.input(nativeInput);
+      manualLookup();
+      return;
+    }
+    if (input.phase === "key_down" || input.phase === "text") lookupFeedback.set(null);
     const unmodified = !input.ctrl && !input.alt && !input.meta && !input.altGr;
     const focused = highlightedAi();
     const navigation = unmodified && input.phase === "key_down"
@@ -420,7 +455,7 @@ export function Workbench(props: {
       }
     }
     if (input.phase === "text" || input.phase === "focus_lost"
-      || (input.phase === "key_down" && !["Unidentified", "ShiftLeft", "ShiftRight"].includes(input.logicalKey))) {
+      || (input.phase === "key_down" && !["Unidentified", "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight"].includes(input.logicalKey))) {
       highlightedAi.set(null);
     }
     controller.input(nativeInput);
@@ -856,7 +891,12 @@ export function Workbench(props: {
               </Button>
             </View>
             <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{aiState().availability}</Text>
-            <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{aiState().l2Status} {aiState().l3Status}</Text>
+            <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <Button accessibilityLabel="AI 补查" disabled={!snapshot().preedit.length || inputState().mode !== "chinese"}
+                onPress={manualLookup}><Text style={{ fontSize: 13, color: theme().candidateText }}>AI 补查</Text></Button>
+              <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{lookupFeedback()?.generation === snapshot().generation ? lookupFeedback()?.message : ""}</Text>
+              <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{aiState().l3Status}</Text>
+            </View>
             <Text style={{ fontSize: 12, color: theme().errorText }}>{aiBridgeError()}</Text>
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
             <Text style={{ fontSize: 13, color: theme().candidateText }}>已提交：{committedText() || "—"}</Text>

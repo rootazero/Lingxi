@@ -1,4 +1,5 @@
 import { host, mount, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
 import { SettingsWindow } from "./SettingsWindow";
 import { Workbench } from "./Workbench";
 import { CandidateTextMeasurement, LibraryDialog, OwnedWindowInput } from "./native";
@@ -89,6 +90,12 @@ function ControlledCapture(props: ControlledCaptureProps) {
     observedCaptureSession.set(props.session);
     observedCaptureActive.set(props.active);
     controlledCaptureSession = props.session;
+  }
+  if (host.params.injectLookup === true) {
+    return <Button accessibilityLabel="fixture-control-slash" onPress={() => props.onInput({
+      input: { session: props.session, input: { phase: "key_down", logicalKey: "Slash", decodedText: "", ctrl: true,
+        shift: false, alt: false, meta: false, capsLock: false, altGr: false, repeat: false } },
+    })}><Text>fixture-control-slash</Text></Button>;
   }
   return <View />;
 }
@@ -354,7 +361,14 @@ const fakeHost: WorkbenchHost = {
   },
   aiState: fixtureAiState,
   setAiFirstRow: () => {},
-  advanceAi: async () => fixtureAiState(),
+  advanceAi: async () => {
+    if (host.params.rejectAutomatic) throw new Error("fixture unavailable");
+    return fixtureAiState();
+  },
+  manualL2: async () => {
+    fixtureAi.l2Status = fixtureAi.l2Status === "没有新增" ? "当前无法补查" : "没有新增";
+    return fixtureAiState();
+  },
   setCloudConsent: (scope, granted, target) => {
     host.post("setCloudConsent", { scope, granted, target });
     if (typeof host.params.targetAtConsent === "string") fixtureAi = { ...fixtureAi, cloudTarget: host.params.targetAtConsent };

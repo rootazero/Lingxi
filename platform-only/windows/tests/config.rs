@@ -153,13 +153,15 @@ fn unknown_platform_fields_survive_ai_write() {
     let dir = TestDir::new("ai-unknown-preserved");
     let (store, path) = store_with_json(
         &dir,
-        r#"{"l3_auto_sentence_correction":true,"l3_auto_future":{"granted":true},"platformOnly":{"value":9}}"#,
+        r#"{"l3_auto_sentence_correction":true,"l3_auto_future":{"granted":true},"platformOnly":{"value":9},"manualL2Hotkey":{"keyCode":44,"modifiers":262144}}"#,
     );
     store.save_ai(&store.load_ai().unwrap()).unwrap();
     let document: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(document["l3_auto_sentence_correction"], true);
     assert_eq!(document["l3_auto_future"]["granted"], true);
     assert_eq!(document["platformOnly"]["value"], 9);
+    assert_eq!(document["manualL2Hotkey"]["keyCode"], 44);
+    assert_eq!(document["manualL2Hotkey"]["modifiers"], 262144);
 }
 
 #[test]

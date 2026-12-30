@@ -225,34 +225,63 @@ fn disposed() -> AiStateObject {
 }
 
 /// Follow one canonical Scheduler wake, never a second debounce/polling loop.
-pub async fn advance(this: Instance<DesktopHost>) -> AiStateObject {
-    let wake = this.with_mut(|s| {
-        s.revalidate_workbench_target();
-        let wake = s
-            .host
-            .pending_l2_wake()
-            .map(|wake| (identity(&s.host), wake));
-        if wake.is_none() || wake == s.ai.last_wake {
-            return None;
-        }
-        s.ai.last_wake = wake;
-        s.ai.l2_identity = Some(identity(&s.host));
-        s.ai.l2_status = "L2：等待原生 Scheduler".into();
-        wake.map(|(id, w)| (id, w, w.1.saturating_sub(s.host.ai_now_ms())))
-    });
-    if let Some((id, wake, delay)) = wake {
+pub async fn advance(this: Instance<DesktopHost>, manual_generation: Option<u64>) -> AiStateObject {
+    let manual = manual_generation.is_some();
+    let wake = if manual {
+        None
+    } else {
+        this.with_mut(|s| {
+            s.revalidate_workbench_target();
+            let wake = s
+                .host
+                .pending_l2_wake()
+                .map(|wake| (identity(&s.host), wake));
+            if wake.is_none() || wake == s.ai.last_wake {
+                return None;
+            }
+            s.ai.last_wake = wake;
+            s.ai.l2_identity = Some(identity(&s.host));
+            s.ai.l2_status = "L2：等待原生 Scheduler".into();
+            wake.map(|(id, w)| (id, w, w.1.saturating_sub(s.host.ai_now_ms())))
+        })
+    };
+    if let Some((_, _, delay)) = wake {
         timer(Duration::from_millis(delay)).await;
         if this.is_disposed() {
             return disposed();
         }
+    }
+    if manual || wake.is_some() {
         let job = this.with_mut(|s| {
             s.revalidate_workbench_target();
-            if identity(&s.host) != id || s.host.pending_l2_wake() != Some(wake) {
-                return None;
-            }
             let now = s.host.ai_now_ms();
-            if s.host.fire_l2_wake(now).is_err() {
-                return None;
+            if let Some((id, wake, _)) = wake {
+                if identity(&s.host) != id || s.host.pending_l2_wake() != Some(wake) {
+                    return None;
+                }
+                if s.host.fire_l2_wake(now).is_err() {
+                    return None;
+                }
+            } else {
+                if Some(s.host.snapshot().generation) != manual_generation {
+                    return None;
+                }
+                s.ai.l2_identity = Some(identity(&s.host));
+                match s.host.manual_l2() {
+                    Ok(1) => s.ai.l2_status = "正在补查".into(),
+                    Ok(2) => {
+                        s.ai.l2_status = "正在补查".into();
+                        return None;
+                    }
+                    Ok(3) => {
+                        s.ai.l2_status.clear();
+                        return None;
+                    }
+                    _ => {
+                        s.ai.l2_status = "当前无法补查".into();
+                        return None;
+                    }
+                }
             }
             let pending = s.host.pending_l2_request()?;
             let request = admission(&s.host, CLOUD_L2_FIELD_SCOPE);
@@ -264,14 +293,20 @@ pub async fn advance(this: Instance<DesktopHost>) -> AiStateObject {
             };
             match result {
                 Ok(job) => {
-                    s.ai.l2_status = "L2：请求中".into();
+                    if !manual {
+                        s.ai.l2_status = "L2：请求中".into();
+                    }
                     Some((job, id, pending))
                 }
                 Err(e) => {
                     if e != lingxi_windows::provider::LocalL2Error::AlreadyStarted {
                         let _ = s.host.fail_l2_request(&pending, now);
                     }
-                    s.ai.l2_status = format!("L2：未发送（{e:?}）");
+                    s.ai.l2_status = if manual {
+                        "当前无法补查".into()
+                    } else {
+                        format!("L2：未发送（{e:?}）")
+                    };
                     None
                 }
             }
@@ -286,24 +321,42 @@ pub async fn advance(this: Instance<DesktopHost>) -> AiStateObject {
                 let now = s.host.ai_now_ms();
                 let Ok(c) = completion else {
                     if identity(&s.host) == id && s.host.fail_l2_request(&pending, now).is_ok() {
-                        s.ai.l2_status = "L2：服务任务失败".into();
+                        s.ai.l2_status = if s.ai.l2_status == "正在补查" {
+                            "补查失败"
+                        } else {
+                            "L2：服务任务失败"
+                        }
+                        .into();
                     }
                     return;
                 };
+                let current = s.host.pending_l2_request().as_ref() == Some(&pending);
                 let result = s.host.complete_local_l2_request(c, now);
-                if identity(&s.host) != id {
+                if !current || identity(&s.host) != id {
                     return;
                 }
                 if result.is_err() {
                     let _ = s.host.fail_l2_request(&pending, now);
                 }
-                s.ai.l2_identity = None;
+                let feedback = s.ai.l2_status == "正在补查";
                 s.ai.l2_status = match result {
+                    Ok(_)
+                        if feedback
+                            && !s.host.l2_promotion_installed()
+                            && !s.host.l2_overlay().is_some_and(|o| !o.token_ids.is_empty()) =>
+                    {
+                        "没有新增".into()
+                    }
+                    Ok(_) if feedback => String::new(),
+                    Err(_) if feedback => "补查失败".into(),
                     Ok(_) => "L2：原生结果已校验".into(),
                     Err(e) => format!("L2：结果未应用（{e:?}）"),
                 };
             });
         }
+    }
+    if manual {
+        return this.with_mut(|s| s.ai.snapshot(&s.host));
     }
     if this.is_disposed() {
         return disposed();

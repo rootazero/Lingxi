@@ -5,6 +5,20 @@ const UP: u32 = 0x101;
 const CHAR: u32 = 0x102;
 
 #[test]
+fn manual_lookup_matches_the_physical_slash_and_control_only() {
+    let mut input = Normalizer::default();
+    let ctrl = Modifiers { ctrl: true, ..Default::default() };
+    for key in [0xbf, 0xbd] {
+        let (consumed, events) = input.message(DOWN, key, 0x35 << 16, ctrl);
+        assert!(consumed);
+        assert_eq!(events[0].logical_key, "Slash");
+        assert!(!input.message(DOWN, key, 0x34 << 16, ctrl).0);
+        assert!(!input.message(DOWN, key, 0x135 << 16, ctrl).0);
+        assert!(!input.message(DOWN, key, 0x35 << 16, Modifiers { shift: true, ..ctrl }).0);
+    }
+}
+
+#[test]
 fn window_input_decodes_utf16_pair_and_actual_char_repeat_count() {
     let mut input = Normalizer::default();
     assert!(

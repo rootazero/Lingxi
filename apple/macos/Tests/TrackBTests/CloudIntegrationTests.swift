@@ -72,6 +72,27 @@ final class CloudL2IntegrationTests: XCTestCase {
         XCTAssertEqual(messages, ["当前无法补查"])
     }
 
+    func testManualRepeatEndsOnFreshSlashWithoutKeyUp() throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: CloudL2Fixtures.consent)
+        func slash(repeated: Bool) throws -> Bool {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 2, windowNumber: 0, context: nil, characters: "/", charactersIgnoringModifiers: "/",
+                isARepeat: repeated, keyCode: 44))
+            return h.controller.handle(event, client: h.client)
+        }
+        h.type("ni")
+        try control(h, down: true)
+        XCTAssertTrue(try lookup(h))
+        try control(h, down: false)
+        XCTAssertTrue(try slash(repeated: true))
+        XCTAssertEqual(h.client.insertions.count, h.baselineInsertions)
+        XCTAssertTrue(h.coordinator.canLookup)
+        XCTAssertTrue(try slash(repeated: false))
+        XCTAssertEqual(h.client.markedText, "ni/")
+        XCTAssertTrue(try slash(repeated: true))
+        XCTAssertEqual(h.client.markedText, "ni//")
+    }
+
     func testManualRepeatPreservesFirstDecisionAfterTerminalState() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
         XCTAssertFalse(try lookup(h))

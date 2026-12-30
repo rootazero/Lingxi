@@ -2476,17 +2476,17 @@ public final class InputController: IMKInputController {
         }
         if event.type == .keyDown {
             nonisolated(unsafe) let controller = self
+            if !event.isARepeat { lookupPress = nil }
             if event.isARepeat, let lookupPress, lookupPress.keyCode == event.keyCode {
                 return lookupPress.consumed
             }
             if config.manualL2Hotkey?.matches(event) == true, let client = sender as? any IMKTextInput,
                hostContext.sync({ session?.client === client }) {
-                let consumed = !event.isARepeat && MainActor.assumeIsolated { controller.lookupCurrentComposition() }
+                guard !event.isARepeat else { return false }
+                let consumed = MainActor.assumeIsolated { controller.lookupCurrentComposition() }
                 lookupPress = (event.keyCode, consumed)
                 if consumed { return true }
             } else if let trackB { MainActor.assumeIsolated { trackB.dismissLookup() } }
-        } else if event.type == .keyUp, lookupPress?.keyCode == event.keyCode {
-            lookupPress = nil
         }
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
             l2PendingEdit = nil

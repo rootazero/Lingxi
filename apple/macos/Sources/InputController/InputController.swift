@@ -141,6 +141,7 @@ public final class InputController: IMKInputController {
     @MainActor var utilityRefreshTimer: Timer?
     @MainActor var translationPanel: TranslationPanelController?
     @MainActor var translationExecutor: TranslationExecutor?
+    @MainActor var localTranslationOverride: TranslationExecutor.Run?
     @MainActor var cloudTranslationService = CloudTranslationService()
     @MainActor var translationTarget: UInt64?
     @MainActor var translationProviderRevision: UInt64 = 0

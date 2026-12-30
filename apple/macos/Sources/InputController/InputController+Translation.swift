@@ -51,8 +51,9 @@ extension InputController {
             && (["127.0.0.1", "::1", "[::1]"].contains(approved?.host ?? "")
                 || !(settings.cloudApiKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             && !settings.cloudModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let local = localTranslationOverride
         let configured = settings.provider == .cloud ? cloudConfigured
-            : FileManager.default.fileExists(atPath: HYMTModelCatalog.installedURL.path)
+            : local != nil || FileManager.default.fileExists(atPath: HYMTModelCatalog.installedURL.path)
         let secureInputProvider = self.secureInputProvider
         let service = cloudTranslationService
         let store = configStore
@@ -66,6 +67,7 @@ extension InputController {
         translationExecutor = TranslationExecutor(run: { request, onPhase in
             guard !secureInputProvider() else { throw CloudTranslationError.notConfigured }
             if request.providerKind == .local {
+                if let local { return try await local(request, onPhase) }
                 return try await LocalTranslationService.shared.translate(request, onPhase: onPhase)
             }
             return try await service.translate(request, endpoint: settings.cloudEndpoint,

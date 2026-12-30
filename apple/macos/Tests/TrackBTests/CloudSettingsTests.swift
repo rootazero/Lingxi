@@ -176,6 +176,49 @@ final class CloudL2SettingsTests: XCTestCase {
         XCTAssertEqual(h.controller.utilityFrameSnapshot?.translation?.draft, "保留")
     }
 
+    func testPausedSwitchToCloudAndDisableStopsLocalTranslation() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: nil)
+        let store = h.controller.configStore
+        h.controller.reloadConfigurationMirrorFromStore()
+        XCTAssertThrowsError(try InputController.saveCloudChange(store: store) { throw CocoaError(.fileWriteNoPermission) })
+        var calls = 0
+        var release: CheckedContinuation<Void, Never>?
+        let hold: @MainActor @Sendable () async -> Void = {
+            calls += 1
+            if calls == 1 { await withCheckedContinuation { release = $0 } }
+        }
+        h.controller.localTranslationOverride = { request, _ in
+            await hold()
+            return .init(request: request, text: "late")
+        }
+        let probe = TranslationProbe()
+        try enterTranslation(h, transport: probe)
+        await h.settle { release != nil }
+        XCTAssertEqual(calls, 1)
+        let executor = h.controller.translationExecutor
+        try InputController.saveCloudChange(store: store) { try store.save(store.load()) }
+        XCTAssertTrue(h.controller.translationExecutor === executor)
+        let editor = TranslationSettingsController(store: store)
+        try editor.reload()
+        editor.configuration.provider = .cloud
+        editor.configuration.aiEnabled = false
+        editor.save()
+        XCTAssertTrue(store.cloudSuspended)
+        XCTAssertFalse(try store.load().aiEnabled)
+        XCTAssertEqual(try store.load().provider, .cloud)
+        release?.resume()
+        await h.quiesce()
+        let frame = try XCTUnwrap(h.controller.utilityFrameSnapshot?.translation)
+        XCTAssertEqual(frame.draft, "保留")
+        XCTAssertNil(frame.result)
+        h.controller.runTranslationCommand(.translationEdit(revision: frame.sourceRevision, start: 0, end: 0, replacement: "再"), client: h.client)
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(h.controller.utilityFrameSnapshot?.translation?.draft, "再保留")
+        XCTAssertNil(h.controller.utilityFrameSnapshot?.translation?.result)
+        XCTAssertEqual(calls, 1)
+        XCTAssertTrue(probe.urls.isEmpty)
+    }
+
     func testVoiceChangesPreserveTranslationDraftAndExecutor() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
         let store = h.controller.configStore

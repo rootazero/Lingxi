@@ -368,6 +368,10 @@ final class SettingsModel {
 
     var cloudChangePending: Bool { store.cloudChangePending }
 
+    func cloudSettingsAreCurrent(_ displayed: IOSConfiguration) -> Bool {
+        !store.cloudChangePending && (try? store.load()) == displayed && !store.cloudChangePending
+    }
+
     func resumeCloud(confirmed: IOSConfiguration) -> Bool {
         do {
             guard try store.resumeCloud(confirmed: confirmed) else {

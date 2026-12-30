@@ -6,6 +6,31 @@ import LingxiIOSAI
 
 @MainActor
 struct IOSVoiceCloudRefinerTests {
+    @Test func customAndPresetChatParameters() throws {
+        func body(_ host: String, _ model: String) throws -> [String: Any] {
+            let settings = try IOSCloudSettings(endpoint: "https://" + host, model: model)
+            let data = try IOSVoiceCloudCodec.requestBody(text: "你好", locale: Locale(identifier: "zh"), settings: settings, speed: .fast)
+            return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        for model in ["deepseek-chat", "minimax-text-01", "o3", "reasoning"] {
+            let custom = try body("gateway.example", model)
+            #expect(Set(custom.keys) == ["model", "messages", "stream"])
+            #expect(custom["stream"] as? Bool == false)
+            #expect(custom["model"] as? String == model)
+        }
+        let mini = try body("api.minimaxi.com", "MiniMax-Text-01")
+        let deep = try body("api.deepseek.com", "deepseek-chat")
+        #expect(mini["enable_thinking"] as? Bool == false)
+        #expect(mini["response_format"] == nil)
+        #expect(deep["reasoning_effort"] as? String == "none")
+        for fields in [mini, deep] {
+            #expect(fields["max_tokens"] as? Int == 512)
+            #expect(fields["stream"] as? Bool == false)
+            #expect((fields["messages"] as? [Any])?.count == 2)
+        }
+        #expect(mini.count == 5 && deep.count == 5)
+    }
+
     @Test func legacyKeyAndSpacedModelRequireVoiceConsentOnly() async throws {
         let original = try cloudConfiguration(consent: false)
         var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(original)) as? [String: Any])

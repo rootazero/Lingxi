@@ -1,3 +1,4 @@
+import LingxiAIShared
 import LingxiIOSAI
 import LingxiIOSRustBridge
 import LingxiIOSShared
@@ -32,6 +33,12 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     private let statusLabel = UILabel()
     private weak var endpointField: UITextField?
     private weak var modelField: UITextField?
+    private weak var keyField: UITextField?
+    private let checkDestination = UILabel()
+    private let checkStatus = UILabel()
+    private let modelChoices = UIButton(type: .system)
+    var checkTransport: any IOSAICloudTransport = IOSBoundedURLSessionTransport()
+    private(set) var checkTask: Task<Void, Never>?
     private var auxiliaryImportRule = AuxiliaryRule.none
     private let auxiliaryTableList = DictionaryResourceListView(identifierPrefix: "dictionary.auxiliary")
     private let otherResourceList = DictionaryResourceListView(identifierPrefix: "dictionary.resource")
@@ -119,7 +126,13 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         return status + " 本机不可用时保留本地 L1 输入，不会自动切换云端。"
     }
 
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        cancelCheck()
+    }
+
     private func renderRows() {
+        cancelCheck()
         for arranged in stack.arrangedSubviews {
             stack.removeArrangedSubview(arranged)
             arranged.removeFromSuperview()
@@ -138,6 +151,17 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             stack.addArrangedSubview(row)
         }
         if category == .cloud {
+            checkDestination.numberOfLines = 0
+            checkDestination.lineBreakMode = .byCharWrapping
+            checkDestination.font = .preferredFont(forTextStyle: .footnote)
+            checkStatus.numberOfLines = 0
+            checkStatus.accessibilityIdentifier = "cloud.checkStatus"
+            modelChoices.setTitle("选择模型 ID", for: .normal)
+            modelChoices.showsMenuAsPrimaryAction = true
+            updateCheckDestination()
+            stack.addArrangedSubview(row(title: "服务检查", controls: [checkDestination,
+                actionButton("获取模型", id: "cloud.models", action: #selector(fetchModels)),
+                modelChoices, actionButton("测试连接", id: "cloud.test", action: #selector(testConnection)), checkStatus]))
             if model.cloudChangePending {
                 stack.addArrangedSubview(actionButton("恢复云端", id: "cloud.resume", action: #selector(confirmCloudRecovery)))
             }
@@ -238,7 +262,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             return row(title: descriptor.title, detail: "已应用 mask=0x\(String(model.configuration.fuzzyMask, radix: 16)); 键盘下次启用时由 Rust 校验。")
         case "aiEnabled": return row(title: descriptor.title, control: toggle(descriptor.id, model.configuration.aiMasterEnabled))
         case "cloudResponseSpeed":
-            return row(title: descriptor.title, control: segmented(id: descriptor.id,
+            return row(title: descriptor.title, detail: "自定义服务使用通用参数，响应速度选项不生效。", control: segmented(id: descriptor.id,
                 items: IOSAIResponseSpeed.allCases.map { speedTitle($0) }, selected: IOSAIResponseSpeed.allCases.firstIndex(of: model.configuration.aiResponseSpeed) ?? 0))
         case "l2Enabled": return row(title: descriptor.title, control: toggle(descriptor.id, model.configuration.l2Enabled))
         case "correctionTailSlots":
@@ -368,6 +392,12 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         let field = UITextField()
         if id == "cloudEndpoint" { endpointField = field }
         if id == "cloudModel" { modelField = field }
+        if id == "cloudAPIKey" { keyField = field }
+        if category == .cloud {
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.addTarget(self, action: #selector(cloudDraftChanged(_:)), for: .editingChanged)
+        }
         field.text = text
         field.placeholder = placeholder
         field.borderStyle = .roundedRect
@@ -772,6 +802,100 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     private func refreshAfterSave(_ saved: Bool) {
         if !saved { statusLabel.text = model.diagnostic }
         refresh()
+    }
+
+    private func cancelCheck() {
+        checkTask?.cancel()
+        checkTask = nil
+        modelChoices.isHidden = true
+        modelChoices.menu = nil
+        checkStatus.text = nil
+    }
+
+    @objc private func cloudDraftChanged(_ field: UITextField) {
+        cancelCheck()
+        if field === endpointField {
+            keyField?.text = ""
+            updateCheckDestination()
+        }
+    }
+
+    private func updateCheckDestination() {
+        guard let address = try? CloudEndpoint(endpointField?.text ?? "") else {
+            checkDestination.text = CloudServiceCheck.Failure.address.message
+            return
+        }
+        checkDestination.text = """
+        获取模型：\(address.modelsURL?.absoluteString ?? "请手填模型 ID")
+        测试连接：\(address.consentTarget)
+        点击将向相应地址发送密钥，测试连接可能少量计费。可直接手填模型 ID。
+        """
+    }
+
+    @objc private func fetchModels() { checkCloud(.models) }
+    @objc private func testConnection() { checkCloud(.connection) }
+
+    private func checkCloud(_ action: CloudServiceCheck) {
+        cancelCheck()
+        let saved = model.configuration
+        guard model.cloudSettingsAreCurrent(saved) else {
+            checkStatus.text = "云端已暂停或设置有变化，请重新进入设置核对。"
+            return
+        }
+        guard let endpoint = try? CloudEndpoint(endpointField?.text ?? "") else {
+            checkStatus.text = CloudServiceCheck.Failure.address.message
+            return
+        }
+        let name = modelField?.text ?? ""
+        let draft = keyField?.text ?? ""
+        let same = model.displayedCloudTarget == endpoint.consentTarget
+        let key = draft.isEmpty && same ? saved.cloudApiKey ?? "" : draft
+        let request: URLRequest
+        do {
+            try IOSCloudSettings.validateKey(key)
+            request = try action.request(endpoint: endpoint, model: name, key: key)
+        } catch {
+            checkStatus.text = ((error as? CloudServiceCheck.Failure) ?? .key).message
+            return
+        }
+        checkStatus.text = "正在请求…"
+        checkTask = Task { [weak self, checkTransport] in
+            @MainActor func current() -> Bool {
+                guard let self, !Task.isCancelled else { return false }
+                return self.model.cloudSettingsAreCurrent(saved) && (try? CloudEndpoint(self.endpointField?.text ?? "")) == endpoint
+                    && self.modelField?.text == name && self.keyField?.text == draft
+            }
+            let result: Result<[String], CloudServiceCheck.Failure>
+            do {
+                let operation = try await checkTransport.makeOperation()
+                guard current() else { operation.cancel(); return }
+                try operation.start(request, timeout: 10)
+                let bytes = try await operation.value()
+                result = .success(try action.decode(bytes))
+            } catch let error as IOSAIProviderError {
+                switch error {
+                case .httpStatus(let code): result = .failure(action.failure(status: code))
+                case .responseTooLarge: result = .failure(.oversized)
+                case .deadlineExceeded: result = .failure(.timeout)
+                default: result = .failure(.network)
+                }
+            } catch { result = .failure((error as? CloudServiceCheck.Failure) ?? .network) }
+            guard let self, current() else { return }
+            switch result {
+            case .failure(let failure): checkStatus.text = failure.message
+            case .success(let ids):
+                if action == .connection { checkStatus.text = CloudServiceCheck.success; return }
+                checkStatus.text = "请选择或手填模型 ID。"
+                modelChoices.menu = UIMenu(children: ids.map { id in
+                    UIAction(title: id) { [weak self] _ in
+                        guard let self, self.model.cloudSettingsAreCurrent(saved),
+                              (try? CloudEndpoint(self.endpointField?.text ?? "")) == endpoint else { return }
+                        self.refreshAfterSave(self.model.updateCloudModel(id))
+                    }
+                })
+                modelChoices.isHidden = false
+            }
+        }
     }
 
     @objc private func confirmCloudRecovery() {

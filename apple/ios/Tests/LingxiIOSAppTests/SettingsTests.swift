@@ -85,8 +85,75 @@ private final class SettingsRuntimeOwner: SettingsConfigurationOwner {
     }
 }
 
+private final class CloudCheckProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, url.host == "gateway.example",
+              request.value(forHTTPHeaderField: "Authorization") == "Bearer draft" else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let code = url.lastPathComponent == "models" ? 404 : 200
+        let body = #"{"choices":[{"message":{"content":"OK"}}]}"#
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 @MainActor
 struct SettingsTests {
+    @Test func cloudChecksUseDraftWithoutSavingOrGrantingConsent() async throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration().withCloudSettings(endpoint: "https://gateway.example", model: "m", apiKey: "saved"))
+        let original = try store.load()
+        let model = SettingsModel(store: store)
+        let controller = SettingsCategoryViewController(category: .cloud, model: model)
+        controller.checkTransport = IOSBoundedURLSessionTransport(protocolClasses: [CloudCheckProtocol.self])
+        controller.loadViewIfNeeded()
+        let views = allSubviews(of: controller.view)
+        func control(_ id: String) throws -> UIControl {
+            try #require(views.first { $0.accessibilityIdentifier == id } as? UIControl)
+        }
+        let field = try #require(try control("cloudAPIKey") as? UITextField)
+        let address = try #require(try control("cloudEndpoint") as? UITextField)
+        let name = try #require(try control("cloudModel") as? UITextField)
+        let status = try #require(views.first { $0.accessibilityIdentifier == "cloud.checkStatus" } as? UILabel)
+        let list = try control("cloud.models")
+        let test = try control("cloud.test")
+        controller.view.frame = CGRect(x: 0, y: 0, width: 393, height: 1780)
+        controller.view.layoutIfNeeded()
+        let screenshot = UIGraphicsImageRenderer(bounds: controller.view.bounds).pngData { context in
+            controller.view.layer.render(in: context.cgContext)
+        }
+        Attachment.record(screenshot, named: "ios-cloud.png")
+        field.text = "draft"
+        test.sendActions(for: .touchUpInside)
+        await controller.checkTask?.value
+        #expect(status.text?.contains("已收到聊天内容") == true)
+        list.sendActions(for: .touchUpInside)
+        await controller.checkTask?.value
+        #expect(status.text?.contains("手填") == true)
+        #expect(try store.load() == original)
+        list.sendActions(for: .touchUpInside)
+        let previous = try #require(controller.checkTask)
+        address.text = "https://new.example"
+        address.sendActions(for: .editingChanged)
+        await previous.value
+        #expect(previous.isCancelled && field.text == "" && status.text == nil)
+        list.sendActions(for: .touchUpInside)
+        #expect(controller.checkTask == nil)
+        name.text = "  Vendor/model:Preview  "
+        name.sendActions(for: .editingDidEnd)
+        #expect(try store.load().cloudModel == "Vendor/model:Preview")
+    }
+
     @Test func settingsOpenedBeforeKeyboardPreservesLaterNativeUserWordsWhenClearing() throws {
         let files = FileManager.default
         let learning = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)

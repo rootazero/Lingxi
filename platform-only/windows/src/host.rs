@@ -130,6 +130,8 @@ pub struct WindowsHost {
     ai_admission_open: bool,
     // Transient input and engine changes cannot recover a failed cloud settings save.
     ai_cloud_save_failed: bool,
+    // Local-only providers can keep admitting input while cloud settings checks are paused.
+    cloud_check_paused: bool,
     ai_cancellations: Vec<(u64, Box<dyn AiRequestCancellation>, bool)>,
     next_ai_request_id: u64,
     #[cfg(windows)]
@@ -355,6 +357,7 @@ impl WindowsHost {
                     ai_output_epoch: 0,
                     ai_admission_open: false,
                     ai_cloud_save_failed: false,
+                    cloud_check_paused: false,
                     ai_cancellations: Vec::new(),
                     next_ai_request_id: 0,
                     #[cfg(windows)]
@@ -406,6 +409,7 @@ impl WindowsHost {
                 ai_output_epoch: 0,
                 ai_admission_open: false,
                 ai_cloud_save_failed: false,
+                cloud_check_paused: false,
                 ai_cancellations: Vec::new(),
                 next_ai_request_id: 0,
                 #[cfg(windows)]
@@ -496,6 +500,7 @@ impl WindowsHost {
             ai_output_epoch: 0,
             ai_admission_open: false,
             ai_cloud_save_failed: false,
+            cloud_check_paused: false,
             ai_cancellations: Vec::new(),
             next_ai_request_id: 0,
             #[cfg(windows)]
@@ -1523,8 +1528,7 @@ impl WindowsHost {
             }
         };
         self.ai_admission_open =
-            identity_advanced && requests_signalled && (!self.ai_cloud_save_failed
-                || self.ai_preferences.provider == crate::ai::ProviderPreference::Local);
+            identity_advanced && requests_signalled && !self.ai_cloud_save_failed;
     }
 
     fn invalidate_output_context(&mut self) {
@@ -1641,7 +1645,7 @@ impl WindowsHost {
     #[cfg(any(windows, test))]
     fn validate_cloud_check(&self) -> Result<(), &'static str> {
         // A settings check is independent of the candidate feature switch.
-        if self.ai_cloud_save_failed {
+        if self.cloud_check_paused {
             return Err("云端发送已暂停，请先核对并保存设置。");
         }
         let current = &self.ai_preferences;
@@ -1673,6 +1677,14 @@ impl WindowsHost {
         Ok((id, job))
     }
 
+    fn cloud_fields_changed(&self, next: &AiPreferences) -> bool {
+        next.cloud_endpoint != self.ai_preferences.cloud_endpoint
+            || next.cloud_model != self.ai_preferences.cloud_model
+            || next.cloud_key() != self.ai_preferences.cloud_key()
+            || next.cloud_consent != self.ai_preferences.cloud_consent
+            || next.l3_auto_consent != self.ai_preferences.l3_auto_consent
+    }
+
     pub fn configure_ai(&mut self, update: AiSettingsUpdate) -> Result<AiPreferencesView, String> {
         #[cfg(windows)]
         self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
@@ -1684,20 +1696,18 @@ impl WindowsHost {
         if let Err(error) = update.apply(&mut next) {
             if involves_cloud {
                 self.ai_cloud_save_failed = true;
+                self.cloud_check_paused = true;
                 self.output.revoke_proof();
                 self.close_ai_admission();
                 self.cancel_ai_requests_and_wait()?;
             }
             return Err(error.settings_message().to_owned());
         }
-        let touches_cloud = involves_cloud || key_changed
-            || next.cloud_endpoint != self.ai_preferences.cloud_endpoint
-            || next.cloud_model != self.ai_preferences.cloud_model
-            || next.cloud_consent != self.ai_preferences.cloud_consent
-            || next.l3_auto_consent != self.ai_preferences.l3_auto_consent;
+        let touches_cloud = involves_cloud || key_changed || self.cloud_fields_changed(&next);
         let save_failed = |host: &mut Self, error: String| {
-            host.ai_cloud_save_failed |= touches_cloud;
-            host.ai_admission_open = previous_admission_open && !involves_cloud;
+            host.ai_cloud_save_failed |= involves_cloud;
+            host.cloud_check_paused |= touches_cloud;
+            host.ai_admission_open = previous_admission_open && !host.ai_cloud_save_failed;
             error
         };
         let next_config_revision = self
@@ -1725,13 +1735,15 @@ impl WindowsHost {
                 self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled,
                 &self.ai_preferences,
             ) {
-                self.ai_cloud_save_failed |= touches_cloud;
+                self.ai_cloud_save_failed |= self.ai_preferences.provider == crate::ai::ProviderPreference::Cloud;
+                self.cloud_check_paused |= touches_cloud;
                 self.error = Some(error.clone());
                 self.error_status = "aiError";
                 return Err(error);
             }
         }
         self.ai_cloud_save_failed = false;
+        self.cloud_check_paused = false;
         self.ai_admission_open = true;
         Ok(self.ai_preferences.view())
     }
@@ -2639,6 +2651,10 @@ impl WindowsHost {
                         };
                         let mut applied = self.apply_settings_inner(config, false);
                         if applied.persistence_error.is_empty() {
+                            let cloud = ai.provider == crate::ai::ProviderPreference::Cloud;
+                            let touches_cloud = cloud
+                                || self.ai_preferences.provider == crate::ai::ProviderPreference::Cloud
+                                || self.cloud_fields_changed(&ai);
                             self.ai_preferences = ai;
                             self.ai_config_revision = next_revision;
                             let enabled = self.ai_preferences.master_enabled
@@ -2650,6 +2666,8 @@ impl WindowsHost {
                                     &self.ai_preferences,
                                 ) {
                                     self.ai_admission_open = false;
+                                    self.ai_cloud_save_failed |= cloud;
+                                    self.cloud_check_paused |= touches_cloud;
                                     applied.persistence_error = error.clone();
                                     self.error = Some(error);
                                     self.error_status = "aiError";
@@ -2658,6 +2676,7 @@ impl WindowsHost {
                         }
                         if applied.persistence_error.is_empty() {
                             self.ai_cloud_save_failed = false;
+                            self.cloud_check_paused = false;
                             self.ai_admission_open = true;
                             applied.settings = self.config.clone();
                         }
@@ -3997,6 +4016,54 @@ mod tests {
             assert_eq!(json["cloudModel"], expected);
             assert_eq!(loaded.cloud_model, expected);
         }
+    }
+
+    #[test]
+    fn failed_switch_to_cloud_keeps_admission_closed_across_input_until_reload() {
+        let root = std::env::temp_dir().join(format!("lingxi-switch-cloud-{}", std::process::id()));
+        let path = root.join("config.json");
+        let backup = root.join("backup");
+        let mut host = WindowsHost::create(
+            DesktopConfig::default(),
+            super::HostPaths {
+                resources: crate::test_resources::resources(),
+                learning_dir: root.join("learning"),
+                config: ConfigStore::at(path.clone()),
+            },
+        );
+        host.configure_ai(local_settings(&host)).unwrap();
+        assert!(host.ai_admission_open && host.validate_cloud_check().is_ok());
+        fs::rename(&path, &backup).unwrap();
+        fs::create_dir(&path).unwrap();
+        let mut switch = local_settings(&host);
+        switch.provider = ProviderPreference::Cloud;
+        assert!(host.configure_ai(switch).unwrap_err().starts_with("AI settings were not saved:"));
+        assert_eq!(host.ai_preferences().provider, ProviderPreference::Local);
+        assert!(!host.ai_admission_open);
+        let type_key = |host: &mut WindowsHost, text: &str| {
+            host.process_key(crate::types::DesktopKey {
+                key: text.into(),
+                text: text.into(),
+                ..Default::default()
+            });
+            host.ai_admission_open
+        };
+        let after_switch = type_key(&mut host, "n");
+        let mut local = local_settings(&host);
+        local.local_model = "unsaved-local-model".into();
+        assert!(host.configure_ai(local).unwrap_err().starts_with("AI settings were not saved:"));
+        let after_local = type_key(&mut host, "i");
+        assert!(!host.reload_config().persistence_error.is_empty());
+        let after_reload = type_key(&mut host, "h");
+        fs::remove_dir(&path).unwrap();
+        fs::rename(backup, &path).unwrap();
+        assert!(host.validate_cloud_check().is_err());
+        let reloaded = host.reload_config();
+        assert!(reloaded.persistence_error.is_empty(), "{reloaded:?}");
+        assert!(host.ai_admission_open && host.validate_cloud_check().is_ok());
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!([after_switch, after_local, after_reload], [false; 3]);
     }
 
     #[test]

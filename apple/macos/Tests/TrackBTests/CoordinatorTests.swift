@@ -117,6 +117,10 @@ final class CloudCoordinatorTests: XCTestCase {
         let refused = try CoordinatorFixture(acceptsL2: true, withCandidate: false, timingEligible: false)
         refused.armDeferredReplacement()
         refused.coordinator.rejectL2(refused.owner)
+        guard case let .reset(id, .providerFailure) = refused.bridge.events.last else {
+            return XCTFail("the failed request must be released before its deadline")
+        }
+        XCTAssertEqual(id, refused.owner.identity)
         refused.coordinator.deliverL2(try refused.delivery(at: 0))
         refused.assertNoReplacementReplay()
         XCTAssertTrue(refused.bridge.l2.isEmpty)

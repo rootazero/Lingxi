@@ -219,6 +219,8 @@ import Testing
         try rig.coordinator.advance(nowMs: envelope.deadline_ms)
         #expect(rig.coordinator.lastError == .provider(.deadlineExceeded))
         #expect(announced.last == .some(nil))
+        #expect(rig.engine.events.last?.kind == 19)
+        #expect(rig.engine.events.last?.identity == effect.identity)
         rig.local.release()
         try rig.assertL1Survives()
     }

@@ -861,8 +861,9 @@ public final class TrackBCoordinator {
                 // 诊断或由专门入口消费的 effect：此处不产生 UI/学习/新请求副作用。
                 continue
             case let .l2Request(id, _, _, payload):
-                let dx = { (why: String) in
+                func dx(_ why: String) {
                     os_log(.error, log: logger, "[Coordinator] L2REJECT %{public}@", why)
+                    if trusted { reportL2Failure(id) }
                 }
                 guard trusted else {
                     dx("untrusted"); continue
@@ -1070,7 +1071,13 @@ public final class TrackBCoordinator {
         pendingL2 = nil
         l2Overlay = nil
         publisher?.clearL2Overlay()
-        reset(reason: .providerFailure)
+        reportL2Failure(owner.identity)
+    }
+
+    private func reportL2Failure(_ identity: AIIdentity) {
+        // Only the failed request is released. A delayed callback cannot reset its replacement.
+        do { _ = try bridge.process(.reset(identity: identity, reason: .providerFailure), now_ms: clock()) }
+        catch { reject(error) }
     }
 
     /// 从最近一次 `L2ConfigV2` 取出冻结的 `L2RequestConfigV2`；未推送配置时按

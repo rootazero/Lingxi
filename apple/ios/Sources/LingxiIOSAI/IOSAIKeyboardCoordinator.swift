@@ -175,8 +175,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     public func advance(nowMs: UInt64) throws(IOSAICoordinatorError) {
         guard active else { return }
         if let deadline = requestDeadlineMs, nowMs >= deadline {
-            fail(.provider(.deadlineExceeded))
-            cancelNative()
+            failAndCancel(.provider(.deadlineExceeded))
             return
         }
         let due = pendingWakes.filter { $0.deadlineMs <= nowMs }.sorted { $0.deadlineMs < $1.deadlineMs }
@@ -308,11 +307,11 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     private func dispatch(_ effect: IOSAIEffect) throws(IOSAICoordinatorError) {
         let request: AIL2Request
         do { request = try AIL2WireCodec.decodeL2Request(effect.payload) } catch { throw .wire }
-        guard admitted() else { throw .provider(.admissionDenied) }
         clearPublication()
         let token = UUID()
         task?.cancel()
         work = (token, request, effect)
+        guard admitted() else { throw .provider(.admissionDenied) }
         runtime.update(configuration: configuration, context: providerContext)
         scheduleDidChange?()
         let runtime = runtime
@@ -327,7 +326,8 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     }
 
     private func complete(_ raw: AIL2ProviderRawResult, token: UUID) {
-        guard let work, work.token == token, admitted() else { return }
+        guard let work, work.token == token else { return }
+        guard admitted() else { failAndCancel(.provider(.admissionDenied)); return }
         do {
             let payload = IOSAIKeyboardWire.u32(4) + IOSAIKeyboardWire.u32(5) + (try AIL2WireResultEncoder.encodeRaw(raw))
             let batch = try engine.deliverAI(.init(identity: work.effect.identity, status: 0, kind: 5,
@@ -338,20 +338,21 @@ public enum IOSAIKeyboardInvalidation: Sendable {
             task = nil
             replaceWakes(pendingWakes.filter { $0.eventKind != 28 })
             scheduleDidChange?()
-        } catch let error as IOSHostError { fail(.bridge(error)); cancelNative() }
-        catch let error as IOSAICoordinatorError { fail(error); cancelNative() }
-        catch { fail(.wire); cancelNative() }
+        } catch let error as IOSHostError { failAndCancel(.bridge(error)) }
+        catch let error as IOSAICoordinatorError { failAndCancel(error) }
+        catch { failAndCancel(.wire) }
     }
 
     private func providerFailed(_ error: IOSAIProviderError, token: UUID) {
         guard work?.token == token else { return }
-        fail(.provider(error))
-        cancelNative()
+        failAndCancel(.provider(error))
     }
 
-    private func cancelNative() {
+    private func failAndCancel(_ error: IOSAICoordinatorError) {
+        let requestIdentity = work?.effect.identity
+        fail(error)
         guard active, let frame else { return }
-        do { try send(kind: 19, id: lifecycleIdentity(frame), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(8))) }
+        do { try send(kind: 19, id: requestIdentity ?? lifecycleIdentity(frame), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(8))) }
         catch { lastError = error }
     }
 
@@ -387,8 +388,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         catch let error as IOSAICoordinatorError { failure = error }
         catch let error as IOSHostError { failure = .bridge(error) }
         catch { failure = .wire }
-        fail(failure)
-        cancelNative()
+        failAndCancel(failure)
         throw failure
     }
 }

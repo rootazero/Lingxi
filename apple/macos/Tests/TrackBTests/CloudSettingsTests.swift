@@ -82,6 +82,36 @@ final class CloudL2SettingsTests: XCTestCase {
         XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
     }
 
+    func testCandidateAfterRecoveryChecksExternalDestinationModelAndConsent() async throws {
+        for change in ["address", "model", "consent", "none"] {
+            let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+            let store = h.controller.configStore
+            XCTAssertThrowsError(try InputController.saveCloudChange(store: store) { throw CocoaError(.fileWriteNoPermission) })
+            let preferences = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { h.controller })
+            preferences.confirmCloudRecovery { _ in true }
+            XCTAssertFalse(store.cloudSuspended)
+            XCTAssertTrue(h.gate.isAdmissible())
+            h.type("ni")
+            let writer = LingxiConfigurationStore(fileURL: store.directoryURL.appendingPathComponent("config.json"))
+            var saved = try writer.load()
+            switch change {
+            case "address":
+                let consent = try XCTUnwrap(saved.l2Consent)
+                try saved.updateCloud(endpoint: "https://other.example/v1", model: saved.cloudModel, key: .set("replacement"))
+                saved.l2Consent = .init(origin: "https://other.example", target: "https://other.example/v1/chat/completions",
+                    policyRevision: consent.policyRevision, fieldScope: consent.fieldScope, granted: true)
+            case "model": saved.cloudModel = "other"
+            case "consent": saved.l2Consent = nil
+            default: break
+            }
+            try writer.save(saved)
+            h.wake()
+            await h.quiesce()
+            XCTAssertTrue(h.bridge.batches.flatMap(\.effects).contains { if case .l2Request = $0 { return true }; return false })
+            XCTAssertEqual(cloudHostStubProtocol.recorded.count, change == "none" ? 1 : 0, change)
+        }
+    }
+
     func testOutsideRevocationBeforeCandidateTransportDoesNotSend() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
         h.type("ni")

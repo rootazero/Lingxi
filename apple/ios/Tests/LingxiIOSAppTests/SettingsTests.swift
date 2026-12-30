@@ -224,6 +224,41 @@ struct SettingsTests {
         #expect(status.text?.contains("256") == true)
     }
 
+    @Test func cloudSelectionDoesNotRetryAfterFailedKeySaveEvenIfDraftMatchesDisk() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration().withCloudSettings(endpoint: "https://gateway.example/choices/v1", model: "m", apiKey: "draft"))
+        let owner = SettingsRuntimeOwner(configuration: try store.load())
+        owner.shouldSave = false
+        let model = SettingsModel(store: store, runtimeOwner: owner)
+        let controller = SettingsCategoryViewController(category: .cloud, model: model)
+        controller.checkTransport = IOSBoundedURLSessionTransport(protocolClasses: [CloudCheckProtocol.self])
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let old = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; old?.makeKeyAndVisible() }
+        controller.view.layoutIfNeeded()
+        let views = allSubviews(of: controller.view)
+        let key = try #require(views.first { $0.accessibilityIdentifier == "cloudAPIKey" } as? UITextField)
+        let list = try #require(views.first { $0.accessibilityIdentifier == "cloud.models" } as? UIButton)
+        let status = try #require(views.first { $0.accessibilityIdentifier == "cloud.checkStatus" } as? UILabel)
+        try #require(key.becomeFirstResponder() && key.isFirstResponder)
+        key.text = "draft"
+        key.sendActions(for: .editingChanged)
+        list.sendActions(for: .touchUpInside)
+        await controller.checkTask?.value
+        let action = try #require(views.compactMap { ($0 as? UIButton)?.menu }.flatMap(\.children).first { $0.title == "chosen" } as? UIAction)
+        UIButton(primaryAction: action).sendActions(for: .primaryActionTriggered)
+        #expect(owner.saveCount == 1)
+        #expect(try store.load().cloudModel == "m")
+        #expect(status.text?.contains("核对") == true)
+        #expect(key.text == "draft" && key.window === window)
+    }
+
     @Test func cloudCheckRejectsDifferentDraftTarget() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

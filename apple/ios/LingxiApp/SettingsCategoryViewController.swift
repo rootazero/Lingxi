@@ -37,6 +37,8 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     private let checkDestination = UILabel()
     private let checkStatus = UILabel()
     private let modelChoices = UIButton(type: .system)
+    // Non-nil only during the synchronous editingDidEnd callbacks triggered by selection.
+    private var selectionEditSaved: Bool?
     var checkTransport = IOSBoundedURLSessionTransport()
     private(set) var checkTask: Task<Void, Never>?
     private var auxiliaryImportRule = AuxiliaryRule.none
@@ -281,12 +283,9 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             let target = model.displayedCloudTarget
             field.addAction(UIAction { [weak self, weak field] _ in
                 guard let self, let key = field?.text, !key.isEmpty else { return }
-                guard self.model.updateCloudAPIKey(key, displayedTarget: target) else {
-                    self.statusLabel.text = self.model.diagnostic
-                    return
-                }
-                field?.text = ""
-                self.refresh()
+                let saved = self.model.updateCloudAPIKey(key, displayedTarget: target)
+                if saved || self.selectionEditSaved == nil { field?.text = "" }
+                self.finishCloudEdit(saved)
             }, for: .editingDidEnd)
             let clear = UIButton(type: .system)
             clear.setTitle("清除 key", for: .normal)
@@ -511,6 +510,16 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         case "cloudEndpoint": saved = model.updateCloudEndpoint(sender.text ?? "")
         case "cloudModel": saved = model.updateCloudModel(sender.text ?? "")
         default: return
+        }
+        finishCloudEdit(saved)
+    }
+
+    private func finishCloudEdit(_ saved: Bool) {
+        if selectionEditSaved != nil && !saved {
+            selectionEditSaved = false
+            cancelCheck()
+            statusLabel.text = model.diagnostic
+            return
         }
         refreshAfterSave(saved)
     }
@@ -910,9 +919,14 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
                             self.checkStatus.text = warning
                             return
                         }
+                        self.selectionEditSaved = true
                         self.view.endEditing(true)
+                        let savedEdit = self.selectionEditSaved
+                        self.selectionEditSaved = nil
                         let current = self.model.configuration
-                        guard self.model.cloudSettingsAreCurrent(current), self.model.displayedCloudTarget == endpoint.consentTarget,
+                        guard savedEdit == true, self.keyField?.text?.isEmpty == true,
+                              self.model.cloudSettingsAreCurrent(current),
+                              self.model.displayedCloudTarget == endpoint.consentTarget,
                               current.cloudApiKey == key, self.model.updateCloudModel(id, expected: current) else {
                             self.checkStatus.text = warning
                             return

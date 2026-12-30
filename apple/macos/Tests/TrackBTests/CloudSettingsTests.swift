@@ -214,9 +214,17 @@ final class CloudL2SettingsTests: XCTestCase {
     private func enterTranslation(_ h: CloudL2HostHarness, transport: TranslationProbe) throws {
         h.controller.cloudTranslationService = CloudTranslationService(transport: transport)
         h.controller.setUtilityInputMode(.translation)
-        let revision = try XCTUnwrap(h.controller.utilityFrameSnapshot?.translation?.sourceRevision)
-        h.controller.runTranslationCommand(.translationEdit(revision: revision, start: 0, end: 0, replacement: "保留"), client: h.client)
+        let frame = try XCTUnwrap(h.controller.utilityFrameSnapshot?.translation)
+        h.controller.runTranslationCommand(.translationEdit(revision: frame.sourceRevision, start: 0,
+            end: frame.draft.utf16.count, replacement: "保留"), client: h.client)
         XCTAssertEqual(h.controller.utilityFrameSnapshot?.translation?.draft, "保留")
+    }
+
+    private func waitForTranslation(_ h: CloudL2HostHarness) async throws {
+        // Disabled configurations may never schedule a wake. Cover the deadline in either case.
+        try await Task.sleep(for: .milliseconds(600))
+        let executor = try XCTUnwrap(h.controller.translationExecutor)
+        await executor.drain()
     }
 
     func testPausedSwitchToCloudAndDisableStopsLocalTranslation() async throws {
@@ -255,7 +263,7 @@ final class CloudL2SettingsTests: XCTestCase {
         XCTAssertEqual(frame.draft, "保留")
         XCTAssertNil(frame.result)
         h.controller.runTranslationCommand(.translationEdit(revision: frame.sourceRevision, start: 0, end: 0, replacement: "再"), client: h.client)
-        try await Task.sleep(for: .seconds(1))
+        try await waitForTranslation(h)
         XCTAssertEqual(h.controller.utilityFrameSnapshot?.translation?.draft, "再保留")
         XCTAssertNil(h.controller.utilityFrameSnapshot?.translation?.result)
         XCTAssertEqual(calls, 1)
@@ -319,6 +327,15 @@ final class CloudL2SettingsTests: XCTestCase {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
         let store = h.controller.configStore
         h.controller.reloadConfigurationMirrorFromStore()
+        let editor = TranslationSettingsController(store: store)
+        try editor.reload()
+        editor.approved = true
+        editor.save()
+        let original = TranslationProbe()
+        try enterTranslation(h, transport: original)
+        try await waitForTranslation(h)
+        XCTAssertEqual(original.urls.map(\.absoluteString), ["https://api.deepseek.com/v1/chat/completions"])
+        h.controller.setUtilityInputMode(.chinese)
         let sibling = InputController(bridge: h.host, panel: CandidatePanelController(presentation: .offscreen),
                                       client: cloudClient(), configStore: store)
         let failing = LingxiConfigurationStore(fileURL: store.directoryURL.appendingPathComponent("config.json"),
@@ -340,8 +357,15 @@ final class CloudL2SettingsTests: XCTestCase {
         XCTAssertFalse(store.cloudSuspended)
         let probe = TranslationProbe()
         try enterTranslation(h, transport: probe)
-        await h.quiesce()
+        try await waitForTranslation(h)
         XCTAssertTrue(probe.urls.isEmpty)
+        try editor.reload()
+        XCTAssertFalse(editor.approved)
+        editor.approved = true
+        editor.save()
+        try await waitForTranslation(h)
+        XCTAssertEqual(probe.urls.map(\.absoluteString), [endpoint])
+        XCTAssertEqual(original.urls.count, 1)
     }
 
     func testTranslationWindowFailureBlocksCandidatesAndTranslationUntilConfirmed() async throws {
@@ -379,7 +403,7 @@ final class CloudL2SettingsTests: XCTestCase {
             h.type(" ")
             let probe = TranslationProbe()
             try enterTranslation(h, transport: probe)
-            await h.quiesce()
+            try await waitForTranslation(h)
             XCTAssertTrue(probe.urls.isEmpty)
             let preferences = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { h.controller })
             preferences.confirmCloudRecovery { _ in true }
@@ -410,7 +434,7 @@ final class CloudL2SettingsTests: XCTestCase {
                 changed.cloudModel = "outside-editor"
                 try store.save(changed)
             }
-            try await Task.sleep(for: .seconds(1))
+            try await waitForTranslation(h)
             XCTAssertEqual(probe.urls.count, time == "before" ? 0 : 1)
             XCTAssertNil(h.controller.utilityFrameSnapshot?.translation?.result)
             XCTAssertEqual(h.controller.utilityFrameSnapshot?.translation?.canCommit, false)

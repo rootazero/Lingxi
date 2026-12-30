@@ -21,6 +21,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
     private var responseCache: [String: Data] = [:]
     private var responseCacheOrder: [String] = []
     private var sharedRequests: [String: Task<Data, Error>] = [:]
+    var beforeCandidateReview: (@Sendable (UInt64) async -> Void)?
     private static let responseCacheLimit = 64
 
     private static func cacheKey(_ request: AIL2Request, _ configuration: CloudL2Configuration, apiKey: String) -> String {
@@ -263,6 +264,12 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
         // every reuse is decoded against the current request and re-proven by Rust.
         let cacheKey = request.payload.context == nil ? Self.cacheKey(request, configuration, apiKey: saved.apiKey) : nil
         do {
+            var owned: Task<Data, Error>?
+            defer {
+                if let cacheKey, let owned, sharedRequests[cacheKey] == owned {
+                    sharedRequests[cacheKey] = nil
+                }
+            }
             let data: Data
             if let cacheKey, let cached = responseCache[cacheKey] {
                 os_log(.error, log: logger, "[L2Run] cache hit request_id=%{public}llu", id)
@@ -282,7 +289,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
                         return data
                     }
                     sharedRequests[cacheKey] = shared
-                    defer { sharedRequests[cacheKey] = nil }
+                    owned = shared
                     data = try await shared.value
                 } else {
                     inflight[id] = task
@@ -297,6 +304,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
                 }
             }
             defer { cancelledRequestIDs.remove(id) }
+            await beforeCandidateReview?(id)
             guard await gatekeeper.permitsL2(configuration, key: saved.apiKey) else { throw AIL2ProviderError.cancelled }
             if let cacheKey, responseCache[cacheKey] == nil { remember(data, for: cacheKey) }
             guard !cancelledRequestIDs.contains(id), !Task.isCancelled else {

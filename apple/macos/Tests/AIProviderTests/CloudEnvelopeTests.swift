@@ -1,9 +1,16 @@
 import AIHostBridge
-import AIProvider
+@testable import AIProvider
 import CloudAI
 import Foundation
 import HostSupport
+import os
 import XCTest
+
+private extension CloudLanguageModelProvider {
+    func observeCandidateReview(_ observe: @escaping @Sendable (UInt64) async -> Void) {
+        beforeCandidateReview = observe
+    }
+}
 
 private final class CloudURLProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
@@ -337,6 +344,27 @@ final class CloudL2EnvelopeTests: XCTestCase {
         config.protocolClasses = [CloudURLProtocol.self]
         return (CloudLanguageModelProvider(settings: .init(configStore: store), gate: gate,
             transport: .init(configuration: config), clock: { 0 }), LingxiConfigurationStore(fileURL: file))
+    }
+
+    func testCandidateSharesResponseWhileOwnerAwaitsReview() async throws {
+        CloudURLProtocol.reset()
+        let (provider, _) = try savedStack()
+        let reviewing = OSAllocatedUnfairLock(initialState: false)
+        let (release, resume) = AsyncStream<Void>.makeStream()
+        await provider.observeCandidateReview { id in
+            guard id == 1 else { return }
+            reviewing.withLock { $0 = true }
+            for await _ in release {}
+        }
+        let owner = Task { try await provider.run(request()) }
+        defer { resume.finish() }
+        await waitFor { reviewing.withLock { $0 } }
+        let joined = try await provider.run(request(id: 2))
+        resume.finish()
+        let first = try await owner.value
+        XCTAssertEqual(first.words.first?.text, "你")
+        XCTAssertEqual(joined.words, first.words)
+        XCTAssertEqual(CloudURLProtocol.counts.0, 1)
     }
 
     func testCandidateAndJoinedResponseRejectExternalRevocation() async throws {

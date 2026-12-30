@@ -283,6 +283,12 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             let target = model.displayedCloudTarget
             field.addAction(UIAction { [weak self, weak field] _ in
                 guard let self, let key = field?.text, !key.isEmpty else { return }
+                guard let target, let address = try? CloudEndpoint(self.endpointField?.text ?? ""),
+                      address.consentTarget == target else {
+                    self.cancelCheck()
+                    self.checkStatus.text = "地址尚未保存，密钥未保存。请先结束地址编辑，再填写密钥。"
+                    return
+                }
                 let saved = self.model.updateCloudAPIKey(key, displayedTarget: target)
                 if saved || self.selectionEditSaved == nil { field?.text = "" }
                 self.finishCloudEdit(saved)
@@ -505,13 +511,17 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             refreshAfterSave(model.repairCloudSettings(endpoint: endpoint, model: name))
             return
         }
-        let saved: Bool
         switch sender.accessibilityIdentifier {
-        case "cloudEndpoint": saved = model.updateCloudEndpoint(sender.text ?? "")
-        case "cloudModel": saved = model.updateCloudModel(sender.text ?? "")
+        case "cloudEndpoint":
+            let previous = model.displayedCloudTarget
+            let saved = model.updateCloudEndpoint(sender.text ?? "")
+            finishCloudEdit(saved)
+            if saved, model.displayedCloudTarget != previous, model.configuration.cloudApiKey == nil {
+                checkStatus.text = "地址已保存，请重新填写密钥。"
+            }
+        case "cloudModel": finishCloudEdit(model.updateCloudModel(sender.text ?? ""))
         default: return
         }
-        finishCloudEdit(saved)
     }
 
     private func finishCloudEdit(_ saved: Bool) {

@@ -259,9 +259,10 @@ struct SettingsTests {
         #expect(key.text == "draft" && key.window === window)
     }
 
-    @Test(.serialized, arguments: [("cloudAPIKey", true), ("cloudEndpoint", true), ("cloudEndpoint", false),
-                                  ("cloudModel", true), ("cloudModel", false)])
-    func cloudSelectionKeepsPendingKeyBeforeEndingEditing(field: String, canSave: Bool) async throws {
+    @Test(.serialized, arguments: [("cloudAPIKey", true, false), ("cloudAPIKey", true, true),
+                                  ("cloudEndpoint", true, false), ("cloudEndpoint", false, false),
+                                  ("cloudModel", true, false), ("cloudModel", false, false)])
+    func cloudSelectionKeepsPendingKeyBeforeEndingEditing(field: String, canSave: Bool, invalidAddress: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -314,9 +315,34 @@ struct SettingsTests {
         #expect(key.window === window && key.text == "draft")
         #expect(status.window === window && status.text?.contains("核对") == true)
 
-        // Discard the key explicitly, then exercise the real save or injected failure.
-        key.text = ""
-        if active !== key {
+        if active === key {
+            if invalidAddress {
+                address.text = "invalid"
+                address.sendActions(for: .editingChanged)
+                key.text = "draft"
+                key.sendActions(for: .editingChanged)
+            }
+            address.becomeFirstResponder()
+            #expect(try store.load() == before)
+            #expect(address.isFirstResponder && address.window === window)
+            #expect(address.text == (invalidAddress ? "invalid" : target))
+            #expect(key.window === window && key.text == "draft")
+            #expect(status.text == "地址尚未保存，密钥未保存。请先结束地址编辑，再填写密钥。")
+            address.resignFirstResponder()
+            let saved = try store.load()
+            if invalidAddress {
+                #expect(saved == before)
+            } else {
+                #expect(saved.cloudEndpoint == "https://gateway.example/choices/v1/chat/completions")
+                #expect(saved.cloudModel == "original" && saved.cloudApiKey == nil)
+                #expect(saved.behaviorRevision == before.behaviorRevision + 1)
+                let refreshed = try #require(allSubviews(of: controller.view).first { $0.accessibilityIdentifier == "cloudAPIKey" } as? UITextField)
+                #expect(refreshed !== key && refreshed.text == "")
+                #expect(status.window === window && status.text == "地址已保存，请重新填写密钥。")
+            }
+        } else {
+            // Discard the key explicitly, then exercise the real save or injected failure.
+            key.text = ""
             active.resignFirstResponder()
             if canSave {
                 let saved = try store.load()

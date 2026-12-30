@@ -49,6 +49,13 @@ struct Lookup {
     outcome: &'static str,
 }
 
+impl Lookup {
+    // Request numbers restart with each native engine. The UI only echoes this key.
+    fn key(&self) -> String {
+        format!("{}:{}", self.identity.1, self.request)
+    }
+}
+
 #[derive(Default)]
 pub struct AiBridge {
     l2_status: String,
@@ -85,9 +92,9 @@ impl AiBridge {
         Some(action)
     }
 
-    fn finish_lookup(&mut self, request: u64, outcome: &'static str) -> bool {
+    fn finish_lookup(&mut self, epoch: u64, request: u64, outcome: &'static str) -> bool {
         let Some(lookup) = &mut self.lookup else { return false };
-        if lookup.request != request || lookup.outcome != "pending" { return false; }
+        if lookup.identity.1 != epoch || lookup.request != request || lookup.outcome != "pending" { return false; }
         lookup.outcome = outcome;
         true
     }
@@ -159,7 +166,7 @@ impl AiBridge {
             availability: availability.into(),
             cloud_target: cloud_completion_endpoint(&p.cloud_endpoint).unwrap_or_default(),
             l2_status: self.l2_status.clone(),
-            lookup_request: self.lookup.as_ref().map(|l| l.request.to_string()).unwrap_or_default(),
+            lookup_request: self.lookup.as_ref().map(Lookup::key).unwrap_or_default(),
             lookup_outcome: self.lookup.as_ref().map_or("", |l| l.outcome).into(),
             l3_status: self.l3_status.clone(),
             rewrite_status: self.rewrite_status.clone(),
@@ -271,7 +278,7 @@ fn disposed() -> AiStateObject {
 }
 
 /// Follow one canonical Scheduler wake, never a second debounce/polling loop.
-async fn advance_l2(this: &Instance<DesktopHost>, start: Option<(u64, u64)>) -> bool {
+async fn advance_l2(this: &Instance<DesktopHost>, start: Option<(u64, &str)>) -> bool {
     let manual = start.is_some();
     let wake = if manual {
         None
@@ -310,14 +317,18 @@ async fn advance_l2(this: &Instance<DesktopHost>, start: Option<(u64, u64)>) -> 
                 if s.host.fire_l2_wake(now).is_err() {
                     return None;
                 }
-            } else if let Some((generation, request)) = start {
+            } else if let Some((generation, key)) = start {
+                let lookup = s.ai.lookup.as_ref().filter(|l| l.key() == key)?;
+                let request = lookup.request;
+                let epoch = lookup.identity.1;
                 if s.host.snapshot().generation != generation
-                    || !s.ai.lookup.as_ref().is_some_and(|l| l.request == request
-                        && l.identity == identity(&s.host) && l.outcome == "pending")
+                    || lookup.identity != identity(&s.host) || lookup.outcome != "pending"
                     || s.host.pending_l2_request().map(|r| r.request_id) != Some(request)
                 {
-                    s.host.release_unstarted_l2_request(request);
-                    s.ai.finish_lookup(request, "unavailable");
+                    if epoch == identity(&s.host).1 {
+                        s.host.release_unstarted_l2_request(request);
+                    }
+                    s.ai.finish_lookup(epoch, request, "unavailable");
                     return None;
                 }
             }
@@ -340,7 +351,7 @@ async fn advance_l2(this: &Instance<DesktopHost>, start: Option<(u64, u64)>) -> 
                         return None;
                     }
                     let _ = s.host.fail_l2_request(&pending, now);
-                    s.ai.finish_lookup(pending.request_id, "unavailable");
+                    s.ai.finish_lookup(id.1, pending.request_id, "unavailable");
                     s.ai.l2_status = format!("L2：未发送（{e:?}）");
                     None
                 }
@@ -360,19 +371,19 @@ async fn advance_l2(this: &Instance<DesktopHost>, start: Option<(u64, u64)>) -> 
                     Err(_) => Err("L2：服务任务失败".to_owned()),
                 };
                 if !current {
-                    s.ai.finish_lookup(pending.request_id, "unavailable");
+                    s.ai.finish_lookup(id.1, pending.request_id, "unavailable");
                     return false;
                 }
                 if let Err(status) = result {
                     let _ = s.host.fail_l2_request(&pending, now);
-                    s.ai.finish_lookup(pending.request_id, "failed");
+                    s.ai.finish_lookup(id.1, pending.request_id, "failed");
                     s.ai.l2_status = status;
                     return false;
                 }
                 s.ai.l2_status = "L2：原生结果已校验".into();
                 let displayed = s.host.l2_promotion_installed()
                     || s.host.l2_overlay().is_some_and(|o| !o.token_ids.is_empty());
-                s.ai.finish_lookup(pending.request_id, if displayed { "displayed" } else { "unchanged" })
+                s.ai.finish_lookup(id.1, pending.request_id, if displayed { "displayed" } else { "unchanged" })
                     && s.host.pending_l2_wake().is_some()
             });
         }
@@ -380,7 +391,7 @@ async fn advance_l2(this: &Instance<DesktopHost>, start: Option<(u64, u64)>) -> 
     false
 }
 
-pub async fn advance(this: Instance<DesktopHost>, start: Option<(u64, u64)>) -> AiStateObject {
+pub async fn advance(this: Instance<DesktopHost>, start: Option<(u64, &str)>) -> AiStateObject {
     let deferred = advance_l2(&this, start).await;
     if this.is_disposed() { return disposed(); }
     // Return the first publication before the workbench resumes the deferred wake.
@@ -571,4 +582,23 @@ pub fn confirm(s: &mut DesktopHost, field: &str, request: &str) {
         Ok(_) => "改写已确认；可撤销原生输出".into(),
         Err(e) => format!("改写未应用（{e:?}）"),
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lookup_completion_belongs_to_the_engine_that_issued_the_request() {
+        let mut bridge = AiBridge::default();
+        let mut lookup = Lookup { request: 1, identity: (2, 7, 3), outcome: "pending" };
+        let old_key = lookup.key();
+        lookup.identity.1 = 8;
+        assert_ne!(lookup.key(), old_key);
+        bridge.lookup = Some(lookup);
+        assert!(!bridge.finish_lookup(7, 1, "unavailable"));
+        assert_eq!(bridge.lookup.as_ref().unwrap().outcome, "pending");
+        assert!(bridge.finish_lookup(8, 1, "displayed"));
+        assert_eq!(bridge.lookup.as_ref().unwrap().outcome, "displayed");
+    }
 }

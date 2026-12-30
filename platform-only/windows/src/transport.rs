@@ -75,6 +75,7 @@ pub struct AsyncCancellation {
 }
 
 struct OwnerCompletion {
+    cancelled: AtomicBool,
     result: Mutex<Option<Result<(), TransportError>>>,
     ready: Condvar,
 }
@@ -82,6 +83,7 @@ struct OwnerCompletion {
 impl OwnerCompletion {
     fn new() -> Self {
         Self {
+            cancelled: AtomicBool::new(false),
             result: Mutex::new(None),
             ready: Condvar::new(),
         }
@@ -115,6 +117,7 @@ impl OwnerCompletion {
 
 impl AsyncCancellation {
     pub fn cancel(&self) -> Result<(), TransportError> {
+        self.owner_done.cancelled.store(true, Ordering::Release);
         let _ = self.command_tx.send(OwnerMessage::Cancel);
         Ok(())
     }
@@ -149,6 +152,7 @@ impl AsyncRequest {
     }
 
     pub fn cancel(&self) -> Result<(), TransportError> {
+        self.owner_done.cancelled.store(true, Ordering::Release);
         self.command_tx
             .send(OwnerMessage::Cancel)
             .map_err(|_| TransportError::OwnerDisconnected)
@@ -168,7 +172,7 @@ impl AsyncRequest {
 
 impl Drop for AsyncRequest {
     fn drop(&mut self) {
-        let _ = self.command_tx.send(OwnerMessage::Cancel);
+        let _ = self.cancel();
     }
 }
 
@@ -236,6 +240,7 @@ fn start_owned_request(
         .spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 run_owner(
+                    &owner_done_for_thread,
                     method,
                     endpoint,
                     body,
@@ -528,6 +533,7 @@ enum PendingRead {
 }
 
 fn run_owner(
+    completion: &OwnerCompletion,
     method: &'static str,
     endpoint: LocalEndpoint,
     body: Vec<u8>,
@@ -537,6 +543,7 @@ fn run_owner(
     result_tx: Sender<Result<HttpResponse, TransportError>>,
 ) {
     let setup = Owner::setup(
+        completion,
         method,
         endpoint,
         body,
@@ -557,6 +564,7 @@ fn run_owner(
 
 impl Owner {
     fn setup(
+        completion: &OwnerCompletion,
         method: &str,
         endpoint: LocalEndpoint,
         body: Vec<u8>,
@@ -710,6 +718,13 @@ impl Owner {
                 .as_ref()
                 .and_then(|context| context.lifecycle.admit_api())
                 .ok_or(TransportError::CallbackClosed)?;
+            #[cfg(test)]
+            tests::pause_before_send(owner.endpoint.port);
+            if completion.cancelled.load(Ordering::Acquire) {
+                drop(_frame);
+                owner.cancel();
+                return Ok(owner);
+            }
             unsafe {
                 WinHttpSendRequest(
                     owner.request,
@@ -1188,9 +1203,45 @@ mod tests {
     use std::net::TcpListener;
     use std::time::Duration;
 
+    static BEFORE_SEND: Mutex<Option<(u16, Sender<()>, Receiver<()>)>> = Mutex::new(None);
+
+    pub(super) fn pause_before_send(port: u16) {
+        let mut gate = BEFORE_SEND.lock().unwrap();
+        if gate.as_ref().is_some_and(|entry| entry.0 == port) {
+            let (_, ready, resume) = gate.take().unwrap();
+            drop(gate);
+            ready.send(()).unwrap();
+            resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+    }
+
+    #[test]
+    fn cancellation_before_send_never_connects() {
+        for use_handle in [true, false] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (ready, started) = mpsc::channel();
+            let (resume, blocked) = mpsc::channel();
+            *BEFORE_SEND.lock().unwrap() = Some((port, ready, blocked));
+            let request = start_post(&format!("http://127.0.0.1:{port}/blocked"), b"{}").unwrap();
+            let handle = request.cancellation_handle();
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            if use_handle {
+                handle.cancel().unwrap();
+            } else {
+                request.cancel().unwrap();
+            }
+            resume.send(()).unwrap();
+            assert_eq!(request.wait(), Err(TransportError::Cancelled));
+            handle.wait_for_completion().unwrap();
+            assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        }
+    }
+
     fn loopback_server(
         response: &[u8],
-        hold_open: bool,
+        hold_open: Option<Sender<()>>,
     ) -> (u16, std::thread::JoinHandle<Vec<u8>>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
         let port = listener.local_addr().expect("local address").port();
@@ -1233,7 +1284,8 @@ mod tests {
                 }
             }
             stream.write_all(&response).expect("write response");
-            if hold_open {
+            if let Some(sent) = hold_open {
+                sent.send(()).unwrap();
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let mut byte = [0u8; 1];
                 let _ = stream.read(&mut byte);
@@ -1247,7 +1299,7 @@ mod tests {
     fn loopback_post_returns_body_and_preserves_request_body() {
         let (port, server) = loopback_server(
             b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\naccepted",
-            false,
+            None,
         );
         let request = start_post(&format!("http://127.0.0.1:{port}/success"), br#"{"x":1}"#)
             .expect("start request");
@@ -1266,7 +1318,7 @@ mod tests {
         let redirect = format!(
             "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{destination}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
-        let (port, server) = loopback_server(redirect.as_bytes(), false);
+        let (port, server) = loopback_server(redirect.as_bytes(), None);
         let response = start_cloud_post(
             &format!("http://127.0.0.1:{port}/team?version=1"),
             b"{}",
@@ -1288,7 +1340,7 @@ mod tests {
     fn loopback_redirect_is_returned_without_following() {
         let (port, server) = loopback_server(
             b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            false,
+            None,
         );
         let response = start_post(&format!("http://127.0.0.1:{port}/redirect"), b"{}")
             .expect("start")
@@ -1303,7 +1355,7 @@ mod tests {
     fn loopback_response_body_cap_is_enforced_before_reading_body() {
         let (port, server) = loopback_server(
             b"HTTP/1.1 200 OK\r\nContent-Length: 65537\r\nConnection: close\r\n\r\n",
-            false,
+            None,
         );
         let result = start_post(&format!("http://127.0.0.1:{port}/large"), b"{}")
             .expect("start")
@@ -1318,7 +1370,7 @@ mod tests {
         response.extend(std::iter::repeat_n(b'X', MAX_RESPONSE_HEADER_BYTES));
         response.extend_from_slice(b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         let response: &'static [u8] = Box::leak(response.into_boxed_slice());
-        let (port, server) = loopback_server(response, false);
+        let (port, server) = loopback_server(response, None);
         let result = start_post(&format!("http://127.0.0.1:{port}/large-header"), b"{}")
             .expect("start")
             .wait();
@@ -1327,14 +1379,15 @@ mod tests {
     }
     #[test]
     fn cancellation_completes_while_read_is_pending() {
+        let (sent, received) = mpsc::channel();
         let (port, server) = loopback_server(
             b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1024\r\nConnection: keep-alive\r\n\r\n",
-            true,
+            Some(sent),
         );
         let request =
             start_post(&format!("http://127.0.0.1:{port}/blocked"), b"{}").expect("start");
         let cancellation = request.cancellation_handle();
-        std::thread::sleep(Duration::from_millis(50));
+        received.recv_timeout(Duration::from_secs(5)).unwrap();
         let cancel_result = cancellation.cancel_and_wait();
         assert!(cancel_result.is_ok(), "owner completion: {cancel_result:?}");
         let result = request.wait();
@@ -1380,7 +1433,7 @@ mod tests {
     fn cancellation_completion_is_repeatable_across_clones_after_owner_exit() {
         let (port, server) = loopback_server(
             b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            false,
+            None,
         );
         let request =
             start_post(&format!("http://127.0.0.1:{port}/complete"), b"{}").expect("start");

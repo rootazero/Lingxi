@@ -228,10 +228,11 @@ final class CloudL2SettingsTests: XCTestCase {
     }
 
     private func waitForTranslation(_ h: CloudL2HostHarness) async throws {
-        // Disabled configurations may never schedule a wake. Cover the deadline in either case.
-        try await Task.sleep(for: .milliseconds(600))
+        // Observe the debounce wake before Rust replaces it with a provider timeout.
         let executor = try XCTUnwrap(h.controller.translationExecutor)
         await executor.drain()
+        // Disabled configurations may never schedule a wake. Still cover the debounce period.
+        try await Task.sleep(for: .milliseconds(600))
     }
 
     func testPausedSwitchToCloudAndDisableStopsLocalTranslation() async throws {

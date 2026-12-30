@@ -55,6 +55,53 @@ final class CloudL2IntegrationTests: XCTestCase {
         try control(h, down: false)
     }
 
+    func testModeSwitchRestoresPromotedComposition() async throws {
+        try await verifyPromotionRecovery(switchLanguage: true)
+    }
+
+    func testHistoryInvalidationRestoresPromotedComposition() async throws {
+        try await verifyPromotionRecovery(switchLanguage: false)
+    }
+
+    private func verifyPromotionRecovery(switchLanguage: Bool) async throws {
+        let vertical = CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 398)
+        let panel = CandidatePanelController(preferences: vertical, readPreferences: { vertical }, presentation: .offscreen)
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local,
+            consent: CloudL2Fixtures.consent, seed: false, panel: panel)
+        // 与控制器提交给 Rust 的 L1 事件使用同一时间基准。
+        h.clock.now = InputController.monotonicMilliseconds()
+        try h.seedOwnContext()
+        let insertions = h.client.insertions.count
+        h.localL2.promoteHao()
+        h.type("haohaohao")
+        let marked = h.client.markedText
+        let frame = try XCTUnwrap(h.panel.currentFrame)
+        let first = try XCTUnwrap(frame.candidates.first?.text)
+        XCTAssertTrue(h.host.setFirstRowCount(generation: frame.generation, firstRowCount: 1))
+        XCTAssertTrue(try lookup(h))
+        for _ in 0..<1000 where h.panel.visibleSnapshot?.isPromotionProjection != true { await Task.yield() }
+        let installed = try XCTUnwrap(h.host.l2PromotionSnapshot(generation: frame.generation))
+        XCTAssertTrue(installed.slots.first?.aiPromoted == true)
+        let projection = try XCTUnwrap(h.panel.visibleSnapshot)
+        XCTAssertTrue(projection.isPromotionProjection)
+        XCTAssertEqual(projection.aiPromotedIndices, [0])
+        if switchLanguage {
+            h.controller.setUtilityInputMode(.english)
+            XCTAssertEqual(h.panel.visibleSnapshot?.isPromotionProjection, false)
+            h.controller.setUtilityInputMode(.chinese)
+        } else {
+            h.coordinator.invalidateRecentHistory()
+        }
+        let restored = try XCTUnwrap(h.panel.currentFrame)
+        XCTAssertNil(restored.promotionSnapshot)
+        XCTAssertEqual(h.panel.visibleSnapshot?.isPromotionProjection, false)
+        XCTAssertEqual(restored.candidates.first?.text, first)
+        XCTAssertEqual(h.client.markedText, marked)
+        h.type(" ")
+        XCTAssertEqual(h.client.insertions.count, insertions + 1)
+        XCTAssertEqual(h.client.insertions.last, first)
+    }
+
     func testManualModeSwitchCancelsRequestWithAndWithoutHistory() async throws {
         for seeded in [true, false] {
             try await verifyModeSwitch(.control, .control, 59, seed: seeded)

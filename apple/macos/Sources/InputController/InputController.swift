@@ -3941,6 +3941,10 @@ public final class InputController: IMKInputController {
         if needsHide {
             let panel = self.panel
             MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
+        } else if (reason == .reset || reason == .superseded), inputMode != .translation,
+                  hostContext.sync({ promotionInstalled != nil && session?.hasComposition == true }) {
+            // Rust 已撤销提升，保留组合时须用原生 L1 帧重建面板选择身份。
+            trackBRecoverPublicationFailure()
         }
     }
 

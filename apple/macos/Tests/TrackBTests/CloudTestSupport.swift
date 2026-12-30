@@ -312,6 +312,8 @@ final class cloudLocalL2Spy: AIL2LanguageModelProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [AIL2Request] = []
     private var pending: CheckedContinuation<Void, Never>?
+    private var promote = false
+    func promoteHao() { lock.withLock { promote = true } }
     private var hold = false
     func holdExactCandidate() { lock.withLock { hold = true } }
     func releaseCandidate() {
@@ -320,6 +322,12 @@ final class cloudLocalL2Spy: AIL2LanguageModelProvider, @unchecked Sendable {
     var requests: [AIL2Request] { lock.withLock { recorded } }
     func run(_ request: AIL2Request) async throws -> AIL2ProviderRawResult {
         let delayed = lock.withLock { recorded.append(request); return hold }
+        if lock.withLock({ promote }) {
+            return .init(stamp: request.stamp, words: [.init(text: "浩浩浩",
+                normalized_syllables: ["hao", "hao", "hao"], confidence: 0.01)], associations: [],
+                decision: .init(action: .promote, target: "浩浩浩", pinyin: "hao hao hao",
+                                contextQuote: "", modelConfidence: 0.01))
+        }
         if delayed {
             await withCheckedContinuation { continuation in
                 lock.withLock { if hold { pending = continuation } else { continuation.resume() } }
@@ -348,7 +356,7 @@ final class CloudL2HostHarness {
     let stack: PredictionStack
     let controller: InputController
     let client = cloudClient()
-    let panel = CandidatePanelController(presentation: .offscreen)
+    let panel: CandidatePanelController
     let store: L2SettingsStore
     let learningDirectory: URL
     var coordinator: TrackBCoordinator { stack.coordinator }
@@ -363,7 +371,9 @@ final class CloudL2HostHarness {
          previousScheme: UInt32? = nil,
          existingStore: LingxiConfigurationStore? = nil,
          beforeWrite: (@Sendable (LingxiConfiguration) throws -> Void)? = nil,
+         panel: CandidatePanelController = CandidatePanelController(presentation: .offscreen),
          secureInputProvider: @escaping @Sendable () -> Bool = { false }) throws {
+        self.panel = panel
         cloudHostStubProtocol.reset(behavior)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

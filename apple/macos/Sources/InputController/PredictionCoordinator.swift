@@ -521,11 +521,11 @@ public final class TrackBCoordinator {
         cloudOwnCommitVerified = false
         invalidateCloudRequests()
         clearContinuation()
-        publisher?.clearV2Order(.reset)
         let now = clock()
         userHistoryContext.clear()
         pushUserHistoryContext(force: true, now: now)
         ingestKeyMetadata(.reset(identity: identity(frameGeneration: 0), reason: reason), now_ms: now)
+        publisher?.clearV2Order(.reset)
     }
 
     public func secureChanged(_ secure: Bool) {

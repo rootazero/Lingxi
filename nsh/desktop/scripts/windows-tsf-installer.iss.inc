@@ -81,6 +81,10 @@ var
   ExitCode: Integer;
 begin
   Result := Exec(ExpandConstant('{app}\tsf\lingxi-tsf-register.exe'), Args, '', SW_HIDE, ewWaitUntilTerminated, ExitCode);
+  if not Result then
+    Log(Format('Lingxi TSF helper could not start (Win32 %d).', [ExitCode]))
+  else if ExitCode <> 0 then
+    Log(Format('Lingxi TSF helper failed (HRESULT 0x%.8x).', [ExitCode]));
   Result := Result and (ExitCode = 0);
 end;
 

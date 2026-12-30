@@ -20,8 +20,8 @@ function Assert-NoLanguageEntry {
 function Invoke-Registration([string]$Action, [string]$Value, [string]$Expected = '') {
     $arguments = @($Action)
     if ($Value) { $arguments += $Value }
-    $output = & $exe @arguments
-    if ($LASTEXITCODE -ne 0 -or [string]$output -cne $Expected) {
+    $output = @(& $exe @arguments) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or $output -cne $Expected) {
         throw "$Action $Value exit=$LASTEXITCODE output=$output expected=$Expected"
     }
     "PASS $Action $Value output=$output"

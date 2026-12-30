@@ -18,6 +18,9 @@ const GUID *const capabilities[] = {
 
 constexpr unsigned all = (1u << ARRAYSIZE(capabilities)) - 1;
 
+// Distinguish a returned mask (including zero) from a process exit or HRESULT.
+constexpr DWORD mask_exit = 0x4d530000;
+
 struct Categories {
   ITfCategoryMgr *manager;
 
@@ -35,14 +38,37 @@ struct Categories {
     return hr == S_FALSE ? S_OK : hr;
   }
 
+  // TSF caches the first enumeration even across category managers in one process.
+  HRESULT read_fresh(unsigned &mask) const {
+    wchar_t path[32768];
+    const DWORD length = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    if (!length || length == ARRAYSIZE(path)) return HRESULT_FROM_WIN32(GetLastError());
+    wchar_t command[] = L"register read-mask";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION child{};
+    if (!CreateProcessW(path, command, nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &child))
+      return HRESULT_FROM_WIN32(GetLastError());
+    CloseHandle(child.hThread);
+    DWORD code = 0;
+    const bool finished = WaitForSingleObject(child.hProcess, INFINITE) == WAIT_OBJECT_0 &&
+                          GetExitCodeProcess(child.hProcess, &code);
+    const HRESULT hr = finished ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+    CloseHandle(child.hProcess);
+    if (FAILED(hr)) return hr;
+    if ((code & ~all) != mask_exit) return FAILED(code) ? static_cast<HRESULT>(code) : E_FAIL;
+    mask = code & all;
+    return S_OK;
+  }
+
   HRESULT add(unsigned index) const { return manager->RegisterCategory(tip, *capabilities[index], tip); }
   HRESULT remove(unsigned index) const { return manager->UnregisterCategory(tip, *capabilities[index], tip); }
 };
 
 template<class Store>
-HRESULT verify(const Store &store, unsigned expected) {
+HRESULT verify(const Store &store, unsigned expected, bool fresh = false) {
   unsigned current;
-  const HRESULT hr = store.read(current);
+  const HRESULT hr = fresh ? store.read_fresh(current) : store.read(current);
   if (FAILED(hr)) return hr;
   return current == expected ? S_OK : E_FAIL;
 }
@@ -63,7 +89,7 @@ template<class Store>
 HRESULT undo_and_verify(const Store &store, unsigned added, unsigned current = all) {
   HRESULT hr = undo(store, current & added);
   if (FAILED(hr)) return hr;
-  hr = store.read(current);
+  hr = store.read_fresh(current);
   if (FAILED(hr)) return hr;
   return (current & added) ? E_FAIL : S_OK;
 }
@@ -87,7 +113,7 @@ HRESULT synchronize(const Store &store, unsigned previous, unsigned &added) {
     if (FAILED(hr)) break;
     added |= 1u << i;
   }
-  if (SUCCEEDED(hr)) hr = verify(store, all);
+  if (SUCCEEDED(hr)) hr = verify(store, all, true);
   if (FAILED(hr) && added) {
     const HRESULT rollback = undo_and_verify(store, added);
     if (FAILED(rollback)) return rollback;
@@ -102,7 +128,7 @@ HRESULT unregister_capabilities(const Store &store) {
   HRESULT hr = store.read(previous);
   if (FAILED(hr)) return hr;
   hr = undo(store, previous, &removed);
-  if (SUCCEEDED(hr)) hr = verify(store, 0);
+  if (SUCCEEDED(hr)) hr = verify(store, 0, true);
   if (FAILED(hr)) {
     for (unsigned i = 0; i < ARRAYSIZE(capabilities); ++i) {
       if (!(removed & (1u << i))) continue;
@@ -178,15 +204,16 @@ int wmain(int argc, wchar_t **argv) {
   const bool add = argc == 3 && wcscmp(argv[1], L"install") == 0;
   const bool remove = argc == 2 && wcscmp(argv[1], L"remove") == 0;
   const bool snapshot = argc == 2 && wcscmp(argv[1], L"snapshot") == 0;
+  const bool read_mask = argc == 2 && wcscmp(argv[1], L"read-mask") == 0;
   const bool check = argc == 2 && wcscmp(argv[1], L"verify") == 0;
   const bool sync = argc == 3 && wcscmp(argv[1], L"sync") == 0;
   const bool rollback = argc == 3 && wcscmp(argv[1], L"restore") == 0;
-  if (!add && !remove && !snapshot && !check && !sync && !rollback) return 2;
+  if (!add && !remove && !snapshot && !read_mask && !check && !sync && !rollback) return 2;
   if ((sync || rollback) && (wcslen(argv[2]) != 1 || argv[2][0] < L'0' || argv[2][0] > L'7')) return 2;
   const HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
   if (FAILED(init)) {
     if (sync) std::puts("clean");
-    return 3;
+    return static_cast<int>(init);
   }
   unsigned added = 0;
   const HRESULT result = [&]() -> HRESULT {
@@ -197,10 +224,11 @@ int wmain(int argc, wchar_t **argv) {
     hr = CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&categories));
     if (FAILED(hr)) return hr;
     const Categories store{categories.Get()};
-    if (snapshot) {
+    if (snapshot || read_mask) {
       unsigned current;
       hr = store.read(current);
       if (FAILED(hr)) return hr;
+      if (read_mask) return static_cast<HRESULT>(mask_exit | current);
       return std::printf("%u\n", current) > 0 ? S_OK : E_FAIL;
     }
     if (check) return verify(store, all);

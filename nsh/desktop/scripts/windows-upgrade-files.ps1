@@ -237,6 +237,7 @@ function Invoke-CategoryHelper([string]$Action, [string]$Mask) {
     }
     $output = & $helper @arguments
     if ($Action -eq 'sync' -and $LASTEXITCODE -ne 0 -and $output -is [string] -and $output -cin 'clean','blocked') {
+        [Console]::Error.WriteLine("TSF category sync failed ($LASTEXITCODE, $output).")
         return $output
     }
     if ($LASTEXITCODE -ne 0) { throw "TSF category $Action failed ($LASTEXITCODE)." }

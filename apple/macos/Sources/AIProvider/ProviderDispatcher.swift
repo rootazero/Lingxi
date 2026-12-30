@@ -28,7 +28,7 @@ public final class AIL2ProviderDispatcher {
     private let localScorer: (any AILocalContextScoring)?
     private let clock: Clock
     private let deliver: @MainActor (AIL2ResultDelivery) -> Void
-    private let failed: @MainActor (AIRequestStamp) -> Void
+    private let failed: @MainActor (AIRequestStamp, Error?) -> Void
     private var entries: [UInt64: Entry] = [:]
     private var generation: UInt64 = 0
     private var revoked = false
@@ -38,7 +38,7 @@ public final class AIL2ProviderDispatcher {
                 cloud: (any AIL2LanguageModelProvider)? = nil,
                 localScorer: (any AILocalContextScoring)? = nil, clock: @escaping Clock,
                 deliver: @escaping @MainActor (AIL2ResultDelivery) -> Void,
-                failed: @escaping @MainActor (AIRequestStamp) -> Void = { _ in }) {
+                failed: @escaping @MainActor (AIRequestStamp, Error?) -> Void = { _, _ in }) {
         self.handleEpoch = handleEpoch
         self.local = local
         self.cloud = cloud
@@ -85,7 +85,7 @@ public final class AIL2ProviderDispatcher {
         guard request.deadline_ms > now else {
             os_log(.error, log: Self.log, "[L2Dispatch] REJECT deadline deadline=%{public}llu now=%{public}llu",
                    request.deadline_ms, now)
-            failed(owner)
+            failed(owner, nil)
             return
         }
         os_log(.error, log: Self.log, "[L2Dispatch] ACCEPT request_id=%{public}llu privacy=%{public}@ provider=%{public}@",
@@ -119,7 +119,7 @@ public final class AIL2ProviderDispatcher {
             target = .scorer(localScorer)
         } else if let provider = request.privacy == .cloud ? cloud : local {
             target = .provider(provider)
-        } else { failed(owner); return }
+        } else { failed(owner, nil); return }
         let token = UUID()
         let task = Task { [weak self] in
             do {
@@ -135,7 +135,7 @@ public final class AIL2ProviderDispatcher {
                       self.generation == s.generation, delivery.stamp == s,
                       request.deadline_ms > self.clock() else {
                     self.cancelEntry(s.request_id)
-                    self.failed(owner)
+                    self.failed(owner, nil)
                     return
                 }
                 entry.timeout.cancel()
@@ -146,7 +146,7 @@ public final class AIL2ProviderDispatcher {
             } catch {
                 guard let self, self.entries[s.request_id]?.token == token else { return }
                 self.cancelEntry(s.request_id)
-                self.failed(owner)
+                self.failed(owner, error)
             }
         }
         let delay = request.deadline_ms - clockClamped(to: request.deadline_ms)
@@ -154,7 +154,7 @@ public final class AIL2ProviderDispatcher {
             do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
             guard let self, self.entries[s.request_id]?.token == token else { return }
             self.cancelEntry(s.request_id)
-            self.failed(owner)
+            self.failed(owner, nil)
         }
         entries[s.request_id] = Entry(token: token, owner: owner, request: request,
                                       target: target, task: task, timeout: timeout)

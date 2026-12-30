@@ -126,6 +126,24 @@ final class CloudCoordinatorTests: XCTestCase {
         XCTAssertEqual(id.request_id, 0)
     }
 
+    func testManualLookupReportsPublisherOutcome() throws {
+        for (name, candidate, displayed, accepted, expected) in [
+            ("仅提升", false, true, true, nil as String?),
+            ("纯空", false, false, true, "没有新增"),
+            ("去重后不可见", true, false, true, "没有新增"),
+            ("发布失败", true, false, false, "补查失败")
+        ] {
+            let f = try CoordinatorFixture(acceptsL2: accepted, withCandidate: candidate, timingEligible: false)
+            f.publisher.displayed = displayed
+            f.armDeferredReplacement()
+            var messages: [String?] = []
+            f.coordinator.lookupFeedback = { messages.append($0) }
+            XCTAssertTrue(f.coordinator.manualLookup(), name)
+            f.coordinator.deliverL2(try f.delivery(at: 0))
+            XCTAssertEqual(Array(messages.prefix(2)), ["正在补查", expected], name)
+        }
+    }
+
     func testRefusedPromotionOnlyPublicationResetsLifecycle() throws {
         let f = try CoordinatorFixture(acceptsL2: false, withCandidate: false)
         f.coordinator.deliverL2(try f.delivery(at: 0))
@@ -164,9 +182,9 @@ final class CloudCoordinatorTests: XCTestCase {
         f.clock.now = request.deadline_ms
         var failures: [AIRequestStamp] = []
         let dispatcher = AIL2ProviderDispatcher(handleEpoch: owner.handle_epoch,
-            clock: { f.clock.now }, deliver: { f.coordinator.deliverL2($0) }, failed: {
-                failures.append($0)
-                f.coordinator.rejectL2($0)
+            clock: { f.clock.now }, deliver: { f.coordinator.deliverL2($0) }, failed: { owner, _ in
+                failures.append(owner)
+                f.coordinator.rejectL2(owner)
             })
         dispatcher.submit(request, owner: owner)
         XCTAssertEqual(failures, [owner])
@@ -568,6 +586,10 @@ private final class CoordinatorFixture {
 
 @MainActor
 private final class ProviderCoordinatorBridge: AIHostBridgeProtocol {
+    func manualL2(_ identity: AIIdentity, now_ms: UInt64) throws -> (action: UInt32, batch: OwnedAIBatch) {
+        (2, OwnedAIBatch(identity: identity, effects: []))
+    }
+
     var events: [AIEvent] = []
     var l2: [AIL2ResultDelivery] = []
     var legacy = 0

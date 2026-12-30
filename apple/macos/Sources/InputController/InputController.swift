@@ -3724,11 +3724,11 @@ public final class InputController: IMKInputController {
     ///
     /// 剩余未 promote 的 L2 token 仍以独立补充槽展示（Rust 主表**不**拼接它们）；
     /// 已进入主投影的 token / 同字不得双显。
-    fileprivate func trackBPublishL2(_ overlay: AIL2ValidatedOverlay) -> Bool {
-        guard currentLocalAIAllowed, !auxiliaryActive else { return false }
+    fileprivate func trackBPublishL2(_ overlay: AIL2ValidatedOverlay) -> L2PublicationResult {
+        guard currentLocalAIAllowed, !auxiliaryActive else { return .failed }
         guard SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText,
               hostContext.sync({ session?.client != nil && (session?.hasComposition ?? false)
-                  && lastAppliedGeneration == overlay.frameGeneration }) else { return false }
+                  && lastAppliedGeneration == overlay.frameGeneration }) else { return .failed }
         let applied = applyPendingL2Promotion(generation: overlay.frameGeneration)
         if applied == nil {
             // 拒绝 / 未安装：保留已通过的 L1 帧，只记录被拒的 promote view。
@@ -3770,7 +3770,7 @@ public final class InputController: IMKInputController {
         } else {
             l2Feedback.clearBatch()
         }
-        return true
+        return applied != nil || !visibleSupplements.isEmpty ? .displayed : .unchanged
     }
 
     /// readiness → apply 的唯一生产入口（测试也经此路径，而不是绕过 trackB 直调 bridge）。
@@ -5225,7 +5225,7 @@ private final class TrackBInputPublisher: TrackBPublishing {
 
     func canPublishInstalledOrder(_ prepared: OwnedPreparedOrder) -> Bool { controller?.trackBCanPublish() ?? false }
     func publishInstalledFrame(_ frame: FrameSnapshot) -> TrackBPublication? { controller?.trackBPublish(frame) }
-    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> Bool { controller?.trackBPublishL2(overlay) ?? false }
+    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> L2PublicationResult { controller?.trackBPublishL2(overlay) ?? .failed }
     func clearL2Overlay() { controller?.trackBClearL2() }
     func resetAfterPublicationFailure() { controller?.trackBRecoverPublicationFailure() }
     func showContinuation(_ display: ContinuationDisplay) { controller?.trackBShow(display) }

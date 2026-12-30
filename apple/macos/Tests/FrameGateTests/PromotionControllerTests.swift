@@ -277,7 +277,7 @@ final class PromotionControllerTests: XCTestCase {
                 stamp: .init(requestID: 9, compositionRevision: 1, configRevision: 1, privacyRevision: 1))])
             let overlay = AIL2ValidatedOverlay(stamp: stamp, candidates: [], tokenIDs: [],
                 l1Prefix: [0, 1, 2, 3], displacedL1: [], appendIndex: 4, frameGeneration: 10, associations: [])
-            #expect(coordinator.publisher?.publishL2Overlay(overlay) == true)
+            #expect(coordinator.publisher?.publishL2Overlay(overlay) == (pending ? .displayed : .unchanged))
             #expect(h.backend.applyCalls.count == (pending ? 1 : 0))
             #expect(h.panel.l2Supplements.isEmpty)
             #expect(h.panel.visibleSnapshot?.isPromotionProjection == pending)

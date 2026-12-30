@@ -352,7 +352,7 @@ final class CloudL2HostHarness {
 
     init(test: XCTestCase? = nil, settings: L2Settings, consent: L2Consent?, key: String? = CloudL2Fixtures.key,
          secure: Bool = false, behavior: cloudHostStubProtocol.Behavior = .respond(status: 500),
-         seed: Bool = true, liveSettings: CloudAISettings? = nil, dictionaryPath: String? = nil,
+         seed: Bool = true, useProductionScorer: Bool = false, liveSettings: CloudAISettings? = nil, dictionaryPath: String? = nil,
          personalExpressions: String? = nil, sessionConfiguration: URLSessionConfiguration? = nil,
          selectionThreshold: Int = LingxiConfiguration.defaultSelectionThreshold,
          scheme: UInt32 = HostConfig.schemeQuanpin,
@@ -404,7 +404,7 @@ final class CloudL2HostHarness {
             settingsStore: settingsStore,
             sessionConfiguration: sessionConfiguration ?? (liveSettings == nil ? cloudHostStubProtocol.sessionConfiguration() : .ephemeral),
             timers: timers,
-            clock: { clock.now }, localL2: localL2)
+            clock: { clock.now }, localL2: useProductionScorer ? nil : localL2)
         store = L2SettingsStore(configStore: configStore)
         if existingStore == nil {
             try store.save(settings)

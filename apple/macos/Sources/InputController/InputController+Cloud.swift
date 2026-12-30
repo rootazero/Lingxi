@@ -131,11 +131,12 @@ extension InputController {
                        box.value == nil ? "nil" : "present")
                 box.value?.deliverL2(result)
             },
-            failed: { owner in
+            failed: { owner, error in
                 os_log(.debug, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "L2Dispatch"),
                        "[Dispatch] failed closure called, box.value=%{public}@",
                        box.value == nil ? "nil" : "present")
-                box.value?.rejectL2(owner)
+                let local = error as? LocalContextModelError
+                box.value?.rejectL2(owner, unavailable: local == .unavailable || local == .invalidRequest)
             })
         // cloud L3 自动纠错：独立 scope/consent，复用同一 gate/transport。宿主能力 admission
         // 尚未完成真实 AppKit adapter 与端到端接线；公开 capability/proof seam 不代表

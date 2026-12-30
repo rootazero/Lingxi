@@ -149,6 +149,8 @@ public struct TrackBPublication: Equatable, Sendable {
     }
 }
 
+public enum L2PublicationResult: Equatable { case failed, unchanged, displayed }
+
 /// 输入控制器侧的发布面：几何预构建、同 tuple 帧展示、续写独立区。全部只显示，不写文档。
 @MainActor
 public protocol TrackBPublishing: AnyObject {
@@ -180,12 +182,12 @@ public protocol TrackBPublishing: AnyObject {
     func initialV2PageCount() -> UInt32?
     func measureV2Preview(_ preview: OwnedDisplayPreviewV2) -> UInt32?
     /// 独立 L2 已验证投影；不得转成旧 V2/Rank publication。
-    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> Bool
+    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> L2PublicationResult
     func clearL2Overlay()
 }
 
 public extension TrackBPublishing {
-    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> Bool { false }
+    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> L2PublicationResult { .failed }
     func clearL2Overlay() {}
 }
 
@@ -1001,9 +1003,10 @@ public final class TrackBCoordinator {
                 pendingL2 = nil
                 // 仅提升、无补充的结果也可能在 Rust 留下待发布的投影。
                 l2Overlay = overlay.candidates.isEmpty && overlay.tokenIDs.isEmpty ? nil : overlay
-                if publisher?.publishL2Overlay(overlay) == true {
-                    finishLookup(pending.owner, message: l2Overlay == nil ? "没有新增" : nil)
-                } else {
+                switch publisher?.publishL2Overlay(overlay) ?? .failed {
+                case .displayed: finishLookup(pending.owner, message: nil)
+                case .unchanged: finishLookup(pending.owner, message: "没有新增")
+                case .failed:
                     finishLookup(pending.owner, message: "补查失败")
                     // 发布失败只终结本次 L2；不得降级成 L1 下标选择或重置 L1。
                     l2Overlay = nil
@@ -1116,10 +1119,10 @@ public final class TrackBCoordinator {
     }
 
     /// Provider 失败/超时只关闭本次请求和 overlay，不触发重试或切换 Provider。
-    public func rejectL2(_ owner: AIRequestStamp) {
+    public func rejectL2(_ owner: AIRequestStamp, unavailable: Bool = false) {
         if historyRequestOwner == owner { historyRequestOwner = nil }
         guard pendingL2?.owner == owner else { return }
-        finishLookup(owner, message: "补查失败")
+        finishLookup(owner, message: unavailable ? "当前无法补查" : "补查失败")
         provider.cancel(owner)
         deferredL2FollowUp = nil
         pendingL2 = nil

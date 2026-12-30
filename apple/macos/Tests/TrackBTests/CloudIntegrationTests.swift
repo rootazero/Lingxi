@@ -143,6 +143,20 @@ final class CloudL2IntegrationTests: XCTestCase {
         XCTAssertTrue(NSApp.keyWindow === focus)
     }
 
+    func testManualLocalMissingContextOrModelIsUnavailable() async throws {
+        for seeded in [false, true] {
+            let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local,
+                consent: CloudL2Fixtures.consent, seed: seeded, useProductionScorer: true)
+            h.type("ni")
+            var messages: [String] = []
+            h.panel.postCandidateAnnouncement = { _, text in messages.append(text) }
+            XCTAssertTrue(try lookup(h))
+            await h.settle { messages.count >= 2 }
+            XCTAssertEqual(messages, ["正在补查", "当前无法补查"], "seeded=\(seeded)")
+            XCTAssertTrue(cloudHostStubProtocol.recorded.isEmpty)
+        }
+    }
+
     func testLocalModeNeverSendsCloud() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: CloudL2Fixtures.consent)
         h.type("ni")

@@ -59,7 +59,7 @@ import Testing
         var failures = 0
         var delivered = false
         let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, local: provider, cloud: provider,
-            localScorer: scorer, clock: { 100 }, deliver: { _ in delivered = true }, failed: { _ in failures += 1 })
+            localScorer: scorer, clock: { 100 }, deliver: { _ in delivered = true }, failed: { _, _ in failures += 1 })
         let (request, owner) = dispatchRequest()
         dispatcher.submit(request, owner: owner)
         try await dispatchWait { failures == 1 }
@@ -98,7 +98,7 @@ import Testing
         var failures = 0
         let replacement = AIL2ProviderDispatcher(handleEpoch: 5, localScorer: scorer,
             clock: { 100 }, deliver: { _ in Issue.record("Busy native slot delivered") },
-            failed: { _ in failures += 1 })
+            failed: { _, _ in failures += 1 })
         replacement.submit(request, owner: owner)
         try await dispatchWait { failures == 1 }
         #expect(await physical.calls == 1)
@@ -114,7 +114,7 @@ import Testing
         let (request, owner) = dispatchRequest()
         let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, local: provider,
             clock: { request.deadline_ms }, deliver: { _ in Issue.record("Expired request delivered") },
-            failed: { failures.append($0) })
+            failed: { owner, _ in failures.append(owner) })
         dispatcher.submit(request, owner: owner)
         #expect(failures == [owner])
         #expect(await provider.calls == 0)
@@ -126,7 +126,7 @@ import Testing
         var failures: [AIRequestStamp] = []
         let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, localScorer: scorer,
             clock: { clock.now }, deliver: { _ in Issue.record("Duplicate request delivered") },
-            failed: { failures.append($0) })
+            failed: { owner, _ in failures.append(owner) })
         let (request, owner) = dispatchRequest()
         dispatcher.submit(request, owner: owner)
         try await dispatchWait { await scorer.calls == 1 }
@@ -144,7 +144,7 @@ import Testing
         var delivered = false
         var failures = 0
         let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, localScorer: scorer,
-            clock: { clock.now }, deliver: { _ in delivered = true }, failed: { _ in failures += 1 })
+            clock: { clock.now }, deliver: { _ in delivered = true }, failed: { _, _ in failures += 1 })
         let (request, owner) = dispatchRequest()
         dispatcher.submit(request, owner: owner)
         try await dispatchWait { await scorer.calls == 1 }

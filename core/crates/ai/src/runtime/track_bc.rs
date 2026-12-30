@@ -5,7 +5,7 @@ use super::AiRuntime;
 use crate::L2ProviderMode;
 use crate::SchedulerEffect;
 use crate::constants::{
-    DEFAULT_TRACK_B_DEBOUNCE_MS, TRACK_BC_CLOUD_COHORT_TIMEOUT_MS, TRACK_BC_CLOUD_DEBOUNCE_MS,
+    DEFAULT_TRACK_B_DEBOUNCE_MS, L2_CLOUD_DEBOUNCE_MS, TRACK_BC_CLOUD_COHORT_TIMEOUT_MS,
     TRACK_BC_CLOUD_REQUEST_TIMEOUT_MS, TRACK_BC_COHORT_TIMEOUT_MS, TRACK_BC_REQUEST_TIMEOUT_MS,
     TRACK_BC_REWRITE_SYSTEM, TRACK_BC_REWRITE_TIMEOUT_MS,
 };
@@ -190,6 +190,28 @@ impl AiRuntime {
     ) -> Vec<SchedulerEffect> {
         let effects = self.track_bc.consume_wake(identity, now_ms, arm_follow_up);
         self.track_bc.version_effects(effects)
+    }
+
+    /// A manual lookup echoes the retained debounce identity, including its host-owned
+    /// candidate revision. It may retry after the automatic timer budget has elapsed.
+    pub fn take_manual_l2_wake(&mut self, id: TrackBCIdentity, now_ms: u64) -> bool {
+        let state = &mut self.track_bc;
+        let Some(cohort) = state.cohort.as_mut() else {
+            return false;
+        };
+        if state.secure
+            || !state.local_enabled
+            || now_ms < state.last_now_ms
+            || cohort.identity != id
+        {
+            return false;
+        }
+        state.last_now_ms = now_ms;
+        cohort.started = true;
+        cohort.awake = false;
+        cohort.wake_token = 0;
+        cohort.follow_up_token = None;
+        true
     }
 
     /// 当前 cohort 是否已 awake 且未 started（即宿主应在 wake 成功后提交快照）。
@@ -648,10 +670,10 @@ impl TrackBCState {
             .is_some_and(|c| c.mode == L2ProviderMode::Cloud)
     }
 
-    /// 击键后到发请求的防抖：Cloud 每次请求有真实成本，防抖更长（参考 qingjian 300ms）。
+    /// 击键后到发请求的防抖：Cloud 每次请求有真实成本，防抖更长。
     fn debounce_ms(&self) -> u64 {
         if self.is_cloud_mode() {
-            TRACK_BC_CLOUD_DEBOUNCE_MS
+            L2_CLOUD_DEBOUNCE_MS
         } else {
             DEFAULT_TRACK_B_DEBOUNCE_MS
         }

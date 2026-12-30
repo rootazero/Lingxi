@@ -368,6 +368,16 @@ impl TrackBCEvent {
             TrackBCEventPayload::ContinuationDismiss { continuation_nonce } => {
                 continuation_identity(id, *continuation_nonce)?
             }
+            // A provider refusal may echo an issued L2 request. The host checks the
+            // complete identity before allowing it to retire that single request.
+            TrackBCEventPayload::Reset {
+                reason: Reason::ProviderFailure,
+            } if id.request_id != 0 => {
+                require(
+                    id.cohort_id != 0 && id.transaction_id == 0 && id.apply_nonce == 0,
+                    TrackBCError::Identity,
+                )?;
+            }
             TrackBCEventPayload::Reset { .. } => idle_identity(id)?,
             TrackBCEventPayload::OrderPublished {
                 prepared_request_id,

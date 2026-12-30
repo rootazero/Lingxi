@@ -447,7 +447,7 @@ pub fn l2_request_after_debounce(h: &HostHandle, generation: u64) -> (OwnedEffec
             .any(|effect| effect.kind == ffi::ai_wire::l2_codec::L2_REQUEST_KIND)
     );
     let wake = only(&effects, RANK_WAKE_KIND);
-    assert_eq!(wake.arg1, 330);
+    assert_eq!(wake.arg1, 180);
     let request = only(&fire(h, &wake), ffi::ai_wire::l2_codec::L2_REQUEST_KIND);
     (request, l1)
 }

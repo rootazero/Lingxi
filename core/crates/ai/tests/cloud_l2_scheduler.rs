@@ -6,7 +6,7 @@ use ai::track_bc::merge_display_order;
 use ai::*;
 
 /// Cloud 模式预算（2026-10-18 修订：按 mode 区分，Local 仍为 100/750/1600）。
-const DEBOUNCE: u64 = 300;
+const DEBOUNCE: u64 = 150;
 const REQUEST: u64 = 8000;
 const COHORT: u64 = 16000;
 const T1: u64 = DEBOUNCE + 1;

@@ -463,3 +463,57 @@ fn disabling_cloud_or_revoking_consent_rejects_an_issued_request() {
         );
     }
 }
+
+#[test]
+fn stale_timer_cannot_invalidate_a_new_manual_request() {
+    let (h, generation) = typed_cloud_with(LearnHost::with_dict(MISSING_WORD_TSV), b"shihai");
+    reconfigure(
+        &h.host,
+        base_identity(),
+        0,
+        ai::L2ProviderMode::Cloud,
+        true,
+        2,
+        true,
+    );
+    let old = key_input_wake(&h.host, generation, generation, 0);
+    assert_eq!(old.arg1, 150);
+    let first = only(
+        &manual(&h.host, old.identity, 10, LX_AI_L2_DISPATCHED),
+        L2_REQUEST_KIND,
+    );
+    let generation = unsafe { (*type_keys(h.host.0, b"zhe")).generation };
+    let current = key_input_wake(&h.host, generation, generation, 40);
+    assert_eq!(current.arg1, 190);
+    assert_eq!(
+        unsafe { ffi::ai_abi::lx_host_set_first_row_count(h.host.0, generation, 2) },
+        LxStatus::Ok
+    );
+    let second = only(
+        &manual(&h.host, current.identity, 50, LX_AI_L2_DISPATCHED),
+        L2_REQUEST_KIND,
+    );
+    assert_eq!(requests(&fire(&h.host, &old)), 0);
+    let reply = |request: &OwnedEffect, text, pinyin, now| {
+        let envelope = decode_l2_request(&request.payload).unwrap();
+        let payload = ai_host_support::exact_l2_result(&envelope, text, pinyin);
+        deliver(
+            h.host.0,
+            request,
+            ffi::ai_wire::l2_codec::L2_RESULT_KIND,
+            0,
+            0,
+            &payload,
+            now,
+        )
+    };
+    let (status, effects) = reply(&second, "施害者", "shi hai zhe", 170);
+    assert_eq!(status, LxStatus::Ok);
+    let overlay = decode_l2_overlay(&only(&effects, L2_OVERLAY_KIND).payload).unwrap();
+    assert_eq!(overlay.token_ids.len(), 1);
+    assert_eq!(
+        reply(&first, "施害", "shi hai", 171).0,
+        LxStatus::StaleResult
+    );
+    manual(&h.host, current.identity, 172, LX_AI_L2_DISPLAYED);
+}

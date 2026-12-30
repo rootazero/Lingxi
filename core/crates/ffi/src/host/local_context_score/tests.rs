@@ -1056,3 +1056,45 @@ fn model_context_rejects_duplicate_ids_over_budget_and_forged_payloads() {
     );
     assert!(!f.inner().promotion_pending());
 }
+
+#[test]
+fn stale_timer_preserves_local_score_request_identity() {
+    use crate::ai_abi::{LxAiEvent, lx_host_ai_process};
+    let mut f = Fixture::new();
+    let scores = f.request();
+    let mut identity = f.inner().ai.last_identity();
+    identity.request_id = scores.request.request_id;
+    let mut old = identity;
+    old.request_id = 0;
+    old.generation -= 1;
+    old.cohort_id = 1;
+    // Wire schema 1, debounce timer 1, deadline 100 ms, token 1.
+    let timer = [
+        1u32.to_le_bytes().as_slice(),
+        &1u32.to_le_bytes(),
+        &100u64.to_le_bytes(),
+        &1u64.to_le_bytes(),
+    ]
+    .concat();
+    let event = LxAiEvent {
+        size: size_of::<LxAiEvent>() as u32,
+        version: 1,
+        identity: old,
+        kind: 7,
+        flags: 0,
+        now_ms: 205,
+        payload: bytes(&timer),
+        reserved0: 0,
+        reserved1: 0,
+    };
+    let mut batch = ptr::null();
+    assert_eq!(
+        unsafe { lx_host_ai_process(f.host, &event, &mut batch) },
+        LxStatus::Ok
+    );
+    assert_eq!(unsafe { (*batch).effect_count }, 0);
+    let payload = encode_local_context_score(&scores).unwrap();
+    let (status, batch) = f.deliver_identity(&payload, 6, 210, identity);
+    assert_eq!(status, LxStatus::Ok);
+    assert_eq!(unsafe { (*batch).effect_count }, 1);
+}

@@ -508,13 +508,10 @@ fn run_event(
                 | TrackBCEventPayload::SecureChanged { secure: true }
                 | TrackBCEventPayload::ContextChanged { .. }
         );
-    let debounce = matches!(
-        event.payload,
-        TrackBCEventPayload::Timer {
-            timer_kind: TimerKind::Debounce,
-            ..
-        }
-    );
+    let timer = match event.payload {
+        TrackBCEventPayload::Timer { timer_kind, .. } => Some(timer_kind),
+        _ => None,
+    };
     let before = inner.ai.runtime.track_bc_awaiting_snapshot();
     let mut effects = inner.ai.runtime.process_track_bc(event, now_ms);
     if let Some(next) = mixed_navigation {
@@ -528,8 +525,15 @@ fn run_event(
         inner.discard_installed_order();
     }
     let after = inner.ai.runtime.track_bc_awaiting_snapshot();
-    if let (true, None, Some(cohort)) = (debounce, before, after) {
+    if let (Some(TimerKind::Debounce), None, Some(cohort)) = (timer, before, after) {
         effects.extend(wake::wake(inner, cohort, now_ms)?);
+    } else if timer.is_some() && effects.is_empty() {
+        // 有效防抖会唤醒 cohort，其他有效截止计时器必发 CancelRequest。
+        // 被忽略的计时器沿用当前身份，否则会把后续合法回包判为过期。
+        return Ok((
+            effects,
+            Some(super::from_lx_identity(inner.ai.last_identity())),
+        ));
     }
     Ok((effects, mixed_navigation))
 }

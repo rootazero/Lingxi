@@ -225,7 +225,14 @@ begin
     Args := Args + ' -Dll ' + AddQuotes(DllPath);
   end;
   if not ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args, '', SW_HIDE,
-    ewWaitUntilTerminated, ExitCode, nil) or (ExitCode <> 0) then
+    ewWaitUntilTerminated, ExitCode, nil) then
+    RaiseException('Could not start Lingxi keyboard cleanup. Uninstall was stopped.');
+  if Unregistered and (ExitCode = 34) then
+  begin
+    Log('Unverified Lingxi DLL retained. Continuing desktop uninstall. Reinstall may return 21.');
+    Exit;
+  end;
+  if ExitCode <> 0 then
     RaiseException('Could not arrange safe cleanup of the Lingxi keyboard DLL. Uninstall was stopped.');
   if Unregistered then
   begin

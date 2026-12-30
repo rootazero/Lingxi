@@ -120,17 +120,22 @@ function Update-LingxiTsfPointers($Registry, [string]$Root, [string]$NewDll, $Pr
     }
 }
 
-# With no binding, only the machine uninstall record can identify the installed generation.
-function Get-LingxiUnregisteredGeneration($Registry, [string]$Root, [string]$AppId, [guid]$Clsid) {
+function Assert-LingxiUnregistered($Registry, [guid]$Clsid) {
     $id = $Clsid.ToString('B')
     foreach ($path in "Software\Classes\CLSID\$id", "Software\Microsoft\CTF\TIP\$id") {
         $key = $Registry.OpenSubKey($path)
         if ($key) { $key.Dispose(); throw 'Unexpected TSF registration.' }
     }
+}
+
+# With no binding, only the machine uninstall record can identify the installed generation.
+function Get-LingxiUnregisteredGeneration($Registry, [string]$Root, [string]$AppId) {
     $record = $Registry.OpenSubKey("Software\Microsoft\Windows\CurrentVersion\Uninstall\${AppId}_is1")
     if (!$record) { throw 'Missing machine uninstall record.' }
     try {
+        $names = $record.GetValueNames()
         foreach ($name in 'InstallLocation','Inno Setup: App Path','UninstallString','LingxiTsfGeneration') {
+            if ($name -notin $names) { throw "Missing uninstall record value: $name" }
             if ($record.GetValueKind($name) -ne 'String') { throw "Unexpected uninstall record type: $name" }
         }
         if ($record.GetValue('InstallLocation').TrimEnd('\') -ine $Root -or

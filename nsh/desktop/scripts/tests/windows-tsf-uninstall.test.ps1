@@ -60,7 +60,7 @@ end;
         "retirement=$code exit=$($uninstall.ExitCode) payload=$payload record=$installed"
         $text -split '\r?\n' | Where-Object { $_ -match 'cleanup|retained|21\b|exit code' }
         if ($code -eq 1) {
-            if (!$payload -or !$installed -or $text -notmatch 'Uninstall was stopped') { throw 'Uninstall did not stop' }
+            if (!$uninstall.ExitCode -or !$payload -or !$installed -or $text -notmatch 'Uninstall was stopped') { throw 'Uninstall did not stop' }
             Remove-Item $record -Recurse -Force
         } elseif ($uninstall.ExitCode -or $payload -or $installed -or
             ($code -eq 0 -and $text -notmatch 'cleanup allowed') -or

@@ -139,8 +139,10 @@ function Save-InstalledPackage {
     $previousGeneration = $null
     if ($newDll -and !$ExistingTsf) {
         if ('LingxiTsfGeneration' -in $values.Name) {
-            try { $previousGeneration = Get-LingxiUnregisteredGeneration $registry $root $AppId $Clsid }
-            catch { [Console]::Error.WriteLine("Keeping unverified previous DLL: $($_.Exception.Message)") }
+            try {
+                Assert-LingxiUnregistered $registry $Clsid
+                $previousGeneration = Get-LingxiUnregisteredGeneration $registry $root $AppId
+            } catch { [Console]::Error.WriteLine("Keeping unverified previous DLL: $($_.Exception.Message)") }
         } else { [Console]::Error.WriteLine('Keeping previous DLL: no recorded generation.') }
     }
     if ($ExistingTsf) { $binding = Get-LingxiTsfBinding $registry $root $Clsid $Profile }

@@ -49,6 +49,13 @@ try {
 '@
             )
         }
+        if ($name -eq 'windows-tsf-delete') {
+            $source = $source.Replace('[LingxiRetiredFile]::Remove($Path)', @'
+    if (Test-Path (Join-Path $PSScriptRoot 'fail-delete')) { throw 'Injected deletion failure' }
+    [LingxiRetiredFile]::Remove($Path)
+'@
+            )
+        }
         if ($name -eq 'windows-tsf-retirement') {
             # Stop at the existing delayed retirement boundary. Never create a system task.
             $source = $source.Replace('            if (-not [IO.Directory]::Exists($store)) {', @'
@@ -58,6 +65,7 @@ try {
             if (-not [IO.Directory]::Exists($store)) {
 '@
             )
+            if (!$source.Contains('Injected scheduling failure')) { throw 'Cannot isolate task scheduling' }
         }
         Set-Content "$fixture\$name.ps1" $source
     }
@@ -149,6 +157,9 @@ function Assert-LingxiMachinePath($Path) {
     Move-Item $directory "$fixture\other"
     New-Item -ItemType Junction -Path $directory -Target "$fixture\other" | Out-Null
     try { Assert-Retained 'junction' } finally { [IO.Directory]::Delete($directory); Move-Item "$fixture\other" $directory }
+    Set-Content "$fixture\fail-delete" 'failure'
+    Assert-Retained 'failed DLL deletion' 1
+    Remove-Item "$fixture\fail-delete"
     $handle = [IO.File]::Open($dll,'Open','Read','Read')
     try {
         Set-Content "$fixture\fail-task" 'failure'

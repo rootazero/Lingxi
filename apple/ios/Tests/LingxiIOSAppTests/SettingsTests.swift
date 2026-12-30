@@ -65,6 +65,7 @@ private final class SettingsRuntimeOwner: SettingsConfigurationOwner {
     func cloudDidResume(_ confirmed: IOSConfiguration) { configuration = confirmed }
     var saveCount = 0
     var shouldSave = true
+    var store: AppGroupStore?
 
     init(configuration: IOSConfiguration = IOSConfiguration()) {
         self.configuration = configuration
@@ -77,7 +78,7 @@ private final class SettingsRuntimeOwner: SettingsConfigurationOwner {
             return false
         }
         do {
-            configuration = try mutation(configuration)
+            configuration = try store?.mutate(mutation) ?? mutation(configuration)
             return true
         } catch {
             diagnostic = error.localizedDescription
@@ -230,7 +231,9 @@ struct SettingsTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = AppGroupStore(sharedDirectoryURL: directory)
         try store.save(IOSConfiguration().withCloudSettings(endpoint: "https://gateway.example/choices/v1", model: "m", apiKey: "draft"))
-        let owner = SettingsRuntimeOwner(configuration: try store.load())
+        let before = try store.load()
+        let owner = SettingsRuntimeOwner(configuration: before)
+        owner.store = store
         owner.shouldSave = false
         let model = SettingsModel(store: store, runtimeOwner: owner)
         let controller = SettingsCategoryViewController(category: .cloud, model: model)
@@ -249,14 +252,34 @@ struct SettingsTests {
         try #require(key.becomeFirstResponder() && key.isFirstResponder)
         key.text = "draft"
         key.sendActions(for: .editingChanged)
-        list.sendActions(for: .touchUpInside)
-        await controller.checkTask?.value
-        let action = try #require(views.compactMap { ($0 as? UIButton)?.menu }.flatMap(\.children).first { $0.title == "chosen" } as? UIAction)
-        UIButton(primaryAction: action).sendActions(for: .primaryActionTriggered)
+        func fetchAndChoose() async throws {
+            list.sendActions(for: .touchUpInside)
+            await controller.checkTask?.value
+            try #require(status.text == "请选择或手填模型 ID。")
+            let action = try #require(views.compactMap { ($0 as? UIButton)?.menu }.flatMap(\.children).first { $0.title == "chosen" } as? UIAction)
+            UIButton(primaryAction: action).sendActions(for: .primaryActionTriggered)
+        }
+        let prompt = "密钥尚未保存。请点入密钥框确认后，再重新获取模型。"
+        try await fetchAndChoose()
         #expect(owner.saveCount == 1)
         #expect(try store.load().cloudModel == "m")
-        #expect(status.text?.contains("核对") == true)
+        #expect(status.text == prompt)
         #expect(key.text == "draft" && key.window === window)
+
+        owner.shouldSave = true
+        try #require(!key.isFirstResponder)
+        try await fetchAndChoose()
+        #expect(owner.saveCount == 1 && !key.isFirstResponder)
+        #expect(try store.load() == before)
+        #expect(key.text == "draft" && key.window === window)
+        #expect(status.text == prompt)
+
+        try #require(key.becomeFirstResponder() && key.isFirstResponder)
+        try await fetchAndChoose()
+        let saved = try store.load()
+        #expect(owner.saveCount == 3 && saved.behaviorRevision == before.behaviorRevision + 2)
+        #expect(saved.cloudApiKey == "draft" && saved.cloudModel == "chosen")
+        #expect(!key.isFirstResponder && key.text == "")
     }
 
     @Test(.serialized, arguments: [("cloudAPIKey", true, false), ("cloudAPIKey", true, true),
@@ -313,7 +336,8 @@ struct SettingsTests {
         #expect(address.window === window && address.text == target)
         #expect(name.window === window && name.text == "pending")
         #expect(key.window === window && key.text == "draft")
-        #expect(status.window === window && status.text?.contains("核对") == true)
+        let prompt = active === name ? "密钥尚未保存。请点入密钥框确认后，再重新获取模型。" : "请先核对地址和密钥，再重新获取模型。"
+        #expect(status.window === window && status.text == prompt)
 
         if active === key {
             if invalidAddress {

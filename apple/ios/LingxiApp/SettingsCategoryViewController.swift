@@ -923,13 +923,17 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
                     UIAction(title: id) { [weak self] _ in
                         guard let self else { return }
                         let warning = "请先核对地址和密钥，再重新获取模型。"
+                        let unsavedKey = "密钥尚未保存。请点入密钥框确认后，再重新获取模型。"
                         guard self.model.cloudSettingsAreCurrent(saved),
                               (try? CloudEndpoint(self.endpointField?.text ?? "")) == endpoint,
                               self.keyField?.text == draft, self.modelField?.text == name,
-                              // Ending another edit can rebuild the form and discard the pending key.
-                              draft.isEmpty || (self.keyField?.isFirstResponder == true &&
-                                  self.model.displayedCloudTarget == endpoint.consentTarget) else {
+                              draft.isEmpty || self.model.displayedCloudTarget == endpoint.consentTarget else {
                             self.checkStatus.text = warning
+                            return
+                        }
+                        // Ending another edit can rebuild the form and discard the pending key.
+                        if !draft.isEmpty, self.keyField?.isFirstResponder != true {
+                            self.checkStatus.text = unsavedKey
                             return
                         }
                         self.selectionEditSaved = true
@@ -941,7 +945,9 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
                               self.model.cloudSettingsAreCurrent(current),
                               self.model.displayedCloudTarget == endpoint.consentTarget,
                               current.cloudApiKey == key, self.model.updateCloudModel(id, expected: current) else {
-                            self.checkStatus.text = warning
+                            let pendingKey = !draft.isEmpty && self.keyField?.text == draft
+                                && self.model.displayedCloudTarget == endpoint.consentTarget
+                            self.checkStatus.text = pendingKey ? unsavedKey : warning
                             return
                         }
                         self.refresh()

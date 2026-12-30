@@ -21,6 +21,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
     private var responseCache: [String: Data] = [:]
     private var responseCacheOrder: [String] = []
     private var sharedRequests: [String: Task<Data, Error>] = [:]
+    var didJoinSharedRequest: (@Sendable (UInt64) -> Void)?
     var beforeCandidateReview: (@Sendable (UInt64) async -> Void)?
     private static let responseCacheLimit = 64
 
@@ -276,6 +277,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
                 data = cached
             } else if let cacheKey, let shared = sharedRequests[cacheKey] {
                 os_log(.error, log: logger, "[L2Run] join request_id=%{public}llu", id)
+                didJoinSharedRequest?(id)
                 data = try await shared.value
             } else {
                 let (ticket, task) = try await gatekeeper.startCloud(

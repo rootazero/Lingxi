@@ -7,6 +7,10 @@ import os
 import XCTest
 
 private extension CloudLanguageModelProvider {
+    func observeJoins(_ joins: OSAllocatedUnfairLock<[UInt64]>) {
+        didJoinSharedRequest = { id in joins.withLock { $0.append(id) } }
+    }
+
     func observeCandidateReview(_ observe: @escaping @Sendable (UInt64) async -> Void) {
         beforeCandidateReview = observe
     }
@@ -372,9 +376,13 @@ final class CloudL2EnvelopeTests: XCTestCase {
         let (provider, writer) = try savedStack()
         let first = Task { try await provider.run(request()) }
         await waitFor { CloudURLProtocol.firstPending }
+        let joins = OSAllocatedUnfairLock(initialState: [UInt64]())
+        await provider.observeJoins(joins)
         let joined = Task { try await provider.run(request(id: 2)) }
-        await Task.yield()
+        await waitFor { joins.withLock { $0 == [2] } }
+        XCTAssertEqual(joins.withLock { $0 }, [2])
         var saved = try writer.load()
+        let original = saved
         saved.l2Consent = nil
         try writer.save(saved)
         CloudURLProtocol.releaseFirst()
@@ -382,6 +390,32 @@ final class CloudL2EnvelopeTests: XCTestCase {
             do { _ = try await task.value; XCTFail("revoked candidate returned") }
             catch { XCTAssertEqual(error as? AIL2ProviderError, .cancelled) }
         }
+        XCTAssertEqual(CloudURLProtocol.counts.0, 1)
+        try writer.save(original)
+        let retry = try await provider.run(request(id: 3))
+        XCTAssertEqual(retry.words.first?.text, "你")
+        XCTAssertEqual(CloudURLProtocol.counts.0, 2)
+    }
+
+    func testCancellingOneJoinedCandidateLeavesOtherWaiterActive() async throws {
+        CloudURLProtocol.reset(holdFirst: true)
+        let (provider, _) = try savedStack()
+        let joins = OSAllocatedUnfairLock(initialState: [UInt64]())
+        await provider.observeJoins(joins)
+        let owner = Task { try await provider.run(request()) }
+        await waitFor { CloudURLProtocol.firstPending }
+        let cancelled = Task { try await provider.run(request(id: 2)) }
+        let other = Task { try await provider.run(request(id: 3)) }
+        await waitFor { joins.withLock { $0.sorted() == [2, 3] } }
+        await provider.cancel(request_id: 2)
+        CloudURLProtocol.releaseFirst()
+        do { _ = try await cancelled.value; XCTFail("cancelled candidate returned") }
+        catch { XCTAssertEqual(error as? AIL2ProviderError, .cancelled) }
+        let first = try await owner.value
+        let remaining = try await other.value
+        XCTAssertEqual(first.words.first?.text, "你")
+        XCTAssertEqual(remaining.words, first.words)
+        XCTAssertEqual(remaining.stamp.request_id, 3)
         XCTAssertEqual(CloudURLProtocol.counts.0, 1)
     }
 

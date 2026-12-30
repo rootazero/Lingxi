@@ -16,11 +16,78 @@ import XCTest
 @MainActor
 final class CloudL2IntegrationTests: XCTestCase {
 
-    private func lookup(_ h: CloudL2HostHarness) throws -> Bool {
+    private func lookup(_ h: CloudL2HostHarness, repeated: Bool = false) throws -> Bool {
         let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .control,
             timestamp: 0, windowNumber: 0, context: nil, characters: "ä", charactersIgnoringModifiers: "ä",
-            isARepeat: false, keyCode: 44))
+            isARepeat: repeated, keyCode: 44))
         return h.controller.handle(event, client: h.client)
+    }
+
+    private func control(_ h: CloudL2HostHarness, down: Bool) throws {
+        let event = try XCTUnwrap(NSEvent.keyEvent(with: .flagsChanged, location: .zero,
+            modifierFlags: down ? .control : [], timestamp: down ? 1 : 1.1, windowNumber: 0,
+            context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 59))
+        XCTAssertFalse(h.controller.handle(event, client: h.client))
+    }
+
+    func testManualControlSequencePreservesRankAndOtherChordRevokesIt() async throws {
+        for seeded in [true, false] {
+            let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local,
+                consent: CloudL2Fixtures.consent, seed: seeded)
+            h.type("ni")
+            XCTAssertTrue(h.coordinator.canLookup)
+            try control(h, down: true)
+            XCTAssertTrue(h.coordinator.canLookup)
+            XCTAssertTrue(try lookup(h))
+            try control(h, down: false)
+            await h.quiesce()
+            XCTAssertEqual(h.localL2.requests.count, 1)
+        }
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        h.type("ni")
+        try control(h, down: true)
+        XCTAssertTrue(h.coordinator.canLookup)
+        let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .control,
+            timestamp: 1, windowNumber: 0, context: nil, characters: "v", charactersIgnoringModifiers: "v",
+            isARepeat: false, keyCode: 9))
+        XCTAssertFalse(h.controller.handle(event, client: h.client))
+        XCTAssertFalse(h.coordinator.canLookup)
+        try control(h, down: false)
+    }
+
+    func testManualUnavailablePassesThroughAndRevokesHistory() throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        h.type("ni")
+        let policy = try XCTUnwrap(h.coordinator.cloudPolicy)
+        var unavailable = policy
+        unavailable.configuration = nil
+        h.coordinator.updateCloudPolicy(unavailable)
+        var messages: [String] = []
+        h.panel.postCandidateAnnouncement = { _, message in messages.append(message) }
+        try control(h, down: true)
+        XCTAssertFalse(try lookup(h))
+        h.coordinator.updateCloudPolicy(policy)
+        XCTAssertFalse(h.coordinator.canLookup)
+        try control(h, down: false)
+        XCTAssertEqual(messages, ["当前无法补查"])
+    }
+
+    func testManualRepeatPreservesFirstDecisionAfterTerminalState() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
+        XCTAssertFalse(try lookup(h))
+        h.type("ni")
+        var messages: [String] = []
+        h.panel.postCandidateAnnouncement = { _, message in messages.append(message) }
+        XCTAssertFalse(try lookup(h, repeated: true))
+        XCTAssertTrue(messages.isEmpty)
+        XCTAssertTrue(try lookup(h))
+        XCTAssertTrue(try lookup(h, repeated: true))
+        await h.quiesce()
+        XCTAssertTrue(try lookup(h, repeated: true))
+        XCTAssertEqual(messages, ["正在补查", "补查失败"])
+        XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1)
+        _ = try lookup(h)
+        XCTAssertGreaterThan(messages.count, 2)
     }
 
     func testManualLookupPhysicalKeyMatching() throws {

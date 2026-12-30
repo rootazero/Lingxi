@@ -630,6 +630,28 @@ final class ControllerInputV2Tests: XCTestCase {
         XCTAssertTrue(h.client.inserted.isEmpty)
     }
 
+    func testWubiFirstSecureManualShortcutHidesCandidatesBeforePassingThrough() throws {
+        let secure = OSAllocatedUnfairLock(initialState: false)
+        let h = try makeHarness(backendCandidates: ["你"], backendEmitsSlices: true,
+                                secureInputProvider: { secure.withLock { $0 } })
+        h.backend.wubiReady = true
+        var stored = try h.store.load()
+        stored.inputScheme = "wubi"
+        stored.learningPaused = true
+        try h.store.save(stored)
+        h.controller.reloadConfigurationMirrorFromStore()
+        XCTAssertTrue(h.controller.handle(keyEvent("a", keyCode: 0), client: h.client))
+        XCTAssertNotNil(MainActor.assumeIsolated { h.panel.visibleSnapshot })
+
+        secure.withLock { $0 = true }
+        XCTAssertFalse(h.controller.handle(flagsEvent(.control, timestamp: 1), client: h.client))
+        XCTAssertFalse(h.controller.handle(keyEvent("/", keyCode: 44, modifiers: [.control]), client: h.client))
+        XCTAssertFalse(h.controller.handle(flagsEvent([], timestamp: 1.1), client: h.client))
+        XCTAssertNil(MainActor.assumeIsolated { h.panel.visibleSnapshot })
+        XCTAssertNil(h.backend.checkedSelectionGeneration)
+        XCTAssertTrue(h.client.inserted.isEmpty)
+    }
+
     func testWubiInsertTextReentryCannotRepaintAfterSameGenerationRevocation() throws {
         let secure = OSAllocatedUnfairLock(initialState: false)
         let h = try makeHarness(backendCandidates: ["你"], backendEmitsSlices: true,

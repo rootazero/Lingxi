@@ -1166,7 +1166,13 @@ public final class InputController: IMKInputController {
     }
 
     @MainActor private func lookupCurrentComposition() -> Bool {
-        guard canLookup, let trackB else { return false }
+        guard canLookup, let trackB else {
+            if inputMode == .chinese, !isWubiActive, !secureInputProvider(),
+               hostContext.sync({ session?.hasComposition == true }) {
+                panel.showLookupFeedback("当前无法补查")
+            }
+            return false
+        }
         trackB.lookupFeedback = { [weak panel] message in panel?.showLookupFeedback(message) }
         return trackB.manualLookup()
     }
@@ -2350,8 +2356,10 @@ public final class InputController: IMKInputController {
     private var lastCapsLockState: Bool = false
     private var modifierPressTime: TimeInterval = 0
     private var modifierUsedInChord = false
+    private var lookupPress: (keyCode: UInt16, consumed: Bool)?
 
     private func resetModifierTap() {
+        lookupPress = nil
         lastShiftState = false
         lastControlState = false
         lastCapsLockState = false
@@ -2455,15 +2463,6 @@ public final class InputController: IMKInputController {
     }
 
     private func routeInputEvent(_ event: NSEvent, client sender: Any?, probeRoute: ((String) -> Void)?) -> Bool {
-        if event.type == .keyDown {
-            nonisolated(unsafe) let controller = self
-            if config.manualL2Hotkey?.matches(event) == true, let client = sender as? any IMKTextInput,
-               hostContext.sync({ session?.client === client }) {
-                modifierUsedInChord = true
-                return MainActor.assumeIsolated { controller.lookupCurrentComposition() }
-            }
-            if let trackB { MainActor.assumeIsolated { trackB.dismissLookup() } }
-        }
         if event.type == .keyDown, isWubiActive, secureInputProvider() {
             hideWubiPrivacySelection()
         }
@@ -2475,6 +2474,20 @@ public final class InputController: IMKInputController {
         if event.type == .keyDown || event.type == .leftMouseDown || event.type == .rightMouseDown {
             modifierUsedInChord = true
         }
+        if event.type == .keyDown {
+            nonisolated(unsafe) let controller = self
+            if event.isARepeat, let lookupPress, lookupPress.keyCode == event.keyCode {
+                return lookupPress.consumed
+            }
+            if config.manualL2Hotkey?.matches(event) == true, let client = sender as? any IMKTextInput,
+               hostContext.sync({ session?.client === client }) {
+                let consumed = !event.isARepeat && MainActor.assumeIsolated { controller.lookupCurrentComposition() }
+                lookupPress = (event.keyCode, consumed)
+                if consumed { return true }
+            } else if let trackB { MainActor.assumeIsolated { trackB.dismissLookup() } }
+        } else if event.type == .keyUp, lookupPress?.keyCode == event.keyCode {
+            lookupPress = nil
+        }
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
             l2PendingEdit = nil
             invalidateL3ProducedSpans(reason: 3)
@@ -2483,7 +2496,7 @@ public final class InputController: IMKInputController {
             }
             return false
         }
-        if !event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) {
+        if event.type == .keyDown, !event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) {
             l2PendingEdit = nil
             // 包括应用 undo/paste/cut；不碰宿主 undo 栈，也不读正文。
             invalidateL3ProducedSpans(reason: 4)

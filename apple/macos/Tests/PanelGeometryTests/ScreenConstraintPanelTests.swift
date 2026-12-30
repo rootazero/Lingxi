@@ -47,6 +47,16 @@ final class ScreenConstraintPanelTests: XCTestCase {
     }
 
     private let longText = "这是一个特别特别长的候选文本用来撑爆面板宽度"
+    func testLookupAnnouncesWithoutPanelOrAnchorOnce() {
+        let panel = CandidatePanelController(presentation: .offscreen)
+        var messages: [String] = []
+        panel.postCandidateAnnouncement = { _, message in messages.append(message) }
+        panel.showLookupFeedback("当前无法补查")
+        panel.showLookupFeedback(nil)
+        XCTAssertEqual(messages, ["当前无法补查"])
+        XCTAssertNil(panel.listView.window)
+    }
+
     func testLookupFeedbackPreservesEveryScreenCoordinate() throws {
         let saved = NSApp.appearance
         defer { NSApp.appearance = saved }

@@ -181,29 +181,35 @@ public final class CandidatePanelController {
     private var lastLayoutReport: CandidateLayoutReport?
 
     // Per-controller override for tests; offscreen panels never post to the OS.
-    var postCandidateAnnouncement: (@MainActor (NSWindow, String) -> Void)?
+    var postCandidateAnnouncement: (@MainActor (NSWindow?, String) -> Void)?
     private var lastCandidateAnnouncementLabel: String?
     private var panel: CandidatePanel?
     private let lookupLabel = NSTextField(labelWithString: "")
     private var originalFrame: NSRect?
 
     public func showLookupFeedback(_ message: String?) {
-        guard let message, let panel, let anchor = lastAnchor,
+        guard let message else { dismissLookupFeedback(); return }
+        guard let panel, let anchor = lastAnchor,
               let screen = anchor.targetScreen ?? panel.screen ?? NSScreen.main else {
+            announceLookup(message)
             dismissLookupFeedback()
             return
         }
         showLookupFeedback(message, visible: screen.visibleFrame, cursor: anchor.cursorRect)
     }
 
-    func showLookupFeedback(_ message: String, visible: NSRect, cursor: NSRect) {
-        guard let panel, let content = panel.contentView else { return }
+    private func announceLookup(_ message: String) {
         if let postCandidateAnnouncement { postCandidateAnnouncement(panel, message) }
         else {
             NSAccessibility.post(element: listView, notification: .announcementRequested, userInfo: [
                 .announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue
             ])
         }
+    }
+
+    func showLookupFeedback(_ message: String, visible: NSRect, cursor: NSRect) {
+        announceLookup(message)
+        guard let panel, let content = panel.contentView else { return }
         let base = originalFrame ?? panel.frame
         let width: CGFloat = 104, height: CGFloat = 24
         let x = min(max(visible.minX, floor(base.midX - width / 2)), visible.maxX - width)

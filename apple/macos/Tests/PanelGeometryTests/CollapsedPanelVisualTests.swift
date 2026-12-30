@@ -187,7 +187,7 @@ final class CollapsedPanelVisualTests: XCTestCase {
         defer { panel.hide() }
         var announcements: [String] = []
         panel.postCandidateAnnouncement = { window, label in
-            XCTAssertTrue(window.isVisible, "Announcements must follow orderFront")
+            XCTAssertTrue(window?.isVisible == true, "Announcements must follow orderFront")
             announcements.append(label)
         }
 

@@ -117,22 +117,22 @@ public final class CloudL2Transport: Sendable {
         return seconds
     }
 
-    public func check(_ action: CloudServiceCheck, request: URLRequest) async throws -> [String] {
+    public func check(_ action: CloudServiceCheck, request: URLRequest) async throws -> CloudServiceCheck.Response {
         do {
             try Task.checkCancellation()
             let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirects())
             defer { bytes.task.cancel() }
             guard let http = response as? HTTPURLResponse else { throw CloudServiceCheck.Failure.network }
             guard (200..<300).contains(http.statusCode) else { throw action.failure(status: http.statusCode) }
-            guard response.expectedContentLength <= CloudServiceCheck.maximumBytes else {
+            guard response.expectedContentLength <= action.maximumBytes else {
                 throw CloudServiceCheck.Failure.oversized
             }
             var data = Data()
             for try await byte in bytes {
-                guard data.count < CloudServiceCheck.maximumBytes else { throw CloudServiceCheck.Failure.oversized }
+                guard data.count < action.maximumBytes else { throw CloudServiceCheck.Failure.oversized }
                 data.append(byte)
             }
-            return try action.decode(data)
+            return try action.decode(data, request: request, maximumModelBytes: .max)
         } catch URLError.timedOut { throw CloudServiceCheck.Failure.timeout }
         catch let error as CloudServiceCheck.Failure { throw error }
         catch { throw CloudServiceCheck.Failure.network }

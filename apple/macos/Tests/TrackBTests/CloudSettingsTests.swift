@@ -16,7 +16,12 @@ import Foundation
 @testable import InputController
 import XCTest
 
-private final class SettingsCheckProtocol: URLProtocol {
+private final class SettingsCheckProtocol: URLProtocol, @unchecked Sendable {
+    static let held = OSAllocatedUnfairLock(uncheckedState: Optional<SettingsCheckProtocol>.none)
+    @MainActor static func waitForList() async throws -> SettingsCheckProtocol {
+        for _ in 0..<200 where held.withLockUnchecked({ $0 == nil }) { try await Task.sleep(for: .milliseconds(10)) }
+        return try XCTUnwrap(held.withLockUnchecked { value in defer { value = nil }; return value })
+    }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -25,7 +30,12 @@ private final class SettingsCheckProtocol: URLProtocol {
             XCTFail("unexpected request")
             return
         }
-        let body = url.lastPathComponent == "models" ? #"{"data":[{"id":"old"}]}"# : #"{"choices":[{"message":{"content":"OK"}}]}"#
+        if url.lastPathComponent == "models" {
+            Self.held.withLockUnchecked { $0 = self }
+        } else { respond(#"{"choices":[{"message":{"content":"OK"}}]}"#) }
+    }
+    func respond(_ body: String) {
+        let url = request.url!
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
@@ -72,7 +82,26 @@ final class CloudL2SettingsTests: XCTestCase {
         await preferences.cloudCheckTask?.value
         XCTAssertTrue(all.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("已收到聊天内容") })
         fetch.performClick(nil)
+        let mixed = try await SettingsCheckProtocol.waitForList()
+        mixed.respond(#"{"data":[{"id":"draft"},{"id":"valid"}]}"#)
+        await preferences.cloudCheckTask?.value
+        XCTAssertEqual(model.stringValue, "manual")
+        let menu = try XCTUnwrap(all.compactMap { $0 as? NSPopUpButton }.first { $0.itemTitles.contains("valid") })
+        XCTAssertFalse(menu.itemTitles.contains("draft"))
+        XCTAssertEqual(try Data(contentsOf: file), initial)
+        fetch.performClick(nil)
+        let stale = try XCTUnwrap(preferences.cloudCheckTask)
+        let sent = try await SettingsCheckProtocol.waitForList()
+        try CloudAISettingsStore(configStore: store).save(.init(endpoint: "https://gateway.example", model: "elsewhere", apiKey: "saved"))
+        sent.respond(#"{"data":[{"id":"old"}]}"#)
+        await stale.value
+        XCTAssertNil(preferences.cloudCheckTask)
+        XCTAssertTrue(all.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains("设置已变化") })
+        XCTAssertEqual(model.stringValue, "manual")
+        try initial.write(to: file)
+        fetch.performClick(nil)
         let previous = try XCTUnwrap(preferences.cloudCheckTask)
+        _ = try await SettingsCheckProtocol.waitForList()
         endpoint.stringValue = "https://other.example"
         preferences.controlTextDidChange(.init(name: NSControl.textDidChangeNotification, object: endpoint))
         await previous.value

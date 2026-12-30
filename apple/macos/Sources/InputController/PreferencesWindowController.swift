@@ -2614,18 +2614,27 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         showCloudStatus("正在请求…", error: false)
         cloudCheckTask = Task { [weak self, checkTransport] in
-            guard !Task.isCancelled, self?.cloudPauseReason == nil else { return }
-            let result: Result<[String], CloudServiceCheck.Failure>
+            @MainActor func current() -> Bool {
+                guard let self, !Task.isCancelled else { return false }
+                guard self.cloudPauseReason == nil, (try? CloudEndpoint(self.endpointField.stringValue)) == endpoint,
+                      self.modelField.stringValue == model, self.settingsStore.load() == saved else {
+                    self.cloudCheckTask = nil
+                    self.showCloudStatus("设置已变化，请重新核对。", error: true)
+                    return false
+                }
+                return true
+            }
+            guard current() else { return }
+            let result: Result<CloudServiceCheck.Response, CloudServiceCheck.Failure>
             do { result = .success(try await checkTransport.check(action, request: request)) }
             catch { result = .failure((error as? CloudServiceCheck.Failure) ?? .network) }
-            guard let self, !Task.isCancelled, cloudPauseReason == nil,
-                  (try? CloudEndpoint(endpointField.stringValue)) == endpoint,
-                  modelField.stringValue == model, settingsStore.load() == saved else { return }
+            guard let self, current() else { return }
+            cloudCheckTask = nil
             switch result {
             case .failure(let failure): showCloudStatus(failure.message, error: true)
-            case .success(let ids):
+            case .success(let (ids, autoFill)):
                 if action == .connection { showCloudStatus(CloudServiceCheck.success, error: false) }
-                else if ids.count == 1 {
+                else if autoFill {
                     modelField.stringValue = ids[0]
                     showCloudStatus("已填入模型 ID，请核对后保存。", error: false)
                 } else {

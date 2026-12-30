@@ -42,7 +42,8 @@ public enum CloudServiceCheck: Sendable {
         }
     }
 
-    public static let maximumBytes = 64 * 1024
+    public var maximumBytes: Int { self == .models ? 4 * 1024 * 1024 : 64 * 1024 }
+    public typealias Response = (ids: [String], autoFill: Bool)
     public static let success = "已收到聊天内容，尚未验证候选质量。"
 
     public func request(endpoint: CloudEndpoint, model: String, key: String) throws -> URLRequest {
@@ -73,21 +74,31 @@ public enum CloudServiceCheck: Sendable {
         }
     }
 
-    public func decode(_ data: Data) throws -> [String] {
-        guard data.count <= Self.maximumBytes else { throw Failure.oversized }
+    public func decode(_ data: Data, request: URLRequest, maximumModelBytes: Int) throws -> Response {
+        guard data.count <= maximumBytes else { throw Failure.oversized }
         let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         if self == .models {
-            guard let items = root?["data"] as? [[String: Any]], !items.isEmpty else { throw Failure.unavailableList }
-            return try items.map { item in
-                guard let id = (item["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !id.isEmpty, id.rangeOfCharacter(from: .controlCharacters) == nil else { throw Failure.unavailableList }
+            guard let items = root?["data"] as? [Any],
+                  let header = request.value(forHTTPHeaderField: "Authorization"), header.hasPrefix("Bearer ") else {
+                throw Failure.unavailableList
+            }
+            let key = String(header.dropFirst(7))
+            var seen = Set<String>()
+            let ids = items.compactMap { item -> String? in
+                guard let raw = (item as? [String: Any])?["id"] as? String,
+                      raw.rangeOfCharacter(from: .controlCharacters) == nil else { return nil }
+                let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !id.isEmpty, id.utf8.count <= maximumModelBytes, id != key,
+                      !(key.utf8.count >= 16 && id.contains(key)), seen.insert(id).inserted else { return nil }
                 return id
             }
+            guard !ids.isEmpty else { throw Failure.unavailableList }
+            return (ids, items.count == 1)
         }
         guard let choices = root?["choices"] as? [[String: Any]],
               let message = choices.first?["message"] as? [String: Any],
               let content = message["content"] as? String,
               !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Failure.malformed }
-        return []
+        return ([], false)
     }
 }

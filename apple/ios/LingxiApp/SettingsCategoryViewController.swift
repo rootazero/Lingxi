@@ -37,7 +37,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     private let checkDestination = UILabel()
     private let checkStatus = UILabel()
     private let modelChoices = UIButton(type: .system)
-    var checkTransport: any IOSAICloudTransport = IOSBoundedURLSessionTransport()
+    var checkTransport = IOSBoundedURLSessionTransport()
     private(set) var checkTask: Task<Void, Never>?
     private var auxiliaryImportRule = AuxiliaryRule.none
     private let auxiliaryTableList = DictionaryResourceListView(identifierPrefix: "dictionary.auxiliary")
@@ -281,8 +281,12 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             let target = model.displayedCloudTarget
             field.addAction(UIAction { [weak self, weak field] _ in
                 guard let self, let key = field?.text, !key.isEmpty else { return }
+                guard self.model.updateCloudAPIKey(key, displayedTarget: target) else {
+                    self.statusLabel.text = self.model.diagnostic
+                    return
+                }
                 field?.text = ""
-                self.refreshAfterSave(self.model.updateCloudAPIKey(key, displayedTarget: target))
+                self.refresh()
             }, for: .editingDidEnd)
             let clear = UIButton(type: .system)
             clear.setTitle("清除 key", for: .normal)
@@ -847,6 +851,10 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             return
         }
         let name = modelField?.text ?? ""
+        if action == .connection, (try? IOSCloudSettings(endpoint: endpoint.consentTarget, model: name)) == nil {
+            checkStatus.text = "请填写有效的模型 ID，最长 256 个 UTF-8 字节。"
+            return
+        }
         let draft = keyField?.text ?? ""
         let same = model.displayedCloudTarget == endpoint.consentTarget
         let key = draft.isEmpty && same ? saved.cloudApiKey ?? "" : draft
@@ -862,16 +870,21 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         checkTask = Task { [weak self, checkTransport] in
             @MainActor func current() -> Bool {
                 guard let self, !Task.isCancelled else { return false }
-                return self.model.cloudSettingsAreCurrent(saved) && (try? CloudEndpoint(self.endpointField?.text ?? "")) == endpoint
-                    && self.modelField?.text == name && self.keyField?.text == draft
+                guard self.model.cloudSettingsAreCurrent(saved), (try? CloudEndpoint(self.endpointField?.text ?? "")) == endpoint,
+                      self.modelField?.text == name, self.keyField?.text == draft else {
+                    self.checkTask = nil
+                    self.checkStatus.text = "设置已变化，请重新核对。"
+                    return false
+                }
+                return true
             }
             let result: Result<[String], CloudServiceCheck.Failure>
             do {
-                let operation = try await checkTransport.makeOperation()
+                let operation = checkTransport.makeOperation(for: action)
                 guard current() else { operation.cancel(); return }
                 try operation.start(request, timeout: 10)
                 let bytes = try await operation.value()
-                result = .success(try action.decode(bytes))
+                result = .success(try action.decode(bytes, request: request, maximumModelBytes: IOSCloudSettings.maximumModelBytes).ids)
             } catch let error as IOSAIProviderError {
                 switch error {
                 case .httpStatus(let code): result = .failure(action.failure(status: code))
@@ -881,6 +894,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
                 }
             } catch { result = .failure((error as? CloudServiceCheck.Failure) ?? .network) }
             guard let self, current() else { return }
+            checkTask = nil
             switch result {
             case .failure(let failure): checkStatus.text = failure.message
             case .success(let ids):
@@ -888,9 +902,22 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
                 checkStatus.text = "请选择或手填模型 ID。"
                 modelChoices.menu = UIMenu(children: ids.map { id in
                     UIAction(title: id) { [weak self] _ in
-                        guard let self, self.model.cloudSettingsAreCurrent(saved),
-                              (try? CloudEndpoint(self.endpointField?.text ?? "")) == endpoint else { return }
-                        self.refreshAfterSave(self.model.updateCloudModel(id))
+                        guard let self else { return }
+                        let warning = "请先核对地址和密钥，再重新获取模型。"
+                        guard self.model.cloudSettingsAreCurrent(saved),
+                              (try? CloudEndpoint(self.endpointField?.text ?? "")) == endpoint,
+                              self.keyField?.text == draft, self.modelField?.text == name else {
+                            self.checkStatus.text = warning
+                            return
+                        }
+                        self.view.endEditing(true)
+                        let current = self.model.configuration
+                        guard self.model.cloudSettingsAreCurrent(current), self.model.displayedCloudTarget == endpoint.consentTarget,
+                              current.cloudApiKey == key, self.model.updateCloudModel(id, expected: current) else {
+                            self.checkStatus.text = warning
+                            return
+                        }
+                        self.refresh()
                     }
                 })
                 modelChoices.isHidden = false

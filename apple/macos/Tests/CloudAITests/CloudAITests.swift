@@ -95,6 +95,36 @@ struct CloudAITests {
         return (response, Data(body.utf8))
     }
 
+    @Test func settingsListFiltersEchoesAndInvalidItems() async throws {
+        let endpoint = try CloudEndpoint(fixtureEndpoint)
+        let config = CloudRewriteTransport.hardenedConfiguration()
+        config.protocolClasses = [MockURLProtocol.self]
+        let transport = CloudL2Transport(configuration: config)
+        let key = "fixture-12345678"
+        let request = try CloudServiceCheck.models.request(endpoint: endpoint, model: "", key: key)
+        for id in [key, "x/" + key] {
+            MockURLProtocol.install { _ in Self.response(statusCode: 200, body: #"{"data":[{"id":"\#(id)"}]}"#) }
+            await #expect(throws: CloudServiceCheck.Failure.unavailableList) { try await transport.check(.models, request: request) }
+        }
+        let short = try CloudServiceCheck.models.request(endpoint: endpoint, model: "", key: "ollama")
+        MockURLProtocol.install { _ in Self.response(statusCode: 200, body: #"{"data":[null,{}, {"id":""},{"id":"\nx"},{"id":"ollama"},{"id":"ollama/a"},{"id":"b"},{"id":" ollama/a "}]}"#) }
+        #expect(try await transport.check(.models, request: short).ids == ["ollama/a", "b"])
+    }
+
+    @Test func settingsListAloneAcceptsFourMiB() async throws {
+        let endpoint = try CloudEndpoint(fixtureEndpoint)
+        let config = CloudRewriteTransport.hardenedConfiguration()
+        config.protocolClasses = [MockURLProtocol.self]
+        let transport = CloudL2Transport(configuration: config)
+        let request = try CloudServiceCheck.models.request(endpoint: endpoint, model: "", key: "fixture")
+        let items = (0..<500).map { ["id": "m\($0)", "description": String(repeating: "x", count: 1960)] }
+        let text = String(decoding: try JSONSerialization.data(withJSONObject: ["data": items]), as: UTF8.self)
+        MockURLProtocol.install { _ in Self.response(statusCode: 200, body: text) }
+        #expect(try await transport.check(.models, request: request).ids.count == 500)
+        MockURLProtocol.install { _ in Self.response(statusCode: 200, body: text + String(repeating: " ", count: 4194305 - text.utf8.count)) }
+        await #expect(throws: CloudServiceCheck.Failure.oversized) { try await transport.check(.models, request: request) }
+    }
+
     @Test func settingsCheckUsesOnlyConfirmedURLsAndSanitizedFailures() async throws {
         let endpoint = try CloudEndpoint(fixtureEndpoint)
         let config = CloudRewriteTransport.hardenedConfiguration()
@@ -124,9 +154,9 @@ struct CloudAITests {
             await #expect(throws: CloudServiceCheck.Failure.unavailableList) { try await transport.check(.models, request: list) }
         }
         MockURLProtocol.install { _ in Self.response(statusCode: 200, body: #"{"data":[{"id":"b"},{"id":"a"}]}"#) }
-        #expect(try await transport.check(.models, request: list) == ["b", "a"])
+        #expect(try await transport.check(.models, request: list).ids == ["b", "a"])
         MockURLProtocol.install { _ in Self.response(statusCode: 200, body: #"{"choices":[{"message":{"content":"OK"}}]}"#) }
-        #expect(try await transport.check(.connection, request: check).isEmpty)
+        #expect(try await transport.check(.connection, request: check).ids.isEmpty)
     }
 
     @Test func connectionSuccessStillRequiresASeparateCandidateResponse() async throws {
@@ -136,7 +166,7 @@ struct CloudAITests {
         let transport = CloudL2Transport(configuration: config)
         let check = try CloudServiceCheck.connection.request(endpoint: endpoint, model: "m", key: "fixture")
         MockURLProtocol.install { _ in Self.response(statusCode: 200, body: #"{"choices":[{"message":{"content":"OK"}}]}"#) }
-        #expect(try await transport.check(.connection, request: check).isEmpty)
+        #expect(try await transport.check(.connection, request: check).ids.isEmpty)
 
         let request = CloudL2CodecRawResponseTests.request()
         let settings = try CloudL2Configuration(endpoint: fixtureEndpoint, model: "m", epoch: 1)

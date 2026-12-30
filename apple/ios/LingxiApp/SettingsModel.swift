@@ -351,9 +351,10 @@ final class SettingsModel {
     }
 
     @discardableResult
-    func updateCloudModel(_ model: String) -> Bool {
+    func updateCloudModel(_ model: String, expected: IOSConfiguration? = nil) -> Bool {
         saveCloudSettings { current in
-            try current.withCloudSettings(endpoint: current.cloudEndpoint, model: model, key: .keep)
+            if let expected, current != expected { throw SettingsMutationError.invalidCloudSettings }
+            return try current.withCloudSettings(endpoint: current.cloudEndpoint, model: model, key: .keep)
         }
     }
 

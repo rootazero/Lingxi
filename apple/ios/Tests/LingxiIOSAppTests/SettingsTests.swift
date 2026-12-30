@@ -5,6 +5,7 @@ import LingxiIOSRustBridge
 import LingxiIOSShared
 import Testing
 import UIKit
+import os
 @testable import Lingxi
 
 @MainActor
@@ -85,7 +86,12 @@ private final class SettingsRuntimeOwner: SettingsConfigurationOwner {
     }
 }
 
-private final class CloudCheckProtocol: URLProtocol {
+private final class CloudCheckProtocol: URLProtocol, @unchecked Sendable {
+    static let held = OSAllocatedUnfairLock(uncheckedState: [String: CloudCheckProtocol]())
+    @MainActor static func waitForRequest(_ path: String) async throws -> CloudCheckProtocol {
+        for _ in 0..<200 where held.withLockUnchecked({ $0[path] == nil }) { try await Task.sleep(for: .milliseconds(10)) }
+        return try #require(held.withLockUnchecked { $0.removeValue(forKey: path) })
+    }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -94,8 +100,22 @@ private final class CloudCheckProtocol: URLProtocol {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
-        let code = url.lastPathComponent == "models" ? 404 : 200
-        let body = #"{"choices":[{"message":{"content":"OK"}}]}"#
+        if url.path.contains("held") {
+            Self.held.withLockUnchecked { $0[url.path] = self }
+        } else { respond() }
+    }
+    func respond() {
+        let url = request.url!
+        let listing = url.lastPathComponent == "models"
+        let code = listing && !url.path.contains("choices") ? 404 : 200
+        var body = listing ? #"{"data":[{"id":"draft"},{"id":"chosen"},{"id":"\#(String(repeating: "界", count: 86))"}]}"# : #"{"choices":[{"message":{"content":"OK"}}]}"#
+        if url.path.contains("large-choices") {
+            let items = (0..<500).map { ["id": "m\($0)", "description": String(repeating: "x", count: 1960)] }
+            body = String(decoding: try! JSONSerialization.data(withJSONObject: ["data": items]), as: UTF8.self)
+        }
+        if url.path.contains("oversize-choices") {
+            body += String(repeating: " ", count: (listing ? 4194305 : 65537) - body.utf8.count)
+        }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: code, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)
@@ -141,10 +161,13 @@ struct SettingsTests {
         await controller.checkTask?.value
         #expect(status.text?.contains("手填") == true)
         #expect(try store.load() == original)
+        address.text = "https://gateway.example/held/v1"
         list.sendActions(for: .touchUpInside)
         let previous = try #require(controller.checkTask)
+        let sent = try await CloudCheckProtocol.waitForRequest("/held/v1/models")
         address.text = "https://new.example"
         address.sendActions(for: .editingChanged)
+        _ = sent
         await previous.value
         #expect(previous.isCancelled && field.text == "" && status.text == nil)
         list.sendActions(for: .touchUpInside)
@@ -152,6 +175,115 @@ struct SettingsTests {
         name.text = "  Vendor/model:Preview  "
         name.sendActions(for: .editingDidEnd)
         #expect(try store.load().cloudModel == "Vendor/model:Preview")
+    }
+
+    @Test func cloudModelSelectionEndsEditingAndRechecksSavedTarget() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let target = "https://gateway.example/choices/v1"
+        try store.save(IOSConfiguration().withCloudSettings(endpoint: target, model: "m", apiKey: "saved"))
+        let model = SettingsModel(store: store)
+        let controller = SettingsCategoryViewController(category: .cloud, model: model)
+        controller.checkTransport = IOSBoundedURLSessionTransport(protocolClasses: [CloudCheckProtocol.self])
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let old = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true; old?.makeKeyAndVisible() }
+        controller.view.layoutIfNeeded()
+        func control<T: UIView>(_ id: String, _ type: T.Type) throws -> T {
+            try #require(allSubviews(of: controller.view).first { $0.accessibilityIdentifier == id } as? T)
+        }
+        let key = try control("cloudAPIKey", UITextField.self)
+        let status = try control("cloud.checkStatus", UILabel.self)
+        try #require(key.becomeFirstResponder() && key.isFirstResponder)
+        key.text = "draft"
+        key.sendActions(for: .editingChanged)
+        try control("cloud.test", UIButton.self).sendActions(for: .touchUpInside)
+        await controller.checkTask?.value
+        #expect(status.text?.contains("已收到聊天内容") == true)
+        #expect(key.isFirstResponder && key.text == "draft")
+        #expect(try store.load().cloudApiKey == "saved")
+        try control("cloud.models", UIButton.self).sendActions(for: .touchUpInside)
+        await controller.checkTask?.value
+        let menu = try #require(allSubviews(of: controller.view).compactMap { ($0 as? UIButton)?.menu }.first { $0.children.contains { $0.title == "chosen" } })
+        #expect(menu.children.map(\.title) == ["chosen"])
+        let action = try #require(menu.children.first { $0.title == "chosen" } as? UIAction)
+        let trigger = UIButton(primaryAction: action)
+        trigger.sendActions(for: .primaryActionTriggered)
+        #expect(try store.load().cloudApiKey == "draft")
+        #expect(try store.load().cloudModel == "chosen")
+        #expect(!key.isFirstResponder)
+        let name = try control("cloudModel", UITextField.self)
+        name.text = String(repeating: "界", count: 86)
+        try control("cloud.test", UIButton.self).sendActions(for: .touchUpInside)
+        #expect(controller.checkTask == nil)
+        #expect(status.text?.contains("256") == true)
+    }
+
+    @Test func cloudCheckRejectsDifferentDraftTarget() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration().withCloudSettings(endpoint: "https://gateway.example", model: "original", apiKey: "saved"))
+        let controller = SettingsCategoryViewController(category: .cloud, model: SettingsModel(store: store))
+        controller.checkTransport = IOSBoundedURLSessionTransport(protocolClasses: [CloudCheckProtocol.self])
+        controller.loadViewIfNeeded()
+        let views = allSubviews(of: controller.view)
+        let address = try #require(views.first { $0.accessibilityIdentifier == "cloudEndpoint" } as? UITextField)
+        let key = try #require(views.first { $0.accessibilityIdentifier == "cloudAPIKey" } as? UITextField)
+        let list = try #require(views.first { $0.accessibilityIdentifier == "cloud.models" } as? UIButton)
+        let status = try #require(views.first { $0.accessibilityIdentifier == "cloud.checkStatus" } as? UILabel)
+        address.text = "https://gateway.example/choices/v1"
+        key.text = "draft"
+        list.sendActions(for: .touchUpInside)
+        await controller.checkTask?.value
+        let action = try #require(views.compactMap { ($0 as? UIButton)?.menu }.flatMap(\.children).first { $0.title == "chosen" } as? UIAction)
+        UIButton(primaryAction: action).sendActions(for: .primaryActionTriggered)
+        #expect(try store.load().cloudModel == "original")
+        #expect(status.text?.contains("核对") == true)
+        #expect(key.text == "draft" && key.superview != nil)
+    }
+
+    @Test func cloudCheckRejectsStaleResponseAndLimitsListAndChatSeparately() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration().withCloudSettings(endpoint: "https://gateway.example", model: "original", apiKey: "saved"))
+        let controller = SettingsCategoryViewController(category: .cloud, model: SettingsModel(store: store))
+        controller.checkTransport = IOSBoundedURLSessionTransport(protocolClasses: [CloudCheckProtocol.self])
+        controller.loadViewIfNeeded()
+        let views = allSubviews(of: controller.view)
+        let address = try #require(views.first { $0.accessibilityIdentifier == "cloudEndpoint" } as? UITextField)
+        let key = try #require(views.first { $0.accessibilityIdentifier == "cloudAPIKey" } as? UITextField)
+        let list = try #require(views.first { $0.accessibilityIdentifier == "cloud.models" } as? UIButton)
+        let status = try #require(views.first { $0.accessibilityIdentifier == "cloud.checkStatus" } as? UILabel)
+        key.text = "draft"
+        address.text = "https://gateway.example/large-choices/v1"
+        list.sendActions(for: .touchUpInside)
+        await controller.checkTask?.value
+        #expect(views.compactMap { ($0 as? UIButton)?.menu }.contains { $0.children.count == 500 })
+        address.text = "https://gateway.example/oversize-choices/v1"
+        let test = try #require(views.first { $0.accessibilityIdentifier == "cloud.test" } as? UIButton)
+        for button in [list, test] {
+            button.sendActions(for: .touchUpInside)
+            await controller.checkTask?.value
+            #expect(status.text?.contains("响应过长") == true)
+        }
+        address.text = "https://gateway.example/held-choices/v1"
+        list.sendActions(for: .touchUpInside)
+        let task = try #require(controller.checkTask)
+        let sent = try await CloudCheckProtocol.waitForRequest("/held-choices/v1/models")
+        try store.save(IOSConfiguration().withCloudSettings(endpoint: "https://gateway.example", model: "other", apiKey: "saved"))
+        sent.respond()
+        await task.value
+        #expect(status.text?.contains("设置已变化") == true)
+        #expect(controller.checkTask == nil)
     }
 
     @Test func settingsOpenedBeforeKeyboardPreservesLaterNativeUserWordsWhenClearing() throws {

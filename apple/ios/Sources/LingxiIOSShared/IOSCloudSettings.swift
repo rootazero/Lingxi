@@ -15,6 +15,7 @@ public enum IOSCloudSettingsError: Error, LocalizedError, Equatable, Sendable {
 
 public struct IOSCloudSettings: Equatable, Sendable {
     public static let defaultEndpoint = "https://api.deepseek.com/v1/chat/completions"
+    public static let maximumModelBytes = 256
     public static let defaultModel = "deepseek-chat"
     public let address: CloudEndpoint
     public var endpoint: URL { address.completionsURL }
@@ -26,7 +27,7 @@ public struct IOSCloudSettings: Equatable, Sendable {
         guard let address = try? CloudEndpoint(endpoint) else { throw .invalidEndpoint }
         self.address = address
         let normalizedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalizedModel.isEmpty, normalizedModel.utf8.count <= 256,
+        guard !normalizedModel.isEmpty, normalizedModel.utf8.count <= Self.maximumModelBytes,
               !model.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
         else { throw .invalidModel }
         self.model = normalizedModel

@@ -224,6 +224,59 @@ import Testing
         }
     }
 
+    @Test func manualReuseDefersLocalFollowUpUntilOriginalFinishes() async throws {
+        let rig = try CoordinatorRig()
+        defer { rig.local.release(); try? rig.close() }
+        try rig.typeHao()
+        _ = try rig.measure()
+        let inputTime = rig.facts.now
+        try rig.wake()
+        let original = try #require(rig.coordinator.task)
+        for _ in 0..<1000 where rig.local.continuation == nil { await Task.yield() }
+        try #require(rig.local.continuation != nil)
+        var messages: [String] = []
+        rig.coordinator.publicationDidChange = { [weak coordinator = rig.coordinator] in
+            let message = coordinator?.lookupMessage ?? ""
+            if messages.last != message { messages.append(message) }
+        }
+        rig.coordinator.manualLookup()
+        #expect(rig.coordinator.lookupMessage == "正在补查")
+        let followUp = try #require(rig.coordinator.pendingWakes.first { $0.eventKind == 7 })
+        #expect(followUp.deadlineMs == inputTime + 500)
+        rig.facts.now = followUp.deadlineMs
+        try rig.coordinator.advance(nowMs: rig.facts.now)
+        #expect(rig.engine.requests.count == 1)
+        #expect(!original.isCancelled)
+        #expect(rig.coordinator.nextDeadlineMs == rig.coordinator.requestDeadlineMs)
+        rig.local.response = #"{"schema_version":1,"words":[]}"#
+        rig.local.release()
+        await original.value
+        #expect(rig.coordinator.lookupMessage == "没有新增")
+        let next = try #require(rig.coordinator.task)
+        for _ in 0..<1000 where rig.local.continuation == nil { await Task.yield() }
+        #expect(rig.engine.requests.count == 2 && rig.local.calls == 2)
+        #expect(rig.engine.events.last?.payload == followUp.payload)
+        rig.local.response = "malformed replacement"
+        rig.local.release()
+        await next.value
+        #expect(rig.coordinator.lastError != nil)
+        #expect(messages == ["正在补查", "没有新增"])
+        #expect(rig.coordinator.lookupMessage == "没有新增")
+    }
+
+    @Test func manualLookupMissingCredentialIsUnavailable() async throws {
+        let rig = try CoordinatorRig(provider: "cloud", changes: ["cloudApiKey": NSNull()])
+        defer { try? rig.close() }
+        try rig.typeHao()
+        _ = try rig.measure()
+        rig.coordinator.manualLookup()
+        let work = try #require(rig.coordinator.task)
+        await work.value
+        #expect(rig.reader.credentialReads == 1 && rig.transport.operation.starts == 0)
+        #expect(rig.coordinator.lastError == .provider(.missingCredential))
+        #expect(rig.coordinator.lookupMessage == "当前无法补查")
+    }
+
     @Test func failedDeliveryReleasesOnlyTheRequest() async throws {
         let rig = try CoordinatorRig()
         defer { try? rig.close() }

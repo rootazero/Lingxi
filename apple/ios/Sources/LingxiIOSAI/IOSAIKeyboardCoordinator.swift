@@ -55,6 +55,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
             secureInput: live.secureInput, fullAccess: live.fullAccess)
     }
     private var rankWake: IOSAIIdentity?
+    private var lookupToken: UUID?
     public private(set) var lookupMessage: String? {
         didSet { if oldValue != lookupMessage { publicationDidChange?() } }
     }
@@ -63,25 +64,31 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     }
 
     public func manualLookup() {
+        lookupToken = nil
         guard canLookup, let rankWake else { lookupMessage = "当前无法补查"; return }
         do {
             let result = try engine.manualL2(rankWake, nowMs: clock())
             switch result.action {
             case 1, 2: // 已派发或复用在途。只有派发才消费剩余的自动唤醒。
-                lookupMessage = "正在补查"
                 if result.action == 1 {
                     replaceWakes([])
                     try consume(result.batch)
                 }
+                lookupToken = work?.token
+                lookupMessage = lookupToken == nil ? "当前无法补查" : "正在补查"
             case 3: lookupMessage = nil
             default: lookupMessage = "当前无法补查"
             }
-        } catch let error as IOSAICoordinatorError { failAndCancel(error) }
+        } catch let error as IOSAICoordinatorError {
+            lookupMessage = "补查失败"
+            failAndCancel(error)
+        }
         catch { lookupMessage = "补查失败" }
     }
 
     private func clearLookup() {
         rankWake = nil
+        lookupToken = nil
         lookupMessage = nil
     }
 
@@ -90,7 +97,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     private var contextRevision: UInt64 = 0
     private var nativeSecure: Bool?
     private var measurement: (generation: UInt64, count: UInt32)?
-    private var work: (token: UUID, request: AIL2Request, effect: IOSAIEffect)?
+    private var work: (token: UUID, request: AIL2Request, effect: IOSAIEffect, followUp: IOSAIPendingWake?)?
     // Tests can retain a work handle and join it after ownership has changed.
     private(set) var task: Task<Void, Never>?
 
@@ -217,6 +224,12 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         replaceWakes(pendingWakes.filter { $0.deadlineMs > nowMs })
         try protect {
             for wake in due {
+                // Keep the original Rust wake on the exact request until delivery releases its slot.
+                if wake.eventKind == 7, let current = work, current.request.privacy == .local,
+                   !current.request.payload.timing_eligible, admitted() {
+                    work?.followUp = wake
+                    continue
+                }
                 if wake.eventKind == 28 { clearWork() }
                 try consume(engine.processAI(.init(identity: wake.identity, kind: wake.eventKind, nowMs: nowMs, payload: wake.payload)))
             }
@@ -348,7 +361,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         clearPublication()
         let token = UUID()
         task?.cancel()
-        work = (token, request, effect)
+        work = (token, request, effect, nil)
         guard admitted() else { throw .provider(.admissionDenied) }
         runtime.update(configuration: configuration, context: providerContext)
         scheduleDidChange?()
@@ -374,13 +387,17 @@ public enum IOSAIKeyboardInvalidation: Sendable {
             self.work = nil
             task = nil
             try consume(batch)
-            if lookupMessage == "正在补查" {
+            if lookupToken == token {
+                lookupToken = nil
                 lookupMessage = publication?.tokenIDs.isEmpty != false && promotion == nil ? "没有新增" : nil
             }
             replaceWakes(pendingWakes.filter { $0.eventKind != 28 })
+            if let wake = work.followUp, self.work == nil, rankWake == wake.identity, admitted() {
+                try send(kind: wake.eventKind, id: wake.identity, payload: wake.payload)
+            }
             scheduleDidChange?()
         } catch let error as IOSHostError { failAndCancel(.bridge(error)) }
-        catch let error as IOSAICoordinatorError { failAndCancel(error, restoreView: true) }
+        catch let error as IOSAICoordinatorError { failAndCancel(error, restoreView: true, token: token) }
         catch { failAndCancel(.wire) }
     }
 
@@ -389,8 +406,11 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         failAndCancel(.provider(error))
     }
 
-    private func failAndCancel(_ error: IOSAICoordinatorError, restoreView: Bool = false) {
-        if lookupMessage == "正在补查" { lookupMessage = "补查失败" }
+    private func failAndCancel(_ error: IOSAICoordinatorError, restoreView: Bool = false, token: UUID? = nil) {
+        if let lookupToken, lookupToken == (token ?? work?.token) {
+            self.lookupToken = nil
+            lookupMessage = error == .provider(.missingCredential) ? "当前无法补查" : "补查失败"
+        }
         let requestIdentity = work?.effect.identity
         fail(error)
         guard active, let frame else { return }

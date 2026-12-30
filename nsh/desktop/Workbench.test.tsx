@@ -12,6 +12,66 @@ test("automatic bridge failure keeps L1 available without manual feedback", asyn
   expect(app.texts()).not.toContain("补查失败");
 });
 
+function openLookup(controlLookup: string) {
+  return open("./Workbench.fixture.tsx", { platform: "windows", width: 640, height: 980,
+    host: { params: { controlledCapture: true, injectLookup: true, controlLookup } } });
+}
+
+test("unavailable lookup never presents pending feedback", async () => {
+  const app = await openLookup("unavailable");
+  await app.press("fixture-control-slash");
+  expect(app.texts()).not.toContain("正在补查");
+  expect(app.texts()).toContain("当前无法补查");
+});
+
+test("automatic rejection cannot finish the manual lookup", async () => {
+  const app = await openLookup("pending");
+  await app.press("control");
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("正在补查");
+  await app.press("fail-auto");
+  expect(app.texts()).toContain("正在补查");
+  await app.press("finish");
+  expect(app.texts()).toContain("没有新增");
+});
+
+test("reused automatic work alone completes manual feedback", async () => {
+  const app = await openLookup("reuse");
+  await app.press("control");
+  await app.press("fixture-control-slash");
+  await app.press("repeat");
+  expect(app.texts()).toContain("正在补查");
+  await app.press("finish");
+  expect(app.texts()).toContain("没有新增");
+});
+
+test("native focus loss immediately dismisses lookup", async () => {
+  const app = await openLookup("terminal");
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("没有新增");
+  await app.press("blur");
+  expect(app.texts()).not.toContain("没有新增");
+});
+
+test("terminal lookup survives the imminent poll and expires one full interval later", async () => {
+  const app = await openLookup("terminal");
+  await app.press("fixture-control-slash");
+  await app.press("poll");
+  expect(app.texts()).toContain("没有新增");
+  await app.press("poll");
+  expect(app.texts()).not.toContain("没有新增");
+});
+
+test("repeating captured lookup after completion waits for a fresh press", async () => {
+  const app = await openLookup("terminal");
+  await app.press("fixture-control-slash");
+  await app.press("repeat");
+  expect(app.texts()).toContain("没有新增");
+  await app.press("release");
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("当前无法补查");
+});
+
 test("captured physical Control Slash keeps focus and the current page", async () => {
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 560, host: { params: { controlledCapture: true, injectLookup: true, observeFocusLost: true } },

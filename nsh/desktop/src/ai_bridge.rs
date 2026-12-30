@@ -47,6 +47,7 @@ pub struct AiBridge {
     l3_status: String,
     rewrite_status: String,
     l2_identity: Option<(u64, u64, u64)>,
+    lookup_request: Option<u64>,
     l3_identity: Option<(u64, u64, u64)>,
     last_wake: Option<((u64, u64, u64), (u64, u64, u64))>,
     check: Option<(u64, lingxi_windows::transport::AsyncCancellation)>,
@@ -60,6 +61,29 @@ fn identity(host: &NativeHost) -> (u64, u64, u64) {
     (id.config_revision, id.host_epoch, id.output_epoch)
 }
 impl AiBridge {
+    pub fn begin_manual_l2(&mut self, host: &mut NativeHost, generation: u64) -> Option<u32> {
+        if host.snapshot().generation != generation {
+            return Some(0);
+        }
+        self.l2_identity = Some(identity(host));
+        let Ok(action) = host.manual_l2() else {
+            self.lookup_request = None;
+            self.l2_status = "补查失败".into();
+            return None;
+        };
+        self.lookup_request = match action {
+            1 | 2 => host.pending_l2_request().map(|request| request.request_id),
+            _ => None,
+        };
+        self.l2_status = match action {
+            1 | 2 => "正在补查",
+            3 => "",
+            _ => "当前无法补查",
+        }
+        .into();
+        Some(action)
+    }
+
     pub fn snapshot(&mut self, host: &NativeHost) -> AiStateObject {
         if self.preview_identity.is_some_and(|id| id != identity(host))
             || self
@@ -73,6 +97,7 @@ impl AiBridge {
         }
         if self.l2_identity.is_some_and(|id| id != identity(host)) {
             self.l2_identity = None;
+            self.lookup_request = None;
             self.l2_status = "L2：输入或配置已变化，旧请求已取消".into();
         }
         if self.l3_identity.is_some_and(|id| id != identity(host)) {
@@ -241,7 +266,9 @@ pub async fn advance(this: Instance<DesktopHost>, manual_generation: Option<u64>
             }
             s.ai.last_wake = wake;
             s.ai.l2_identity = Some(identity(&s.host));
-            s.ai.l2_status = "L2：等待原生 Scheduler".into();
+            if s.ai.lookup_request.is_none() {
+                s.ai.l2_status = "L2：等待原生 Scheduler".into();
+            }
             wake.map(|(id, w)| (id, w, w.1.saturating_sub(s.host.ai_now_ms())))
         })
     };
@@ -262,28 +289,16 @@ pub async fn advance(this: Instance<DesktopHost>, manual_generation: Option<u64>
                 if s.host.fire_l2_wake(now).is_err() {
                     return None;
                 }
-            } else {
-                if Some(s.host.snapshot().generation) != manual_generation {
-                    return None;
-                }
-                s.ai.l2_identity = Some(identity(&s.host));
-                match s.host.manual_l2() {
-                    Ok(1) => s.ai.l2_status = "正在补查".into(),
-                    Ok(2) => {
-                        s.ai.l2_status = "正在补查".into();
-                        return None;
-                    }
-                    Ok(3) => {
-                        s.ai.l2_status.clear();
-                        return None;
-                    }
-                    _ => {
-                        s.ai.l2_status = "当前无法补查".into();
-                        return None;
-                    }
-                }
+            } else if Some(s.host.snapshot().generation) != manual_generation
+                || s.ai.l2_identity != Some(identity(&s.host))
+            {
+                return None;
             }
             let pending = s.host.pending_l2_request()?;
+            let feedback = s.ai.lookup_request == Some(pending.request_id);
+            if manual && !feedback {
+                return None;
+            }
             let request = admission(&s.host, CLOUD_L2_FIELD_SCOPE);
             let id = identity(&s.host);
             let result = if s.host.ai_preferences().provider == ProviderPreference::Local {
@@ -293,16 +308,19 @@ pub async fn advance(this: Instance<DesktopHost>, manual_generation: Option<u64>
             };
             match result {
                 Ok(job) => {
-                    if !manual {
+                    if !feedback {
+                        s.ai.lookup_request = None;
                         s.ai.l2_status = "L2：请求中".into();
                     }
                     Some((job, id, pending))
                 }
                 Err(e) => {
-                    if e != lingxi_windows::provider::LocalL2Error::AlreadyStarted {
-                        let _ = s.host.fail_l2_request(&pending, now);
+                    if e == lingxi_windows::provider::LocalL2Error::AlreadyStarted {
+                        return None;
                     }
-                    s.ai.l2_status = if manual {
+                    let _ = s.host.fail_l2_request(&pending, now);
+                    s.ai.lookup_request = None;
+                    s.ai.l2_status = if feedback {
                         "当前无法补查".into()
                     } else {
                         format!("L2：未发送（{e:?}）")
@@ -321,7 +339,7 @@ pub async fn advance(this: Instance<DesktopHost>, manual_generation: Option<u64>
                 let now = s.host.ai_now_ms();
                 let Ok(c) = completion else {
                     if identity(&s.host) == id && s.host.fail_l2_request(&pending, now).is_ok() {
-                        s.ai.l2_status = if s.ai.l2_status == "正在补查" {
+                        s.ai.l2_status = if s.ai.lookup_request.take() == Some(pending.request_id) {
                             "补查失败"
                         } else {
                             "L2：服务任务失败"
@@ -338,7 +356,7 @@ pub async fn advance(this: Instance<DesktopHost>, manual_generation: Option<u64>
                 if result.is_err() {
                     let _ = s.host.fail_l2_request(&pending, now);
                 }
-                let feedback = s.ai.l2_status == "正在补查";
+                let feedback = s.ai.lookup_request.take() == Some(pending.request_id);
                 s.ai.l2_status = match result {
                     Ok(_)
                         if feedback

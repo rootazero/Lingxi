@@ -56,6 +56,7 @@ export type WorkbenchHost = {
   aiState(): AiState;
   setAiFirstRow(generation: number, count: number): void;
   advanceAi(): Promise<AiState>;
+  beginManualL2(generation: number): number | null;
   manualL2(generation: number): Promise<AiState>;
   setCloudConsent(scope: string, granted: boolean, target: string): AiSettingsResult;
   selectAi(token: string, generation: number): DesktopSnapshot;

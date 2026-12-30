@@ -1102,7 +1102,12 @@ impl DesktopHost {
     pub async fn advance_ai(this: Instance<Self>) -> ai_bridge::AiStateObject {
         ai_bridge::advance(this, None).await
     }
-    /// Use the current workbench composition and the same provider admission path.
+    /// Resolve the native action synchronously before the UI presents feedback.
+    pub fn begin_manual_l2(&mut self, generation: u64) -> Option<u32> {
+        self.revalidate_workbench_target();
+        self.ai.begin_manual_l2(&mut self.host, generation)
+    }
+    /// Only a fresh dispatch needs to start and await the shared provider path.
     pub async fn manual_l2(this: Instance<Self>, generation: u64) -> ai_bridge::AiStateObject {
         ai_bridge::advance(this, Some(generation)).await
     }

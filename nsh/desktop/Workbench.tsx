@@ -139,23 +139,25 @@ export function Workbench(props: {
   const dictionary = signal(controller.state.dictionary);
   const dictionaryUpdates = signal<DictionaryUpdateState | null>(null);
 
-  const lookupFeedback = signal<{ generation: number; message: string } | null>(null);
-  function lookupFailed(generation: number) {
-    const feedback = lookupFeedback();
-    if (alive && inputPreviewFocused() && feedback?.generation === generation && snapshot().generation === generation
-      && (!feedback.message || feedback.message === "正在补查")) {
-      lookupFeedback.set({ generation, message: "补查失败" });
-    }
-  }
+  const lookupFeedback = signal<{ generation: number; message: string; polled?: boolean } | null>(null);
   function manualLookup() {
     if (!inputPreviewFocused() || !snapshot().preedit.length || inputState().mode !== "chinese") return;
     const generation = snapshot().generation;
-    const displayed = aiState().promoted || aiState().words.some(word => word.generation === generation);
-    lookupFeedback.set(displayed ? null : { generation, message: "正在补查" });
-    void host.manualL2(generation).then(() => {
-      if (!alive || !inputPreviewFocused() || snapshot().generation !== generation) return;
-      refreshNativeAi();
-    }).catch(() => lookupFailed(generation));
+    let action: number | null;
+    try { action = host.beginManualL2(generation); }
+    catch { lookupFeedback.set({ generation, message: "补查失败" }); return; }
+    if (action !== 1 && action !== 2) {
+      lookupFeedback.set(action === 3 ? null : { generation, message: action === 0 ? "当前无法补查" : "补查失败" });
+      return;
+    }
+    const pending = { generation, message: "正在补查" };
+    lookupFeedback.set(pending);
+    if (action === 2) return; // The original completion refreshes the shared native status.
+    void host.manualL2(generation).then(() => refreshNativeAi()).catch(() => {
+      if (alive && inputPreviewFocused() && lookupFeedback() === pending && snapshot().generation === generation) {
+        lookupFeedback.set({ generation, message: "补查失败" });
+      }
+    });
   }
 
   function releaseNativeCapture() {
@@ -358,8 +360,7 @@ export function Workbench(props: {
     inputState.set(controller.inputState());
     aiState.set(host.aiState());
     if (runAi && alive) {
-      const generation = snapshot().generation;
-      void host.advanceAi().then(() => refreshNativeAi()).catch(() => lookupFailed(generation));
+      void host.advanceAi().then(() => refreshNativeAi()).catch(() => {});
     }
     dictionary.set(controller.state.dictionary);
     dictionaryUpdates.set(controller.state.dictionaryUpdates);
@@ -368,7 +369,10 @@ export function Workbench(props: {
   function pollDictionaryUpdates() {
     if (!alive) return;
     const feedback = lookupFeedback();
-    if (feedback?.message) lookupFeedback.set(feedback.message === "正在补查" ? { ...feedback, message: "" } : null);
+    // The first poll can be immediate. Expire only after a complete poll interval.
+    if (feedback && feedback.message !== "正在补查") {
+      lookupFeedback.set(feedback.polled ? null : { ...feedback, polled: true });
+    }
     controller.pollDictionaryUpdates();
     synchronize(false);
     dictionaryTimer = setTimeout(pollDictionaryUpdates, 2000);
@@ -395,7 +399,7 @@ export function Workbench(props: {
     controller.adoptSnapshot(host.snapshot());
     synchronize(false);
     const feedback = lookupFeedback();
-    if (!feedback || !inputPreviewFocused() || feedback.generation !== snapshot().generation) return;
+    if (feedback?.message !== "正在补查" || !inputPreviewFocused() || feedback.generation !== snapshot().generation) return;
     const message = aiState().l2Status;
     if (message !== "正在补查") {
       lookupFeedback.set(["没有新增", "当前无法补查", "补查失败"].includes(message) ? { ...feedback, message } : null);
@@ -422,10 +426,13 @@ export function Workbench(props: {
     const nativeInput = { ...input, phase: input.phase as WindowInput["phase"] };
     if (input.phase === "key_down" && input.logicalKey === "Slash" && input.ctrl && !input.shift && !input.alt && !input.meta) {
       controller.input(nativeInput);
-      manualLookup();
+      if (!input.repeat) manualLookup();
       return;
     }
-    if (input.phase === "key_down" || input.phase === "text") lookupFeedback.set(null);
+    const modifier = /^(Shift|Control|Alt|Meta)(Left|Right)?$|^CapsLock$/.test(input.logicalKey);
+    if (input.phase === "focus_lost" || input.phase === "text" || (input.phase === "key_down" && !modifier)) {
+      lookupFeedback.set(null);
+    }
     const unmodified = !input.ctrl && !input.alt && !input.meta && !input.altGr;
     const focused = highlightedAi();
     const navigation = unmodified && input.phase === "key_down"
@@ -459,6 +466,7 @@ export function Workbench(props: {
       highlightedAi.set(null);
     }
     controller.input(nativeInput);
+    if (input.phase === "key_up" && modifier && controller.inputState().mode !== inputState().mode) lookupFeedback.set(null);
     synchronize();
   }
 

@@ -65,6 +65,17 @@ type ControlledCaptureProps = {
   onStatus: (event: { status: CaptureStatus }) => void;
 };
 
+let failAutomatic: (() => void) | undefined;
+let finishManual: (() => void) | undefined;
+let poll: (() => void) | undefined;
+if (host.params.controlLookup) {
+  const schedule = globalThis.setTimeout;
+  globalThis.setTimeout = ((callback: () => void, delay: number) => {
+    if (delay !== 2000) return schedule(callback, delay);
+    poll = callback;
+    return 0;
+  }) as typeof setTimeout;
+}
 let controlledCaptureSession: number | null = null;
 const observedCaptureSession = signal(-1);
 const observedCaptureActive = signal(false);
@@ -92,10 +103,22 @@ function ControlledCapture(props: ControlledCaptureProps) {
     controlledCaptureSession = props.session;
   }
   if (host.params.injectLookup === true) {
-    return <Button accessibilityLabel="fixture-control-slash" onPress={() => props.onInput({
-      input: { session: props.session, input: { phase: "key_down", logicalKey: "Slash", decodedText: "", ctrl: true,
-        shift: false, alt: false, meta: false, capsLock: false, altGr: false, repeat: false } },
-    })}><Text>fixture-control-slash</Text></Button>;
+    const emit = (phase: WindowInput["phase"], repeat = false, logicalKey = "Slash") => props.onInput({
+      input: { session: props.session, input: { phase, logicalKey, decodedText: "", ctrl: phase !== "focus_lost",
+        shift: false, alt: false, meta: false, capsLock: false, altGr: false, repeat } },
+    });
+    return <View>
+      <Button accessibilityLabel="fixture-control-slash" onPress={() => emit("key_down")}><Text>fixture-control-slash</Text></Button>
+      <If when={!!host.params.controlLookup}>
+        <Button onPress={() => emit("key_down", true)}><Text>repeat</Text></Button>
+        <Button onPress={() => emit("key_up")}><Text>release</Text></Button>
+        <Button onPress={() => emit("key_down", false, "ControlLeft")}><Text>control</Text></Button>
+        <Button onPress={() => emit("focus_lost", false, "")}><Text>blur</Text></Button>
+        <Button onPress={() => failAutomatic?.()}><Text>fail-auto</Text></Button>
+        <Button onPress={() => finishManual?.()}><Text>finish</Text></Button>
+        <Button onPress={() => poll?.()}><Text>poll</Text></Button>
+      </If>
+    </View>;
   }
   return <View />;
 }
@@ -362,10 +385,26 @@ const fakeHost: WorkbenchHost = {
   aiState: fixtureAiState,
   setAiFirstRow: () => {},
   advanceAi: async () => {
+    if (host.params.controlLookup === "reuse") {
+      await new Promise<void>(resolve => { finishManual = resolve; });
+      fixtureAi.l2Status = "没有新增";
+    }
+    if (host.params.controlLookup === "pending") {
+      await new Promise<void>((_, reject) => { failAutomatic = () => reject(new Error("automatic")); });
+    }
     if (host.params.rejectAutomatic) throw new Error("fixture unavailable");
     return fixtureAiState();
   },
+  beginManualL2: () => {
+    if (host.params.controlLookup === "unavailable") return 0;
+    if (host.params.controlLookup === "reuse") { fixtureAi.l2Status = "正在补查"; return 2; }
+    return 1;
+  },
   manualL2: async () => {
+    if (host.params.controlLookup === "reuse") throw new Error("duplicate provider start");
+    if (host.params.controlLookup === "pending") {
+      await new Promise<void>(resolve => { finishManual = resolve; });
+    }
     fixtureAi.l2Status = fixtureAi.l2Status === "没有新增" ? "当前无法补查" : "没有新增";
     return fixtureAiState();
   },

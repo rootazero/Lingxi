@@ -3,7 +3,7 @@
   "id": "dev.lingxi.android",
   "version": "26.12.29",
   "build": 261229,
-  "nsh": "=0.11.0",
+  "nsh": "=0.12.0",
   "capabilities": {
     "host": [
       "imeStatus", "openImeSettings", "showImePicker", "settings",

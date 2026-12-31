@@ -4,7 +4,7 @@
   "version": "26.12.29",
   "build": 261229,
   "rust": ".",
-  "nsh": "=0.11.0",
+  "nsh": "=0.12.0",
   "icon": "icon.png",
   "window": {
     "title": "灵犀偏好设置",

@@ -97,6 +97,96 @@ fn prepared_with_context(
 }
 
 #[test]
+fn late_ai_preserves_numbered_targets() {
+    for spare in [0, 1] {
+        let (host, _dir, result) = prepared(0, MODEL, false);
+        let numbered_before = projected_texts(&host);
+        assert_eq!(numbered_before[0], HABIT);
+        let inner = host.inner();
+        inner.page_size = numbered_before.len() as u32 + spare;
+        inner
+            .set_first_row_count(inner.generation, numbered_before.len() as u32)
+            .unwrap();
+        let space_before = inner.selection_target(inner.highlight).unwrap();
+        assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+        if host.inner().promotion_pending() {
+            apply_pending(&host);
+        }
+        let numbered_after = projected_texts(&host);
+        let inner = host.inner();
+        let space_after = inner.selection_target(inner.highlight).unwrap();
+        assert_eq!(numbered_after, numbered_before);
+        assert_eq!(space_after, space_before);
+        let generation = inner.generation;
+        let token = inner.l2_overlay.as_ref().unwrap().token_ids[0];
+        inner
+            .select_l2_candidate_with_intent(token, generation, engine::SelectionIntent::Explicit)
+            .unwrap();
+        assert_eq!(inner.engine.last_commit().unwrap().text, MODEL);
+        assert_eq!(
+            inner.select_l2_candidate_with_intent(
+                token,
+                generation,
+                engine::SelectionIntent::Explicit
+            ),
+            Err(LxStatus::StaleResult)
+        );
+    }
+}
+
+#[test]
+fn late_ai_stars_existing_words_in_place_without_selection_tokens() {
+    let host = Host::new();
+    let numbered_before = projected_texts(&host);
+    let space_before = host.inner().selection_target(0).unwrap();
+    let stamp = host.prepare();
+    let result = host.result_with_words(&stamp, &[&numbered_before[1], &numbered_before[0]], None);
+    assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+    assert!(host.inner().overlay_token_ids().is_empty());
+    assert!(host.inner().promotion_pending());
+    apply_pending(&host);
+    let numbered_after = projected_texts(&host);
+    let space_after = host.inner().selection_target(0).unwrap();
+    assert_eq!(numbered_after, numbered_before);
+    assert_eq!(space_after, space_before);
+    assert_eq!(
+        unsafe { crate::host::current_l2_marked_indices(host.0) },
+        [0, 1]
+    );
+    let projection = host.inner().l2_projection.as_ref().unwrap();
+    for (index, slot) in projection.slots.iter().enumerate() {
+        assert_eq!(slot.ai_promoted, index < 2);
+        assert!(slot.target.is_l1(index as u32));
+    }
+}
+
+#[test]
+fn empty_l1_keeps_space_unmapped_and_allows_explicit_supplement() {
+    let host = Host::new();
+    host.inner().override_candidates_for_test(vec![]);
+    let stamp = host.prepare_without_first_row_count();
+    let generation = host.inner().generation;
+    host.inner().set_first_row_count(generation, 0).unwrap();
+    let numbered_before = projected_texts(&host);
+    let space_before = host.inner().current_selection().unwrap();
+    assert_eq!(space_before, None);
+    let result = host.result(&stamp, L2_ONLY_WORD);
+    assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+    let numbered_after = projected_texts(&host);
+    let space_after = host.inner().current_selection().unwrap();
+    assert_eq!(numbered_after, numbered_before);
+    assert_eq!(space_after, space_before);
+    let token = host.inner().overlay_token_ids()[0];
+    host.inner()
+        .select_l2_candidate_with_intent(token, generation, engine::SelectionIntent::Explicit)
+        .unwrap();
+    assert_eq!(
+        host.inner().engine.last_commit().unwrap().text,
+        L2_ONLY_WORD
+    );
+}
+
+#[test]
 fn selection_preference_veto_keeps_habit_first_and_model_target_selectable_as_supplement() {
     let (host, _dir, result) = prepared(2, MODEL, false);
     assert_eq!(
@@ -159,17 +249,14 @@ fn selection_preference_is_not_overridden_by_different_committed_contexts() {
 }
 
 #[test]
-fn selection_preference_absent_or_pending_does_not_disable_complete_exact_promotion() {
+fn selection_preference_absent_or_pending_keeps_complete_exact_in_supplements() {
     for votes in [0, 1] {
         let (host, _dir, result) = prepared(votes, MODEL, false);
         assert!(host.inner().engine.current_selection_preference().is_none());
         assert_eq!(host.deliver(&result).0, LxStatus::Ok);
-        assert!(
-            host.inner().l2_pending_promotion.is_some(),
-            "positive control must genuinely promote, votes={votes}"
-        );
-        apply_pending(&host);
-        assert_eq!(projected_texts(&host)[0], MODEL);
+        assert!(!host.inner().promotion_pending());
+        assert_eq!(projected_texts(&host)[0], HABIT);
+        assert_eq!(host.inner().overlay_token_ids().len(), 1);
     }
 }
 
@@ -196,9 +283,8 @@ fn selection_preference_matching_model_target_is_not_moved_again() {
         (0..baseline.len() as u32).collect::<Vec<_>>()
     );
     assert!(view.displaced_l1.is_empty());
-    assert!(host.inner().l2_pending_promotion.is_none());
-    assert!(!host.inner().promotion_pending());
-    assert!(host.inner().promoted_l2.is_none());
+    apply_pending(&host);
+    assert!(host.inner().l2_projection.as_ref().unwrap().slots[0].ai_promoted);
     assert!(host.inner().l2_overlay.is_none(), "no overlay is published");
     assert!(
         host.inner().l2_input.is_none(),
@@ -214,9 +300,17 @@ fn selection_preference_for_a_shorter_reading_does_not_veto_a_longer_input() {
     let (host, _dir, result) = prepared(2, &target, true);
     assert!(host.inner().engine.current_selection_preference().is_none());
     assert_eq!(host.deliver(&result).0, LxStatus::Ok);
-    assert!(host.inner().l2_pending_promotion.is_some());
-    apply_pending(&host);
-    assert_eq!(projected_texts(&host)[0], target);
+    assert!(!host.inner().promotion_pending());
+    assert_eq!(
+        host.inner()
+            .l2_overlay
+            .as_ref()
+            .unwrap()
+            .result
+            .replacement_candidates[0]
+            .text,
+        target
+    );
 }
 
 #[test]
@@ -225,13 +319,9 @@ fn selection_preference_is_rechecked_before_applying_a_staged_token_target() {
     assert_eq!(host.deliver(&result).0, LxStatus::Ok);
     // A controlled internal staged target exercises apply's independent guard, not model grant admission.
     let inner = host.inner();
-    let token_id = inner
-        .promotion_token
-        .as_ref()
-        .map(|(token, _)| *token)
-        .or_else(|| inner.l2_overlay.as_ref()?.token_ids.first().copied())
-        .unwrap();
+    let token_id = inner.overlay_token_ids()[0];
     inner.l2_pending_promotion = Some(crate::host::l2_promotion::PendingPromotion {
+        marked_indices: vec![],
         display_revision: 1,
         stable_id: 1,
         frame_generation: inner.generation,

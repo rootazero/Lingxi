@@ -67,6 +67,15 @@ fn large_l1_snapshot_is_bounded_without_changing_native_candidates() {
 #[test]
 fn large_l1_publishes_selectable_supplement_and_compact_full_length() {
     let host = large_host();
+    // Only a genuinely absent word receives a supplement token.
+    let inner = host.inner();
+    let candidates = inner
+        .engine
+        .candidates(0, usize::MAX)
+        .into_iter()
+        .filter(|c| inner.engine.resolve(&c.text) != TARGET)
+        .collect();
+    inner.override_candidates_for_test(candidates);
     let baseline = projected_texts(&host);
     let result = prepare(&host, false);
     assert_eq!(host.deliver(&result).0, LxStatus::Ok);
@@ -100,7 +109,7 @@ fn large_l1_publishes_selectable_supplement_and_compact_full_length() {
 }
 
 #[test]
-fn large_l1_promotes_deep_native_target_once_and_commits_the_same_word() {
+fn large_l1_marks_deep_native_target_once_and_commits_the_same_word() {
     let host = large_host();
     let baseline = projected_texts(&host);
     let target_index = baseline.iter().position(|text| text == TARGET).unwrap();
@@ -111,15 +120,14 @@ fn large_l1_promotes_deep_native_target_once_and_commits_the_same_word() {
         Some(target_index as u32)
     );
     assert!(
-        host.inner().promotion_token.is_none(),
+        host.inner().overlay_token_ids().is_empty(),
         "deep native target is not a new L2 token"
     );
     apply_pending(&host);
-    let mut expected = vec![TARGET.to_owned()];
-    expected.extend(baseline.into_iter().filter(|text| text != TARGET));
-    assert_eq!(projected_texts(&host), expected);
+    assert_eq!(projected_texts(&host), baseline);
     let inner = host.inner();
-    let target = inner.selection_target(0).unwrap();
+    assert!(inner.l2_projection.as_ref().unwrap().slots[target_index].ai_promoted);
+    let target = inner.selection_target(target_index as u32).unwrap();
     let frame = inner
         .commit_target_with_intent(target, engine::SelectionIntent::Passive)
         .unwrap();

@@ -1,16 +1,5 @@
-//! L2 promotion 的授予/应用/选择执行体。
-//!
-//! 生命周期固定为：`record_l2_claim` → gate 判定 `Promote` → [`stage_promotion`] 登记
-//! 待应用项 → [`apply_l2_promotion`] 安装投影表 → [`select_projection_target`] /
-//! Space / 数字 / 鼠标统一上屏。
-//!
-//! 关键不变量：
-//! * apply **不推进** input generation，因此同一 generation 的旧 payload 只能靠
-//!   `display_revision` + `stable_id` 拒绝；
-//! * 每个输入最多 apply 一次（pending 被 `take`）；
-//! * 失败路径零改动：所有校验先于任何 mutator 执行；
-//! * 投影安装不触碰 `display_to_base` / `mixed_v2_active`，所以 `l2_snapshot()` 与
-//!   `lx_host_select_l2_candidate` 的原语义保持完整。
+//! Apply same-position L1 markers once, with generation, navigation and deadline checks.
+//! The existing revision and stable-ID ABI remains authoritative for marked frames.
 use super::LxHostInner;
 use super::l2_promotion::{
     L2PromotionProjection, PendingPromotion, ProjectionSlot, PromotionReadiness,
@@ -28,34 +17,20 @@ impl LxHostInner {
         self.promotion_calibration.is_some()
     }
 
-    /// 由 gate 的 `Promote` 结果登记待应用项。展示表保持不变（apply 之前不生效）。
-    ///
-    /// 返回 `false` = 目标无法映射到当前合法域（不许猜测，直接放弃）。
-    pub(crate) fn stage_promotion(
-        &mut self,
-        grant: ai::PromotionGrant,
-        current: &L2RequestStamp,
-        expires_at_ms: u64,
-    ) -> bool {
-        let Some((target, _text)) = self.resolve_grant_target(&grant) else {
-            return false;
-        };
-        self.stage_promotion_target(target, current, expires_at_ms);
-        true
-    }
-
     /// Shared execution seam; callers must authorize the target under their own policy.
     pub(super) fn stage_promotion_target(
         &mut self,
         target: SlotTarget,
         current: &L2RequestStamp,
         expires_at_ms: u64,
+        marked_indices: Vec<u32>,
     ) {
         let display_revision = self.next_display_revision();
         let stable_id = self.next_stable_id();
         let frame_generation = self.generation;
         let navigation_epoch = self.navigation_epoch;
         self.l2_pending_promotion = Some(PendingPromotion {
+            marked_indices,
             display_revision,
             stable_id,
             frame_generation,
@@ -64,40 +39,6 @@ impl LxHostInner {
             stamp: current.clone(),
             target,
         });
-    }
-
-    /// `l1_index` 指向**完整 L1 基线**的既有候选（文本必须仍然一致）；否则目标必须是
-    /// 当前 overlay 里已注册的 L2 token。两者都不成立 = 不可执行的 grant。
-    fn resolve_grant_target(&mut self, grant: &ai::PromotionGrant) -> Option<(SlotTarget, String)> {
-        if let Some(index) = grant.l1_index {
-            let base_index = u32::try_from(index).ok()?;
-            self.ensure_candidates().ok()?;
-            let baseline = self.cached_candidate_snapshot.as_ref()?;
-            let candidate = baseline.get(index)?;
-            let text = self.engine.resolve(&candidate.text).to_owned();
-            if text != grant.target {
-                return None;
-            }
-            return Some((SlotTarget::L1 { base_index }, text));
-        }
-        let token_id = self.token_for_text(&grant.target)?;
-        Some((SlotTarget::L2Token { token_id }, grant.target.clone()))
-    }
-
-    /// 文本 → 当前已发布 L2 token（只认 overlay 自己的顺序，不重排）。
-    fn token_for_text(&self, text: &str) -> Option<u64> {
-        if let Some((id, target)) = &self.promotion_token
-            && target == text
-        {
-            return Some(*id);
-        }
-        let view = self.l2_overlay.as_ref()?;
-        let position = view
-            .result
-            .replacement_candidates
-            .iter()
-            .position(|candidate| candidate.text == text)?;
-        view.token_ids.get(position).copied()
     }
 
     /// 待应用项此刻能否执行：risk 已验证（隐含于 grant）、未冻结、未超时、完整 stamp
@@ -132,76 +73,40 @@ impl LxHostInner {
         let Some(target) = target else {
             return Some(PromotionRejection::Stale);
         };
-        if self.promotion_conflicts_with_selection_preference(&target) {
+        // A verified duplicate merely decorates L1. Independently scored targets still
+        // need the preference gate at apply time as well as at admission.
+        let duplicate = matches!(pending.target, SlotTarget::L1 { base_index } if pending.marked_indices.contains(&base_index));
+        if !duplicate && self.promotion_conflicts_with_selection_preference(&target) {
             return Some(PromotionRejection::HabitConflict);
         }
         None
     }
 
-    /// 重建**主投影表**：`[promotion 目标（AI 已确认标记）] + 完整原 L1 基线`。
-    ///
-    /// 契约：
-    /// * L1 目标：目标按**稳定**方式移到首槽并从原位去重（每个 L1 恰好一次，其余保持
-    ///   原次序），主表长度 = 原 L1 基线长度 N，此时主表里**没有任何 L2 token**；
-    /// * L2 token 目标：主表 = promoted token + 完整原 L1，长度 N+1，因此投影期间展示层
-    ///   total 就是 N+1（`set_view`/slice/Select 都按它校验与寻址）；
-    /// * 目标若是 L2 token，主表里也只有**它自己**一个 L2 token，其余 L2 token 一个都
-    ///   不进主表 —— 它们仍留在 overlay 专属的 1–2 个「额外首行槽」里，由
-    ///   `select_l2_candidate` 单独提交。它们在主表里根本不存在，因此
-    ///   `select_projection_target` 找不到对应 `stable_id` 就会如实 `StaleResult`，
-    ///   绝不会出现“同一 token 两个入口提交两次”；
-    /// * 因此 Swift 侧只需按 snapshot 过滤掉已被 promote 的那个 token，其余额外槽照常
-    ///   画，既不会与主表重复显示，也没有任何 token 被主表吞掉。
-    ///
-    /// 任一目标不可解析则整体失败，不安装半张表。
-    fn plan_slots(
-        &mut self,
-        target: SlotTarget,
-        promoted_id: u64,
-    ) -> Result<Vec<ProjectionSlot>, LxStatus> {
+    /// A projection is a one-to-one view of L1. Never put a token in a numbered slot.
+    fn plan_slots(&mut self, pending: &PendingPromotion) -> Result<Vec<ProjectionSlot>, LxStatus> {
+        let SlotTarget::L1 { base_index: marked } = pending.target else {
+            return Err(LxStatus::StaleResult);
+        };
         self.ensure_candidates()?;
-        let baseline = self
+        let count = self
             .cached_candidate_snapshot
-            .clone()
-            .ok_or(LxStatus::Internal)?;
-        let mut slots = Vec::with_capacity(baseline.len());
-        match target {
-            SlotTarget::L1 { base_index } => {
-                // 目标必须是**当前**基线里的候选，否则整张表不装（stale）。
-                baseline
-                    .get(base_index as usize)
-                    .ok_or(LxStatus::StaleResult)?;
-            }
-            // L2 目标先解析一次：文本取不到就不装表。
-            SlotTarget::L2Token { token_id } => {
-                self.token_text(token_id)?;
-            }
+            .as_ref()
+            .ok_or(LxStatus::Internal)?
+            .len();
+        if marked as usize >= count {
+            return Err(LxStatus::StaleResult);
         }
-        slots.push(ProjectionSlot {
-            stable_id: promoted_id,
-            target,
-            ai_promoted: true,
-        });
-        for index in 0..baseline.len() {
-            let base_index = u32::try_from(index).map_err(|_| LxStatus::Internal)?;
-            if target.is_l1(base_index) {
-                continue;
-            }
-            slots.push(ProjectionSlot {
-                stable_id: self.next_stable_id(),
+        Ok((0..count as u32)
+            .map(|base_index| ProjectionSlot {
+                stable_id: if base_index == marked {
+                    pending.stable_id
+                } else {
+                    self.next_stable_id()
+                },
                 target: SlotTarget::L1 { base_index },
-                ai_promoted: false,
-            });
-        }
-        // 这里**刻意不再**拼接任何 supplement token：把其余 L2 token 塞进普通 slots 会
-        // 占掉普通 L1 分页的槽位（并和 overlay 专属额外槽双显）。未 promote 的 token 继续
-        // 只走 overlay 专属槽 + `select_l2_candidate` 的单独 token 域。
-        debug_assert_eq!(
-            slots.len(),
-            baseline.len() + usize::from(matches!(target, SlotTarget::L2Token { .. })),
-            "主表长度只能是 N（L1 目标）或 N+1（L2 token 目标）"
-        );
-        Ok(slots)
+                ai_promoted: base_index == marked || pending.marked_indices.contains(&base_index),
+            })
+            .collect())
     }
 
     /// 当前 overlay 的 token 顺序（不含任何重排）。仅供测试观察。
@@ -273,42 +178,23 @@ impl LxHostInner {
         if self.apply_refusal(pending).is_some() {
             return Err(LxStatus::StaleResult);
         }
-        let expiry = pending.expires_at_ms;
-        let revision = pending.display_revision;
-        let stamp = pending.stamp.clone();
-        let target = pending.target;
-        let slots = match self.plan_slots(target, stable_id) {
-            Ok(slots) => slots,
-            Err(_) => {
-                self.l2_pending_promotion = None;
-                return Err(LxStatus::StaleResult);
-            }
-        };
-        let Some(first_row_count) = self.reported_first_row_count() else {
-            return Err(LxStatus::StaleResult);
-        };
-        self.l2_pending_promotion = None;
+        self.reported_first_row_count()
+            .ok_or(LxStatus::StaleResult)?;
+        let pending = self
+            .l2_pending_promotion
+            .take()
+            .ok_or(LxStatus::StaleResult)?;
+        let slots = self.plan_slots(&pending)?;
         self.l2_projection = Some(L2PromotionProjection {
-            display_revision: revision,
+            display_revision,
             frame_generation: self.generation,
-            stamp,
-            expires_at_ms: expiry,
+            stamp: pending.stamp,
+            expires_at_ms: pending.expires_at_ms,
             slots,
             promoted_stable_id: stable_id,
             // Only locally authorized legacy or registered local-context targets reach staging.
             risk_verified: true,
         });
-        // 首行是展示度量：把度量对齐到刚安装的投影，使 Swift 随后同帧上报的
-        // first_row_count 走幂等分支，不会把刚安装的投影 / token 清掉。
-        let displayed = self
-            .l2_projection
-            .as_ref()
-            .map_or(0, |projection| projection.slots.len());
-        let first_row =
-            u32::try_from(first_row_count.min(displayed)).map_err(|_| LxStatus::Internal)?;
-        self.reported_first_row = Some((self.generation, first_row));
-        self.window_start = 0;
-        self.highlight = 0;
         self.publish()
     }
 

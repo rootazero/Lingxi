@@ -44,9 +44,10 @@ fn late_result_preserves_frozen_selection_and_current_owner() {
             LxStatus::Ok
         );
         let stale = host.result(&a.stamp, SECOND_L2_ONLY_WORD);
-        let current = host.result_with(
+        let marker = second_l1_text(&host);
+        let current = host.result_with_words(
             &b.stamp,
-            L2_ONLY_WORD,
+            &[L2_ONLY_WORD, &marker],
             Some(promote_claim(&b.stamp, L2_ONLY_WORD, "hao", &source)),
         );
         assert_eq!(stale.replacement_candidates.len(), 1);
@@ -101,12 +102,10 @@ fn late_result_preserves_frozen_selection_and_current_owner() {
             LxStatus::Ok
         );
         let order = projected_texts(&host);
-        assert_eq!(order.first().map(String::as_str), Some(L2_ONLY_WORD));
+        assert_eq!(order, baseline_texts(&host));
         let installed = host.inner().l2_promotion_snapshot(before).unwrap();
-        assert_eq!(
-            installed.slots[0].target,
-            crate::host::l2_promotion::SlotTarget::L2Token { token_id: token }
-        );
+        assert!(installed.slots[1].ai_promoted);
+        assert!(installed.slots[1].target.is_l1(1));
 
         let nav = if a_first {
             move_view(&host, crate::LX_EV_MOVE_SELECTION, 1, 1330)
@@ -145,6 +144,7 @@ fn late_result_preserves_frozen_selection_and_current_owner() {
         assert_eq!(host.inner().l2_overlay.as_ref(), Some(&expected_overlay));
 
         let snapshot = promotion_snapshot(&host, nav.generation);
+        let space_before = host.inner().current_selection().unwrap();
         if !a_first {
             let (status, batch) = host.deliver_with_identity_at(&stale, a.identity, 1340);
             assert_eq!(status, LxStatus::StaleResult);
@@ -153,6 +153,8 @@ fn late_result_preserves_frozen_selection_and_current_owner() {
         assert_eq!(promotion_snapshot(&host, nav.generation), snapshot);
         assert_eq!(host.inner().l2_overlay.as_ref(), Some(&expected_overlay));
         assert_eq!(projected_texts(&host), order);
+        let space_after = host.inner().current_selection().unwrap();
+        assert_eq!(space_after, space_before);
         assert_eq!(
             unsafe { crate::host::lx_host_current_frame(host.0, &mut frame) },
             LxStatus::Ok
@@ -169,8 +171,8 @@ fn late_result_preserves_frozen_selection_and_current_owner() {
 
         // The original UI payload is stale despite the retained canonical token.
         let select = |generation, out| unsafe {
-            crate::ai_abi::lx_host_select_l2_promotion_target_with_intent(
-                host.0, generation, revision, stable_id, 1, out,
+            crate::ai_abi::lx_host_select_l2_candidate_with_intent(
+                host.0, token, generation, 1, out,
             )
         };
         assert_eq!(select(before, &mut frame), LxStatus::StaleResult);
@@ -310,7 +312,13 @@ fn navigation_freezes_late_delivery_even_when_the_view_tuple_does_not_change() {
         let result = host.result(&request, L2_ONLY_WORD);
         move_view(&host, crate::LX_EV_MOVE_SELECTION, delta, 1);
         assert!(host.inner().l2_input.is_none());
+        let numbered_before = projected_texts(&host);
+        let space_before = host.inner().current_selection().unwrap();
         assert_eq!(host.deliver(&result).0, LxStatus::StaleResult);
+        let numbered_after = projected_texts(&host);
+        let space_after = host.inner().current_selection().unwrap();
+        assert_eq!(numbered_after, numbered_before);
+        assert_eq!(space_after, space_before);
         assert!(host.inner().l2_overlay.is_none());
         assert!(host.inner().publish().is_ok());
     }
@@ -320,7 +328,7 @@ fn navigation_freezes_late_delivery_even_when_the_view_tuple_does_not_change() {
 fn late_apply_after_navigation_is_frozen() {
     use crate::ai_wire::l2_promotion_wire::{FLAG_INSTALLED, FLAG_PENDING, decode_readiness};
     let host = Host::new();
-    kick_promotion(&host, L2_ONLY_WORD);
+    kick_promotion(&host, &second_l1_text(&host));
     let before = host.inner().generation;
     let (revision, stable_id) = pending_ids(&host);
     let nav = move_view(&host, crate::LX_EV_MOVE_SELECTION, 0, 1);

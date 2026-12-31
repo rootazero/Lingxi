@@ -820,8 +820,7 @@ public final class InputController: IMKInputController {
     private var reportedFirstRow: CandidateLayoutReport?
     /// 最近一次从 Rust 读到、但**被拒绝**的 promotion 视图（诊断/测试观察）。
     ///
-    /// 非 `nil` 表示 Rust 认为当前 generation 有 promote 结果，而 Swift 的安全展示/提交
-    /// （重排 + guard）尚未实现，因此明确拒绝该 promote，继续走已通过的 supplement 路径。
+    /// 标星未能安装时，独立验证的补充项仍可用。
     public private(set) var rejectedPromotion: PromotionView?
     /// 最近一次隐私判定（纯本地、只读当前有限上下文；不新读整文档）。
     /// `aiAllowed == false` → 不发起/取消云端 L2/L3 并清掉当前 L2 投影；
@@ -3733,7 +3732,7 @@ public final class InputController: IMKInputController {
     /// 独立 L2 投影只在当前真实 L1 帧上消费，不改写宿主文档。
     ///
     /// 先查 `l2PromotionReadiness`：只有 `canApply` 才尝试 `applyL2Promotion`，并用返回帧
-    /// 走现有 `apply(frame:)` 渲染（主投影：promoted 槽 + 完整 L1 稳定顺序）。拒绝/抛错
+    /// 走现有 `apply(frame:)` 渲染（L1 原位标星）。拒绝/抛错
     /// 一律不改 L1、不改高亮、不改候选顺序，也不掉合法额外槽。
     ///
     /// 剩余未 promote 的 L2 token 仍以独立补充槽展示（Rust 主表**不**拼接它们）；
@@ -3772,8 +3771,13 @@ public final class InputController: IMKInputController {
             }
             supplements.removeAll { drawnFirstRow.contains($0.text) }
         }
+        let coordinator = trackB
+        let limit = AIL2ValidatedOverlay.supplementLimit(l1Count: overlay.appendIndex,
+            firstRowCount: reportedFirstRow?.firstRowCount ?? 0,
+            pageSize: LingxiConfiguration.normalizedPageSize(config.pageSize),
+            manual: MainActor.assumeIsolated { coordinator?.publishingManualLookup == true })
         let visibleSupplements = MainActor.assumeIsolated {
-            panel.setL2Supplements(supplements)
+            panel.setL2Supplements(Array(supplements.prefix(limit)))
             return panel.l2Supplements.enumerated().compactMap { index, candidate in
                 panel.l2SelectionPayload(at: index) == nil ? nil : candidate
             }
@@ -3808,7 +3812,7 @@ public final class InputController: IMKInputController {
                   snapshot.frameGeneration == frame.generation,
                   snapshot.displayRevision == readiness.displayRevision,
                   snapshot.slots.contains(where: { $0.aiPromoted }) else { return nil }
-            // 提升与原帧同代次，但横排不能复用提升前的 L1 视口。
+            // 同代更新标星后重新绑定稳定选择身份。
             navigation?.invalidateCandidates()
             return (frame, session?.client)
         }
@@ -3896,9 +3900,6 @@ public final class InputController: IMKInputController {
         let panel = self.panel
         let previous = MainActor.assumeIsolated { panel.visibleSnapshot }
         let revoked = previous?.isPromotionProjection == true && frame.promotionSnapshot == nil
-        if revoked, let previous, previous.aiPromotedIndices.contains(previous.highlight) {
-            hostContext.sync { selectionIntentTracker.invalidate() }
-        }
         displayCandidates(frame: frame, client: client, showsComposition: true, preserveRestoredWindow: revoked)
         let generation = hostContext.sync { lastAppliedGeneration }
         guard MainActor.assumeIsolated({ panel.visibleSnapshot?.generation }) == generation else { return nil }

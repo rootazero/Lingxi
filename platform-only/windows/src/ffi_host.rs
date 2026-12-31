@@ -505,6 +505,11 @@ impl FfiHost {
         copy_frame(self.handle, frame)
     }
 
+    pub(crate) fn l2_marked_indices(&self) -> Vec<u32> {
+        // SAFETY: the host owns the live handle and serializes access.
+        unsafe { ffi::host::current_l2_marked_indices(self.handle.as_ptr()) }
+    }
+
     pub(crate) fn l2_promotion_installed(&self) -> bool {
         self.current_frame()
             .is_ok_and(|frame| l2::promotion_installed(self.handle.as_ptr(), frame.generation))

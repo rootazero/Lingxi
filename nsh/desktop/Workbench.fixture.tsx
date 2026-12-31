@@ -287,7 +287,7 @@ function fixtureCloudTarget(endpoint: string) {
   if (!base.endsWith("/chat/completions")) base += "/chat/completions";
   return base + (query.length ? "?" + query.join("?") : "");
 }
-let fixtureAi: AiState = { lookupRequest: "", lookupOutcome: "", availability: "fixture AI 未联网", cloudTarget: fixtureCloudTarget(aiPreferencesState.cloudEndpoint), l2Status: "", l3Status: "", rewriteStatus: "", promoted: false, words: host.params.aiWords ? [{ text: "妮你", token: "42", generation: frame.generation }, ...(host.params.twoAiWords ? [{ text: "你妮", token: "43", generation: frame.generation }] : [])] : [], preview: null };
+let fixtureAi: AiState = { lookupRequest: "", lookupOutcome: "", availability: "fixture AI 未联网", cloudTarget: fixtureCloudTarget(aiPreferencesState.cloudEndpoint), l2Status: "", l3Status: "", rewriteStatus: "", markedIndices: [], words: host.params.aiWords ? [{ text: "妮你", token: "42", generation: frame.generation }, ...(host.params.twoAiWords ? [{ text: "你妮", token: "43", generation: frame.generation }] : [])] : [], preview: null };
 const fixtureAiState = () => {
   if (fixtureAi.preview && previewRevision !== outputRevision) fixtureAi = { ...fixtureAi, preview: null, rewriteStatus: "预览已失效；请重新请求" };
   return { ...fixtureAi };
@@ -296,8 +296,7 @@ async function publishLookupWord() {
   await new Promise<void>(resolve => { finishManual = resolve; });
   fixtureAi.lookupOutcome = "displayed";
   if (host.params.controlLookup === "promotion-reuse") {
-    fixtureAi.promoted = true;
-    frame = { ...frame, candidates: [candidates[1], candidates[0]] };
+    fixtureAi.markedIndices = [1];
   } else {
     frame = { ...frame, candidates: [candidates[0]] };
     fixtureAi.words = [{ text: "妮你", token: "42", generation: frame.generation }];
@@ -407,8 +406,8 @@ const fakeHost: WorkbenchHost = {
       if (fixtureAi.lookupOutcome === "displayed") {
         followUps.set(followUps() + 1);
         fixtureAi.words = [];
-        if (fixtureAi.promoted) {
-          fixtureAi.promoted = false;
+        if (fixtureAi.markedIndices.length) {
+          fixtureAi.markedIndices = [];
           frame = { ...frame, candidates: candidates.slice(0, 8) };
         }
         await new Promise<void>(resolve => { finishManual = resolve; });
@@ -437,6 +436,7 @@ const fakeHost: WorkbenchHost = {
     return fixtureAiState();
   },
   beginManualL2: () => {
+    if (fixtureAi.words.length) return 3;
     if (host.params.controlLookup === "unavailable") return 0;
     const reused = fixtureAi.lookupOutcome === "pending";
     fixtureAi.lookupRequest = "91";

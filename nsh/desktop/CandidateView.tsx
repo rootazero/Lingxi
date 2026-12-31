@@ -16,7 +16,8 @@ export function CandidateView(props: {
   onSelect: (index: number) => void;
   onPage: (delta: number) => void;
   aiWords?: AiWord[];
-  aiPromoted?: boolean;
+  markedIndices?: number[];
+  manualLookup?: boolean;
   highlightedAi?: AiWord | null;
   onNavigation?: (lastL1: number, supplements: AiWord[]) => void;
   onSelectAi?: (token: string, generation: number) => void;
@@ -46,8 +47,14 @@ export function CandidateView(props: {
   // The native L2 slot baseline never includes AI text or local expansion state.
   const baseline = computed(() => layoutCandidates({ ...options(), expanded: false, items: baseItems() }));
   const contentWidth = () => baseline().panelWidth - candidateMetrics.contentInsets.left - candidateMetrics.contentInsets.right;
-  const words = () => props.snapshot.windowStart === 0
-    ? (props.aiWords ?? []).filter(word => word.generation === props.snapshot.generation).slice(0, 2) : [];
+  const words = () => {
+    if (props.snapshot.windowStart !== 0) return [];
+    const count = baseItems().length;
+    const clipped = horizontal() && (baseline().rows[0]?.cells.length ?? 0) < count;
+    const available = props.snapshot.hasMore || clipped ? 0 : Math.max(0, props.settings.pageSize - count);
+    const limit = props.manualLookup ? 2 : Math.min(2, available);
+    return (props.aiWords ?? []).filter(word => word.generation === props.snapshot.generation).slice(0, limit);
+  };
   const l1Layout = computed(() => {
     const layout = baseline();
     if (!expanded() || !horizontal() || !layout.rows.length) return layout;
@@ -102,7 +109,7 @@ export function CandidateView(props: {
       <Text style={{ numberOfLines: 1, fontSize: 13, color: theme().candidateText }}>{props.preeditText}</Text>
       <Text style={{ fontSize: 13, color: theme().candidateSecondaryText }}>无匹配候选</Text>
     </View>
-  </If><If when={props.snapshot.candidates.length > 0}>
+  </If><If when={props.snapshot.candidates.length > 0 || words().length > 0}>
     <View testID="candidate-surface" style={{ width: layout().panelWidth, flexDirection: "column",
       paddingTop: candidateMetrics.contentInsets.top, paddingBottom: candidateMetrics.contentInsets.bottom,
       paddingLeft: candidateMetrics.contentInsets.left, paddingRight: candidateMetrics.contentInsets.right,
@@ -127,7 +134,7 @@ export function CandidateView(props: {
           style={{ flexDirection: "row", alignItems: "center", gap: HORIZONTAL_CELL_SPACING, minHeight: candidateMetrics.rowHeight }}>
           <Each of={row().cells} key={cell => cell.word ? `ai:${cell.word.generation}:${cell.word.token}` : `l1:${cell.absoluteIndex}`}>{cell =>
             <Button accessibilityLabel={cell().word ? `AI 候选 ${cell().word?.text}`
-                : `${props.aiPromoted && cell().absoluteIndex === 0 ? "AI 推荐 · " : ""}候选 ${cell().absoluteIndex - props.snapshot.windowStart + 1} ${candidateLabel(props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart])}`}
+                : `${props.markedIndices?.includes(cell().absoluteIndex) ? "AI 推荐 · " : ""}候选 ${cell().absoluteIndex - props.snapshot.windowStart + 1} ${candidateLabel(props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart])}`}
               selected={selected(cell().absoluteIndex, cell().word)}
               onPress={() => {
                 const { absoluteIndex, word } = cell();
@@ -149,7 +156,7 @@ export function CandidateView(props: {
                 </Text>
                 <Text style={{ numberOfLines: 1, maxWidth: cell().availableTextWidth, fontSize: candidateMetrics.candidateFontSize,
                   color: selected(cell().absoluteIndex, cell().word) ? theme().selectionText : theme().candidateText }}>
-                  {props.aiPromoted && cell().absoluteIndex === 0 ? "✦ " : ""}{cell().word?.text ?? candidateLabel(props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart])}
+                  {props.markedIndices?.includes(cell().absoluteIndex) ? "✦ " : ""}{cell().word?.text ?? candidateLabel(props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart])}
                 </Text>
               </View>
             </Button>

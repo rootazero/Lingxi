@@ -160,12 +160,14 @@ export function Workbench(props: {
   const dictionaryUpdates = signal<DictionaryUpdateState | null>(null);
 
   const lookupFeedback = signal<{ generation: number; message: string; request?: string; polled?: boolean } | null>(null);
+  const manualGeneration = signal<number | null>(null);
   function manualLookup() {
     if (!inputPreviewFocused() || !snapshot().preedit.length || inputState().mode !== "chinese") return;
     const generation = snapshot().generation;
     let action: number | null;
     try { action = host.beginManualL2(generation); }
     catch { lookupFeedback.set({ generation, message: "补查失败" }); return; }
+    if (action === 1 || action === 2 || action === 3) manualGeneration.set(generation);
     if (action !== 1 && action !== 2) {
       lookupFeedback.set(action === 3 ? null : { generation, message: action === 0 ? "当前无法补查" : "补查失败" });
       return;
@@ -196,6 +198,7 @@ export function Workbench(props: {
 
   function releaseNativeCapture() {
     lookupFeedback.set(null);
+    manualGeneration.set(null);
     highlightedAi.set(null);
     captureGeneration += 1;
     releaseKeymap();
@@ -868,7 +871,8 @@ export function Workbench(props: {
                 ? `${snapshot().displayPinyin || editingText(snapshot())} · ${snapshot().auxiliaryCode || "辅助码"}`
                 : snapshot().displayPinyin || editingText(snapshot())}
               aiWords={aiState().words}
-              aiPromoted={aiState().promoted}
+              markedIndices={aiState().markedIndices}
+              manualLookup={manualGeneration() === snapshot().generation}
               highlightedAi={highlightedAi()}
               onNavigation={reportCandidateNavigation}
               onFirstRow={(generation, count) => host.setAiFirstRow(generation, count)}

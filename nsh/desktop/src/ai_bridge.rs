@@ -31,7 +31,7 @@ pub struct AiStateObject {
     pub lookup_outcome: String,
     pub l3_status: String,
     pub rewrite_status: String,
-    pub promoted: bool,
+    pub marked_indices: Vec<u32>,
     pub words: Vec<AiWordObject>,
     pub preview: Option<RewritePreviewObject>,
 }
@@ -170,7 +170,7 @@ impl AiBridge {
             lookup_outcome: self.lookup.as_ref().map_or("", |l| l.outcome).into(),
             l3_status: self.l3_status.clone(),
             rewrite_status: self.rewrite_status.clone(),
-            promoted: host.l2_promotion_installed(),
+            marked_indices: host.l2_marked_indices(),
             words,
             preview: self.preview.as_ref().map(|p| RewritePreviewObject {
                 original: p.expected_text.clone(),
@@ -271,7 +271,7 @@ fn disposed() -> AiStateObject {
         lookup_outcome: String::new(),
         l3_status: String::new(),
         rewrite_status: String::new(),
-        promoted: false,
+        marked_indices: Vec::new(),
         words: Vec::new(),
         preview: None,
     }

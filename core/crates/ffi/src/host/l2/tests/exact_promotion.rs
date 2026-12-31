@@ -64,7 +64,7 @@ fn prepared(scheme: &str, keys: &str) -> (Host, L2RequestStamp, L2Result) {
 }
 
 #[test]
-fn complete_exact_oov_promotes_and_commits_in_quanpin_and_xiaohe() {
+fn complete_exact_oov_is_explicitly_selected_in_quanpin_and_xiaohe() {
     for (scheme, keys) in [
         ("quanpin", "niweiyizaiwohuaili"),
         ("xiaohe", "niwwyizdwohkli"),
@@ -83,36 +83,29 @@ fn complete_exact_oov_promotes_and_commits_in_quanpin_and_xiaohe() {
             }),
             "{diagnostics:?}"
         );
-        assert!(
-            host.inner()
-                .l2_overlay
-                .as_ref()
-                .is_none_or(|view| view.result.replacement_candidates.is_empty()),
-            "promotion uses no supplement slot"
-        );
-        let token = host.inner().promotion_token.as_ref().unwrap().0;
-        apply_pending(&host);
-        let mut expected = vec![TARGET.to_owned()];
-        expected.extend(baseline);
-        assert_eq!(projected_texts(&host), expected);
+        let token = host.inner().overlay_token_ids()[0];
+        assert!(!host.inner().promotion_pending());
+        assert_eq!(projected_texts(&host), baseline);
         let inner = host.inner();
-        let target = inner.selection_target(0).unwrap();
-        assert!(target.is_token_slot());
         let frame = inner
-            .commit_target_with_intent(target, engine::SelectionIntent::Passive)
+            .select_l2_candidate_with_intent(
+                token,
+                inner.generation,
+                engine::SelectionIntent::Explicit,
+            )
             .unwrap();
         let commit = unsafe {
             core::slice::from_raw_parts((*frame).commit.ptr, (*frame).commit.len as usize)
         };
         assert_eq!(std::str::from_utf8(commit).unwrap(), TARGET);
         assert!(inner.l2_projection.is_none());
-        assert!(inner.promotion_token.is_none());
+        assert!(inner.l2_overlay.is_none());
         assert!(inner.engine.select_l2_candidate(token).is_err());
     }
 }
 
 #[test]
-fn complete_exact_promotion_preserves_the_completion_supplement() {
+fn complete_exact_supplement_preserves_the_completion_supplement() {
     let (host, stamp, mut result) = prepared("quanpin", "niweiyizaiwohuaili");
     let mut claim = (*result.replacement_candidates[0]).clone();
     claim.text.push('啊');
@@ -130,7 +123,7 @@ fn complete_exact_promotion_preserves_the_completion_supplement() {
         format::ValidatedL2Candidate::from_local_proof(claim, &registration, &proof).unwrap(),
     );
     assert_eq!(host.deliver(&result).0, LxStatus::Ok);
-    apply_pending(&host);
+    assert!(!host.inner().promotion_pending());
     let inner = host.inner();
     assert_eq!(
         inner
@@ -140,7 +133,7 @@ fn complete_exact_promotion_preserves_the_completion_supplement() {
             .result
             .replacement_candidates
             .len(),
-        1
+        2
     );
     assert_eq!(
         inner
@@ -148,11 +141,11 @@ fn complete_exact_promotion_preserves_the_completion_supplement() {
             .as_ref()
             .unwrap()
             .result
-            .replacement_candidates[0]
+            .replacement_candidates[1]
             .text,
         format!("{TARGET}啊")
     );
-    let token = inner.l2_overlay.as_ref().unwrap().token_ids[0];
+    let token = inner.l2_overlay.as_ref().unwrap().token_ids[1];
     let generation = inner.generation;
     let frame = inner
         .select_l2_candidate_with_intent(token, generation, engine::SelectionIntent::Passive)
@@ -169,7 +162,7 @@ fn complete_exact_pending_and_token_expire_after_input_changes() {
     let inner = host.inner();
     let generation = inner.generation;
     let pending = inner.l2_promotion_readiness(generation).unwrap();
-    let token = inner.promotion_token.as_ref().unwrap().0;
+    let token = inner.overlay_token_ids()[0];
     inner
         .handle_key(engine::KeyEvent::Char(b'a'), false)
         .unwrap();
@@ -180,5 +173,5 @@ fn complete_exact_pending_and_token_expire_after_input_changes() {
     );
     assert!(inner.engine.select_l2_candidate(token).is_err());
     assert!(inner.l2_pending_promotion.is_none());
-    assert!(inner.promotion_token.is_none());
+    assert!(inner.l2_overlay.is_none());
 }

@@ -327,8 +327,20 @@ impl LxHostInner {
             sentence_candidate: None,
             decision: None,
         })?;
-        if let Some(target) = target {
-            self.stage_promotion_target(target, &result.request, deadline);
+        if let Some(SlotTarget::L1 { base_index }) = target {
+            // A decoder match may already have staged markers for this same publication.
+            if let Some(pending) = &mut self.l2_pending_promotion {
+                if !pending.marked_indices.contains(&base_index) {
+                    pending.marked_indices.push(base_index);
+                }
+            } else {
+                self.stage_promotion_target(
+                    SlotTarget::L1 { base_index },
+                    &result.request,
+                    deadline,
+                    Vec::new(),
+                );
+            }
         }
         self.l2_decision_consumed = true;
         let _ = self.ai.runtime.cancel_l2();

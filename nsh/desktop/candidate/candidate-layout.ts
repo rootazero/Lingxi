@@ -61,7 +61,7 @@ export interface CandidateSupplementLayout extends CandidateLayoutResult {
 export function appendCandidateSupplements(input: CandidateSupplementInput): CandidateSupplementLayout {
   const { baseline } = input;
   const firstRow = baseline.rows[0];
-  if (!firstRow?.cells.length || !input.supplements.length) return baseline;
+  if (!input.supplements.length) return baseline;
 
   const insets = candidateMetrics.contentInsets.left + candidateMetrics.contentInsets.right;
   const maxWidth = Number.isFinite(input.maxPanelWidth)
@@ -72,7 +72,7 @@ export function appendCandidateSupplements(input: CandidateSupplementInput): Can
   const supplements = input.supplements.slice(0, 2);
   const appended: CandidateLayoutCell[] = [];
   let panelWidth = baseline.panelWidth;
-  if (input.orientation === "horizontal" && !input.expanded) {
+  if (firstRow?.cells.length && input.orientation === "horizontal" && !input.expanded) {
     const tail = input.firstRowTrailingWidth ?? 0;
     let occupied = insets + (Number.isFinite(tail) ? Math.max(0, tail) : 0)
       + firstRow.cells.reduce((width, cell) => width + cell.availableTextWidth + CANDIDATE_CELL_RESERVED_WIDTH, 0)

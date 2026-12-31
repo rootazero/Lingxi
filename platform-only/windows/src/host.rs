@@ -1866,6 +1866,10 @@ impl WindowsHost {
     }
 
     /// Presentation-only marker from the actual installed native projection.
+    pub fn l2_marked_indices(&self) -> Vec<u32> {
+        self.engine.as_ref().map_or_else(Vec::new, FfiHost::l2_marked_indices)
+    }
+
     pub fn l2_promotion_installed(&self) -> bool {
         self.engine.as_ref().is_some_and(FfiHost::l2_promotion_installed)
     }
@@ -3861,8 +3865,7 @@ impl WindowsHost {
                 #[cfg(windows)]
                 let refresh = refresh && !calculator && !toolbar_shortcut;
                 if refresh {
-                    // Both promotion layouts put the promoted target at absolute index zero.
-                    self.selection_navigated = was_navigated && self.frame.highlight != 0;
+                    self.selection_navigated = was_navigated;
                 } else if is_navigation {
                     self.selection_navigated = had_candidates && !frame.candidates.is_empty();
                 }
@@ -4079,7 +4082,7 @@ mod tests {
     }
 
     #[test]
-    fn revoked_projection_drops_promoted_intent() {
+    fn revoked_projection_preserves_marked_intent() {
         verify_revoked_projection("promoted");
     }
 
@@ -4102,7 +4105,7 @@ mod tests {
         assert_eq!(settings.input_scheme, "xiaohe");
         assert!(!settings.date_time_candidates_enabled);
         assert_eq!(host.frame.raw_input, "xingqi");
-        verify_projection_selection("ordinary", host, root, "吸能气", ["xi", "neng", "qi"]);
+        verify_projection_selection("ordinary", host, root, "细能器", ["xi", "neng", "qi"]);
     }
 
     fn install_test_promotion(host: &mut WindowsHost, text: &str, syllables: [&str; 3]) {
@@ -4125,14 +4128,15 @@ mod tests {
         }).unwrap();
         let shown = host.deliver_l2_result(&payload, host.ai_now_ms()).unwrap();
         assert!(host.l2_promotion_installed());
-        assert_eq!(shown.candidates[0].text, text);
+        assert_eq!(host.l2_marked_indices(), [1]);
+        assert_eq!(shown.candidates[1].text, text);
     }
 
     fn verify_revoked_projection(case: &str) {
         // Full static words make a real L1 commit eligible for trusted output.
         let rows = "好\thao\t8000\n号\thao\t2000\n好好好\thao hao hao\t9000\n好好号\thao hao hao\t8000\n";
         let (host, root) = lookup_host_with_input(case, "haohaohao", Some(rows), DesktopConfig::default());
-        verify_projection_selection(case, host, root, "号号号", ["hao"; 3]);
+        verify_projection_selection(case, host, root, "好好号", ["hao"; 3]);
     }
 
     fn verify_projection_selection(
@@ -4156,18 +4160,18 @@ mod tests {
             host.engine.as_mut().unwrap().advance_clock(wake - deadline);
             host.fire_l2_wake(host.ai_now_ms()).unwrap();
         } else {
-            for key in ["ArrowRight", if ordinary { "ArrowRight" } else { "ArrowLeft" }] {
+            for key in if ordinary { &["ArrowRight", "ArrowLeft"][..] } else { &["ArrowRight"][..] } {
                 host.process_verified_workbench_input(input(InputPhase::KeyDown, key, ""));
                 host.process_verified_workbench_input(input(InputPhase::KeyUp, key, ""));
             }
             assert!(host.selection_navigated);
-            assert_eq!(host.frame.highlight, if ordinary { 2 } else { 0 });
+            assert_eq!(host.frame.highlight, u32::from(!ordinary));
             let mut settings = local_settings(&host);
             settings.l2_enabled = false;
             host.configure_ai(settings).unwrap();
         }
         assert!(!host.l2_promotion_installed());
-        let expected = baseline.candidates[usize::from(ordinary)].text.clone();
+        let expected = baseline.candidates[usize::from(!ordinary && !punctuation)].text.clone();
         let generation = host.frame.generation;
         let key = if punctuation { "," } else { " " };
         let refreshed = host.process_verified_workbench_input(input(InputPhase::Text, key, key));
@@ -4186,7 +4190,7 @@ mod tests {
         assert!(committed.error.is_empty(), "{}", committed.error);
         assert_eq!(&output.text, visible);
         assert_eq!(&committed.commit, visible);
-        assert_eq!(intent, Some(if ordinary { ffi::LX_SELECTION_INTENT_EXPLICIT } else { ffi::LX_SELECTION_INTENT_PASSIVE }));
+        assert_eq!(intent, Some(if punctuation { ffi::LX_SELECTION_INTENT_PASSIVE } else { ffi::LX_SELECTION_INTENT_EXPLICIT }));
         assert_eq!(partial, (true, true));
         assert!(output.spans[0].trusted);
     }

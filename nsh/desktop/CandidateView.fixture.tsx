@@ -37,7 +37,8 @@ mount(() => <View style={{ padding: 16, flexDirection: "column", gap: 12 }}>
     if (!nativeFixture) host.post("reloadConfig", { fixtureWidth: bounds.size.width });
   }}>
     <If when={ready()}><CandidateView snapshot={snapshot()} settings={settings()} preeditText="ni hao" aiWords={aiWords()}
-      aiPromoted={host.params.aiPromoted === true}
+      markedIndices={host.params.markedIndices as number[] | undefined}
+      manualLookup={host.params.manual === true}
       availablePanelWidth={availableWidth()}
       onSelect={index => {
         if (nativeFixture) nativeSelection.set(`已选 L1：${index}`);

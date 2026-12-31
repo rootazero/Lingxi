@@ -421,15 +421,35 @@ fn first_cloud_request_accepts_bounded_chapter_word() {
     );
     assert_eq!(status, LxStatus::Ok);
     let overlay = decode_l2_overlay(&only(&effects, L2_OVERLAY_KIND).payload).unwrap();
-    assert_eq!(overlay.token_ids.len(), 1);
+    // This dictionary already supplies the complete word on a later L1 page.
+    assert!(overlay.token_ids.is_empty());
+    let mut bytes = ffi::LxBytes {
+        ptr: std::ptr::null(),
+        len: 0,
+        _pad: 0,
+    };
+    assert_eq!(
+        unsafe { ffi::ai_abi::lx_host_l2_promotion_readiness(h.host.0, generation, &mut bytes) },
+        LxStatus::Ok
+    );
+    assert_eq!(bytes.len, 64);
+    // SAFETY: Read the fixed kind-29 record before the next call on the test-owned handle.
+    let readiness = unsafe { std::slice::from_raw_parts(bytes.ptr, 64) };
+    let revision = u64::from_le_bytes(readiness[32..40].try_into().unwrap());
+    let stable_id = u64::from_le_bytes(readiness[40..48].try_into().unwrap());
     let mut frame = std::ptr::null();
     assert_eq!(
         unsafe {
-            ffi::ai_abi::lx_host_select_l2_candidate(
-                h.host.0,
-                overlay.token_ids[0],
-                generation,
-                &mut frame,
+            ffi::ai_abi::lx_host_apply_l2_promotion(
+                h.host.0, generation, revision, stable_id, &mut frame,
+            )
+        },
+        LxStatus::Ok
+    );
+    assert_eq!(
+        unsafe {
+            ffi::ai_abi::lx_host_select_l2_promotion_target(
+                h.host.0, generation, revision, stable_id, &mut frame,
             )
         },
         LxStatus::Ok

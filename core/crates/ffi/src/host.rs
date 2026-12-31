@@ -243,7 +243,6 @@ pub(crate) struct LxHostInner {
     #[cfg(test)]
     local_context_profile_approved: Option<bool>,
     l2_overlay: Option<crate::ai_wire::l2_overlay::L2OverlayView>,
-    promotion_token: Option<(u64, String)>,
     /// 展示拼音 owned 借用缓冲（`lx_host_display_pinyin`）；只与 `display_pinyin_generation`
     /// 相同 generation 时复用，不改任何结构体尺寸/布局。
     display_pinyin_scratch: Vec<u8>,
@@ -643,7 +642,6 @@ impl LxHostInner {
 
     /// 取当前合法高亮，用于把 Space 映射成绝对 Select。
     fn current_selection(&mut self) -> Result<Option<u32>, LxStatus> {
-        // 总数取自**统一展示表**：有投影时它是投影槽位数，不是 L1 基线长度。
         let total = self.display_total()?;
         if total == 0 || (self.highlight as usize) >= total {
             return Ok(None);
@@ -678,7 +676,7 @@ impl LxHostInner {
         if window_limit == 0 {
             return Err(LxStatus::InvalidArgument);
         }
-        // 展示顺序唯一来源：有投影时是投影槽位表，否则是原始 L1 基线。
+        // 星标不改变候选表、分页或高亮。
         let total = self.display_total()?;
         u32::try_from(total).map_err(|_| LxStatus::Internal)?;
         let limit = window_limit as usize;
@@ -1523,7 +1521,6 @@ unsafe fn create_impl_with_domain(
         #[cfg(test)]
         local_context_profile_approved: None,
         l2_overlay: None,
-        promotion_token: None,
         display_pinyin_scratch: Vec::new(),
         auxiliary: auxiliary::AuxiliaryStore::default(),
         display_pinyin_generation: None,
@@ -1966,13 +1963,6 @@ fn process_decoded(
                     if inner.mixed_v2_active {
                         return Err(LxStatus::StaleResult);
                     }
-                    // 有投影时首槽可能是 AI 确认的 L1 目标或已注册 L2 token：
-                    // 两者都必须经统一表映射，不能假设「首槽 = base 0」。
-                    if inner.projection_active() {
-                        let selected = inner.current_selection()?.unwrap_or(0);
-                        let target = inner.selection_target(selected)?;
-                        return inner.commit_target_with_intent(target, intent);
-                    }
                     let selected = inner.current_selection()?.unwrap_or(0);
                     let index = inner.base_index(selected);
                     if !inner.engine.can_confirm_candidate(index) {
@@ -2071,23 +2061,6 @@ unsafe fn query_impl(
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
     if req.expected_generation != inner.generation {
         return Err(LxStatus::StaleResult);
-    }
-    // 有投影时必须按投影槽位切片（与 frame 的展示顺序完全一致）。
-    if inner.projection_active() {
-        let total = inner.display_total()?;
-        if (req.start as usize) > total {
-            return Err(LxStatus::InvalidArgument);
-        }
-        let all = inner.display_window(0, total)?;
-        let engine = &inner.engine;
-        return inner.slicestore.query(
-            inner.session_id,
-            inner.generation,
-            &all,
-            req.start,
-            req.limit,
-            |text| engine.resolve(text).as_bytes(),
-        );
     }
     // 候选完整表必须先物化；不写入 `cached_candidate_snapshot` 之外的任何状态。
     inner.ensure_candidates()?;
@@ -3140,6 +3113,28 @@ pub unsafe extern "C" fn lx_host_set_statistics_day(host: *mut LxHost, day: u32)
         },
         LxStatus::Internal,
     )
+}
+
+/// Return the native absolute indices carrying an AI star in this frame.
+///
+/// # Safety
+/// The pointer must refer to a live host exclusively accessed by the caller.
+pub unsafe fn current_l2_marked_indices(host: *mut LxHost) -> Vec<u32> {
+    // SAFETY: the caller owns a live handle for this read.
+    let inner = unsafe { &*host.cast::<LxHostInner>() };
+    let Some(projection) = inner
+        .l2_projection
+        .as_ref()
+        .filter(|p| p.frame_generation == inner.generation)
+    else {
+        return Vec::new();
+    };
+    projection
+        .slots
+        .iter()
+        .enumerate()
+        .filter_map(|(index, slot)| slot.ai_promoted.then_some(index as u32))
+        .collect()
 }
 
 /// Copy the current L2 overlay for a Rust host. In-flight requests are never returned.

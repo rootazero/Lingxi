@@ -77,7 +77,7 @@ fn projection_selection_carries_intent_for_l1_and_l2_targets() {
             } else {
                 second_l1_text(&host)
             };
-            kick_promotion(&host, &target);
+            kick_promotion(&host, &second_l1_text(&host));
             apply_pending(&host);
             let generation = host.inner().generation;
             let (revision, stable) = {
@@ -101,7 +101,20 @@ fn projection_selection_carries_intent_for_l1_and_l2_targets() {
                 LxStatus::StaleResult
             );
             assert_eq!(host.inner().generation, generation);
-            let status = if mode == 2 {
+            let token = host.inner().overlay_token_ids()[0];
+            let status = if is_token {
+                unsafe {
+                    if mode == 2 {
+                        crate::ai_abi::lx_host_select_l2_candidate(
+                            host.0, token, generation, &mut out,
+                        )
+                    } else {
+                        crate::ai_abi::lx_host_select_l2_candidate_with_intent(
+                            host.0, token, generation, mode, &mut out,
+                        )
+                    }
+                }
+            } else if mode == 2 {
                 unsafe {
                     crate::ai_abi::lx_host_select_l2_promotion_target(
                         host.0, generation, revision, stable, &mut out,

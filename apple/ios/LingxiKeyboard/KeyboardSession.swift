@@ -186,7 +186,7 @@ final class KeyboardSession {
     func willRevokePromotion() {
         guard let projection = aiCoordinator?.promotion, let displayed = aiCoordinator?.promotionFrame else { return }
         let index = Int(displayed.highlight)
-        if !projection.slots.indices.contains(index) || projection.slots[index].aiPromoted {
+        if !projection.slots.indices.contains(index) || projection.slots[index].target.isL2Token {
             selectionNavigated = false
         }
     }

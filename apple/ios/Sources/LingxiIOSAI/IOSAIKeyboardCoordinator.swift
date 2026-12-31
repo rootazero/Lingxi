@@ -56,6 +56,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     }
     private var rankWake: IOSAIIdentity?
     private var lookupToken: UUID?
+    public private(set) var visibleSupplementLimit = 0
     public private(set) var lookupMessage: String? {
         didSet { if oldValue != lookupMessage { publicationDidChange?() } }
     }
@@ -77,7 +78,12 @@ public enum IOSAIKeyboardInvalidation: Sendable {
                 }
                 lookupToken = work?.token
                 lookupMessage = lookupToken == nil ? "当前无法补查" : "正在补查"
-            case 3: lookupMessage = nil
+            case 3:
+                let count = publication?.tokenIDs.count ?? 0
+                let reveal = count > visibleSupplementLimit
+                visibleSupplementLimit = count
+                lookupMessage = nil
+                if reveal { publicationDidChange?() }
             default: lookupMessage = "当前无法补查"
             }
         } catch let error as IOSAICoordinatorError {
@@ -340,6 +346,9 @@ public enum IOSAIKeyboardInvalidation: Sendable {
                 let overlay: AIL2ValidatedOverlay
                 do { overlay = try AIL2WireCodec.decodeOverlay(effect.payload) } catch { throw .wire }
                 guard admitted(), overlay.frameGeneration == frame?.generation else { clearPublication(); continue }
+                visibleSupplementLimit = AIL2ValidatedOverlay.supplementLimit(
+                    l1Count: overlay.appendIndex, firstRowCount: measurement?.count ?? 0,
+                    pageSize: configuration.pageSize, manual: lookupToken != nil)
                 publication = overlay
                 if let native = engine as? any IOSRustPromotionEngine {
                     do {
@@ -470,6 +479,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         promotionFrame = nil
         guard publication != nil else { return }
         publication = nil
+        visibleSupplementLimit = 0
         publicationDidChange?()
     }
     private func replaceWakes(_ wakes: [IOSAIPendingWake]) {

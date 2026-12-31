@@ -171,7 +171,9 @@ def evaluation(scheme, dictionary, rows, hits, dataset):
             physical_line=i,
             reference=r["text"],
             hypothesis=r["text"] if hit else "乙",
-            typed_keys="yi",
+            # All seven double-pinyin layouts encode guo as go and yi as yi.
+            typed_keys=("guo" if scheme == "quanpin" else "go") if r["text"] == "果" else "yi",
+            canonical_keys=dict(quanpin="".join(r["syllables"]), xiaohe="go" if r["text"] == "果" else "yi"),
             status="evaluated",
             reason=None,
             exact=hit,
@@ -196,9 +198,9 @@ def evaluation(scheme, dictionary, rows, hits, dataset):
 
 
 def gate_fixture(buckets=accuracy_matrix.BUCKETS):
-    texts = {"homophone": "一衣医依伊", "name": "宜怡仪沂夷", "phrase": "译意艺易义"}
+    texts = {"homophone": "一衣医依伊", "name": "宜怡仪沂果", "phrase": "译意艺易义"}
     rows = [
-        sample(f"{bucket}-{i}", "acceptance", bucket=bucket, text=text)
+        sample(f"{bucket}-{i}", "acceptance", bucket=bucket, text=text, syllables=["guo" if text == "果" else "yi"])
         for bucket in sorted(buckets)
         for i, text in enumerate(texts[bucket])
     ]
@@ -449,3 +451,25 @@ def test_different_declared_dictionary_files_can_pass(tmp_path):
     result = accuracy_matrix.assess(baseline, candidate, manifest)
     assert not result["eligible"]
     assert "candidate: invalid dictionary identity" in result["reasons"]
+
+
+@pytest.mark.parametrize("scheme, fault", [
+    ("quanpin", "both"), ("quanpin", "candidate"), ("quanpin", "typed"), ("xiaohe", "typed"),
+    ("xiaohe", "missing"), ("abc", "both"), ("abc", "missing"),
+    *((scheme, "length") for scheme in accuracy_matrix.SCHEMES[2:]),
+])
+def test_acceptance_uses_frozen_readings_and_scheme_keys(scheme, fault):
+    baseline, candidate, manifest = gate_fixture()
+    for side in ([candidate] if fault == "candidate" else [baseline, candidate]):
+        row = side["reports"][scheme]["base"]["acceptance"]["passes"][0]["cases"][9]
+        if fault == "missing":
+            del row["canonical_keys"]
+        elif fault == "length":
+            row["typed_keys"] = "yiyi"
+        elif fault == "typed":
+            row["typed_keys"] = "go" if scheme == "quanpin" else "guo"
+        else:
+            row.update(typed_keys="er", canonical_keys={"quanpin": "er", "xiaohe": "er"})
+    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not result["eligible"]
+    assert f"{scheme}/base/acceptance: missing or invalid paired results" in result["reasons"]

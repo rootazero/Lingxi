@@ -197,8 +197,15 @@ def _check_pair(before, after, scheme, identities, dataset, mapping):
                     or type(row["ref_chars"]) is not int or type(row["matched"]) is not int
                     or not 0 <= row["matched"] <= row["ref_chars"] or row["ref_chars"] <= 0):
                 raise ValueError("incomplete score")
-            if mapping is not None and row["reference"] != mapping[row["data_row"]]["text"]:
-                raise ValueError("wrong frozen sample")
+            if mapping is not None:
+                sample = mapping[row["data_row"]]
+                keys = row["canonical_keys"]
+                syllables = sample["syllables"]
+                if (row["reference"] != sample["text"] or keys["quanpin"] != "".join(syllables)
+                        or not isinstance(row["typed_keys"], str)
+                        or (scheme in SCHEMES[:2] and row["typed_keys"] != keys[scheme])
+                        or (scheme != "quanpin" and len(row["typed_keys"]) != 2 * len(syllables))):
+                    raise ValueError("wrong frozen sample or reading")
     return candidate_quality.ablation_delta(before, after)
 
 
@@ -332,8 +339,9 @@ def assess(baseline: dict, candidate: dict, manifest: dict) -> dict:
             reasons.append(f"{label}: frozen samples, manifest or current scripts differ")
         if manifest.get("samples") != frozen["samples"] or manifest.get("matrix") != frozen["matrix"]:
             return dict(eligible=False, reasons=reasons, matrix=[], performance={})
-    texts = {row["id"]: row["text"] for row in baseline["rows"]}
-    mapping = {row["data_row"]: dict(row, text=texts[row["id"]]) for row in manifest["samples"]
+    samples = {row["id"]: row for row in baseline["rows"]}
+    mapping = {row["data_row"]: dict(row, text=samples[row["id"]]["text"], syllables=samples[row["id"]]["syllables"])
+               for row in manifest["samples"]
                if row["split"] == "acceptance"}
     protected = dict.fromkeys(("time_word", "adverb", "mentor", "taoist"))
     protected.update({row["id"]: row["data_row"] for row in manifest["samples"]

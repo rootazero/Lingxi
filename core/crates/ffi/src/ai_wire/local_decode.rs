@@ -14,7 +14,7 @@ pub const LOCAL_DECODE_RESULT_KIND: u32 = 7;
 /// Maximum bytes for any local decode envelope.
 pub const LOCAL_DECODE_WIRE_BYTES: usize = 16 * 1024;
 /// Maximum number of decoded candidates in one result.
-pub const LOCAL_DECODE_MAX_ITEMS: usize = 8;
+pub const LOCAL_DECODE_MAX_ITEMS: usize = format::constants::L2_MAX_CANDIDATES;
 /// Smallest possible candidate record: a length field plus one f32 score.
 pub const LOCAL_DECODE_ITEM_MIN_BYTES: usize = 8;
 
@@ -51,7 +51,7 @@ pub fn decode_local_decode(bytes: &[u8]) -> Result<L2DecodeResult, WireError> {
     }
     reader.finish()?;
     let result = L2DecodeResult {
-        schema_version: ai::l2_contract::L2DecodeResult::SCHEMA_VERSION,
+        schema_version: format::constants::AI_CONTRACT_SCHEMA,
         request,
         model_digest,
         policy_version,

@@ -42,11 +42,11 @@ public final class AIL2ProviderDispatcher {
     public convenience init(handleEpoch: UInt64, local: (any AIL2LanguageModelProvider)? = nil,
                 cloud: (any AIL2LanguageModelProvider)? = nil,
                 localScorer: (any AILocalContextScoring)? = nil,
-                localDecoder: (any AILocalPinyinDecoding)? = nil, clock: @escaping Clock,
+                clock: @escaping Clock,
                 deliver: @escaping @MainActor (AIL2ResultDelivery) -> Void,
                 failed: @escaping @MainActor (AIRequestStamp, Error?) -> Void = { _, _ in }) {
         self.init(handleEpoch: handleEpoch, local: local, cloud: cloud, localScorer: localScorer,
-                  localDecoder: localDecoder, clock: clock, deliverToHost: { delivery in
+                  clock: clock, deliverToHost: { delivery in
                       deliver(delivery)
                       return .finished
                   }, failed: failed)

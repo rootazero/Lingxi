@@ -876,18 +876,6 @@ impl LxHostInner {
             );
             return Err(LxStatus::Internal);
         }
-        let has_l2 = overlay.has_l2();
-        let published_count = overlay.l2_candidates().len();
-        diagnostic(
-            "prepare",
-            if has_l2 {
-                "publication_ready"
-            } else {
-                "legal_zero_candidates"
-            },
-            response_count,
-            published_count,
-        );
         let identity = self.ai.last_identity();
         // 发布 L2 批次与解析 promotion 是**两件独立**的事（A/B 独立）：
         // provider 没有给出任何 supplement（合法零候选）**不能**让 promote-only 的
@@ -910,6 +898,18 @@ impl LxHostInner {
             }
             _ => None,
         };
+        let published_count =
+            overlay.l2_candidates().len() + usize::from(promotion_candidate.is_some());
+        diagnostic(
+            "prepare",
+            if published_count > 0 {
+                "publication_ready"
+            } else {
+                "legal_zero_candidates"
+            },
+            response_count,
+            published_count,
+        );
         if overlay.has_l2() || promotion_candidate.is_some() {
             let (candidates, _) = overlay.registration_input();
             let mut publication = validated.as_result().clone();

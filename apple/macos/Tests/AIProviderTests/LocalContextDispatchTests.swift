@@ -212,7 +212,10 @@ import Testing
         var deliveries: [UInt32] = []
         var failures = 0
         let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, localScorer: scorer, localDecoder: decoder,
-            clock: { clock.now }, deliver: { deliveries.append($0.kind) }, failed: { _, _ in failures += 1 })
+            clock: { clock.now }, deliverToHost: { result in
+                deliveries.append(result.kind)
+                return .staged
+            }, failed: { _, _ in failures += 1 })
         let (request, owner) = dispatchRequest(deadline: 750)
         dispatcher.submit(request, owner: owner)
         try await dispatchWait { await scorer.calls == 1 }

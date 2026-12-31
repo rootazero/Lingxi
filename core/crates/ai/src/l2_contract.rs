@@ -588,8 +588,6 @@ impl LocallyValidatedL2Result {
     }
 }
 
-/// Maximum number of decoded candidates carried by one local decode result.
-pub const L2_DECODE_MAX_CANDIDATES: usize = 8;
 /// One whole-sentence candidate produced by the local pinyin decoder. The score
 /// is model internal and only orders candidates inside this decode set.
 #[derive(Clone, Debug, PartialEq)]
@@ -609,9 +607,6 @@ pub struct L2DecodeResult {
     pub candidates: Vec<L2DecodeCandidate>,
 }
 impl L2DecodeResult {
-    /// Schema version of the decode contract.
-    pub const SCHEMA_VERSION: u32 = AI_CONTRACT_SCHEMA;
-
     pub fn validate(&self) -> Result<(), TrackBCError> {
         if self.schema_version != AI_CONTRACT_SCHEMA
             || self.model_digest == [0; 32]
@@ -620,7 +615,7 @@ impl L2DecodeResult {
             return Err(TrackBCError::Identity);
         }
         self.request.validate()?;
-        if self.candidates.len() > L2_DECODE_MAX_CANDIDATES {
+        if self.candidates.len() > L2_MAX_CANDIDATES {
             return Err(TrackBCError::Budget);
         }
         for (index, candidate) in self.candidates.iter().enumerate() {

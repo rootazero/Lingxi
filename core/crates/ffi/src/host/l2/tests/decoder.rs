@@ -14,7 +14,7 @@ const WRONG_READING_WORD: &str = "是";
 
 fn decode_result(stamp: &L2RequestStamp, candidates: &[(&str, f32)]) -> L2DecodeResult {
     L2DecodeResult {
-        schema_version: L2DecodeResult::SCHEMA_VERSION,
+        schema_version: format::constants::AI_CONTRACT_SCHEMA,
         request: stamp.clone(),
         model_digest: crate::host::local_decode::LOCAL_DECODE_MODEL_DIGEST,
         policy_version: 1,

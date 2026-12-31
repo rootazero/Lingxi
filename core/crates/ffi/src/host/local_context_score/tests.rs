@@ -1107,7 +1107,7 @@ fn decoder_stages_until_score_and_deduplicates_visible_l1() {
     let mut scores = f.request();
     scores.scores[0].with_context = 0.0;
     let decoded = L2DecodeResult {
-        schema_version: L2DecodeResult::SCHEMA_VERSION,
+        schema_version: format::constants::AI_CONTRACT_SCHEMA,
         request: scores.request.clone(),
         model_digest: local_decode::LOCAL_DECODE_MODEL_DIGEST,
         policy_version: local_decode::LOCAL_DECODE_POLICY_VERSION,

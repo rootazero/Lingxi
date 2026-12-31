@@ -433,18 +433,24 @@ public enum IOSAIKeyboardInvalidation: Sendable {
 
     private func failAndCancel(_ error: IOSAICoordinatorError, restoreView: Bool = false, token: UUID? = nil,
                                requestIdentity: IOSAIIdentity? = nil) {
-        let lookupFailed = lookupToken != nil && lookupToken == (token ?? work?.token)
+        let failedLookup = lookupToken == (token ?? work?.token) ? lookupToken : nil
+        let failedIdentity = identity
+        let failedGeneration = frame?.generation
         let requestIdentity = requestIdentity ?? work?.effect.identity
         fail(error)
-        if lookupFailed {
+        if let failedLookup, lookupToken == failedLookup {
             lookupToken = nil
             lookupMessage = error == .provider(.missingCredential) ? "当前无法补查" : "补查失败"
         }
+        // 同步通知可能已切换上下文或派发新请求，旧失败不能撤销它们。
+        guard active, let frame, frame.generation == failedGeneration, work == nil else { return }
         // 保留投递或发布失败的原始诊断。
         defer { if token != nil { lastError = error } }
-        guard active, let frame else { return }
         do {
-            try send(kind: 19, id: requestIdentity ?? lifecycleIdentity(frame), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(8)))
+            if identity == failedIdentity {
+                try send(kind: 19, id: requestIdentity ?? lifecycleIdentity(frame), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(8)))
+            }
+            // 上下文变化已撤销 AI 时，同一帧仍需恢复 L1 才能按原候选上屏。
             if restoreView { try restoreL1(frame) }
         } catch let error as IOSHostError { lastError = .bridge(error) }
         catch let error as IOSAICoordinatorError { lastError = error }
@@ -473,9 +479,11 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     }
     private func fail(_ error: IOSAICoordinatorError) {
         lastError = error
+        let hadWakes = !pendingWakes.isEmpty
+        pendingWakes = []
         clearWork()
         clearPublication()
-        replaceWakes([])
+        if hadWakes { scheduleDidChange?() }
     }
     private func protect(_ operation: () throws -> Void) throws(IOSAICoordinatorError) {
         let failure: IOSAICoordinatorError

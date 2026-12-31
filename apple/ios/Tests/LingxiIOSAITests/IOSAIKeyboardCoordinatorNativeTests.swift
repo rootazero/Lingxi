@@ -530,6 +530,73 @@ import Testing
         #expect(restored?.candidates == original.candidates)
     }
 
+    @Test(arguments: ["dismiss", "context", "input", "lookup"])
+    func manualLookupSnapshotFailureRespectsReentrantChanges(_ action: String) async throws {
+        let rig = try CoordinatorRig(failSnapshot: true)
+        defer { try? rig.close() }
+        let engine = try #require(rig.engine as? PromotionEngine)
+        let original = try preparePromotion(rig)
+        try rig.wake()
+        let work = try #require(rig.coordinator.task)
+        rig.coordinator.manualLookup()
+        try #require(rig.coordinator.lookupMessage == "正在补查")
+        var reentered = false
+        var replacement: Task<Void, Never>?
+        var cancellations = 0
+        var restored: IOSFrame?
+        rig.coordinator.projectionDidChange = { restored = $0 }
+        rig.coordinator.publicationDidChange = { [weak rig] in
+            guard let rig else { return }
+            let coordinator = rig.coordinator
+            #expect((coordinator.promotionFrame == nil) == (coordinator.promotion == nil))
+            #expect(coordinator.lookupMessage != "补查失败")
+            guard !reentered, coordinator.lastError == .bridge(.invalidFrame("promotionSnapshot")) else { return }
+            reentered = true
+            do {
+                switch action {
+                case "dismiss": coordinator.dismissLookupMessage()
+                case "context": try rig.invalidate("context")
+                default:
+                    try rig.invalidate("reset")
+                    try rig.typeHao()
+                    _ = try rig.measure()
+                    if action == "lookup" {
+                        rig.local.response = #"{"schema_version":1,"words":[]}"#
+                        coordinator.manualLookup()
+                        #expect(coordinator.lookupMessage == "正在补查")
+                        replacement = coordinator.task
+                    }
+                }
+                cancellations = rig.engine.events.filter { $0.kind == 19 }.count
+            } catch { Issue.record(error) }
+        }
+        await work.value
+        #expect(reentered)
+        if action == "lookup" {
+            let next = try #require(replacement)
+            await next.value
+            #expect(engine.deliveries.count == 2)
+            #expect(rig.coordinator.lookupMessage == "没有新增")
+        } else {
+            #expect(rig.coordinator.lookupMessage == nil)
+        }
+        if action == "dismiss" {
+            #expect(rig.coordinator.lastError == .bridge(.invalidFrame("promotionSnapshot")))
+            #expect(engine.events.last?.kind == 19)
+            #expect(restored?.candidates == original.candidates)
+        } else {
+            #expect(engine.events.filter { $0.kind == 19 }.count == cancellations)
+            if action == "context" {
+                #expect(restored?.candidates == original.candidates)
+                #expect(try engine.process(.space(nowMs: rig.facts.now + 1)).commit == original.candidates.first?.text)
+            } else {
+                #expect(rig.coordinator.lastError == nil)
+                #expect(engine.restorationTimes.isEmpty && restored == nil)
+                if action == "input" { #expect(!rig.coordinator.pendingWakes.isEmpty) }
+            }
+        }
+    }
+
     @Test func failedPromotionSnapshotRestoresL1() async throws {
         let rig = try CoordinatorRig(failSnapshot: true)
         defer { try? rig.close() }

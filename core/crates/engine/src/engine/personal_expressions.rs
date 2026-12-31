@@ -19,6 +19,8 @@ use pinyin::EdgeOptions;
 
 #[derive(Default)]
 pub(super) struct Registry {
+    #[cfg(feature = "testkit")]
+    constructed: usize,
     revision: u64,
     epoch: u32,
     next: u64,
@@ -77,6 +79,11 @@ impl Engine {
     #[cfg(feature = "testkit")]
     pub fn registered_expression_count(&self) -> usize {
         self.personal_expressions.borrow().entries.len()
+    }
+
+    #[cfg(feature = "testkit")]
+    pub fn take_expression_constructions(&self) -> usize {
+        std::mem::take(&mut self.personal_expressions.borrow_mut().constructed)
     }
 
     pub(super) fn expression_registry() -> RefCell<Registry> {
@@ -275,6 +282,10 @@ impl Engine {
         let standard_reading = !row.exact
             || standard_syllables.is_none_or(|count| row.expression.syllables.len() <= count);
         let reading = row.expression.syllables.clone();
+        #[cfg(feature = "testkit")]
+        {
+            self.personal_expressions.borrow_mut().constructed += 1;
+        }
         let token_id = window.defer(row.expression);
         let candidate = Candidate {
             text: TextRef::Owned(text.clone()),

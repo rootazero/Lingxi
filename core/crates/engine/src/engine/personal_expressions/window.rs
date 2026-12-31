@@ -13,20 +13,47 @@ pub(in crate::engine) struct Window {
 struct Bucket {
     key: Vec<u16>,
     len: usize,
+    // Positions excluded from ordinary admission order, including already-owned rows.
+    excluded: BTreeSet<usize>,
     required: BTreeSet<usize>,
 }
 
 impl Bucket {
-    fn reserve(&mut self, index: &dyn PersonalExpressionIndex, text: &str) {
-        if let Some(at) = index.position(&self.key, text) {
+    fn exclude_base(&mut self, index: &dyn PersonalExpressionIndex, base: &[CandidateEvidence]) {
+        for entry in base {
+            let Some(at) = index.position(&self.key, &entry.stable.text) else {
+                continue;
+            };
+            // An exact base owner receives preference evidence directly. It takes priority
+            // over partial or alternate-reading matches regardless of enumeration order.
+            if entry.coverage.full
+                && entry.coverage.exact_reading
+                && entry.canonical_reading == self.key
+            {
+                self.excluded.insert(at);
+                self.required.remove(&at);
+            } else {
+                self.reserve(at);
+            }
+        }
+    }
+
+    fn reserve(&mut self, at: usize) {
+        if self.excluded.insert(at) {
             self.required.insert(at);
+        }
+    }
+
+    fn reserve_text(&mut self, index: &dyn PersonalExpressionIndex, text: &str) {
+        if let Some(at) = index.position(&self.key, text) {
+            self.reserve(at);
         }
     }
 
     /// Seek past ordinary rows only. Required rows are merged independently.
     fn start(&self, skip: usize) -> usize {
         let mut start = skip;
-        for &at in &self.required {
+        for &at in &self.excluded {
             if at >= start {
                 break;
             }
@@ -91,6 +118,7 @@ impl Window {
                 (len > 0).then(|| Bucket {
                     key: key.clone(),
                     len,
+                    excluded: BTreeSet::new(),
                     required: BTreeSet::new(),
                 })
             })
@@ -106,7 +134,7 @@ impl Window {
         if let [bucket] = buckets.as_slice()
             && engine.auxiliary.code().is_empty()
         {
-            let skipped = skip.min(bucket.len.saturating_sub(bucket.required.len() + 1));
+            let skipped = skip.min(bucket.len.saturating_sub(bucket.excluded.len() + 1));
             self.offset -= skipped;
             let rows =
                 ordinary(index, bucket, skipped).take(self.offset.saturating_add(self.limit));
@@ -131,16 +159,14 @@ impl Window {
             .as_ref()
             .map_or_else(Vec::new, |l| l.selection_preferences(keys));
         for bucket in buckets.iter_mut() {
+            bucket.exclude_base(index, base);
             for row in &preferred {
-                bucket.reserve(index, &row.target.text);
-            }
-            for entry in base {
-                bucket.reserve(index, &entry.stable.text);
+                bucket.reserve_text(index, &row.target.text);
             }
             for row in recalled.iter() {
-                bucket.reserve(index, &row.expression.text);
+                bucket.reserve_text(index, &row.expression.text);
             }
-            reserve_owners(engine, index, bucket);
+            reserve_missing_owners(engine, index, bucket);
         }
         // Protected identities are resolved by the regular comparator, including history.
         let span = engine.keys().len() as u16;
@@ -215,7 +241,7 @@ fn ordinary<'a>(
     skip: usize,
 ) -> impl Iterator<Item = (u64, &'a PersonalExpression)> {
     (bucket.start(skip)..bucket.len)
-        .filter(|at| !bucket.required.contains(at))
+        .filter(|at| !bucket.excluded.contains(at))
         .filter_map(|at| index.entry(&bucket.key, at))
 }
 
@@ -228,7 +254,11 @@ fn exact((admission, row): (u64, &PersonalExpression), span: u16) -> Recalled {
     }
 }
 
-fn reserve_owners(engine: &Engine, index: &dyn PersonalExpressionIndex, bucket: &mut Bucket) {
+fn reserve_missing_owners(
+    engine: &Engine,
+    index: &dyn PersonalExpressionIndex,
+    bucket: &mut Bucket,
+) {
     if bucket.key.len() > crate::MAX_SYLLABLES {
         return;
     }
@@ -243,7 +273,7 @@ fn reserve_owners(engine: &Engine, index: &dyn PersonalExpressionIndex, bucket: 
         if !lexicon.is_personal_expression(id)
             && let Some(text) = lexicon.text(id)
         {
-            bucket.reserve(index, text);
+            bucket.reserve_text(index, text);
         }
     }
 }

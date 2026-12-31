@@ -166,3 +166,90 @@ fn mixed_readings_static_duplicates_and_auxiliary_filter_share_page_order() {
         ["熙安好", "显浩", "鲜号"]
     );
 }
+
+fn mixed_engine(dir: Option<&Path>) -> Engine {
+    let mut tsv = String::from("好\thao\t100000\n");
+    for i in (0..4096).step_by(2) {
+        tsv.push_str(&format!(
+            "{}\thao hao hao hao hao hao\t{}\n",
+            word(i),
+            5000 - i
+        ));
+    }
+    let mut engine = Engine::new(
+        Base::from_tsv(&tsv).unwrap(),
+        EngineConfig {
+            max_candidates: 1,
+            ..Default::default()
+        },
+    );
+    if let Some(dir) = dir {
+        engine = engine.with_learner(Box::new(FileLearner::open(dir, LearnerConfig::default())));
+    }
+    engine.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+    for key in KEYS.bytes() {
+        engine.handle(KeyEvent::Char(key));
+    }
+    engine
+}
+
+#[test]
+fn mixed_full_bucket_excludes_existing_static_identities_before_seeking() {
+    let dir = fixture();
+    let mut e = mixed_engine(Some(dir.path()));
+    take_expression_rows();
+    e.take_expression_constructions();
+    let old = e.registered_expression_count();
+    let page = e.candidates(2048, 1);
+    let counts = (
+        take_expression_rows(),
+        e.take_expression_constructions(),
+        e.registered_expression_count() - old,
+    );
+    assert_eq!(e.resolve(&page[0].text), word(4095));
+    assert!(
+        counts.0 <= 2 && counts.1 <= 2 && counts.2 == 1,
+        "deep window reads, constructions, registrations {counts:?}"
+    );
+    let base = mixed_engine(None).candidates(0, usize::MAX);
+    assert_mixed_order(&e, &page, &base);
+    assert_eq!(
+        e.handle_with_selection_intent(KeyEvent::Select(2048), SelectionIntent::Explicit)
+            .commit,
+        Some(word(4095))
+    );
+    e.persist().unwrap();
+    let mut e = mixed_engine(Some(dir.path()));
+    assert_eq!(e.resolve(&e.candidates(0, 1)[0].text), word(4095));
+    assert_eq!(e.candidates(2049, 1)[0], base[1]);
+    let original = e.resolve(&base[1].text).to_owned();
+    assert!(matches!(base[1].text, engine::TextRef::Static { .. }));
+    assert_eq!(
+        e.handle_with_selection_intent(KeyEvent::Select(2049), SelectionIntent::Explicit)
+            .commit,
+        Some(original)
+    );
+    e.persist().unwrap();
+    let e = mixed_engine(Some(dir.path()));
+    take_expression_rows();
+    e.take_expression_constructions();
+    assert_eq!(e.candidates(0, 1)[0], base[1]);
+    assert_eq!(e.resolve(&e.candidates(1, 1)[0].text), word(4095));
+    assert!(take_expression_rows() <= 5);
+    assert!(e.take_expression_constructions() <= 5);
+}
+
+fn assert_mixed_order(e: &Engine, page: &[engine::Candidate], base: &[engine::Candidate]) {
+    let all = e.candidates(0, usize::MAX);
+    assert_eq!(&all[2048..2049], page);
+    assert_eq!(all.len(), base.len() + 2048);
+    assert_eq!(all[0], base[0]);
+    assert_eq!(all[2049..], base[1..]);
+    for (i, candidate) in all[1..=2048].iter().enumerate() {
+        assert_eq!(e.resolve(&candidate.text), word(2 * i + 1));
+        assert!(matches!(
+            candidate.kind,
+            engine::CandidateKind::PersonalExpression { .. }
+        ));
+    }
+}

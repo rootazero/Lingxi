@@ -21,6 +21,10 @@ sha2 = "0.10"
 [target.'cfg(windows)'.dependencies]
 windows = { version = "=0.62.2", default-features = false, features = [
     "Win32_Foundation",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_DirectWrite",
+    "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
@@ -39,5 +43,6 @@ windows = { version = "=0.62.2", default-features = false, features = [
     "Win32_UI_TextServices",
 ] }
 windows-core = "=0.62.2"
+windows-numerics = "=0.3.1"
 
 [workspace]

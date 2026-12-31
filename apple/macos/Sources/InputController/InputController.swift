@@ -661,6 +661,17 @@ public final class InputController: IMKInputController {
         }
     }
 
+    private var pendingPageSize: UInt32?
+
+    @MainActor
+    func applyPageSizeWhenIdle(_ size: UInt32) throws -> Bool {
+        pendingPageSize = size
+        guard dictionaryCompositionIsIdle, let bridge, bridge.runtimeCapabilities.pageSize else { return false }
+        _ = try bridge.setPageSize(size)
+        pendingPageSize = nil
+        return true
+    }
+
     private func syncPersistedInputSettingsToBridge() -> Bool {
         guard let bridge else { return false }
         // 文件缺失或损坏时的临时全拼不能覆盖待重试的成功记录。
@@ -679,6 +690,10 @@ public final class InputController: IMKInputController {
             _ = try bridge.setJianpin(stored.jianpinEnabled)
             try bridge.setSelectionThreshold(UInt32(stored.selectionThreshold))
             applyAuxiliarySettings(stored.auxiliary)
+            if bridge.runtimeCapabilities.pageSize {
+                _ = try bridge.setPageSize(UInt32(stored.pageSize))
+                pendingPageSize = nil
+            }
         } catch {
             os_log(.error, log: .default,
                    "[Config] Failed to push persisted input settings on activation: %{public}@",
@@ -2442,6 +2457,12 @@ public final class InputController: IMKInputController {
 
     public override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event else { return false }
+        if let size = pendingPageSize, event.type == .keyDown {
+            nonisolated(unsafe) let controller = self
+            MainActor.assumeIsolated {
+                _ = try? controller.applyPageSizeWhenIdle(size)
+            }
+        }
         let probe = Self.inputRouteProbeEnabled && event.type == .keyDown
         let secure = probe && secureInputProvider()
         if probe, secure != inputRouteProbeWasSecure {

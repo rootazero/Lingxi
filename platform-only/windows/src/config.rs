@@ -155,6 +155,19 @@ impl ConfigStore {
         self.write_value(value)
     }
 
+    pub(crate) fn save_candidate_count(&self, field: &str, count: u8) -> Result<(), ConfigError> {
+        let _transaction = lingxi_windows_offline_settings::Publisher::lock(&self.directory())?;
+        let mut value = self.read_value()?.unwrap_or_else(|| Value::Object(Map::new()));
+        serde_json::from_value::<DesktopConfig>(value.clone())?;
+        if field == "l2_replacement_slots" {
+            AiPreferences::from_json(&value).map_err(|_| {
+                ConfigError::Json(serde_json::Error::custom("AI configuration is invalid"))
+            })?;
+        }
+        value[field] = Value::from(count);
+        self.write_value(value)
+    }
+
     pub fn load_ai(&self) -> Result<AiPreferences, ConfigError> {
         let value = self
             .read_value()?

@@ -514,6 +514,13 @@ const fakeHost: WorkbenchHost = {
   outputSnapshot,
   outputProof,
   aiPreferences: () => ({ ...aiPreferencesState, cloudConsent: aiPreferencesState.cloudConsent ? { ...aiPreferencesState.cloudConsent } : null }),
+  setCandidateSlots: (slots): AiSettingsResult => {
+    host.post("setCandidateSlots", { slots });
+    const error = String(host.params.aiSaveError ?? "");
+    if (error) return { preferences: { ...aiPreferencesState }, saved: false, error };
+    aiPreferencesState = { ...aiPreferencesState, replacementSlots: slots };
+    return { preferences: { ...aiPreferencesState }, saved: true, error: String(host.params.slotApplyError ?? "") };
+  },
   configureAi: (update): AiSettingsResult => {
     host.post("configureAi", {
       provider: update.provider,
@@ -695,7 +702,8 @@ const fakeHost: WorkbenchHost = {
     if (typeof host.params.sourceAfterApply === "object" && host.params.sourceAfterApply !== null) {
       sourceState = host.params.sourceAfterApply as SupplementalSources;
     }
-    const returnedSettings = { ...next, ...settingOverrides("returnedSettings") };
+    const pageSizeFailed = next.pageSize !== actualSettings.pageSize && typeof host.params.saveError === "string";
+    const returnedSettings = { ...(pageSizeFailed ? actualSettings : next), ...settingOverrides("returnedSettings") };
     const effectiveSettings: DesktopSettings = {
       ...returnedSettings,
       englishCandidatesEnabled: sourceState.english.available && returnedSettings.englishCandidatesEnabled,
@@ -711,7 +719,8 @@ const fakeHost: WorkbenchHost = {
     return {
       settings: { ...actualSettings },
       snapshot: { ...frame },
-      persistenceError: typeof host.params.saveError === "string" ? `已生效但未保存：${host.params.saveError}` : "",
+      persistenceError: pageSizeFailed ? `保存失败：${host.params.saveError}`
+        : typeof host.params.saveError === "string" ? `已生效但未保存：${host.params.saveError}` : "",
     };
   },
   reloadConfig: () => {

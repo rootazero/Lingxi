@@ -131,6 +131,8 @@ export function Preferences(props: {
   offlinePublication?: OfflinePublicationStatus;
   onRetryOfflinePublication?: () => void;
   onOpenLocation?: (target: PreferencesLocation) => PreferencesLocationResult;
+  onCandidateSlotsChange(slots: number): void;
+  slotStatus: { message: string; retry: boolean };
   onAiDraftChange: (patch: Partial<AiSettingsDraft>) => void;
   onSaveAi: (scope: "l2" | "all") => void;
   onCloudConsent: (scope: string, granted: boolean, target: string) => void;
@@ -140,6 +142,7 @@ export function Preferences(props: {
   const pendingConsent = signal<{ scope: string; endpoint: string } | null>(null);
   const confirmationEpoch = signal(0);
   const inputDraft = signal<Partial<Pick<DesktopSettings, "inputScheme" | "jianpinEnabled">>>({});
+  const retryPageSize = signal(false);
   const inputApplyStatus = signal("");
   const locationStatus = signal("");
   const build = appInfo();
@@ -299,6 +302,17 @@ export function Preferences(props: {
     );
   }
 
+  function compactTrigger(title: string) {
+    return (
+      <View style={{ width: 94, minHeight: 30, flexDirection: "row", alignItems: "center", justifyContent: "space-between",
+        paddingHorizontal: 10, borderRadius: 5, borderWidth: 1, borderColor: theme().controlBorder }}
+        focusStyle={{ borderColor: theme().focusRing, borderWidth: 2 }}>
+        <Text style={textStyle()}>{title}</Text>
+        <Text style={secondaryStyle()}>▾</Text>
+      </View>
+    );
+  }
+
   function GeneralNumberChoice(field: {
     label: string;
     testID: string;
@@ -331,14 +345,7 @@ export function Preferences(props: {
               <Text class="opacity-0 group-selected:opacity-100" style={{ ...textStyle(), color: theme().focusRing }}>✓</Text>
             </View>
           )}
-          trigger={
-            <View style={{ width: 94, minHeight: 30, flexDirection: "row", alignItems: "center", justifyContent: "space-between",
-              paddingHorizontal: 10, borderRadius: 5, borderWidth: 1, borderColor: theme().controlBorder }}
-              focusStyle={{ borderColor: theme().focusRing, borderWidth: 2 }}>
-              <Text style={textStyle()}>{title(field.value)}</Text>
-              <Text style={secondaryStyle()}>▾</Text>
-            </View>
-          }
+          trigger={compactTrigger(title(field.value))}
         />
       </PreferenceFormRow>
     );
@@ -361,9 +368,6 @@ export function Preferences(props: {
     return (
       <>
         <PreferenceSection title="候选">
-          <GeneralNumberChoice label={props.settings.candidateOrientation === "vertical" ? "每页候选上限" : "每行候选上限"}
-            testID="settings-page-size" value={props.settings.pageSize} values={[5, 6, 7, 8]} unit="个"
-            onPick={(pageSize) => applySettings({ ...props.settings, pageSize })} />
           <PreferenceFormRow label="翻页键">
             <Select testID="settings-paging-keys" accessibilityLabel="翻页键"
               items={[...pagingChoices]} value={props.settings.pagingKeys ?? "both"}
@@ -584,43 +588,64 @@ export function Preferences(props: {
   }
 
   function candidateWindowPage() {
+    function savePageSize(pageSize: number) {
+      const result = applySettings({ ...props.settings, pageSize });
+      retryPageSize.set(result.settings.pageSize === pageSize && Boolean(result.persistenceError));
+    }
     return (
       <>
-        <PreferenceSection title="候选窗">
-          <SettingsSwitch
-            checked={props.settings.showPinyinInCandidates}
-            accessibilityLabel="候选中显示拼音"
-            onChange={(event) => applySettings({ ...props.settings, showPinyinInCandidates: event.checked })}
-          >
-            <Text style={textStyle()}>候选中显示拼音</Text>
-          </SettingsSwitch>
-          <Text style={secondaryStyle()}>拼音辅助行：{props.settings.showPinyinInCandidates ? "显示" : "隐藏"}</Text>
+        <PreferenceSection title="候选数量">
+          <GeneralNumberChoice label="本地候选数" testID="settings-page-size" value={props.settings.pageSize}
+            values={[5, 6, 7, 8]} unit="个" onPick={savePageSize} />
+          <GeneralNumberChoice label="AI 补充候选数" testID="settings-candidate-slots" value={props.aiPreferences.replacementSlots}
+            values={[1, 2]} unit="个" onPick={props.onCandidateSlotsChange} />
+          <If when={retryPageSize()}>
+            {choiceButton("重试应用本地候选数", "重试应用本地候选数", false, () => savePageSize(props.settings.pageSize))}
+          </If>
+          <If when={props.slotStatus.message}>
+            <Text style={secondaryStyle()}>{props.slotStatus.message}</Text>
+          </If>
+          <If when={props.slotStatus.retry}>
+            {choiceButton("重试应用 AI 补充候选数", "重试应用 AI 补充候选数", false, () => props.onCandidateSlotsChange(props.aiPreferences.replacementSlots))}
+          </If>
         </PreferenceSection>
-        <PreferenceSection title="工作台外观">
-          <Text style={secondaryStyle()}>候选方向：{props.settings.candidateOrientation}</Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-            {choiceButton("横排 · horizontal", "横排 · horizontal", props.settings.candidateOrientation === "horizontal", () => applySettings({ ...props.settings, candidateOrientation: "horizontal" }))}
-            {choiceButton("竖排 · vertical", "竖排 · vertical", props.settings.candidateOrientation === "vertical", () => applySettings({ ...props.settings, candidateOrientation: "vertical" }))}
-          </View>
-          <Text style={secondaryStyle()}>横向宽度：{props.settings.candidateHorizontalWidth}</Text>
-          <View style={{ flexDirection: "row", minWidth: 280, gap: 8 }}>
-            <Slider
-              accessibilityLabel="横向候选宽度"
-              min={280}
-              max={800}
-              step={1}
-              value={props.settings.candidateHorizontalWidth}
-              onChangeEnd={(event) => {
-                if (typeof event.value !== "number") return;
-                applySettings({ ...props.settings, candidateHorizontalWidth: event.value });
-              }}
-              style={{ flex: 1, minWidth: 280, minHeight: preferenceLayout.rowHeight }}
-              trackStyle={{ height: 20 }}
-              indicatorStyle={{ height: 4, backgroundColor: theme().divider }}
-              rangeStyle={{ backgroundColor: theme().selectionBackground }}
-              thumbStyle={{ width: 16, height: 16, backgroundColor: theme().selectionBackground }}
-            />
-          </View>
+        <PreferenceSection title="布局">
+          <PreferenceFormRow label="排列方向">
+            <Select testID="settings-orientation" accessibilityLabel="排列方向" value={props.settings.candidateOrientation}
+              trigger={compactTrigger(props.settings.candidateOrientation === "horizontal" ? "横排" : "竖排")}
+              items={[{ value: "horizontal", title: "横排" }, { value: "vertical", title: "竖排" }]}
+              onChange={({ value }) => {
+                if (value === "horizontal" || value === "vertical") applySettings({ ...props.settings, candidateOrientation: value });
+              }} />
+          </PreferenceFormRow>
+          <PreferenceFormRow label="本地候选宽度">
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <Text style={secondaryStyle()}>{String(props.settings.candidateHorizontalWidth)}</Text>
+              <Slider
+                accessibilityLabel="横向候选宽度"
+                disabled={props.settings.candidateOrientation === "vertical"}
+                min={280}
+                max={800}
+                step={1}
+                value={props.settings.candidateHorizontalWidth}
+                onChangeEnd={(event) => {
+                  if (props.settings.candidateOrientation === "vertical" || typeof event.value !== "number") return;
+                  applySettings({ ...props.settings, candidateHorizontalWidth: event.value });
+                }}
+                style={{ flex: 1, minWidth: 0, minHeight: preferenceLayout.rowHeight }}
+                trackStyle={{ height: 20 }}
+                indicatorStyle={{ height: 4, backgroundColor: theme().divider }}
+                rangeStyle={{ backgroundColor: theme().selectionBackground }}
+                thumbStyle={{ width: 16, height: 16, backgroundColor: theme().selectionBackground }}
+              />
+            </View>
+          </PreferenceFormRow>
+          <PreferenceFormRow label="">
+            <SettingsSwitch checked={props.settings.showPinyinInCandidates} accessibilityLabel="显示拼音"
+              onChange={(event) => applySettings({ ...props.settings, showPinyinInCandidates: event.checked })}>
+              <Text style={textStyle()}>显示拼音</Text>
+            </SettingsSwitch>
+          </PreferenceFormRow>
         </PreferenceSection>
       </>
     );
@@ -702,10 +727,6 @@ export function Preferences(props: {
         </PreferenceSection>
         <PreferenceSection title="候选增强（L2）">
           {aiToggle("启用 AI 候选增强", draft().l2Enabled, (l2Enabled) => props.onAiDraftChange({ l2Enabled }))}
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-            <Text style={secondaryStyle()}>替换槽位</Text>
-            {([1, 2] as const).map((slots) => choiceButton(String(slots), `AI 替换槽位 ${slots}`, draft().replacementSlots === slots, () => props.onAiDraftChange({ replacementSlots: slots })))}
-          </View>
           <PreferenceFormRow label="AI 模式">
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
             {choiceButton("本地（不上云）", "AI 模式：本地", draft().provider === "local", () => props.onAiDraftChange({ provider: "local" }))}

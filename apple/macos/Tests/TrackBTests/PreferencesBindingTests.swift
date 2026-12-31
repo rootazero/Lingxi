@@ -444,3 +444,43 @@ final class PreferencesBindingTests: XCTestCase {
         XCTAssertEqual(configuration.fuzzyMask, 0)
     }
 }
+
+extension PreferencesBindingTests {
+    func testCandidateCountsDefaultsAndSavedValues() {
+        let defaults = makeSnapshot { _ in }
+        XCTAssertEqual(defaults.pageSize, 8)
+        XCTAssertEqual(defaults.l2ReplacementSlots, 2)
+        let saved = makeSnapshot {
+            $0.pageSize = 5
+            $0.l2ReplacementSlots = 1
+        }
+        XCTAssertEqual(saved.pageSize, 5)
+        XCTAssertEqual(saved.l2ReplacementSlots, 1)
+    }
+
+    func testIndependentCandidateCountsPreserveStoredFieldsAndRejectInvalidWrites() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("config.json")
+        let store = LingxiConfigurationStore(fileURL: url)
+        let original = #"{"future":42,"cloudModel":"saved-model","l2_replacement_slots":2,"page_size":8}"#
+        try Data(original.utf8).write(to: url)
+        _ = try store.saveCandidateCount(.supplement(1))
+        _ = try store.saveCandidateCount(.local(5))
+        let reopened = try LingxiConfigurationStore(fileURL: url).load()
+        XCTAssertEqual(reopened.pageSize, 5)
+        XCTAssertEqual(reopened.l2ReplacementSlots, 1)
+        let bytes = try Data(contentsOf: url)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        XCTAssertEqual(object.count, 4)
+        XCTAssertEqual(object["future"] as? Int, 42)
+        XCTAssertEqual(object["cloudModel"] as? String, "saved-model")
+        XCTAssertThrowsError(try store.saveCandidateCount(.local(9)))
+        XCTAssertThrowsError(try store.saveCandidateCount(.supplement(0)))
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+        try Data("{".utf8).write(to: url)
+        XCTAssertThrowsError(try store.saveCandidateCount(.supplement(2)))
+        XCTAssertEqual(try Data(contentsOf: url), Data("{".utf8))
+    }
+}

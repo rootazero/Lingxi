@@ -243,7 +243,7 @@ test("dictionary picker ignores a delayed export result after applySettings", as
   await app.press("设置分类：词库");
   await app.press("导出词库 bundled-base");
   expect(app.texts()).toContain("fixture-dialog-open");
-  await app.press("设置分类：通用");
+  await app.press("设置分类：候选窗口");
   await app.press("id:settings-page-size");
   await app.press("5 个");
   await new Promise((resolve) => setTimeout(resolve, 1100));
@@ -274,7 +274,7 @@ test("real Workbench renders prerecorded input, candidates, commit, paging and s
   await app.press("设置");
   await app.press("设置分类：中文输入");
   expect(app.texts()).toContain("输入方案：quanpin");
-  await app.press("设置分类：通用");
+  await app.press("设置分类：候选窗口");
   expect(app.texts()).toContain("8 个");
   await app.keyboard.press("ctrl+shift+p");
   expect(app.texts()).toContain("编码：—");
@@ -711,4 +711,28 @@ test("vertical AI overlays preserve every original L1 candidate at narrow and wi
     await app.press("妮好");
     expect(app.texts()).toContain("已提交：妮好");
   }
+});
+
+test("slotFailureRollsBack", async () => {
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 1000, height: 800,
+    host: { params: { aiSaveError: "无法写入配置" }, handlers: { setCandidateSlots: null } } });
+  await app.press("设置");
+  await app.press("设置分类：候选窗口");
+  await app.press("id:settings-candidate-slots");
+  await app.press("1 个");
+  expect(app.shows("label:AI 补充候选数：2 个")).toBe(true);
+  expect(app.texts().join(" ")).toContain("无法写入配置");
+});
+
+test("saved slot survives active host failure and offers retry", async () => {
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 1000, height: 800,
+    host: { params: { slotApplyError: "配置未应用" }, handlers: { setCandidateSlots: null } } });
+  await app.press("设置");
+  await app.press("设置分类：候选窗口");
+  await app.press("id:settings-candidate-slots");
+  await app.press("1 个");
+  expect(app.shows("label:AI 补充候选数：1 个")).toBe(true);
+  expect(app.texts().join(" ")).toContain("重启后生效");
+  await app.press("重试应用 AI 补充候选数");
+  expect(app.shows("label:AI 补充候选数：1 个")).toBe(true);
 });

@@ -106,6 +106,10 @@ class FakeHost implements WorkbenchHost {
   mode: InputMode = "chinese";
   snapshot(): DesktopSnapshot { return { ...this.frame }; }
   aiPreferences(): AiPreferences { return { ...this.ai }; }
+  setCandidateSlots(slots: number): AiSettingsResult {
+    this.ai.replacementSlots = slots;
+    return { preferences: this.aiPreferences(), saved: true, error: "" };
+  }
   configureAi(update: AiSettingsUpdate): AiSettingsResult {
     this.ai = {
       ...this.ai,

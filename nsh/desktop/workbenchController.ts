@@ -63,6 +63,7 @@ export type WorkbenchHost = {
   startRewrite(): Promise<AiState>;
   confirmRewrite(field: string, request: string): AiState;
   cancelRewrite(): AiState;
+  setCandidateSlots(slots: number): AiSettingsResult;
   configureAi(update: AiSettingsUpdate): AiSettingsResult;
   clearOutput(): OutputSnapshot;
   undoOutput(expectedRevision: number): boolean;

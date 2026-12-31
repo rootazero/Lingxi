@@ -405,3 +405,67 @@ fn ai_change_waits_for_real_blocked_loopback_owner_to_complete() {
     assert_eq!(request.wait(), Err(TransportError::Cancelled));
     server.join().unwrap();
 }
+
+#[test]
+fn candidate_slots_merge_only_the_count_and_reopen() {
+    let dir = TestDir::new();
+    let store = dir.store();
+    let mut active = host(store.clone());
+    assert_eq!(store.load().unwrap().page_size, 8);
+    assert_eq!(active.ai_preferences().replacement_slots, 2);
+    let path = dir.0.join("config.json");
+    fs::write(&path, r#"{"page_size":5,"future":{"enabled":true},"l2_replacement_slots":2}"#).unwrap();
+    let original = store.load_ai().unwrap().view();
+    for slots in [0, 3] {
+        assert!(active.set_candidate_slots(slots).is_err());
+        assert_eq!(store.load_ai().unwrap().replacement_slots, 2);
+    }
+    active.set_candidate_slots(1).unwrap();
+    let saved = host(store.clone()).ai_preferences();
+    assert_eq!(saved.provider, original.provider);
+    assert_eq!(saved.replacement_slots, 1);
+    assert_eq!(store.load().unwrap().page_size, 5);
+    let value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(value, serde_json::json!({"page_size":5,"future":{"enabled":true},"l2_replacement_slots":1}));
+    fs::write(&path, "{").unwrap();
+    assert!(active.set_candidate_slots(2).is_err());
+    assert_eq!(active.ai_preferences().replacement_slots, 1);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+}
+
+#[test]
+fn saved_page_size_retries_without_overwriting_other_fields() {
+    let dir = TestDir::new();
+    let store = dir.store();
+    let mut active = host(store.clone());
+    let path = dir.0.join("config.json");
+    fs::write(&path, r#"{"page_size":8,"future":42,"l2_replacement_slots":1}"#).unwrap();
+    let mut settings = active.settings();
+    settings.page_size = 5;
+    for _ in 0..2 {
+        let result = active.apply_settings(settings.clone());
+        assert!(result.persistence_error.contains("重启后生效"));
+        assert_eq!(result.settings.page_size, 5);
+        assert_eq!(active.settings().page_size, 5);
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved, serde_json::json!({"page_size":5,"future":42,"l2_replacement_slots":1}));
+    }
+    fs::write(&path, "{").unwrap();
+    settings.page_size = 7;
+    assert!(active.apply_settings(settings).persistence_error.contains("保存失败"));
+    assert_eq!(active.settings().page_size, 5);
+}
+
+#[test]
+fn slot_change_invalidates_pending_requests_and_reports_unavailable_runtime() {
+    let dir = TestDir::new();
+    let mut active = host(dir.store());
+    let cancellations = Arc::new(AtomicUsize::new(0));
+    active.register_ai_cancellation(Box::new(CountingCancellation(cancellations.clone()))).unwrap();
+    let before = active.ai_admission_identity();
+    let error = active.set_candidate_slots(1).unwrap();
+    assert!(error.is_some());
+    assert_eq!(dir.store().load_ai().unwrap().replacement_slots, 1);
+    assert_ne!(active.ai_admission_identity().config_revision, before.config_revision);
+    assert_eq!(cancellations.load(Ordering::SeqCst), 1);
+}

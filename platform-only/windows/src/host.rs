@@ -116,6 +116,8 @@ pub struct WindowsHost {
     active_extension_ids: Vec<String>,
     pending_catalog: Option<(String, Vec<String>)>,
     pending_adoption_failed: bool,
+    // The FFI page-size setter clears the current highlight. Keep the live size until idle.
+    deferred_live_page_size: Option<u8>,
     engine_epoch: u64,
     library_write_disabled: bool,
     library_save_pending: bool,
@@ -345,6 +347,7 @@ impl WindowsHost {
                     active_extension_ids,
                     pending_catalog: None,
                     pending_adoption_failed: false,
+                    deferred_live_page_size: None,
                     engine_epoch: 0,
                     library_write_disabled,
                     library_save_pending: false,
@@ -397,6 +400,7 @@ impl WindowsHost {
                 active_extension_ids,
                 pending_catalog: None,
                 pending_adoption_failed: false,
+                deferred_live_page_size: None,
                 engine_epoch: 0,
                 library_write_disabled: library_startup_error.is_some(),
                 library_save_pending: false,
@@ -488,6 +492,7 @@ impl WindowsHost {
             active_extension_ids: vec!["bundled-domain".to_owned()],
             pending_catalog: None,
             pending_adoption_failed: false,
+            deferred_live_page_size: None,
             engine_epoch: 0,
             library_write_disabled: true,
             library_save_pending: false,
@@ -1689,6 +1694,38 @@ impl WindowsHost {
             || next.l3_auto_consent != self.ai_preferences.l3_auto_consent
     }
 
+    /// The outer result tracks persistence. A saved count survives a runtime failure.
+    pub fn set_candidate_slots(&mut self, slots: u8) -> Result<Option<String>, String> {
+        if !(1..=2).contains(&slots) {
+            return Err("AI 补充候选数只能为 1 或 2".to_owned());
+        }
+        let revision = self.ai_config_revision.checked_add(1)
+            .ok_or_else(|| "AI configuration revision exhausted".to_owned())?;
+        self.config_store.as_ref().ok_or("configuration path is unavailable")?
+            .save_candidate_count("l2_replacement_slots", slots)
+            .map_err(|error| error.to_string())?;
+        #[cfg(windows)]
+        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+        self.ai_preferences.replacement_slots = slots;
+        self.ai_config_revision = revision;
+        self.output.revoke_proof();
+        let was_open = self.ai_admission_open;
+        self.invalidate_ai_input_context();
+        self.ai_admission_open &= was_open;
+        let Some(engine) = self.engine.as_mut() else {
+            return Ok(Some("输入宿主尚未就绪".to_owned()));
+        };
+        let applied = engine.configure_l2(
+            revision,
+            self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled,
+            &self.ai_preferences,
+        );
+        if applied.is_err() {
+            engine.invalidate_l2();
+        }
+        Ok(applied.err())
+    }
+
     pub fn configure_ai(&mut self, update: AiSettingsUpdate) -> Result<AiPreferencesView, String> {
         #[cfg(windows)]
         self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
@@ -2609,17 +2646,72 @@ impl WindowsHost {
                 .entry(key.clone())
                 .or_insert_with(|| value.clone());
         }
-        let result = self.apply_settings_inner(next, true);
+        let mut count_only = self.config.clone();
+        count_only.page_size = next.page_size;
+        let result = if count_only == next
+            && (next.page_size != self.config.page_size || self.deferred_live_page_size.is_some())
+        {
+            self.apply_page_size(next)
+        } else {
+            self.apply_settings_inner(next, true)
+        };
         if self.offline_dirty {
             self.refresh_offline_publication();
         }
         result
     }
 
+    fn apply_page_size(&mut self, next: DesktopSettings) -> SettingsResult {
+        #[cfg(windows)]
+        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+        self.output.revoke_proof();
+        if next.page_size != self.config.page_size {
+            let save = self.config_store.as_ref()
+                .ok_or_else(|| "configuration path is unavailable".to_owned())
+                .and_then(|store| store.save_candidate_count("page_size", next.page_size)
+                    .map_err(|e| e.to_string()));
+            if let Err(error) = save {
+                return SettingsResult {
+                    settings: self.config.clone(),
+                    snapshot: self.current_snapshot(),
+                    persistence_error: format!("保存失败：{error}"),
+                };
+            }
+            self.offline_dirty = self.offline_publication.is_some();
+            self.deferred_live_page_size.get_or_insert(self.config.page_size);
+            self.config.page_size = next.page_size;
+        }
+        let persistence_error = self.apply_pending_page_size().err().unwrap_or_default();
+        SettingsResult {
+            settings: self.config.clone(),
+            snapshot: self.current_snapshot(),
+            persistence_error,
+        }
+    }
+
+    fn apply_pending_page_size(&mut self) -> Result<(), String> {
+        if self.deferred_live_page_size.is_none() || !self.frame.raw_input.is_empty() {
+            return Ok(());
+        }
+        let failure = "本地候选数已保存，当前宿主未应用。重启后生效。";
+        let engine = self.engine.as_mut().ok_or(failure)?;
+        if let Some(mut frame) = engine.apply_settings(&self.config).map_err(|_| failure)? {
+            frame.commit = std::mem::take(&mut self.frame.commit);
+            self.frame = frame;
+        }
+        self.deferred_live_page_size = None;
+        Ok(())
+    }
+
     pub fn settings(&mut self) -> DesktopSettings {
         if let Some(engine) = self.engine.as_ref() {
             match engine.reconcile_settings(&self.config) {
-                Ok(settings) => self.config = settings,
+                Ok(mut settings) => {
+                    if self.deferred_live_page_size.is_some() {
+                        settings.page_size = self.config.page_size;
+                    }
+                    self.config = settings;
+                }
                 Err(message) => {
                     self.error = Some(message);
                     self.error_status = "engineError";
@@ -3368,10 +3460,14 @@ impl WindowsHost {
         let applied = if source_change && !deferred {
             self.replace_sources(&mut next)
         } else {
+            let mut runtime = next.clone();
+            if !self.frame.raw_input.is_empty() {
+                runtime.page_size = self.deferred_live_page_size.unwrap_or(previous.page_size);
+            }
             self.engine
                 .as_mut()
                 .expect("checked live engine")
-                .apply_settings(&next)
+                .apply_settings(&runtime)
                 .map(|frame| {
                     if let Some(frame) = frame {
                         self.frame = frame;
@@ -3394,6 +3490,11 @@ impl WindowsHost {
                 engine.close_utility_toolbar();
             }
             self.frame.utility_toolbar = None;
+        }
+        if self.frame.raw_input.is_empty() {
+            self.deferred_live_page_size = None;
+        } else if next.page_size != previous.page_size {
+            self.deferred_live_page_size.get_or_insert(previous.page_size);
         }
         self.adopt_runtime_options(next);
         self.error = None;
@@ -3978,6 +4079,10 @@ impl WindowsHost {
             }
         }
         self.drain_pending_sources();
+        if let Err(error) = self.apply_pending_page_size() {
+            self.error = Some(error);
+            self.error_status = "engineError";
+        }
         self.current_snapshot()
     }
 
@@ -4071,6 +4176,42 @@ mod tests {
             shift: false, alt: false, meta: false, caps_lock: false, alt_gr: false, repeat: false,
         });
         (host, root)
+    }
+
+    #[test]
+    fn candidate_counts_preserve_composition_until_idle() {
+        let (mut host, root) = lookup_host_with_input(
+            "candidate-counts", "nihao", None, DesktopConfig::default(),
+        );
+        let mut frame = host.snapshot();
+        loop {
+            if let Some(index) = frame.candidates.iter().position(|c| c.text == "你" && c.key_span == 2) {
+                frame = host.select_verified_workbench_candidate(frame.window_start + index as u32);
+                break;
+            }
+            assert!(frame.has_more);
+            frame = host.move_page(1);
+        }
+        assert!(frame.preedit.iter().any(|segment| segment.text == "你"));
+        let before = host.move_selection(1);
+        assert_ne!(before.highlight, 0);
+        let mut settings = host.settings();
+        settings.page_size = 5;
+        let result = host.apply_settings(settings);
+        assert_eq!(result.persistence_error, "");
+        assert_eq!(host.set_candidate_slots(1).unwrap(), None);
+        assert_eq!(host.settings().page_size, 5);
+        assert_eq!(host.frame.raw_input, before.raw_input);
+        assert_eq!(host.frame.preedit, before.preedit);
+        assert_eq!(host.frame.highlight, before.highlight);
+        let selected = &before.candidates[(before.highlight - before.window_start) as usize].text;
+        let committed = host.select_verified_workbench_candidate(before.highlight);
+        assert_eq!(committed.commit, format!("你{selected}"));
+        assert!(host.frame.raw_input.is_empty());
+        let applied = host.engine.as_ref().unwrap().reconcile_settings(&host.config).unwrap();
+        assert_eq!(applied.page_size, 5);
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

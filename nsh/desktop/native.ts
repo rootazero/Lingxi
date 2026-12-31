@@ -172,6 +172,7 @@ export type AiSettingsDraft = Omit<AiPreferences, "provider"> & {
 };
 export type AiSettingsUpdate = Omit<AiSettingsDraft, "hasCloudKey" | "cloudConsent">;
 export type CloudCheckResult = { autoFill?: boolean; models: string[]; message: string };
+// A saved value with a nonempty error is persisted but still needs runtime application.
 export type AiSettingsResult = {
   preferences: AiPreferences;
   saved: boolean;

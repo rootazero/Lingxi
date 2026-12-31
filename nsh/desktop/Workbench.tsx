@@ -293,6 +293,23 @@ export function Workbench(props: {
   const pendingExport = signal<{ token: number; id: string; destination: string } | null>(null);
   let nextPickerToken = 0;
 
+  const slotStatus = signal({ message: "", retry: false });
+  function changeCandidateSlots(slots: number) {
+    const result = host.setCandidateSlots(slots);
+    if (result.saved) {
+      const replacementSlots = result.preferences.replacementSlots;
+      aiPreferences.set({ ...aiPreferences(), replacementSlots });
+      aiDraft.set({ ...aiDraft(), replacementSlots });
+      controller.adoptSnapshot(host.snapshot());
+      synchronize();
+    }
+    slotStatus.set({
+      message: !result.saved ? `保存失败：${result.error}` : result.error
+        ? `AI 补充候选数已保存，当前宿主未应用。重启后生效。${result.error}` : "",
+      retry: result.saved && Boolean(result.error),
+    });
+  }
+
   function updateAiDraft(patch: Partial<AiSettingsDraft>) {
     if (patch.cloudEndpoint !== undefined || patch.cloudKey !== undefined || patch.cloudModel !== undefined) cancelCloudCheck();
     const resetKey = patch.cloudEndpoint !== undefined && patch.cloudEndpoint !== aiDraft().cloudEndpoint;
@@ -323,7 +340,7 @@ export function Workbench(props: {
       l2Enabled: draft.l2Enabled,
       l3AutoConsent: draft.l3AutoConsent,
       provider: draft.provider,
-      replacementSlots: draft.replacementSlots,
+      replacementSlots: aiPreferences().replacementSlots,
       localEndpoint: draft.localEndpoint,
       localModel: draft.localModel,
       cloudEndpoint: draft.cloudEndpoint,
@@ -610,6 +627,7 @@ export function Workbench(props: {
     cancelCloudCheck();
     invalidatePickerContext();
     const result = host.reloadConfig();
+    slotStatus.set({ message: "", retry: false });
     settings.set(result.settings);
     controller.adoptSnapshot(result.snapshot);
     const ai = host.aiPreferences();
@@ -757,6 +775,8 @@ export function Workbench(props: {
         offlinePublication={offlinePublication()}
         onRetryOfflinePublication={host.retryOfflinePublication ? retryOfflinePublication : undefined}
         onOpenLocation={host.openPreferencesLocation ? (target) => host.openPreferencesLocation!(target) : undefined}
+        onCandidateSlotsChange={changeCandidateSlots}
+        slotStatus={slotStatus()}
         onAiDraftChange={updateAiDraft}
         onSaveAi={saveAiSettings}
         onCloudConsent={setCloudConsent}

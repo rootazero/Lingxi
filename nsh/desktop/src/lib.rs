@@ -1029,6 +1029,11 @@ impl DesktopHost {
         self.host.ai_preferences().into()
     }
 
+    /// Save only the candidate supplement limit, without submitting AI form edits.
+    pub fn set_candidate_slots(&mut self, slots: u32) -> AiSettingsResultObject {
+        ai_bridge::set_candidate_slots(&mut self.host, slots)
+    }
+
     /// Resolve the destination with the same parser used by WinHTTP.
     pub fn cloud_check_target(&self, endpoint: String, models: bool) -> String {
         use lingxi_windows::ai::{cloud_completion_endpoint, cloud_models_endpoint};
@@ -1055,10 +1060,9 @@ impl DesktopHost {
             "clear" => SecretUpdate::Clear,
             _ => return ai_settings_failure(&self.host, "API key 操作无效"),
         };
-        let replacement_slots = match u8::try_from(update.replacement_slots) {
-            Ok(value) => value,
-            Err(_) => return ai_settings_failure(&self.host, "AI 替换槽位无效"),
-        };
+        if !(1..=2).contains(&update.replacement_slots) {
+            return ai_settings_failure(&self.host, "AI 补充候选数无效");
+        }
         let response_speed = match update.response_speed.as_str() {
             "fast" => AiResponseSpeed::Fast,
             "balanced" => AiResponseSpeed::Balanced,
@@ -1071,7 +1075,7 @@ impl DesktopHost {
             l2_enabled: update.l2_enabled,
             l3_auto_consent: update.l3_auto_consent,
             provider,
-            replacement_slots,
+            replacement_slots: current.replacement_slots,
             local_endpoint: update.local_endpoint,
             local_model: update.local_model,
             cloud_endpoint: update.cloud_endpoint,

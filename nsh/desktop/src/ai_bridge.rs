@@ -181,6 +181,20 @@ impl AiBridge {
         }
     }
 }
+pub fn set_candidate_slots(host: &mut NativeHost, slots: u32) -> AiSettingsResultObject {
+    let Ok(slots @ 1..=2) = u8::try_from(slots) else {
+        return super::ai_settings_failure(host, "AI 补充候选数只能为 1 或 2");
+    };
+    match host.set_candidate_slots(slots) {
+        Ok(error) => AiSettingsResultObject {
+            preferences: host.ai_preferences().into(),
+            saved: true,
+            error: error.unwrap_or_default(),
+        },
+        Err(error) => super::ai_settings_failure(host, &error),
+    }
+}
+
 fn update_from(v: AiPreferencesView) -> AiSettingsUpdate {
     AiSettingsUpdate {
         master_enabled: v.master_enabled,

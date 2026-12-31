@@ -19,7 +19,7 @@ test("DesktopHost persists AI preferences without exposing the configured key", 
     l2Enabled: true,
     l3AutoConsent: true,
     provider: "local",
-    replacementSlots: 1,
+    replacementSlots: current.replacementSlots,
     localEndpoint: current.localEndpoint,
     localModel: "fixture-local-model",
     cloudEndpoint: current.cloudEndpoint,
@@ -28,6 +28,14 @@ test("DesktopHost persists AI preferences without exposing the configured key", 
     cloudKeyAction: "keep",
     cloudKey: "",
   };
+  expect(current.replacementSlots).toBe(2);
+  expect(host.setCandidateSlots(0).saved).toBe(false);
+  expect(host.setCandidateSlots(3).saved).toBe(false);
+  const count = host.setCandidateSlots(1);
+  expect(count.saved).toBe(true);
+  expect(count.preferences.provider).toBe(current.provider);
+  expect(count.preferences.masterEnabled).toBe(current.masterEnabled);
+  expect(count.preferences.replacementSlots).toBe(1);
   const saved = host.configureAi(update);
   expect(saved.saved).toBe(true);
   expect(saved.preferences.masterEnabled).toBe(true);

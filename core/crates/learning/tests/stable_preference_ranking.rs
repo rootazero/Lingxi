@@ -773,3 +773,62 @@ fn a_current_sentence_keeps_an_older_word_in_competition() {
         e.reset();
     }
 }
+
+#[test]
+fn explicit_same_reading_segments_never_promote_parts_before_or_after_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path(), false);
+    e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+    type_keys(&mut e, "haohao");
+    assert!(choose(&mut e, "好").commit.is_none());
+    assert_eq!(choose(&mut e, "豪").commit.as_deref(), Some("好豪"));
+    type_keys(&mut e, "hao");
+    let before = (head(&e), e.current_selection_preference());
+    e.persist().unwrap();
+    let mut reopened = engine(dir.path(), false);
+    reopened.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+    type_keys(&mut reopened, "hao");
+    assert_eq!(
+        before,
+        (head(&reopened), reopened.current_selection_preference())
+    );
+    assert_eq!(before, ("好".into(), None));
+    let (rows, report) = learning::tsv::read::load(dir.path());
+    assert_eq!(report.skipped_lines, 0);
+    assert!(
+        rows.preferences
+            .iter()
+            .all(|row| row.syllables != reading("hao"))
+    );
+}
+
+#[test]
+fn saturated_tick_preserves_successive_promotions_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("selection-preferences-v1.tsv"),
+        "# learning v1 tick=4294967295\nhao\t好\tP\t0\t0\t4294967295\t4294967295\n",
+    )
+    .unwrap();
+    for (current, next) in [("好", "豪"), ("豪", "好"), ("好", "豪")] {
+        let mut e = engine(dir.path(), false);
+        e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+        type_keys(&mut e, "hao");
+        assert_eq!(
+            e.current_selection_preference().unwrap().target.text,
+            current
+        );
+        assert_eq!(choose(&mut e, next).commit.as_deref(), Some(next));
+        type_keys(&mut e, "hao");
+        assert_eq!(head(&e), next);
+        let before = e.current_selection_preference();
+        e.persist().unwrap();
+        let mut reopened = engine(dir.path(), false);
+        type_keys(&mut reopened, "hao");
+        assert_eq!(head(&reopened), next);
+        assert_eq!(reopened.current_selection_preference(), before);
+        let (rows, report) = learning::tsv::read::load(dir.path());
+        assert_eq!(report.skipped_lines, 0);
+        assert_eq!(rows.preferences.len(), 2);
+    }
+}

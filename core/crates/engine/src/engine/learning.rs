@@ -245,13 +245,8 @@ impl Engine {
         }
         self.expression_memory.pending = confirmed.clone();
         let context = self.last_commit.as_ref().map(|w| w.text.clone());
-        let active_selections: Vec<_> = self
-            .composition
-            .segments
-            .iter()
-            .filter_map(|segment| segment.active_selection.clone())
-            .chain(active_selection)
-            .collect();
+        // 分段提交时，前段和末段的选择都只代表局部，不能给单段计票。
+        let active_selection = active_selection.filter(|_| self.composition.segments.is_empty());
         // 只有分段、L2 和私有表达可收录。普通整句拆出的 Sentence 段没有 selected 标记。
         let record_expression = !self.composition.segments.is_empty()
             || matches!(segments.as_slice(), [segment] if segment.source == SegmentSource::L2Candidate
@@ -272,7 +267,7 @@ impl Engine {
                 } else {
                     learner.on_ordinary_commit(&commit);
                 }
-                learner.on_active_selections(&active_selections);
+                learner.on_active_selections(active_selection.as_slice());
             }
             self.dirty = true;
         }

@@ -45,7 +45,9 @@
 
 ### Task 2  记录主动票与换首顺序
 
-**Files**  修改 `learning/src/{preferences,expressions}.rs`、`learning/src/tsv/{preferences,generation,mod}.rs`、`learning/src/tables/mod.rs`、`engine/src/{selection,engine/selection}.rs`、`engine/src/candidates/evidence.rs`。测试 `learning/tests/{stable_preference_ranking,calendar_persistence,selection_intent_roundtrip}.rs`、`learning/src/learner/tests.rs`。
+**Files**  修改 `learning/src/preferences.rs`、`learning/src/tsv/{preferences,generation,mod}.rs`、`learning/src/tables/mod.rs`、`engine/src/{selection,engine/selection}.rs`、`engine/src/candidates/evidence.rs`。测试 `learning/tests/{stable_preference_ranking,calendar_persistence,selection_intent_roundtrip}.rs`、`learning/src/learner/tests.rs`。
+
+`learning/src/expressions.rs` 的个人表达存储变更全部移交任务 3。
 
 **Interfaces**  `SelectionPreferences::observe(&mut self, selection: &ActiveSelection, tick: u32)` 记录主动成功，`query(&self, readings: &[Vec<u16>]) -> Vec<SelectionPreference>` 向任务 1 返回有效历史，`Engine::current_selection_preference(&self) -> Option<crate::SelectionPreference>` 仅报告当前有效首项。
 

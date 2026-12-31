@@ -70,14 +70,13 @@ impl Tables {
     }
 
     pub fn on_active_selections(&mut self, selections: &[engine::ActiveSelection]) {
-        // Ordinarily the preceding commit supplied the tick. A standalone receipt still
-        // needs its own sequence number, including on the first call after a reload.
-        if !std::mem::take(&mut self.commit_tick_available) && !selections.is_empty() {
+        let has_commit_tick = std::mem::take(&mut self.commit_tick_available);
+        let [selection] = selections else { return };
+        // A standalone receipt needs its own tick, including just after a reload.
+        if !has_commit_tick {
             self.tick = self.tick.saturating_add(1);
         }
-        for selection in selections {
-            self.preferences.observe(selection, self.tick);
-        }
+        self.preferences.observe(selection, self.tick);
     }
 
     pub fn clear_personal_expressions(&mut self) -> bool {

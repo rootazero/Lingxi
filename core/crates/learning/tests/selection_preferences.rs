@@ -353,3 +353,65 @@ fn threshold_accepts_off_through_four_only() {
     assert!(SelectionThreshold::try_from(u32::MAX).is_err());
     assert_eq!(SelectionThreshold::default().get(), 2);
 }
+
+#[test]
+fn tied_history_survives_loading_in_either_order() {
+    for tick in [7, u32::MAX] {
+        let key = target("好", "hao").syllables;
+        let mut prefs = SelectionPreferences::default();
+        for (text, role) in [
+            ("豪", PreferenceRole::Established),
+            ("好", PreferenceRole::History),
+        ] {
+            prefs.load(PreferenceRow {
+                syllables: key.clone(),
+                text: text.into(),
+                role,
+                count: 0,
+                round_tick: 0,
+                established_tick: tick,
+                last_explicit_tick: tick,
+            });
+        }
+        let before = prefs.query(std::slice::from_ref(&key));
+        assert_eq!(
+            before
+                .iter()
+                .map(|p| p.target.text.as_str())
+                .collect::<Vec<_>>(),
+            ["好", "豪"]
+        );
+        let mut reversed = SelectionPreferences::default();
+        for row in prefs.rows().into_iter().rev() {
+            reversed.load(row);
+        }
+        for loaded in [&mut prefs, &mut reversed] {
+            assert_eq!(loaded.finish_load(), 0);
+            assert_eq!(loaded.query(std::slice::from_ref(&key)), before);
+        }
+
+        let other = target("你", "ni");
+        vote(
+            &mut prefs,
+            &other,
+            std::slice::from_ref(&other),
+            u32::MAX,
+            1,
+        );
+        let readings = [key, other.syllables];
+        let after = prefs.query(&readings);
+        assert_eq!(
+            after
+                .iter()
+                .map(|p| p.target.text.as_str())
+                .collect::<Vec<_>>(),
+            ["你", "好", "豪"]
+        );
+        let mut reopened = SelectionPreferences::default();
+        for row in prefs.rows() {
+            reopened.load(row);
+        }
+        assert_eq!(reopened.finish_load(), 0);
+        assert_eq!(reopened.query(&readings), after);
+    }
+}

@@ -175,11 +175,19 @@ impl Bucket {
     fn finish_load(&mut self) {
         self.trim_challengers();
         // A missing or damaged P row must not turn an H row into a new winner.
-        self.history.retain(|p| {
-            self.preferred
-                .as_ref()
-                .is_some_and(|head| head.target != p.target && head.compare_rank(p).is_lt())
-        });
+        let Some(head) = self.preferred.as_mut() else {
+            self.history.clear();
+            return;
+        };
+        // Old ties use the same canonical winner in storage and in the candidate list.
+        self.history
+            .retain(|p| p.established_tick <= head.established_tick);
+        if let Some(best) = self.history.iter_mut().min_by(|a, b| a.compare_rank(b))
+            && best.compare_rank(head).is_lt()
+        {
+            std::mem::swap(head, best);
+        }
+        self.history.retain(|p| p.target != head.target);
         self.history.sort_by(SelectionPreference::compare_rank);
         let mut unique = Vec::new();
         for row in self.history.drain(..) {
@@ -255,7 +263,30 @@ impl SelectionPreferences {
             won
         };
         if won {
+            if tick == u32::MAX {
+                self.make_room_for_saturated_promotion(&selection.target);
+            }
             self.reset_round(&selection.context.readings);
+        }
+    }
+
+    // Only the promotion order needs space when the shared commit counter saturates.
+    // Move the contiguous newest ranks down to the first gap, leaving usage ticks intact.
+    fn make_room_for_saturated_promotion(&mut self, winner: &SelectionTarget) {
+        let mut older: Vec<_> = self
+            .buckets
+            .values_mut()
+            .flat_map(|bucket| bucket.preferred.iter_mut().chain(&mut bucket.history))
+            .filter(|p| &p.target != winner)
+            .collect();
+        older.sort_unstable_by(|a, b| a.compare_rank(b));
+        let mut upper = u32::MAX;
+        for p in older {
+            if p.established_tick < upper {
+                break;
+            }
+            upper -= 1;
+            p.established_tick = upper;
         }
     }
 

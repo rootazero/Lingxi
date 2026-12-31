@@ -111,7 +111,7 @@ fn sentence_vote_is_not_per_internal_segment() {
 }
 
 #[test]
-fn partial_explicit_then_passive_tail_votes_only_for_the_part() {
+fn partial_explicit_then_passive_tail_does_not_vote_for_the_part() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = engine(dir.path(), "quanpin");
     type_keys(&mut e, "nihao");
@@ -125,9 +125,7 @@ fn partial_explicit_then_passive_tail_votes_only_for_the_part() {
         "partial choice is not committed yet"
     );
     assert!(e.handle(KeyEvent::Space).commit.is_some());
-    let saved = rows(&mut e, dir.path());
-    assert_eq!(saved.len(), 1);
-    assert_vote(&saved[0], "你", &["ni"], PreferenceRole::Pending);
+    assert!(rows(&mut e, dir.path()).is_empty());
 }
 
 #[test]
@@ -583,4 +581,37 @@ fn lowering_threshold_waits_for_next_active_vote_and_retains_only_four_previous_
     let saved = learner.selection_preferences(&[vec![engine::syllable_id("hao").unwrap()]]);
     let texts: Vec<_> = saved.iter().map(|p| p.target.text.as_str()).collect();
     assert_eq!(texts, ["号", "皓", "郝", "浩", "豪"]);
+}
+
+#[test]
+fn malformed_multiple_selections_leave_the_single_vote_intact_after_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    let key = vec![engine::syllable_id("hao").unwrap()];
+    let selection = |text: &str| engine::ActiveSelection {
+        target: engine::SelectionTarget {
+            syllables: key.clone(),
+            text: text.into(),
+        },
+        context: engine::SelectionContext {
+            readings: vec![key.clone()],
+            winner: None,
+            round_tick: 0,
+        },
+        threshold: SelectionThreshold::try_from(2).unwrap(),
+    };
+    learner.on_active_selections(&[selection("豪")]);
+    for pair in [["豪", "好"], ["好", "豪"], ["豪", "豪"]] {
+        learner.on_active_selections(&pair.map(selection));
+    }
+    learner.persist().unwrap();
+    let mut reopened = FileLearner::open(dir.path(), LearnerConfig::default());
+    assert_eq!(reopened.tick(), 1);
+    assert!(
+        reopened
+            .selection_preferences(std::slice::from_ref(&key))
+            .is_empty()
+    );
+    reopened.on_active_selections(&[selection("豪")]);
+    assert_eq!(reopened.selection_preferences(&[key])[0].target.text, "豪");
 }

@@ -159,7 +159,7 @@ impl Learner for FileLearner {
     }
 
     fn on_active_selections(&mut self, selections: &[engine::ActiveSelection]) {
-        self.needs_persist |= !selections.is_empty();
+        self.needs_persist |= selections.len() == 1;
         self.tables.on_active_selections(selections);
     }
 

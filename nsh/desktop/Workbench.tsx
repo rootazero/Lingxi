@@ -1,5 +1,5 @@
 import { computed, cleanup, effect, keymap, signal, Scroll, Text, untracked, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button, Input, MenuBar, TitleBar } from "nsh/base";
 import { currentWindow, Menu, Window } from "nsh/desktop";
 import { CandidateView } from "./CandidateView";
 import { CandidateTextMeasurement, LibraryDialog, OwnedWindowInput } from "./native";
@@ -55,12 +55,30 @@ const keys = [
   "ctrl+a", "alt+a",
 ];
 
+function WindowTitle(props: { title: string }) {
+  const theme = computed(activeTheme);
+  const menuItem = () => `text-[13px] text-[${theme().settingsText}] px-3 py-1 rounded border border-transparent
+    hover:bg-[${theme().navigationSelectedBackground}] focus:border-[${theme().focusRing}]`;
+  return (
+    <TitleBar style={{ backgroundColor: theme().settingsBackground }}>
+      <Text style={{ marginHorizontal: 16, fontSize: 13, fontWeight: "bold", color: theme().settingsText }}>{props.title}</Text>
+      <MenuBar
+        accessibilityLabel="应用菜单"
+        titleClass={`${menuItem()} aria-expanded:bg-[${theme().navigationSelectedBackground}]`}
+        popupClass={`w-56 p-1 rounded border border-[${theme().controlBorder}] bg-[${theme().settingsBackground}]`}
+        itemClass={`${menuItem()} disabled:opacity-50`}
+        shortcutClass={`text-[12px] text-[${theme().settingsSecondaryText}]`}
+        separatorClass={`h-px my-1 bg-[${theme().divider}]`}
+      />
+    </TitleBar>
+  );
+}
+
 export function Workbench(props: {
   host: WorkbenchHost;
   settings: DesktopSettings;
   initialPersistenceError?: string;
   initialPreviewOpen?: boolean;
-  resizeSettingsForMenu?: boolean;
   /** Test-controlled capture seam; production defaults to the native owned component. */
   capture?: typeof OwnedWindowInput;
   /** Test-controlled dialog seam; production defaults to the native owned component. */
@@ -574,20 +592,6 @@ export function Workbench(props: {
       submenu: [{ label: "输入预览", shortcut: "ctrl+shift+p", onSelect: openInputPreview }],
     },
   ]);
-  Menu.setMenuBar("autoHide");
-
-  if (props.resizeSettingsForMenu !== false) {
-    // Win32 attaches its application menu after applying the manifest's client size.
-    // Measure the completed frame once; subsequent resizes belong to the user.
-    const timer = setTimeout(() => {
-      const window = windowRef.state();
-      if (!window?.visible) return;
-      const { width, height } = window.contentBounds.size;
-      if (width !== 820 || height >= 600 || height < 570) return;
-      windowRef.setBounds({ size: { height: window.bounds.size.height + 600 - height } });
-    }, 250);
-    cleanup(() => clearTimeout(timer));
-  }
 
   function dictionaryInfo() {
     const info = dictionary();
@@ -604,6 +608,7 @@ export function Workbench(props: {
   const Dialog = props.libraryDialog ?? LibraryDialog;
   return (
     <View style={{ flex: 1, backgroundColor: theme().panelBackground }}>
+      <WindowTitle title="灵犀偏好设置" />
       <CandidateTextMeasurement />
       <If when={snapshot().error || controller.state.startupError || persistenceError() || settingsError() || maintenanceError() || offlinePublication() === "failed"}>
         <View style={{ paddingHorizontal: 16, paddingTop: 8 }}>
@@ -676,6 +681,7 @@ export function Workbench(props: {
         id="input-preview"
         parent={windowRef}
         title="灵犀输入预览"
+        titleBar={{ style: "hidden", controls: "system" }}
         defaultSize={{ width: 680, height: 700 }}
         minSize={{ width: 560, height: 420 }}
         defaultPosition="center"
@@ -691,6 +697,7 @@ export function Workbench(props: {
           inputPreviewOpen.set(event.open);
         }}
       >
+        <WindowTitle title="灵犀输入预览" />
         <Scroll accessibilityLabel="输入预览内容" style={{ flex: 1, backgroundColor: theme().panelBackground }} contentStyle={{ flexDirection: "column", gap: 16, padding: 20 }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
             <Text style={{ fontSize: 15, fontWeight: "bold", color: theme().candidateText }}>输入预览</Text>

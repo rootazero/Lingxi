@@ -6,5 +6,5 @@ import { Workbench } from "./Workbench";
  * preview, so the settings window has to be declared too. Its title and sizes come from nsh.json.
  */
 export function SettingsWindow(props: Parameters<typeof Workbench>[0]) {
-  return <Window id="main"><Workbench {...props} /></Window>;
+  return <Window id="main" titleBar={{ style: "hidden", controls: "system" }}><Workbench {...props} /></Window>;
 }

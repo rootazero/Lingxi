@@ -136,9 +136,14 @@ impl AiPreferences {
             .get("l2Consent")
             .filter(|value| !value.is_null())
             .map(|value| {
-                serde_json::from_value(value.clone()).map_err(|_| AiConfigError::InvalidConsent)
+                serde_json::from_value::<CloudConsentRecord>(value.clone())
+                    .map_err(|_| AiConfigError::InvalidConsent)
             })
-            .transpose()?;
+            .transpose()?
+            // Discard before a key update can rewrite the original endpoint spelling.
+            .filter(|consent| {
+                consent.target.is_some() || consent.matches_endpoint(&result.cloud_endpoint)
+            });
         result.validate()?;
         Ok(result)
     }
@@ -434,8 +439,9 @@ impl CloudConsentRecord {
             && match &self.target {
                 Some(saved) => *saved == target,
                 None => {
-                    target == format!("{}/v1/chat/completions", self.origin)
-                        || target == format!("{}/chat/completions", self.origin)
+                    legacy_cloud_target(endpoint).as_deref() == Some(&target)
+                        && (target == format!("{}/v1/chat/completions", self.origin)
+                            || target == format!("{}/chat/completions", self.origin))
                 }
             }
     }
@@ -1236,6 +1242,56 @@ mod tests {
                 assert_eq!(saved.cloud_send_ready(), equivalent);
                 assert_eq!(saved.has_cloud_key(), equivalent || replace);
             }
+        }
+    }
+
+    #[test]
+    fn legacy_consent_cannot_revive_after_rekey_and_reload() {
+        let origin = "https://example.org";
+        let target = format!("{origin}/v1/chat/completions");
+        for (suffix, equivalent) in [
+            ("", true),
+            ("/v1/", true),
+            ("/v1/chat/completions", true),
+            ("/v1/chat/completions/", false),
+            ("/v1/chat/completions//", false),
+        ] {
+            let mut saved = serde_json::json!({
+                "ai_master_enabled": true, "l2_enabled": true, "provider": "cloud",
+                "cloudEndpoint": format!("{origin}{suffix}"), "cloudApiKey": "synthetic",
+                "l2Consent": {"origin": origin, "policyRevision": 1,
+                    "fieldScope": CLOUD_L2_FIELD_SCOPE, "granted": true}
+            });
+            let mut settings = AiPreferences::from_json(&saved).unwrap();
+            assert_eq!(settings.cloud_send_ready(), equivalent, "{suffix}");
+            for endpoint in [settings.cloud_endpoint.clone(), target.clone()] {
+                AiSettingsUpdate {
+                    master_enabled: true,
+                    l2_enabled: true,
+                    l3_auto_consent: false,
+                    provider: ProviderPreference::Cloud,
+                    replacement_slots: settings.replacement_slots,
+                    local_endpoint: settings.local_endpoint.clone(),
+                    local_model: settings.local_model.clone(),
+                    cloud_endpoint: endpoint,
+                    cloud_model: settings.cloud_model.clone(),
+                    response_speed: settings.response_speed,
+                    cloud_consent: settings.cloud_consent.clone(),
+                    cloud_key: SecretUpdate::Replace("replacement".into()),
+                }
+                .apply(&mut settings)
+                .unwrap();
+                settings.merge_into_json(saved.as_object_mut().unwrap());
+                settings = AiPreferences::from_json(&saved).unwrap();
+                assert!(settings.has_cloud_key());
+                assert_eq!(settings.cloud_send_ready(), equivalent, "{suffix}");
+                assert_eq!(settings.cloud_consent.is_some(), equivalent, "{suffix}");
+            }
+            saved["l2Consent"] = serde_json::json!({
+                "origin": origin, "target": target, "policyRevision": 2,
+                "fieldScope": CLOUD_L2_FIELD_SCOPE, "granted": true
+            });
+            assert!(AiPreferences::from_json(&saved).unwrap().cloud_send_ready());
         }
     }
 

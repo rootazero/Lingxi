@@ -526,6 +526,15 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         behaviorRevision = try values.decodeIfPresent(UInt64.self, forKey: .behavior_revision) ?? 0
         cloudApiKey = try values.decodeIfPresent(String.self, forKey: .cloudApiKey)
         cloudEndpoint = try values.decodeIfPresent(String.self, forKey: .cloudEndpoint) ?? IOSCloudSettings.defaultEndpoint
+        if let consent = l2Consent, consent.target == nil, !Self.legacyConsentMatches(cloudEndpoint, origin: consent.origin) {
+            l2Consent = nil
+        }
+        if let consent = l3AutoConsent, consent.target == nil, !Self.legacyConsentMatches(cloudEndpoint, origin: consent.origin) {
+            l3AutoConsent = nil
+        }
+        if let consent = voiceCloudConsent, consent.target == nil, !Self.legacyConsentMatches(cloudEndpoint, origin: consent.origin) {
+            voiceCloudConsent = nil
+        }
         if values.contains(.cloudKeyTarget) {
             if let binding = try? values.decode(String.self, forKey: .cloudKeyTarget),
                binding == (try? CloudEndpoint(cloudEndpoint).consentTarget) {
@@ -594,6 +603,14 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         try values.encode(voiceLocaleIdentifier, forKey: .voiceLocaleIdentifier)
         try values.encode(voiceRefinementEnabled, forKey: .voiceRefinementEnabled)
         try values.encode(voiceDismissDelaySeconds, forKey: .voiceDismissDelaySeconds)
+    }
+
+    // 旧 iOS 接受标准完整路径，且只允许一个尾斜杠。必须在保存规范化地址前核对。
+    private static func legacyConsentMatches(_ endpoint: String, origin: String) -> Bool {
+        guard let address = try? CloudEndpoint(endpoint), address.matches(origin: origin, target: nil),
+              let parts = URLComponents(string: endpoint.trimmingCharacters(in: .whitespaces)) else { return false }
+        return ["", "/", "/v1", "/v1/", "/v1/chat/completions", "/v1/chat/completions/",
+                "/chat/completions", "/chat/completions/"].contains(parts.percentEncodedPath)
     }
 
     private static func decodePunctuation(

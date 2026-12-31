@@ -375,6 +375,20 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         // 已有显式 true 保留原值，但没有有效 consent 时仍不获自动权限（见 `l3AutoCorrectionEffective`）。
         l3AutoSentenceCorrection = try c.decodeIfPresent(Bool.self, forKey: .l3_auto_sentence_correction) ?? false
         l3AutoConsent = try c.decodeIfPresent(L3AutoConsent.self, forKey: .l3_auto_consent)
+        if let consent = l2Consent, consent.target == nil {
+            if let target = Self.legacyCloudTarget(cloudEndpoint, origin: consent.origin) {
+                l2Consent?.target = target
+            } else {
+                l2Consent = nil
+            }
+        }
+        if let consent = l3AutoConsent, consent.target == nil {
+            if let target = Self.legacyCloudTarget(cloudEndpoint, origin: consent.origin) {
+                l3AutoConsent?.target = target
+            } else {
+                l3AutoConsent = nil
+            }
+        }
         behaviorRevision = try c.decodeIfPresent(UInt64.self, forKey: .behavior_revision) ?? 0
         // 辅助码：旧配置没有这个键 → 关闭（默认值），不得因缺键而启用。
         auxiliary = (try c.decodeIfPresent(AuxiliaryCodeSettings.self, forKey: .auxiliary))
@@ -572,6 +586,15 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     }
 
     public static let `default` = LingxiConfiguration()
+
+    // 旧 macOS 对非根路径一律追加 chat/completions，包括已填完整路径的配置。
+    private static func legacyCloudTarget(_ endpoint: String, origin: String) -> String? {
+        guard let address = try? CloudEndpoint(endpoint), address.matches(origin: origin, target: nil),
+              let url = URL(string: endpoint) else { return nil }
+        let base = url.path.isEmpty || url.path == "/" ? url.appendingPathComponent("v1") : url
+        let path = base.appending(path: "chat/completions").path(percentEncoded: true)
+        return origin + path == address.consentTarget ? address.consentTarget : nil
+    }
 
     public var canonicalCloudOrigin: String? { try? CloudEndpoint(cloudEndpoint).origin }
 

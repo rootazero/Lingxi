@@ -324,6 +324,7 @@ final class PreferencesBindingTests: XCTestCase {
         configuration.cloudModel = "custom-model"
         configuration.cloudApiKey = "sk-test-key"
         configuration.l2Consent = L2ConsentRecord(origin: "https://api.deepseek.com",
+                                                 target: "https://api.deepseek.com/v1/chat/completions",
                                                  policyRevision: 1,
                                                  fieldScope: "cloud-l2",
                                                  granted: true)

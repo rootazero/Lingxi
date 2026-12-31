@@ -8,6 +8,29 @@ struct IOSCloudConfigurationTests {
         #expect(config.cloudModel == "test")
     }
 
+    @Test func legacyIOSConsentUsesTheOriginalIOSPaths() throws {
+        let origin = "https://api.deepseek.com"
+        for (suffix, equivalent) in [("", true), ("/v1", true), ("/v1/chat/completions", true),
+                                     ("/chat/completions/", true), ("/v1/chat/completions//", false), ("/v1?x=1", false)] {
+            let json: [String: Any] = [
+                "schemaVersion": 1, "scheme": "xiaohe", "cloudEndpoint": origin + suffix, "cloudApiKey": "fixture",
+                "l2Consent": ["origin": origin, "policyRevision": 1, "fieldScope": IOSL2Consent.requiredFieldScope, "granted": true],
+                "l3_auto_consent": ["origin": origin, "policyRevision": 3, "fieldScope": "cloud-l3-auto-v1:produced-sentence", "granted": true],
+                "voiceCloudConsent": ["origin": origin, "policyRevision": 2, "fieldScope": IOSVoiceCloudConsent.requiredFieldScope, "granted": true]
+            ]
+            let config = try JSONDecoder().decode(IOSConfiguration.self, from: JSONSerialization.data(withJSONObject: json))
+            #expect(config.cloudApiKey == "fixture")
+            let updated = try config.withCloudSettings(endpoint: config.cloudEndpoint, model: "m", key: .set("replacement"))
+            let saved = try JSONDecoder().decode(IOSConfiguration.self, from: JSONEncoder().encode(updated))
+            let address = try IOSCloudSettings(endpoint: saved.cloudEndpoint)
+            #expect((saved.l2Consent != nil) == equivalent)
+            #expect((saved.l3AutoConsent != nil) == equivalent)
+            #expect((saved.voiceCloudConsent != nil) == equivalent)
+            #expect(address.authorizesCandidates(saved.l2Consent) == equivalent)
+            #expect(address.authorizesVoice(saved.voiceCloudConsent) == equivalent)
+        }
+    }
+
     @Test func cloudKeyBindingVectors() throws {
         struct Vector: Decodable { let usable: Bool; let config: IOSConfiguration }
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()

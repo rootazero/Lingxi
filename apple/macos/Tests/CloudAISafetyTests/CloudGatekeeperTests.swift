@@ -74,6 +74,59 @@ final class CloudGatekeeperTests: XCTestCase {
 
     /// 生产 L2 语义上下文：`association_mode == .enabled` 只表示「携带 context」，
     /// 有界词组延伸共享当前 L2 候选通道，不创建独立 association UI。
+    func testLegacyMacConsentRequiresEquivalentRequestPath() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
+        let origin = CloudL2Configuration.defaultOrigin
+        let sentence = AIL3Request(requestID: 1, deadline: UInt64.max, mode: 1, schemaVersion: 1,
+            correctionKind: "sentence", expectedText: "明天开会", expectedUTF8Digest: [UInt8](repeating: 1, count: 32),
+            sentenceLengthScalars: 4, providerScope: CloudGatekeeper.cloudL3Scope)
+        for suffix in ["", "/", "/v1", "/v1/", "/v1/chat/completions", "/chat/completions", "/v1/chat/completions/"] {
+            let equivalent = !suffix.contains("completions")
+            var legacy = LingxiConfiguration()
+            legacy.aiEnabled = true
+            legacy.provider = .cloud
+            legacy.l2Enabled = true
+            legacy.l3AutoSentenceCorrection = true
+            legacy.cloudEndpoint = origin + suffix
+            legacy.cloudApiKey = "fixture"
+            legacy.l2Consent = L2ConsentRecord(origin: origin, policyRevision: 1,
+                fieldScope: CloudGatekeeper.cloudL2Scope, granted: true)
+            legacy.l3AutoConsent = L3AutoConsent(origin: origin, policyRevision: 2,
+                fieldScope: CloudGatekeeper.cloudL3Scope, granted: true)
+            try store.save(legacy)
+            var saved = try store.load()
+            XCTAssertEqual(saved.cloudApiKey, "fixture")
+            let requested = try CloudL2Configuration(endpoint: saved.cloudEndpoint, model: saved.cloudModel, epoch: 1)
+            let gate = CloudGatekeeper(configStore: store)
+            var state = facts()
+            state.targetConfigured = true
+            state.configRevision = 1
+            state.l2Consent = saved.candidateConsent
+            state.l3AutoConsent = saved.l3AutoConsent
+            gate.update(facts: state, configuration: requested)
+            XCTAssertEqual(gate.permitsL2(requested, key: "fixture"), equivalent, suffix)
+            XCTAssertEqual(gate.permitsL3(requested, request: sentence, key: "fixture"), equivalent, suffix)
+            // Cancel any admitted ticket synchronously on MainActor, including on regression.
+            let l2 = try? gate.startCloud(configuration: requested, request: Self.contextRequest(["明天开会"]),
+                body: Data([1]), apiKey: "fixture", transport: CloudL2Transport(), clock: { 1 })
+            l2?.1.cancel()
+            XCTAssertEqual(l2 != nil, equivalent, suffix)
+            let l3 = try? gate.startCloud(configuration: requested, request: sentence,
+                body: Data([1]), apiKey: "fixture", transport: CloudL2Transport())
+            l3?.1.cancel()
+            XCTAssertEqual(l3 != nil, equivalent, suffix)
+            let rewritten = equivalent ? requested.completionsURL.absoluteString : origin + "/v1"
+            try saved.updateCloud(endpoint: rewritten, model: saved.cloudModel, key: .set("replacement"))
+            try store.save(saved)
+            let reloaded = try store.load()
+            XCTAssertEqual(reloaded.l2Consent != nil, equivalent, suffix)
+            XCTAssertEqual(reloaded.l3AutoConsent != nil, equivalent, suffix)
+            XCTAssertEqual(reloaded.l3AutoCorrectionEffective, equivalent, suffix)
+        }
+    }
+
     func testContextOnlyRequestAdmitsWithBoundedAssociationCapability() throws {
         let gate = CloudGatekeeper()
         var f = facts()

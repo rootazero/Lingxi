@@ -160,6 +160,10 @@ def test_ablation_rejects_misplaced_group_report(tmp_path, key):
         accuracy_matrix._eval_report(tmp_path, "name", "both", "hand", "quanpin", None, None)
 
 
+def dictionary_file(path):
+    return dict(path=str(path), sha256=sha256(path.read_bytes()).hexdigest())
+
+
 def evaluation(scheme, dictionary, rows, hits, dataset):
     cases = [
         dict(
@@ -180,7 +184,9 @@ def evaluation(scheme, dictionary, rows, hits, dataset):
     return dict(
         schema_version=1,
         scheme=scheme,
-        domain="domain.lx" if dictionary == "base+domain" else None,
+        dict=__file__,
+        domain=accuracy_matrix.__file__ if dictionary == "base+domain" else None,
+        domain_bytes=Path(accuracy_matrix.__file__).stat().st_size if dictionary == "base+domain" else None,
         set=dataset,
         set_sha256=sha256(dataset.encode()).hexdigest(),
         engine_config={"scheme": scheme},
@@ -226,6 +232,7 @@ def gate_fixture(buckets=accuracy_matrix.BUCKETS):
                     "lccc": evaluation(scheme, dictionary, rows[:1], [True], "heldout-lccc.tsv"),
                 }
         return dict(
+            dictionaries=dict(base=dictionary_file(Path(__file__)), domain=dictionary_file(Path(accuracy_matrix.__file__))),
             manifest_sha256=manifest["sha256"],
             scripts=manifest["scripts"],
             rows=rows,
@@ -396,3 +403,49 @@ def test_reported_homophone_losing_first_after_prefix_blocks_default():
     assert report["reasons"] == ["abc/base/focus: protection regression"]
     item = next(row for row in report["matrix"] if row["scheme"] == "abc" and row["dictionary"] == "base")
     assert item["protection"]["regressions"] == [dict(case="contrast", mode="you", data_row=1, before=1, after=2)]
+
+
+@pytest.mark.parametrize("dataset, field", [
+    ("acceptance", "dict"), ("wiki", "dict"), ("lccc", "domain"), ("wiki", "domain_bytes"),
+])
+def test_dictionary_report_must_match_declaration(dataset, field):
+    baseline, candidate, manifest = gate_fixture()
+    report = candidate["reports"]["abc"]["base+domain"][dataset]
+    report[field] = 1 if field == "domain_bytes" else "other.lx"
+    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not result["eligible"]
+    assert f"abc/base+domain/{dataset}: missing or invalid paired results" in result["reasons"]
+
+
+@pytest.mark.parametrize("key", ["base", "domain"])
+@pytest.mark.parametrize("fault", ["missing", "digest", "undeclared"])
+def test_dictionary_files_must_match_declaration(tmp_path, key, fault):
+    baseline, candidate, manifest = gate_fixture()
+    if fault == "missing":
+        baseline["dictionaries"][key]["path"] = str(tmp_path / "missing.lx")
+    elif fault == "digest":
+        baseline["dictionaries"][key]["sha256"] = "0" * 64
+    else:
+        del baseline["dictionaries"][key]
+    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not result["eligible"]
+    assert "baseline: invalid dictionary identity" in result["reasons"]
+
+
+def test_different_declared_dictionary_files_can_pass(tmp_path):
+    baseline, candidate, manifest = gate_fixture()
+    base, domain = tmp_path / "base.lx", tmp_path / "domain.lx"
+    for path in (base, domain):
+        path.write_bytes(path.name.encode())
+        candidate["dictionaries"][path.stem] = dictionary_file(path)
+    for cells in candidate["reports"].values():
+        for dictionary, cell in cells.items():
+            for dataset in ("acceptance", "wiki", "lccc"):
+                cell[dataset]["dict"] = str(base)
+                if dictionary == "base+domain":
+                    cell[dataset].update(domain=str(domain), domain_bytes=domain.stat().st_size)
+    assert accuracy_matrix.assess(baseline, candidate, manifest)["eligible"]
+    domain.write_bytes(b"broken.lx")  # Same length as domain.lx.
+    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not result["eligible"]
+    assert "candidate: invalid dictionary identity" in result["reasons"]

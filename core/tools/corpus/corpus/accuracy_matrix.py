@@ -2,7 +2,7 @@
 
 import argparse
 from collections import Counter
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from itertools import product
 import json
 from pathlib import Path
@@ -167,10 +167,23 @@ def ablation(root, *, lingxi=None, corpus=None):
     return results
 
 
-def _check_pair(before, after, scheme, dictionary, dataset, mapping):
-    for report in (before, after):
+def _dictionary_identities(declarations):
+    base, domain = declarations["base"], declarations["domain"]
+    for entry in (base, domain):
+        with Path(entry["path"]).open("rb") as stream:
+            if file_digest(stream, "sha256").hexdigest() != entry["sha256"]:
+                raise ValueError("dictionary digest mismatch")
+    return {
+        "base": (base["path"], None, None),
+        "base+domain": (base["path"], domain["path"], Path(domain["path"]).stat().st_size),
+    }
+
+
+def _check_pair(before, after, scheme, identities, dataset, mapping):
+    for report, expected in zip((before, after), identities, strict=True):
         if (report["scheme"] != scheme or report["engine_config"]["scheme"] != scheme
-                or bool(report["domain"]) != (dictionary == "base+domain")
+                or (report["dict"], report["domain"], report["domain_bytes"]) != expected
+                or (report["domain_bytes"] is not None and type(report["domain_bytes"]) is not int)
                 or not re.fullmatch("[0-9a-f]{64}", report["set_sha256"])):
             raise ValueError("wrong configuration")
         if mapping is None and Path(report["set"]).name != f"heldout-{dataset}.tsv":
@@ -189,9 +202,9 @@ def _check_pair(before, after, scheme, dictionary, dataset, mapping):
     return candidate_quality.ablation_delta(before, after)
 
 
-def _acceptance(before, after, mapping, seed, path, reasons):
-    scheme, dictionary = path.split("/")
-    delta = _check_pair(before, after, scheme, dictionary, "acceptance", mapping)
+def _acceptance(before, after, mapping, seed, path, reasons, identities):
+    scheme = path.split("/")[0]
+    delta = _check_pair(before, after, scheme, identities, "acceptance", mapping)
     paired = candidate_quality.compare(before, after, mapping, seed=seed)
     buckets = paired["buckets"]
     for name, bucket in buckets.items():
@@ -255,13 +268,13 @@ def _performance(baseline, candidate, reasons):
     return result
 
 
-def _assess_cell(left, right, scheme, dictionary, mapping, protected, seed, reasons):
+def _assess_cell(left, right, scheme, dictionary, mapping, protected, seed, reasons, identities):
     path = f"{scheme}/{dictionary}"
     counts = Counter(row["bucket"] for row in mapping.values())
     cell = dict(scheme=scheme, dictionary=dictionary, buckets={}, holdouts={}, protection=None)
     if mapping:
         try:
-            cell["buckets"] = _acceptance(left["acceptance"], right["acceptance"], mapping, seed, path, reasons)
+            cell["buckets"] = _acceptance(left["acceptance"], right["acceptance"], mapping, seed, path, reasons, identities)
         except (KeyError, IndexError, TypeError, ValueError, AttributeError):
             reasons.append(f"{path}/acceptance: missing or invalid paired results")
     for name in BUCKETS:
@@ -280,7 +293,7 @@ def _assess_cell(left, right, scheme, dictionary, mapping, protected, seed, reas
         reasons.append(f"{path}/focus: missing or invalid protection results")
     for dataset in ("wiki", "lccc"):
         try:
-            delta = _check_pair(left[dataset], right[dataset], scheme, dictionary, dataset, None)
+            delta = _check_pair(left[dataset], right[dataset], scheme, identities, dataset, None)
         except (KeyError, IndexError, TypeError, ValueError, AttributeError):
             reasons.append(f"{path}/{dataset}: missing or invalid paired results")
             continue
@@ -297,11 +310,18 @@ def assess(baseline: dict, candidate: dict, manifest: dict) -> dict:
     """Compare frozen acceptance rows and two cold holdouts per scheme and dictionary.
 
     Both sides carry the original freeze rows, manifest_sha256, scripts, performance
-    rounds and reports[scheme][dictionary][acceptance|wiki|lccc|focus]. Acceptance cases
+    rounds, dictionaries[base|domain] with path and sha256, and reports keyed by
+    [scheme][dictionary][acceptance|wiki|lccc|focus]. Acceptance cases
     retain the manifest's global data_row numbers, omitting all development rows.
     """
     reasons = []
+    dictionaries = []
     for label, side in (("baseline", baseline), ("candidate", candidate)):
+        try:
+            dictionaries.append(_dictionary_identities(side["dictionaries"]))
+        except (KeyError, OSError, TypeError, ValueError):
+            reasons.append(f"{label}: invalid dictionary identity")
+            dictionaries.append({})
         if side.get("manifest_sha256") != manifest.get("sha256") or side.get("scripts") != manifest.get("scripts"):
             reasons.append(f"{label}: manifest or script digest mismatch")
         try:
@@ -321,7 +341,8 @@ def assess(baseline: dict, candidate: dict, manifest: dict) -> dict:
     results = []
     for scheme, dictionary in product(SCHEMES, DICTIONARIES):
         left, right = (side.get("reports", {}).get(scheme, {}).get(dictionary, {}) for side in (baseline, candidate))
-        results.append(_assess_cell(left, right, scheme, dictionary, mapping, protected, manifest["seed"], reasons))
+        identities = [side.get(dictionary) for side in dictionaries]
+        results.append(_assess_cell(left, right, scheme, dictionary, mapping, protected, manifest["seed"], reasons, identities))
     performance = _performance(baseline, candidate, reasons)
     return dict(eligible=not reasons, reasons=reasons, matrix=results, performance=performance)
 

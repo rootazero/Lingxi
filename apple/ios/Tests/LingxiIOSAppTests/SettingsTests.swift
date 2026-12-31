@@ -225,6 +225,27 @@ struct SettingsTests {
         #expect(status.text?.contains("256") == true)
     }
 
+    @Test func invalidSavedModelDoesNotBlameTheSavedEndpoint() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let config = try IOSConfiguration().withCloudSettings(endpoint: "https://gateway.example", model: "m", apiKey: nil)
+        var raw = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(config)) as? [String: Any])
+        raw["cloudModel"] = "  "
+        try JSONSerialization.data(withJSONObject: raw).write(to: directory.appendingPathComponent("config.json"))
+        let before = try store.load()
+        let controller = SettingsCategoryViewController(category: .cloud, model: SettingsModel(store: store))
+        let views = allSubviews(of: controller.view)
+        let key = try #require(views.first { $0.accessibilityIdentifier == "cloudAPIKey" } as? UITextField)
+        let status = try #require(views.first { $0.accessibilityIdentifier == "cloud.checkStatus" } as? UILabel)
+        key.text = "draft"
+        key.sendActions(for: .editingDidEnd)
+        #expect(status.text == "请先修复并保存模型 ID，再填写密钥。")
+        #expect(try store.load() == before)
+        #expect(key.text == "draft")
+    }
+
     @Test func cloudSelectionDoesNotRetryAfterFailedKeySaveEvenIfDraftMatchesDisk() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

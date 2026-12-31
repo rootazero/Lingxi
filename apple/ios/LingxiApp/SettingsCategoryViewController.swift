@@ -286,7 +286,12 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
                 guard let target, let address = try? CloudEndpoint(self.endpointField?.text ?? ""),
                       address.consentTarget == target else {
                     self.cancelCheck()
-                    self.checkStatus.text = "地址尚未保存，密钥未保存。请先结束地址编辑，再填写密钥。"
+                    if target == nil, let saved = try? CloudEndpoint(self.model.configuration.cloudEndpoint),
+                              saved == (try? CloudEndpoint(self.endpointField?.text ?? "")) {
+                        self.checkStatus.text = "请先修复并保存模型 ID，再填写密钥。"
+                    } else {
+                        self.checkStatus.text = "地址尚未保存，密钥未保存。请先结束地址编辑，再填写密钥。"
+                    }
                     return
                 }
                 let saved = self.model.updateCloudAPIKey(key, displayedTarget: target)

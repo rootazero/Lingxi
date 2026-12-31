@@ -320,8 +320,9 @@ def test_incomplete_or_unsafe_evidence_blocks_default(fault):
     elif fault == "script":
         candidate["scripts"] = {}
     elif fault == "sample":
-        cases[0]["reference"] = "二"
-        baseline["reports"]["abc"]["base"]["acceptance"]["passes"][0]["cases"][0]["reference"] = "二"
+        for side in (baseline, candidate):
+            row = side["reports"]["abc"]["base"]["acceptance"]["passes"][0]["cases"][0]
+            row.update(reference="二", hypothesis="二")
     elif fault == "mean":
         candidate["performance"] = [{"mean": 0.5}] * 3
     elif fault == "rounds":

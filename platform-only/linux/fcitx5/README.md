@@ -25,6 +25,14 @@ sudo install target/release/lingxi-dict /usr/local/bin/
 - `LINGXI_VOICE_HELPER`（CMake 变量）是默认的 helper 路径，默认为 `<libexecdir>/lingxi-voice`。
 - `LINGXI_DICT_COMMAND`（CMake 变量）是插件启动的词库命令，默认为 `<bindir>/lingxi-dict`；运行时可用同名环境变量覆盖。
 
+## 可选的灵犀设置窗口
+
+使用 Linux 打包脚本时，在输出目录前加 `--with-settings` 可额外构建 `lingxi-settings` 包。需要 GTK 4.14 或更新版的开发文件。该包依赖同版本的 `lingxi-fcitx5`，插件本身仍可独立安装。卸载设置包后仍可通过 fcitx5 的配置工具修改设置。
+
+在运行 fcitx5 的桌面会话中，从应用菜单打开“灵犀设置”或运行 `lingxi-settings`。窗口通过会话 D-Bus 读取当前配置。保存前会重读配置，如果另一工具也修改了同一字段，请先核对改动再重新读取。保存后遇到连接中断或回读不一致时，保留草稿，先确认现值再决定是否重试。辅助码配置保存成功后，仍需在输入框验证对应码表是否可用。
+
+参见[原生界面验证记录](../../../docs/eval/2026-12-31-native-ui.md)。当前未在 Linux 桌面完成安装和交互验收。
+
 ## 运行时文件
 
 | 内容 | 位置 |

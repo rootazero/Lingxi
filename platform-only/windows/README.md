@@ -14,6 +14,10 @@ For the cross-platform boundary and target status, see [the platform architectur
 
 ## System TSF candidate window
 
+Select Lingxi with `Win+Space`. Right-click Lingxi’s input-mode indicator in the taskbar and choose **灵犀偏好设置…** to open settings or bring the existing window to the front. Left-clicking the indicator switches language mode. After an upgrade, save work and reopen any editor still using the previous TSF library.
+
+The popup uses DirectWrite for text layout and Direct2D for drawing. On rendering failure it discards obsolete hit targets and measures again with GDI. The accessible name remains available to screen readers. In expanded horizontal mode, longer entries can span columns. Number labels follow the active row.
+
 When the TSF input method is installed, its horizontal candidate window uses the configured width in device-independent pixels (DIP), capped by the target monitor's work area. The collapsed list is a single measured row: **每行候选上限** caps how many candidates fit rather than forcing that many to appear. Use `[` / `↓` or the expand control to show more rows; use `]` / `↑` or the collapse control to return to one row. In the expanded list, the displayed numbers and number-key selection apply to the active row only. `-` / `=` page through candidates when enabled in **翻页键**. Vertical layout uses one column, and **每页候选上限** caps the number of candidates per page. Both labels refer to the same stored setting, so switching orientation preserves the chosen value.
 
 ## Validation and packaging

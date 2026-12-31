@@ -39,6 +39,18 @@
 | 发布前清单、系统输入法检查与 Linux 下载器方案 | [发布前清单](../reviews/2026-12-25-dictionary-release-checklist.md)、[系统输入法检查](../guides/2026-12-25-system-input-method-checklist.md)、[Linux 下载器方案](../superpowers/plans/2026-12-25-linux-dictionary-downloader.md) |
 | 使用方法与性能记录 | [辅助码使用指南](../guides/2026-11-13-auxiliary-code.md)、[性能记录](../reviews/2026-12-22-auxiliary-performance.md) |
 
+## 原生输入界面
+
+[设计与验收口径](../superpowers/specs/2026-12-31-native-ui-design.md) · [实测、限制和回退](../eval/2026-12-31-native-ui.md)
+
+| 要定位的行为 | 入口 |
+| --- | --- |
+| Windows 语言栏、输入模式与偏好设置 | [语言栏按钮](../../platform-only/windows/tsf/src/language_bar.rs)、[桌面使用说明](../../platform-only/windows/README.md#system-tsf-candidate-window) |
+| Windows 收起、展开与选词 | [装行和列对齐](../../platform-only/windows/tsf/src/candidate_layout.rs)、[点击与编号](../../platform-only/windows/tsf/src/candidate_view.rs)、[弹窗、读屏与 GDI](../../platform-only/windows/tsf/src/candidate_popup.rs)、[DirectWrite 和 Direct2D](../../platform-only/windows/tsf/src/candidate_render.rs) |
+| Android 配色和按键预览 | [系统色](../../platform-only/android/app/src/main/java/dev/lingxi/android/SystemPalette.kt)、[键帽配色](../../platform-only/android/app/src/main/java/dev/lingxi/android/KeyboardPalette.kt)、[键盘](../../platform-only/android/app/src/main/java/dev/lingxi/android/KeyboardView.kt)、[气泡形状](../../platform-only/android/app/src/main/java/dev/lingxi/android/KeyPreviewDrawable.kt) |
+| Android 系统自动填充 | [字段策略](../../platform-only/android/app/src/main/java/dev/lingxi/android/EditorPolicy.kt)、[会话](../../platform-only/android/app/src/main/java/dev/lingxi/android/InlineSuggestionGate.kt)、[建议视图](../../platform-only/android/app/src/main/java/dev/lingxi/android/InlineSuggestions.kt)、[系统测试](../../platform-only/android/app/src/androidTest/java/dev/lingxi/android/SystemInlineAutofillTest.kt) |
+| Linux 设置与 fcitx5 保存 | [GTK 窗口](../../platform-only/linux/settings/src/ui.rs)、[D-Bus](../../platform-only/linux/settings/src/dbus.rs)、[冲突检测](../../platform-only/linux/settings/src/state.rs)、[插件写入](../../platform-only/linux/fcitx5/src/config_apply.h)、[可选包](../../platform-only/linux/package-deb.sh) |
+
 ## 按键、候选与验证
 
 | 要定位的行为 | 入口 |

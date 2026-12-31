@@ -377,3 +377,22 @@ def test_character_only_holdout_loss_blocks_default():
     report = accuracy_matrix.assess(baseline, candidate, manifest)
     assert not report["eligible"]
     assert report["reasons"] == ["ziguang/base+domain/lccc: delta_chars regression"]
+
+
+def test_reported_homophone_losing_first_after_prefix_blocks_default():
+    baseline, candidate, _ = gate_fixture()
+    for side in (baseline, candidate):
+        side["rows"] = [*side["rows"], sample("contrast", "development", bucket="homophone", text="亦")]
+        manifest = freeze(side["rows"], 42)
+        side["manifest_sha256"] = manifest["sha256"]
+        for dictionaries in side["reports"].values():
+            for cell in dictionaries.values():
+                for row in cell["acceptance"]["passes"][0]["cases"]:
+                    row["data_row"] += 1  # development row sorts first, never goes into acceptance
+                cell["focus"].extend([dict(row, case="contrast") for row in cell["focus"][:4]])
+    baseline["reports"]["abc"]["base"]["focus"][-3].update(initial_rank=1, retyped_rank=1, selected_rank=1)
+    report = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not report["eligible"]
+    assert report["reasons"] == ["abc/base/focus: protection regression"]
+    item = next(row for row in report["matrix"] if row["scheme"] == "abc" and row["dictionary"] == "base")
+    assert item["protection"]["regressions"] == [dict(case="contrast", mode="you", data_row=1, before=1, after=2)]

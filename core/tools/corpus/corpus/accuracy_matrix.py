@@ -206,9 +206,9 @@ def _acceptance(before, after, mapping, seed, path, reasons):
     return buckets
 
 
-def _protection(rows, scheme, dictionary):
-    """Read the four homophones in the requested states from ablation::focus."""
-    expected = set(product(("time_word", "adverb", "mentor", "taoist"), ("cold", "you", "notify", "learned")))
+def _protection(rows, scheme, dictionary, protected):
+    """Pair the four single words and all frozen development homophones."""
+    expected = set(product(protected, ("cold", "you", "notify", "learned")))
     ranks = {}
     for row in rows:
         key = (row["case"], row["mode"])
@@ -255,7 +255,7 @@ def _performance(baseline, candidate, reasons):
     return result
 
 
-def _assess_cell(left, right, scheme, dictionary, mapping, seed, reasons):
+def _assess_cell(left, right, scheme, dictionary, mapping, protected, seed, reasons):
     path = f"{scheme}/{dictionary}"
     counts = Counter(row["bucket"] for row in mapping.values())
     cell = dict(scheme=scheme, dictionary=dictionary, buckets={}, holdouts={}, protection=None)
@@ -270,8 +270,8 @@ def _assess_cell(left, right, scheme, dictionary, mapping, seed, reasons):
         if not counts[name] or bucket["rows"] != counts[name]:
             reasons.append(f"{path}/{name}: empty or incomplete acceptance bucket")
     try:
-        before, after = (_protection(side["focus"], scheme, dictionary) for side in (left, right))
-        regressions = [dict(case=key[0], mode=key[1], before=rank, after=after[key])
+        before, after = (_protection(side["focus"], scheme, dictionary, protected) for side in (left, right))
+        regressions = [dict(case=key[0], mode=key[1], data_row=protected[key[0]], before=rank, after=after[key])
                        for key, rank in sorted(before.items()) if rank and (not after[key] or after[key] > rank)]
         cell["protection"] = dict(rows=len(before), regressions=regressions)
         if regressions:
@@ -315,10 +315,13 @@ def assess(baseline: dict, candidate: dict, manifest: dict) -> dict:
     texts = {row["id"]: row["text"] for row in baseline["rows"]}
     mapping = {row["data_row"]: dict(row, text=texts[row["id"]]) for row in manifest["samples"]
                if row["split"] == "acceptance"}
+    protected = dict.fromkeys(("time_word", "adverb", "mentor", "taoist"))
+    protected.update({row["id"]: row["data_row"] for row in manifest["samples"]
+                      if row["split"] == "development" and row["bucket"] == "homophone"})
     results = []
     for scheme, dictionary in product(SCHEMES, DICTIONARIES):
         left, right = (side.get("reports", {}).get(scheme, {}).get(dictionary, {}) for side in (baseline, candidate))
-        results.append(_assess_cell(left, right, scheme, dictionary, mapping, manifest["seed"], reasons))
+        results.append(_assess_cell(left, right, scheme, dictionary, mapping, protected, manifest["seed"], reasons))
     performance = _performance(baseline, candidate, reasons)
     return dict(eligible=not reasons, reasons=reasons, matrix=results, performance=performance)
 

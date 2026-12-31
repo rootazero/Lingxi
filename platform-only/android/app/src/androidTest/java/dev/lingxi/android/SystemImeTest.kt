@@ -21,19 +21,22 @@ import java.io.File
 import java.nio.file.Files
 import org.junit.runner.RunWith
 
+internal fun installQaDictionaryIfProvided() {
+    val path = InstrumentationRegistry.getArguments().getString("qaDictionary") ?: return
+    require(path.matches(Regex("[a-zA-Z0-9_-]+\\.lx")))
+    val files = InstrumentationRegistry.getInstrumentation().targetContext.filesDir
+    File(files, path).inputStream().use {
+        DictionaryInstall(LingxiResources.store(files)).install(it, "Android QA")
+    }
+}
+
 @RunWith(AndroidJUnit4::class)
 class SystemImeTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val device = UiDevice.getInstance(instrumentation)
     private val resources = LingxiResources.store(instrumentation.targetContext.filesDir)
 
-    @Before fun installQaDictionary() {
-        val path = InstrumentationRegistry.getArguments().getString("qaDictionary") ?: return
-        require(path.matches(Regex("[a-zA-Z0-9_-]+\\.lx")))
-        File(instrumentation.targetContext.filesDir, path).inputStream().use {
-            DictionaryInstall(resources).install(it, "Android QA")
-        }
-    }
+    @Before fun installQaDictionary() = installQaDictionaryIfProvided()
 
     @Test fun commitReachesExternalEditorAndNoLearningField() {
         withEditor(InputScheme.Quanpin, learning = true) {
@@ -287,6 +290,9 @@ class SystemImeTest {
             assertTrue("Unexpected text after hold: $remaining", remaining.length < 8 && "AQ7. BCDe".startsWith(remaining))
             click(".")
             awaitText("First editor", "$remaining.")
+            // When Lingxi is already the default IME, the next test reuses the same service.
+            click("英")
+            find("中")
         }
     }
 

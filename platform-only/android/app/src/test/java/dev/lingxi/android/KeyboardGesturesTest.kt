@@ -60,4 +60,11 @@ class KeyboardGesturesTest {
         assertEquals("A", slideTarget(KeyAction.Shift, Key("a"))?.value)
         assertEquals("!", slideTarget(KeyAction.Layer, Key("!"))?.value)
     }
+
+    @Test fun keyPreviewDoesNotAddSlideSelection() {
+        // 气泡只是旁观：普通键之间滑动仍然不产生新的选择目标。
+        assertNull(slideTarget(KeyAction.Text, Key("a")))
+        assertNull(slideTarget(KeyAction.Backspace, Key("a")))
+        assertNull(slideTarget(KeyAction.Space, Key("a")))
+    }
 }

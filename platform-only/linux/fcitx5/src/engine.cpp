@@ -14,6 +14,7 @@
 #include <fcitx/text.h>
 #include <fcitx/userinterface.h>
 
+#include "config_apply.h"
 #include "lingxi_track_a.h"
 
 namespace lingxi {
@@ -308,9 +309,28 @@ void Engine::reloadConfig() {
 }
 
 void Engine::setConfig(const fcitx::RawConfig &raw) {
-    config_.load(raw, true);
-    fcitx::safeSaveAsIni(config_, ConfigFile);
-    applyAuxiliary();
+    const auto enabled = raw.get("AuxiliaryEnabled");
+    if (enabled && !validEnabledValue(enabled->value())) {
+        FCITX_WARN() << "lingxi: invalid AuxiliaryEnabled value";
+        return;
+    }
+    fcitx::RawConfig current;
+    config_.save(current);
+    Config candidate;
+    candidate.load(current);
+    candidate.load(raw, true);
+    // As on reload, planAuxiliary reports invalid triggers and missing tables
+    // without discarding the user's selection in the configuration tool.
+    if (!saveConfig(
+            candidate, [](const Config &next) { return fcitx::safeSaveAsIni(next, ConfigFile); },
+            [this](const Config &next) {
+                fcitx::RawConfig saved;
+                next.save(saved);
+                config_.load(saved);
+                applyAuxiliary();
+            })) {
+        FCITX_WARN() << "lingxi: the settings could not be written";
+    }
 }
 
 const fcitx::Configuration *Engine::getConfig() const {

@@ -1,0 +1,8 @@
+{
+  "name": "lingxi-settings",
+  "id": "dev.nsh.lingxi.settings",
+  "version": "0.1.0",
+  "build": 1,
+  "rust": ".",
+  "root": "App"
+}

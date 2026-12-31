@@ -4,6 +4,7 @@
 #
 #   run.sh BUILD_DIR BASE_LX [VOICE_WAV VOICE_EXPECT]
 #
+# Set LINGXI_E2E_SETTINGS to the optional settings binary to check process isolation.
 # Set LINGXI_E2E_LOG=FILE to keep the fcitx5 debug log. Without VOICE_WAV the voice protocol
 # cases run against test/e2e/fake_voice.py. Real voice cases also need LINGXI_VOICE_HELPER, LINGXI_VOICE_MODEL and LINGXI_E2E_SINK (a
 # PulseAudio sink whose monitor is the default source, i.e. a virtual microphone).
@@ -385,6 +386,34 @@ keys 'hao;';                                check_entry aux-bad-trigger "$plain;
 check_contains aux-bad-trigger-why '触发键须是' "$(cat "$log")"
 check_contains aux-bad-trigger-kept 'AuxiliaryTrigger=a' "$(cat "$conf")"
 
+# Reject malformed boolean updates as a unit, but preserve the legacy invalid-trigger rule.
+reload_conf True ';' e2e-own
+set_config AuxiliaryEnabled broken AuxiliaryTrigger ','
+check_contains invalid-bool-kept 'AuxiliaryTrigger=;' "$(cat "$conf")"
+keys 'hao;zz'; press space;                 check_entry invalid-bool-old-trigger "浩"
+
+# The file may have been changed externally since the last reload. A failed
+# save must not load the external change or publish the failed candidate.
+write_conf True ':' e2e-own
+mark=$(wc -l <"$log")
+if [[ $(id -u) -ne 0 ]]; then
+    chmod 500 "$(dirname "$conf")"
+else
+    # A directory at the target path also prevents atomic rename as root.
+    mv "$conf" "$conf.saved"
+    mkdir "$conf"
+fi
+set_config AuxiliaryTrigger ','
+if [[ $(id -u) -ne 0 ]]; then
+    chmod 755 "$(dirname "$conf")"
+else
+    rmdir "$conf"
+    mv "$conf.saved" "$conf"
+fi
+check_contains save-failed-why 'the settings could not be written' "$(since "$mark")"
+check_contains save-failed-kept 'AuxiliaryTrigger=:' "$(cat "$conf")"
+keys 'hao;zz'; press space;                 check_entry save-failed-old-trigger "浩"
+
 # From here on every unusable table follows a loaded one, which must not stay in effect.
 reload_conf True ';' e2e-own
 keys 'hao;zz'; press space;                 check_entry aux-before-missing "浩"
@@ -422,6 +451,47 @@ keys 'hao;zz'; press space;                 check_entry aux-retry-loads "浩"
 write_conf True ';' e2e-own
 restart_fcitx
 keys 'hao;zz'; press space;                 check_entry aux-startup-applies "浩"
+
+# getConfig must refresh the table description even without a plugin reload.
+write_table e2e-added 'E2E 新增表' 2 '号\tqx\n浩\tzz\n'
+described=$(controller GetConfig string:fcitx://config/addon/lingxi)
+check_contains aux-added-choice 'E2E 新增表' "$described"
+mv "$tables/e2e-added" "$work/e2e-removed"
+described=$(controller GetConfig string:fcitx://config/addon/lingxi)
+check aux-removed-choice absent "$(if [[ $described == *e2e-added* ]]; then echo present; else echo absent; fi)"
+
+# Five fields, including an empty shortcut list and a non-default ordered list.
+python3 -I "$here/settings.py" save
+restart_fcitx
+python3 -I "$here/settings.py" restart
+keys 'hao,zz'; press space;                 check_entry aux-restart-trigger "浩"
+reload_conf True ';' e2e-own
+
+if [[ -n ${LINGXI_E2E_SETTINGS:-} ]]; then
+    # The UI must not affect input when closed, killed or absent. Use a
+    # disposable copy so the original binary and resources remain untouched.
+    mkdir -p "$work/settings" "$work/settings-home"
+    cp -L "$LINGXI_E2E_SETTINGS" "$work/settings/lingxi-settings"
+    for signal in TERM KILL; do
+        HOME="$work/settings-home" XDG_STATE_HOME="$work/settings-home/state" \
+            "$work/settings/lingxi-settings" >"$work/settings.log" 2>&1 &
+        settings_pid=$!
+        pids+=("$settings_pid")
+        for _ in $(seq 100); do
+            xdotool search --onlyvisible --pid "$settings_pid" >/dev/null 2>&1 && break
+            sleep 0.1
+        done
+        xdotool search --onlyvisible --pid "$settings_pid" >/dev/null || { cat "$work/settings.log"; exit 1; }
+        kill -"$signal" "$settings_pid"
+        wait "$settings_pid" 2>/dev/null || true
+        xdotool search --sync --name lingxi-e2e windowfocus --sync >/dev/null
+        fcitx5-remote -s lingxi
+        keys nihao; press space;            check_entry "settings-$signal" "你好"
+    done
+    rm "$work/settings/lingxi-settings"
+    restart_fcitx
+    keys nihao; press space;                check_entry settings-removed "你好"
+fi
 
 # The real stroke table, placed by hand as a user would. 是 and 事 share the pinyin, so each code
 # must pick its own character whatever has been learned.

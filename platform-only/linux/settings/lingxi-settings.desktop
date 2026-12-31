@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=灵犀设置
+Name[en]=Lingxi Settings
+Comment=灵犀输入法的设置
+Comment[en]=The settings of the Lingxi input method
+Exec=/usr/bin/lingxi-settings
+Icon=input-method
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=lingxi;input method;settings;
+StartupNotify=true

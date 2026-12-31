@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #include "auxiliary.h"
+#include "config_apply.h"
 #include "json_line.h"
 #include "keymap.h"
 #include "official.h"
@@ -468,6 +469,34 @@ void locations() {
     CHECK(!from({{"HOME", "relative"}}).has_value());
 }
 
+void configApply() {
+    CHECK(validEnabledValue("True"));
+    CHECK(validEnabledValue("False"));
+    CHECK(!validEnabledValue(""));
+    CHECK(!validEnabledValue("not-a-bool"));
+
+    const std::string candidate = "new";
+    std::string active = "current";
+    std::string disk = "externally changed";
+    int applied = 0;
+    auto publish = [&](const std::string &next) {
+        CHECK(next == disk);
+        active = next;
+        ++applied;
+    };
+    CHECK(!saveConfig(candidate, [](const auto &) { return false; }, publish));
+    CHECK(active == "current");
+    CHECK(disk == "externally changed");
+    CHECK(applied == 0);
+    CHECK(saveConfig(candidate, [&](const auto &next) {
+        CHECK(active == "current");
+        disk = next;
+        return true;
+    }, publish));
+    CHECK(active == candidate);
+    CHECK(applied == 1);
+}
+
 } // namespace
 
 int main() {
@@ -479,6 +508,7 @@ int main() {
     metadata();
     protocol();
     locations();
+    configApply();
     if (failures) {
         std::fprintf(stderr, "%d check(s) failed\n", failures);
         return EXIT_FAILURE;

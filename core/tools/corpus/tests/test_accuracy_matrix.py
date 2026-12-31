@@ -158,3 +158,222 @@ def test_ablation_rejects_misplaced_group_report(tmp_path, key):
     report.write_text(json.dumps(value))
     with pytest.raises(ValueError, match="dictionary path"):
         accuracy_matrix._eval_report(tmp_path, "name", "both", "hand", "quanpin", None, None)
+
+
+def evaluation(scheme, dictionary, rows, hits, dataset):
+    cases = [
+        dict(
+            data_row=i,
+            physical_line=i,
+            reference=r["text"],
+            hypothesis=r["text"] if hit else "乙",
+            typed_keys="yi",
+            status="evaluated",
+            reason=None,
+            exact=hit,
+            matched=int(hit),
+            ref_chars=1,
+        )
+        for i, (r, hit) in enumerate(zip(rows, hits), 1)
+    ]
+    totals = dict(evaluated=len(rows), skipped=0, exact=sum(hits), matched=sum(hits), ref_chars=len(rows))
+    return dict(
+        schema_version=1,
+        scheme=scheme,
+        domain="domain.lx" if dictionary == "base+domain" else None,
+        set=dataset,
+        set_sha256=sha256(dataset.encode()).hexdigest(),
+        engine_config={"scheme": scheme},
+        learning_mode="none",
+        passes=[dict(kind="eval", cases=cases, totals=totals)],
+    )
+
+
+def gate_fixture(buckets=accuracy_matrix.BUCKETS):
+    texts = {"homophone": "一衣医依伊", "name": "宜怡仪沂夷", "phrase": "译意艺易义"}
+    rows = [
+        sample(f"{bucket}-{i}", "acceptance", bucket=bucket, text=text)
+        for bucket in sorted(buckets)
+        for i, text in enumerate(texts[bucket])
+    ]
+    manifest = freeze(rows, 42)
+
+    def side(improved):
+        reports = {}
+        for scheme in accuracy_matrix.SCHEMES:
+            reports[scheme] = {}
+            for dictionary in accuracy_matrix.DICTIONARIES:
+                reports[scheme][dictionary] = {
+                    "acceptance": evaluation(
+                        scheme, dictionary, rows, [improved or r["bucket"] == "homophone" for r in rows], "acceptance"
+                    ),
+                    "focus": [
+                        dict(
+                            case=case,
+                            mode=mode,
+                            scheme=scheme,
+                            dictionary=dictionary,
+                            initial_rank=2,
+                            retyped_rank=2,
+                            retype_matches=True,
+                            selected_rank=2,
+                            commit_match=True,
+                        )
+                        for case in ("time_word", "adverb", "mentor", "taoist")
+                        for mode in ("cold", "you", "notify", "learned")
+                    ],
+                    "wiki": evaluation(scheme, dictionary, rows[:1], [True], "heldout-wiki.tsv"),
+                    "lccc": evaluation(scheme, dictionary, rows[:1], [True], "heldout-lccc.tsv"),
+                }
+        return dict(
+            manifest_sha256=manifest["sha256"],
+            scripts=manifest["scripts"],
+            rows=rows,
+            reports=reports,
+            performance=[dict(engine_p99_ms=5, key_p95_ms=5, visible_p95_ms=20) for _ in range(3)],
+        )
+
+    return side(False), side(True), manifest
+
+
+def test_missing_bucket_cannot_pass():
+    baseline, candidate, manifest = gate_fixture(("name", "homophone"))
+    report = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not report["eligible"]
+    assert any("phrase" in reason for reason in report["reasons"])
+
+
+def test_one_scheme_regression_blocks_default():
+    baseline, candidate, manifest = gate_fixture()
+    candidate["reports"]["abc"]["base"]["wiki"] = evaluation(
+        "abc", "base", candidate["rows"][:1], [False], "heldout-wiki.tsv"
+    )
+    report = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not report["eligible"]
+    assert any("abc/base/wiki" in reason for reason in report["reasons"])
+
+
+def test_all_buckets_paired_and_significant_can_pass():
+    report = accuracy_matrix.assess(*gate_fixture())
+    assert report["eligible"] and not report["reasons"]
+    assert len(report["matrix"]) == 16
+    for cell in report["matrix"]:
+        for name in ("name", "phrase"):
+            bucket = cell["buckets"][name]
+            assert (bucket["baseline_exact"], bucket["candidate_exact"], bucket["rows"]) == (0, 5, 5)
+            assert bucket["one_sided_p"] == 1 / 32
+        assert cell["buckets"]["homophone"]["regressions"] == []
+    assert "一" not in json.dumps(report, ensure_ascii=False)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "missing",
+        "pair",
+        "digest",
+        "script",
+        "sample",
+        "mean",
+        "rounds",
+        "latency",
+        "protection",
+        "insufficient",
+        "excluded",
+        "wrong_dict",
+        "wrong_set",
+        "rank",
+        "commit",
+        "missing_focus",
+    ],
+)
+def test_incomplete_or_unsafe_evidence_blocks_default(fault):
+    baseline, candidate, manifest = gate_fixture()
+    cell = candidate["reports"]["abc"]["base"]
+    cases = cell["acceptance"]["passes"][0]["cases"]
+    if fault == "missing":
+        del cell["acceptance"]
+    elif fault == "pair":
+        cases[0]["typed_keys"] = "er"
+    elif fault == "digest":
+        candidate["manifest_sha256"] = "0" * 64
+    elif fault == "script":
+        candidate["scripts"] = {}
+    elif fault == "sample":
+        cases[0]["reference"] = "二"
+        baseline["reports"]["abc"]["base"]["acceptance"]["passes"][0]["cases"][0]["reference"] = "二"
+    elif fault == "mean":
+        candidate["performance"] = [{"mean": 0.5}] * 3
+    elif fault == "rounds":
+        candidate["performance"].pop()
+    elif fault == "latency":
+        candidate["performance"][1]["engine_p99_ms"] = 5.01
+    elif fault in ("protection", "insufficient"):
+        index = 0 if fault == "protection" else 5
+        hits = [i != index for i in range(len(cases))]
+        cell["acceptance"] = evaluation("abc", "base", candidate["rows"], hits, "acceptance")
+    elif fault == "excluded":
+        cases[0].update(status="skipped", reason="max_keys")
+    elif fault == "rank":
+        cell["focus"][3].update(initial_rank=3, retyped_rank=3, selected_rank=3)
+    elif fault == "commit":
+        cell["focus"][5]["commit_match"] = False
+    elif fault == "missing_focus":
+        cell["focus"].pop()
+    elif fault == "wrong_dict":
+        cell["wiki"]["domain"] = "domain.lx"
+    elif fault == "wrong_set":
+        cell["lccc"] = cell["wiki"]
+    report = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not report["eligible"] and report["reasons"]
+    if fault == "protection":
+        item = next(row for row in report["matrix"] if row["scheme"] == "abc" and row["dictionary"] == "base")
+        assert item["buckets"]["homophone"]["regressions"][0]["data_row"] == 1
+
+
+def test_averages_without_rows_cannot_pass():
+    baseline, _, manifest = gate_fixture()
+    assert not accuracy_matrix.assess(baseline, {"top1": 1.0}, manifest)["eligible"]
+
+
+def test_frozen_script_must_still_match_the_current_scorer():
+    baseline, candidate, manifest = gate_fixture()
+    manifest["scripts"]["accuracy_matrix.py"] = "a" * 64
+    manifest.pop("sha256")
+    manifest["sha256"] = accuracy_matrix._digest(manifest)
+    baseline["manifest_sha256"] = candidate["manifest_sha256"] = manifest["sha256"]
+    report = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not report["eligible"] and any("scripts" in reason for reason in report["reasons"])
+
+
+def test_cli_assessment_keeps_regression_lines_private(tmp_path):
+    import sys
+
+    baseline, candidate, manifest = gate_fixture()
+    candidate["reports"]["abc"]["base"]["wiki"] = evaluation(
+        "abc", "base", candidate["rows"][:1], [False], "heldout-wiki.tsv"
+    )
+    paths = []
+    for name, data in zip(("baseline", "candidate", "manifest"), (baseline, candidate, manifest)):
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(data))
+        paths.append(path)
+    output = subprocess.check_output([sys.executable, "-m", "corpus.accuracy_matrix", "--assess", *paths])
+    report = json.loads(output)
+    assert not report["eligible"]
+    assert not any(text in json.dumps(report, ensure_ascii=False) for text in ("一", "乙", "yi"))
+    item = next(row for row in report["matrix"] if row["scheme"] == "abc" and row["dictionary"] == "base")
+    assert item["holdouts"]["wiki"]["regressions"][0]["data_row"] == 1
+
+
+def test_character_only_holdout_loss_blocks_default():
+    baseline, candidate, manifest = gate_fixture()
+    for side, hypothesis, matched in [(baseline, "星月", 1), (candidate, "心月", 0)]:
+        result = side["reports"]["ziguang"]["base+domain"]["lccc"]["passes"][0]
+        result["cases"][0].update(
+            hypothesis=hypothesis, reference="星云", matched=matched, ref_chars=2, exact=False, typed_keys="xkyy"
+        )
+        result["totals"].update(ref_chars=2, matched=matched, exact=0)
+    report = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not report["eligible"]
+    assert report["reasons"] == ["ziguang/base+domain/lccc: delta_chars regression"]

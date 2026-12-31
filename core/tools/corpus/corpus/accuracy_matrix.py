@@ -167,16 +167,180 @@ def ablation(root, *, lingxi=None, corpus=None):
     return results
 
 
+def _check_pair(before, after, scheme, dictionary, dataset, mapping):
+    for report in (before, after):
+        if (report["scheme"] != scheme or report["engine_config"]["scheme"] != scheme
+                or bool(report["domain"]) != (dictionary == "base+domain")
+                or not re.fullmatch("[0-9a-f]{64}", report["set_sha256"])):
+            raise ValueError("wrong configuration")
+        if mapping is None and Path(report["set"]).name != f"heldout-{dataset}.tsv":
+            raise ValueError("wrong holdout")
+        for row in report["passes"][0]["cases"]:
+            if type(row["physical_line"]) is not int or row["physical_line"] <= 0:
+                raise ValueError("invalid line")
+            if row["status"] == "skipped" and mapping is None:
+                continue
+            if (row["status"] != "evaluated" or not row["typed_keys"]
+                    or type(row["ref_chars"]) is not int or type(row["matched"]) is not int
+                    or not 0 <= row["matched"] <= row["ref_chars"] or row["ref_chars"] <= 0):
+                raise ValueError("incomplete score")
+            if mapping is not None and row["reference"] != mapping[row["data_row"]]["text"]:
+                raise ValueError("wrong frozen sample")
+    return candidate_quality.ablation_delta(before, after)
+
+
+def _acceptance(before, after, mapping, seed, path, reasons):
+    scheme, dictionary = path.split("/")
+    delta = _check_pair(before, after, scheme, dictionary, "acceptance", mapping)
+    paired = candidate_quality.compare(before, after, mapping, seed=seed)
+    buckets = paired["buckets"]
+    for name, bucket in buckets.items():
+        bucket["baseline_exact"] = bucket["both_correct"] + bucket["losses"]
+        bucket["candidate_exact"] = bucket["both_correct"] + bucket["wins"]
+        bucket["regressions"] = [row for row in delta["regressions"] if mapping[row["data_row"]]["bucket"] == name]
+        if name == "homophone":
+            if bucket["regressions"]:
+                reasons.append(f"{path}/{name}: protection regression")
+        elif bucket["wins"] <= bucket["losses"] or bucket["one_sided_p"] > 0.05:
+            reasons.append(f"{path}/{name}: no significant positive gain")
+    return buckets
+
+
+def _protection(rows, scheme, dictionary):
+    """Read the four homophones in the requested states from ablation::focus."""
+    expected = set(product(("time_word", "adverb", "mentor", "taoist"), ("cold", "you", "notify", "learned")))
+    ranks = {}
+    for row in rows:
+        key = (row["case"], row["mode"])
+        if key not in expected:
+            continue
+        if key in ranks or row["scheme"] != scheme or row["dictionary"] != dictionary:
+            raise ValueError("invalid protection pair")
+        rank = row["initial_rank"]
+        if rank is not None and (type(rank) is not int or rank < 1):
+            raise ValueError("invalid rank")
+        if row["retyped_rank"] != rank or row["retype_matches"] is not True:
+            raise ValueError("retype mismatch")
+        if rank is not None and (row["selected_rank"] != rank or row["commit_match"] is not True):
+            raise ValueError("commit mismatch")
+        ranks[key] = rank
+    if ranks.keys() != expected:
+        raise ValueError("missing protection results")
+    return ranks
+
+
+def _performance(baseline, candidate, reasons):
+    limits = {"engine_p99_ms": 5, "key_p95_ms": 5, "visible_p95_ms": 20}
+    result = {}
+    for label, side in (("baseline", baseline), ("candidate", candidate)):
+        rounds = side.get("performance")
+        if not isinstance(rounds, list):
+            rounds = []
+        if len(rounds) < 3:
+            reasons.append(f"{label}: missing performance rounds")
+        result[label] = []
+        for index, run in enumerate(rounds, 1):
+            metrics = {}
+            for key, limit in limits.items():
+                value = run.get(key) if isinstance(run, dict) else None
+                if type(value) not in (float, int) or not 0 < value < float("inf"):
+                    reasons.append(f"{label}/{index}/{key}: missing measurement")
+                else:
+                    metrics[key] = value
+                    if label == "candidate" and value > limit:
+                        reasons.append(f"{label}/{index}/{key}: exceeds limit")
+            result[label].append(metrics)
+    if len(result["baseline"]) != len(result["candidate"]):
+        reasons.append("unpaired performance rounds")
+    return result
+
+
+def _assess_cell(left, right, scheme, dictionary, mapping, seed, reasons):
+    path = f"{scheme}/{dictionary}"
+    counts = Counter(row["bucket"] for row in mapping.values())
+    cell = dict(scheme=scheme, dictionary=dictionary, buckets={}, holdouts={}, protection=None)
+    if mapping:
+        try:
+            cell["buckets"] = _acceptance(left["acceptance"], right["acceptance"], mapping, seed, path, reasons)
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+            reasons.append(f"{path}/acceptance: missing or invalid paired results")
+    for name in BUCKETS:
+        bucket = cell["buckets"].setdefault(name, {"rows": 0, "regressions": None})
+        bucket["expected"] = counts[name]
+        if not counts[name] or bucket["rows"] != counts[name]:
+            reasons.append(f"{path}/{name}: empty or incomplete acceptance bucket")
+    try:
+        before, after = (_protection(side["focus"], scheme, dictionary) for side in (left, right))
+        regressions = [dict(case=key[0], mode=key[1], before=rank, after=after[key])
+                       for key, rank in sorted(before.items()) if rank and (not after[key] or after[key] > rank)]
+        cell["protection"] = dict(rows=len(before), regressions=regressions)
+        if regressions:
+            reasons.append(f"{path}/focus: protection regression")
+    except (KeyError, TypeError, ValueError):
+        reasons.append(f"{path}/focus: missing or invalid protection results")
+    for dataset in ("wiki", "lccc"):
+        try:
+            delta = _check_pair(left[dataset], right[dataset], scheme, dictionary, dataset, None)
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError):
+            reasons.append(f"{path}/{dataset}: missing or invalid paired results")
+            continue
+        delta["baseline_exact"] = delta["exact"] - delta["delta_top1"]
+        delta["baseline_matched"] = delta["matched"] - delta["delta_chars"]
+        cell["holdouts"][dataset] = delta
+        for metric in ("delta_top1", "delta_chars"):
+            if delta[metric] < 0:
+                reasons.append(f"{path}/{dataset}: {metric} regression")
+    return cell
+
+
+def assess(baseline: dict, candidate: dict, manifest: dict) -> dict:
+    """Compare frozen acceptance rows and two cold holdouts per scheme and dictionary.
+
+    Both sides carry the original freeze rows, manifest_sha256, scripts, performance
+    rounds and reports[scheme][dictionary][acceptance|wiki|lccc|focus]. Acceptance cases
+    retain the manifest's global data_row numbers, omitting all development rows.
+    """
+    reasons = []
+    for label, side in (("baseline", baseline), ("candidate", candidate)):
+        if side.get("manifest_sha256") != manifest.get("sha256") or side.get("scripts") != manifest.get("scripts"):
+            reasons.append(f"{label}: manifest or script digest mismatch")
+        try:
+            frozen = freeze(side["rows"], manifest["seed"])
+        except (KeyError, ValueError, TypeError, AttributeError):
+            return dict(eligible=False, reasons=[f"{label}: invalid freeze inputs"], matrix=[], performance={})
+        if frozen != manifest:
+            reasons.append(f"{label}: frozen samples, manifest or current scripts differ")
+        if manifest.get("samples") != frozen["samples"] or manifest.get("matrix") != frozen["matrix"]:
+            return dict(eligible=False, reasons=reasons, matrix=[], performance={})
+    texts = {row["id"]: row["text"] for row in baseline["rows"]}
+    mapping = {row["data_row"]: dict(row, text=texts[row["id"]]) for row in manifest["samples"]
+               if row["split"] == "acceptance"}
+    results = []
+    for scheme, dictionary in product(SCHEMES, DICTIONARIES):
+        left, right = (side.get("reports", {}).get(scheme, {}).get(dictionary, {}) for side in (baseline, candidate))
+        results.append(_assess_cell(left, right, scheme, dictionary, mapping, manifest["seed"], reasons))
+    performance = _performance(baseline, candidate, reasons)
+    return dict(eligible=not reasons, reasons=reasons, matrix=results, performance=performance)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("rows", nargs="?", type=Path, help="JSON array of source-labelled samples")
     inputs.add_argument("--ablation", type=Path, help="compare control/name/work/both eval directories")
+    inputs.add_argument("--assess", type=Path, nargs=3, metavar=("BASELINE", "CANDIDATE", "MANIFEST"))
     parser.add_argument("--seed", type=int)
     parser.add_argument("--lingxi", type=Path, help="run a local eval binary before comparison")
     parser.add_argument("--corpus", type=Path, help="directory with heldout-wiki.tsv and heldout-lccc.tsv")
     args = parser.parse_args()
-    if args.ablation is not None:
+    if args.assess is not None:
+        if args.seed is not None or args.lingxi is not None or args.corpus is not None:
+            parser.error("assessment requires only the three frozen inputs")
+        try:
+            result = assess(*(json.loads(path.read_bytes()) for path in args.assess))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
+            parser.error("invalid assessment inputs")
+    elif args.ablation is not None:
         if args.seed is not None:
             parser.error("--seed applies only to freezing rows")
         result = ablation(args.ablation, lingxi=args.lingxi, corpus=args.corpus)

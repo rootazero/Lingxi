@@ -17,6 +17,11 @@ use crate::engine::Engine;
 use crate::learner::{Commit, LearnError, Learner};
 
 pub const SAMPLE_TSV: &str = include_str!("../../../assets/sample/sample.tsv");
+
+/// Singletons remain selectable, but the four stronger words keep 我爱 out of the
+/// static N-best sentences. Its private identity must come from expression recall.
+pub const EXPRESSION_RECALL_TSV: &str = "我\two\t100\n爱\tai\t100\n好\thao\t100\n\
+    我碍\two ai\t10000\n我艾\two ai\t10000\n我矮\two ai\t10000\n我唉\two ai\t10000\n";
 pub const SAMPLE_BIGRAM_TSV: &str = include_str!("../../../assets/sample/sample-bigram.tsv");
 
 pub fn sample_dictionary() -> Dictionary {

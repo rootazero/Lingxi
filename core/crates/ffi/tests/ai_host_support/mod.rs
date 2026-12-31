@@ -269,12 +269,28 @@ pub unsafe fn assert_batch_header(
     assert_eq!(b.identity.client_token, expected_identity.client_token);
 }
 
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct ReplayCandidate {
+    pub text: String,
+    pub key_span: u32,
+    pub kind: u32,
+    pub source: u32,
+    pub flags: u32,
+}
+
+// Failing equality checks must not dump dictionary windows.
+impl std::fmt::Debug for ReplayCandidate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<candidate>")
+    }
+}
+
 /// Copy the window before the next host event invalidates the borrowed frame.
 // Avoid Debug so a failing archive assertion cannot print candidate or commit text.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReplayPage {
     pub start: u32,
-    pub texts: Vec<String>,
+    pub candidates: Vec<ReplayCandidate>,
     pub more: bool,
     pub commit: String,
 }
@@ -296,8 +312,14 @@ impl HostHandle {
                 ..noop_refresh()
             });
             assert!(next.start > last.start, "page did not advance");
-            assert_eq!(next.start as usize, last.start as usize + last.texts.len());
-            assert!(!next.texts.is_empty(), "has_more promised another item");
+            assert_eq!(
+                next.start as usize,
+                last.start as usize + last.candidates.len()
+            );
+            assert!(
+                !next.candidates.is_empty(),
+                "has_more promised another item"
+            );
             pages.push(next);
         }
         pages
@@ -310,7 +332,18 @@ impl ReplayPage {
         unsafe {
             ReplayPage {
                 start: (*frame).window_start,
-                texts: frame_texts(frame),
+                candidates: (0..(*frame).candidate_count as usize)
+                    .map(|i| {
+                        let item = &*(*frame).candidates_ptr.add(i);
+                        ReplayCandidate {
+                            text: candidate_text(item),
+                            key_span: item.key_span,
+                            kind: item.kind,
+                            source: item.source,
+                            flags: item.flags,
+                        }
+                    })
+                    .collect(),
                 more: (*frame).has_more != 0,
                 commit: frame_commit(frame),
             }

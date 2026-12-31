@@ -983,7 +983,10 @@ impl Engine {
     /// `Scorer` 的个人插值，也不读取 learner 的 n-gram。宿主负责 debounce、过期和异步
     /// 调度；core 不创建 prediction worker 或运行时任务。
     pub fn predictions(&self, limit: usize) -> Vec<Candidate> {
-        let (Some(lm), Some(word)) = (self.base.lm.as_ref(), self.context_word()) else {
+        let previous = self
+            .context_word()
+            .or_else(|| self.last_commit.as_ref().map(|w| w.id));
+        let (Some(lm), Some(word)) = (self.base.lm.as_ref(), previous) else {
             return Vec::new();
         };
         let lexicon = self.lexicon();
@@ -1011,7 +1014,7 @@ impl Engine {
         Lexicon::with_domain(&self.base.dict, self.base.domain.as_ref(), user)
     }
 
-    /// 计分器：词图、前缀候选、补全与 explain 共用；带 learner 的用户词与个人分。
+    /// 计分器：词图、前缀候选、补全与 explain 共用；只取 learner 的固定用户词。
     pub(crate) fn scorer(&self) -> Scorer<'_> {
         engine_scorer(&self.base, &self.learner, &self.config)
             .with_joined_words(self.context_word(), &self.joined_words)
@@ -1038,8 +1041,7 @@ impl Engine {
             .auxiliary_candidates
             .clone()
             .unwrap_or_else(|| self.base_candidate_evidence());
-        let candidates =
-            self.personal_candidates(frozen.candidates, &frozen.pool, &frozen.sentences);
+        let candidates = self.personal_candidates(frozen.candidates, &frozen.pool);
         let candidates = self.apply_selection_evidence(candidates);
         (
             frozen.sentences,
@@ -1165,7 +1167,7 @@ impl Engine {
             self.config.emoji_candidates_enabled,
             CandidatePolicy::ShuangpinFallback,
         );
-        let candidates = self.personal_candidates(candidates, &fallback, &[]);
+        let candidates = self.personal_candidates(candidates, &fallback);
         Some(
             sort_and_place_resources(candidates, ResourcePolicy::ShuangpinFallback)
                 .into_iter()
@@ -1175,9 +1177,8 @@ impl Engine {
     }
 
     fn context_word(&self) -> Option<WordId> {
-        self.composition
-            .last_word()
-            .or(self.last_commit.as_ref().map(|w| w.id))
+        // Independent commits remain available to predictions and learning only.
+        self.composition.last_word()
     }
 
     fn context(&self) -> Context {
@@ -1422,14 +1423,14 @@ impl Engine {
     }
 }
 
-/// 引擎的计分器（带 learner 的用户词与个人分）。只借 base、learner、config 三个字段：`scorer()`
+/// 引擎的计分器（只取 learner 的固定用户词）。只借 base、learner、config 三个字段：`scorer()`
 /// 与重建词图（同时可变借用 `lattice`）共用这一处构造。
 fn engine_scorer<'a>(
     base: &'a Base,
     learner: &'a Option<Box<dyn Learner>>,
     config: &EngineConfig,
 ) -> Scorer<'a> {
-    Scorer::for_engine(base, learner.as_deref(), config)
+    Scorer::for_search(base, learner.as_deref(), config)
 }
 
 fn segment_last_word(segment: &Segment) -> Option<LastWord> {

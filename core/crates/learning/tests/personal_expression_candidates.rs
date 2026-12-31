@@ -73,7 +73,7 @@ fn personal_expression_head_preserves_l2_pinyin_without_a_lattice_sentence() {
         (
             "quanpin",
             "haohaohaohaohaohaohaohaohao",
-            "好好好好好好好好好",
+            "好好好好好好好好浩",
             "hao hao hao hao hao hao hao hao hao",
         ),
     ] {
@@ -117,20 +117,24 @@ fn learned_expression_is_selectable_without_ai() {
     let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
     confirm(
         &mut learner,
-        "好好好好好好好好好",
+        "好好好好好好好好浩",
         "hao hao hao hao hao hao hao hao hao",
     );
     let mut engine = engine(learner, "quanpin");
     type_keys(&mut engine, "haohaohaohaohaohaohaohaohao");
-    let candidate = &engine.frame().candidates[0];
-    assert_eq!(engine.resolve(&candidate.text), "好好好好好好好好好");
+    let candidates = engine.candidates(0, 100);
+    let candidate = candidates
+        .iter()
+        .find(|c| engine.resolve(&c.text) == "好好好好好好好好浩")
+        .unwrap();
+    assert_eq!(engine.resolve(&candidate.text), "好好好好好好好好浩");
     assert!(matches!(
         candidate.kind,
         CandidateKind::PersonalExpression { .. }
     ));
     assert!(matches!(candidate.text, TextRef::Owned(_)));
-    let frame = choose(&mut engine, "好好好好好好好好好");
-    assert_eq!(frame.commit.as_deref(), Some("好好好好好好好好好"));
+    let frame = choose(&mut engine, "好好好好好好好好浩");
+    assert_eq!(frame.commit.as_deref(), Some("好好好好好好好好浩"));
     assert_eq!(
         frame.confirmed_expression.unwrap().syllables,
         key("hao hao hao hao hao hao hao hao hao")
@@ -203,9 +207,9 @@ fn short_range_alias_is_owned_personal_candidate() {
     for raw in ["hh", "haoha", "haohao"] {
         let dir = tempfile::tempdir().unwrap();
         let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
-        confirm(&mut learner, "好好", "hao hao");
+        confirm(&mut learner, "好浩", "hao hao");
         let view = learner.user_words().unwrap();
-        let id = view.find(&key("hao hao"), "好好").unwrap();
+        let id = view.find(&key("hao hao"), "好浩").unwrap();
         assert!(view.is_personal_expression(id));
         assert!(!view.is_personal_expression(u32::MAX));
         let mut engine = engine(learner, "quanpin");
@@ -218,7 +222,7 @@ fn short_range_alias_is_owned_personal_candidate() {
         );
         let found = candidates
             .into_iter()
-            .filter(|c| engine.resolve(&c.text) == "好好")
+            .filter(|c| engine.resolve(&c.text) == "好浩")
             .collect::<Vec<_>>();
         assert_eq!(found.len(), 1);
         assert!(
@@ -226,7 +230,7 @@ fn short_range_alias_is_owned_personal_candidate() {
             "{raw}"
         );
         assert_eq!(
-            choose(&mut engine, "好好")
+            choose(&mut engine, "好浩")
                 .confirmed_expression
                 .unwrap()
                 .syllables,
@@ -315,12 +319,13 @@ fn capped_bucket_and_static_duplicate_keep_source_ownership() {
     for text in ["好好", "好号", "好浩", "号好", "浩好", "号浩"] {
         confirm(&mut learner, text, "hao hao");
     }
-    let expected = learner
+    let mut expected = learner
         .personal_expressions(&key("hao hao"))
         .into_iter()
         .map(|row| row.text)
         .collect::<Vec<_>>();
     assert_eq!(expected.len(), 4);
+    expected.sort();
     let mut engine = engine(learner, "quanpin");
     type_keys(&mut engine, "hh");
     let actual = engine

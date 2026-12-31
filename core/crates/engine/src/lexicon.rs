@@ -117,6 +117,13 @@ impl<'a> Lexicon<'a> {
         Lexicon { base, domain, user }
     }
 
+    pub(crate) fn is_personal_expression(&self, id: WordId) -> bool {
+        is_user(id)
+            && self
+                .user
+                .is_some_and(|view| view.is_personal_expression(user_index(id)))
+    }
+
     /// 按 (一元降序, id 升序) 取基础候选，再用扩展候选补足 `base_limit`。
     /// 用户词全部追加，不参与静态预算。前缀候选传 `usize::MAX`。
     pub fn lookup(&self, specs: &[SyllableSpec], base_limit: usize) -> Vec<WordId> {

@@ -243,6 +243,17 @@ fn order(a: &PartialPath, b: &PartialPath) -> std::cmp::Ordering {
         .then(b.exact_keys.cmp(&a.exact_keys))
         .then(a.last_word().cmp(&b.last_word()))
         .then(a.back.cmp(&b.back))
+        .then_with(|| {
+            let (Some(a), Some(b)) = (&a.arc, &b.arc) else {
+                return std::cmp::Ordering::Equal;
+            };
+            a.tail
+                .cmp(&b.tail)
+                .then_with(|| a.bounds.cmp(&b.bounds))
+                .then(a.spelling.abbrev.cmp(&b.spelling.abbrev))
+                .then(a.spelling.partial.cmp(&b.spelling.partial))
+                .then(a.spelling.fuzzy.cmp(&b.spelling.fuzzy))
+        })
 }
 
 /// 按 `order` 排好，按状态保留有界的不同输出历史，截到 `width`。
@@ -761,39 +772,5 @@ mod tests {
         assert_eq!(node.best(1).len(), 1);
     }
 
-    #[test]
-    #[allow(clippy::type_complexity)]
-    fn ordering_is_deterministic_on_ties() {
-        let node = node(
-            vec![
-                path(-1.0, (0, 1), arc(0, Some(5), false)),
-                path(-1.0, (0, 0), arc(0, Some(5), false)),
-                path(-1.0, (0, 0), arc(0, Some(4), false)),
-            ],
-            8,
-        );
-        let keys: Vec<(Option<WordId>, Option<(usize, usize)>)> = node
-            .paths
-            .iter()
-            .map(|p| (p.arc.as_ref().unwrap().word, p.back))
-            .collect();
-        assert_eq!(keys, vec![(Some(4), Some((0, 0))), (Some(5), Some((0, 0)))]);
-    }
-
-    #[test]
-    fn exact_keys_break_score_ties_before_word_id() {
-        let mut fewer = path(-1.0, (0, 0), arc(0, Some(1), false));
-        fewer.exact_keys = 1;
-        let mut more = path(-1.0, (0, 1), arc(0, Some(9), false));
-        more.exact_keys = 3;
-        let better = path(-0.5, (0, 2), arc(0, Some(5), false));
-        let node = node(vec![fewer, more, better], 8);
-        let words: Vec<Option<WordId>> = node
-            .paths
-            .iter()
-            .map(|p| p.arc.as_ref().unwrap().word)
-            .collect();
-        // 分数优先；同分 -1.0 时精确键多的（9）先于词 id 小的（1）
-        assert_eq!(words, vec![Some(5), Some(9), Some(1)]);
-    }
+    mod ties;
 }

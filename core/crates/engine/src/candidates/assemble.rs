@@ -385,6 +385,10 @@ fn ranked_source(
     full_span: usize,
     generation: usize,
 ) -> Option<CandidateEvidence> {
+    // The engine projects derived aliases separately, after static resource anchors.
+    if lexicon.is_personal_expression(r.word_id) {
+        return None;
+    }
     let text = lexicon.text(r.word_id)?;
     let kind = ranked_kind(r);
     Some(

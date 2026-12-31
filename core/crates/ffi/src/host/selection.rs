@@ -428,7 +428,7 @@ mod personal_expression_tests {
             let inner = unsafe { &mut *host.cast::<LxHostInner>() };
             inner.engine = engine::Engine::new(
                 engine::Base::from_dictionary(
-                    dict::Dictionary::parse_tsv("好\thao\t100\n").unwrap(),
+                    dict::Dictionary::parse_tsv("号\thao\t100\n").unwrap(),
                 ),
                 engine::EngineConfig::default(),
             )

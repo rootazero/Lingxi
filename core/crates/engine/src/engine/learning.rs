@@ -605,7 +605,8 @@ mod tests {
         drop(obs);
         assert_eq!(view(&engine), before, "合成、preedit 与候选一字不动");
         assert!(weight_of(&engine, "豪") > 0.0, "统计也没被动过");
-        assert_ne!(engine.context(), Context::Start, "Deferred 连前文都不动");
+        assert!(engine.last_commit.is_some(), "Deferred 连前文都不动");
+        assert_eq!(engine.context(), Context::Start);
     }
 
     #[test]
@@ -763,20 +764,16 @@ mod tests {
         );
         type_keys(&mut engine, "haode");
         select_first(&mut engine);
-        assert!(
-            matches!(engine.context(), Context::Word(_)),
-            "上屏后引擎记着前文"
-        );
-        assert!(
-            matches!(engine.lattice.context(), Context::Word(_)),
-            "增量建图的起点词图也带着旧前文"
-        );
+        assert!(engine.last_commit.is_some(), "上屏后引擎记着前文");
+        assert_eq!(engine.context(), Context::Start);
+        assert_eq!(engine.lattice.context(), Context::Start);
 
         assert_eq!(
             engine.clear_learning_statistics().unwrap(),
             MaintainOutcome::Unchanged
         );
-        assert_eq!(engine.context(), Context::Start, "前文被清掉");
+        assert!(engine.last_commit.is_none());
+        assert_eq!(engine.context(), Context::Start);
         assert_eq!(
             engine.lattice.context(),
             Context::Start,

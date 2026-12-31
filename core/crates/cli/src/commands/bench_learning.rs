@@ -273,6 +273,7 @@ fn parts(base: &Base, scheme: &InputScheme) -> Result<Vec<Part>, Box<dyn std::er
 }
 
 fn target(
+    probe: &mut Engine,
     base: &Base,
     learner: &FileLearner,
     symbols: &[Part],
@@ -288,7 +289,14 @@ fn target(
                     .user_words()
                     .is_none_or(|book| book.find(&key, &text).is_none())
             {
-                return Ok((a.clone(), b.clone()));
+                // A composed sentence already owns its identity. Choose a genuinely new
+                // expression so this benchmark still tests private recall after admission.
+                probe.reset();
+                type_keys(probe, &a.keys);
+                type_keys(probe, &b.keys);
+                if selection(probe, &text).is_err() {
+                    return Ok((a.clone(), b.clone()));
+                }
             }
         }
     }
@@ -537,6 +545,9 @@ fn churn(
     }
     engine.reset();
     type_keys(engine, &keys);
+    if selection(engine, &expected).is_ok() {
+        return Ok(None);
+    }
     for part in &parts[..parts.len() - 1] {
         let index = selection(engine, &part.text)?;
         if engine.handle(KeyEvent::Select(index)).commit.is_some() {
@@ -584,8 +595,16 @@ pub fn run(options: &Options) -> CommandResult {
         )
         .into());
     }
-    let (a, b) = target(&base, &baseline, &symbols, None)?;
-    let (c, d) = target(&base, &baseline, &symbols, Some(&Part::joined(&a, &b)))?;
+    let mut probe = trial(options, &scheme, LearnerConfig::default(), None)?;
+    let (a, b) = target(&mut probe.engine, &base, &baseline, &symbols, None)?;
+    let (c, d) = target(
+        &mut probe.engine,
+        &base,
+        &baseline,
+        &symbols,
+        Some(&Part::joined(&a, &b)),
+    )?;
+    drop(probe);
     let mut report = String::new();
     writeln!(
         report,
@@ -760,7 +779,7 @@ mod tests {
     fn measured_learner_recalls_confirmed_expression_beyond_legacy_word_limit() {
         let tmp = tempfile::tempdir().unwrap();
         let dict = engine::testkit::write_sample_lx(tmp.path());
-        let text = "好".repeat(9);
+        let text = "浩".repeat(9);
         std::fs::write(
             tmp.path().join("expressions-v1.tsv"),
             format!("# learning v1 tick=1\nhao hao hao hao hao hao hao hao hao\t{text}\t1\t1\n"),

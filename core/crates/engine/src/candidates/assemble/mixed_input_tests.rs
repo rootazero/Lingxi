@@ -820,7 +820,8 @@ fn resources_are_placed_after_the_final_core_sort() {
         .iter()
         .map(|entry| entry.stable.text.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(texts, ["个人", "乙", "甲", "Aaa"]);
+    // A new personal entry follows the static leader. Both exact words precede English.
+    assert_eq!(texts, ["乙", "个人", "甲", "Aaa"]);
 }
 #[test]
 fn all_exact_words_precede_english_across_page_sizes() {

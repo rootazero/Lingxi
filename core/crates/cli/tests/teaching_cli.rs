@@ -126,7 +126,7 @@ fn learner_config_is_used_in_teach_and_reopen() {
 }
 
 #[test]
-fn learner_config_mu_zero_disables_personal_ranking_on_mount() {
+fn mounted_learner_mu_does_not_change_static_ranking() {
     let dir = tempfile::tempdir().unwrap();
     let dict = engine::testkit::write_sample_lx(dir.path());
     let learner = dir.path().join("learner");
@@ -154,7 +154,7 @@ fn learner_config_mu_zero_disables_personal_ranking_on_mount() {
         .output()
         .unwrap();
     assert!(default.status.success() && zero.status.success());
-    assert!(String::from_utf8_lossy(&default.stdout).contains("top1 100.00% (1/1)"));
+    assert!(String::from_utf8_lossy(&default.stdout).contains("top1 0.00% (0/1)"));
     assert!(String::from_utf8_lossy(&zero.stdout).contains("top1 0.00% (0/1)"));
 }
 

@@ -25,20 +25,8 @@ impl Engine {
 
     pub(super) fn apply_selection_evidence(
         &self,
-        mut entries: Vec<crate::candidates::evidence::CandidateEvidence>,
+        entries: Vec<crate::candidates::evidence::CandidateEvidence>,
     ) -> Vec<crate::candidates::evidence::CandidateEvidence> {
-        // Word prefix_score already contains learning. Only a multi-word Sentence adds its
-        // whole-expression heat here; personal rows have already done that comparison.
-        for entry in &mut entries {
-            if entry.candidate.kind == crate::CandidateKind::Sentence {
-                entry.score.effective += self
-                    .learner
-                    .as_ref()
-                    .map(|l| l.weight(&entry.stable.text))
-                    .filter(|weight| weight.is_finite())
-                    .unwrap_or(0.0);
-            }
-        }
         let mut entries = crate::candidates::evidence::merge_evidence(entries);
         let readings = self.exact_selection_readings(self.keys());
         let eligible: Vec<_> = entries
@@ -64,8 +52,6 @@ impl Engine {
             _ => Vec::new(),
         };
         let context = selection_context(readings, &stored, &eligible);
-        let scorer = self.scorer();
-        let context_word = self.context();
         for entry in &mut entries {
             if entry
                 .stable
@@ -84,43 +70,8 @@ impl Engine {
             {
                 entry.established_tick = Some(preferred.established_tick);
             }
-            let complete =
-                entry.coverage.full && entry.coverage.complete && entry.coverage.exact_reading;
-            entry.unlearned = if complete {
-                self.unlearned_score(entry, &scorer, context_word)
-            } else {
-                None
-            };
         }
         entries
-    }
-
-    /// The score this candidate would have without personal learning, when it can be known.
-    /// Learned expressions have no static score: only an established preference ranks them first.
-    fn unlearned_score(
-        &self,
-        entry: &crate::candidates::evidence::CandidateEvidence,
-        scorer: &crate::scorer::Scorer<'_>,
-        context: crate::scorer::Context,
-    ) -> Option<f32> {
-        let effective = entry.score.effective;
-        match entry.candidate.kind {
-            crate::CandidateKind::Word | crate::CandidateKind::Char => entry
-                .stable
-                .word_id
-                .map(|word| effective - scorer.learning_lift(context, word)),
-            crate::CandidateKind::Sentence => Some(
-                effective
-                    - self
-                        .learner
-                        .as_ref()
-                        .map(|l| l.weight(&entry.stable.text))
-                        .filter(|weight| weight.is_finite())
-                        .unwrap_or(0.0),
-            ),
-            crate::CandidateKind::PersonalExpression { .. } => Some(f32::NEG_INFINITY),
-            _ => None,
-        }
     }
 
     /// Does not change the current frame, revision or the threshold captured by an in-flight input.

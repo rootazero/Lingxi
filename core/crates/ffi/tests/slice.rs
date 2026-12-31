@@ -353,7 +353,7 @@ fn frozen_navigation_does_not_move_selected_expression() {
         ),
     ] {
         let (dir, dict) = sample_dict();
-        std::fs::write(&dict, "好\thao\t100\n").unwrap();
+        std::fs::write(&dict, "号\thao\t100\n").unwrap();
         let learn = dir.path().join("learn");
         std::fs::create_dir(&learn).unwrap();
         std::fs::write(

@@ -452,3 +452,109 @@ fn zero_threshold_never_promotes_and_hides_existing_preferences_until_reenabled(
     type_keys(&mut e, "haohao");
     assert_eq!(head(&e), "豪豪");
 }
+
+#[test]
+fn one_pending_vote_keeps_every_candidate_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let dictionary = engine::Dictionary::parse_tsv(
+        "先\txian\t10000\n线\txian\t102\n县\txian\t101\n现\txian\t100\n",
+    )
+    .unwrap();
+    let mut e = Engine::new(
+        Base::from_dictionary(dictionary),
+        EngineConfig::new(InputScheme::QuanPin),
+    )
+    .with_learner(Box::new(FileLearner::open(
+        dir.path(),
+        LearnerConfig::default(),
+    )));
+    e.set_selection_threshold(SelectionThreshold::try_from(2).unwrap());
+    type_keys(&mut e, "xian");
+    let cold = e.candidates(0, 100);
+    assert_eq!(
+        cold.iter().map(|c| e.resolve(&c.text)).collect::<Vec<_>>(),
+        ["先", "线", "县", "现"]
+    );
+    assert_eq!(
+        choose(&mut e, "现").confirmed_expression.unwrap().text,
+        "现"
+    );
+    e.reset();
+    type_keys(&mut e, "xian");
+    assert_eq!(e.current_selection_preference(), None);
+    assert_eq!(e.candidates(0, 100), cold);
+}
+
+#[test]
+fn confirming_an_existing_sentence_keeps_the_base_identity_and_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::new(
+        Base::from_tsv("我\two\t100\n爱\tai\t100\n").unwrap(),
+        EngineConfig::new(InputScheme::QuanPin),
+    )
+    .with_learner(Box::new(FileLearner::open(
+        dir.path(),
+        LearnerConfig::default(),
+    )));
+    e.set_selection_threshold(SelectionThreshold::try_from(2).unwrap());
+    type_keys(&mut e, "woai");
+    let cold = e.candidates(0, usize::MAX);
+    assert_eq!(cold[0].kind, CandidateKind::Sentence);
+    assert_eq!(cold[0].key_span, 4);
+    for _ in 0..2 {
+        let confirmed = choose(&mut e, "我爱").confirmed_expression.unwrap();
+        assert_eq!(confirmed.syllables, reading("wo ai"));
+        e.reset();
+        type_keys(&mut e, "woai");
+        assert_eq!(e.candidates(0, usize::MAX), cold);
+    }
+}
+
+#[test]
+fn promoting_a_word_moves_only_that_word_even_with_a_leading_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::new(Base::from_tsv(
+        "好好好\thao hao hao\t10000\n豪豪豪\thao hao hao\t10\n好好\thao hao\t1000\n豪豪\thao hao\t1\n好\thao\t100\n",
+    ).unwrap(), EngineConfig::new(InputScheme::QuanPin))
+        .with_learner(Box::new(FileLearner::open(dir.path(), LearnerConfig::default())));
+    e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+    type_keys(&mut e, "haohaohao");
+    let mut expected = e.candidates(0, usize::MAX);
+    assert_eq!(e.resolve(&expected[0].text), "好好好");
+    assert_eq!(e.resolve(&expected[1].text), "好好");
+    let at = expected
+        .iter()
+        .position(|c| e.resolve(&c.text) == "豪豪豪")
+        .unwrap();
+    expected[..=at].rotate_right(1);
+    choose(&mut e, "豪豪豪");
+    e.reset();
+    type_keys(&mut e, "haohaohao");
+    assert_eq!(e.candidates(0, usize::MAX), expected);
+}
+
+#[test]
+fn unpreferred_personal_expression_cannot_displace_a_rare_exact_word() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("expressions-v1.tsv"),
+        "# learning v1 tick=4\nhao hao\t豪豪\t4\t4\n",
+    )
+    .unwrap();
+    let mut e = Engine::new(
+        Base::from_tsv("好好\thao hao\t1\n我\two\t100000000\n").unwrap(),
+        EngineConfig::new(InputScheme::QuanPin),
+    )
+    .with_learner(Box::new(FileLearner::open(
+        dir.path(),
+        LearnerConfig::default(),
+    )));
+    type_keys(&mut e, "haohao");
+    let frame = e.frame();
+    assert_eq!(e.resolve(&frame.candidates[0].text), "好好");
+    assert_eq!(e.resolve(&frame.candidates[1].text), "豪豪");
+    assert!(matches!(
+        frame.candidates[1].kind,
+        CandidateKind::PersonalExpression { .. }
+    ));
+}

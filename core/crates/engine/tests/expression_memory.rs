@@ -8,11 +8,7 @@ use engine::{
 
 fn setup() -> Engine {
     Engine::new(
-        Base::from_dictionary(user_dictionary(&[
-            ("我", "wo"),
-            ("爱", "ai"),
-            ("好", "hao"),
-        ])),
+        Base::from_tsv(engine::testkit::EXPRESSION_RECALL_TSV).unwrap(),
         EngineConfig::new(InputScheme::QuanPin),
     )
     .with_learner(Box::new(FakeLearner::default()))
@@ -78,11 +74,7 @@ impl Learner for ExpressionLearner {
 #[test]
 fn passive_expression_uses_do_not_override_stronger_static_score() {
     let mut engine = Engine::new(
-        Base::from_dictionary(user_dictionary(&[
-            ("我", "wo"),
-            ("爱", "ai"),
-            ("我碍", "wo ai"),
-        ])),
+        Base::from_dictionary(user_dictionary(&[("我", "wo"), ("我碍", "wo ai")])),
         EngineConfig::new(InputScheme::QuanPin),
     )
     .with_learner(Box::new(ExpressionLearner {
@@ -142,14 +134,14 @@ fn personal_expression_matching_static_text_is_emitted_once() {
 #[test]
 fn equal_personal_evidence_uses_a_deterministic_text_tie() {
     let mut engine = Engine::new(
-        Base::from_dictionary(user_dictionary(&[("我", "wo"), ("爱", "ai")])),
+        Base::from_dictionary(user_dictionary(&[("我", "wo"), ("艾", "ai")])),
         EngineConfig::new(InputScheme::QuanPin),
     )
     .with_learner(Box::new(ExpressionLearner {
         expressions: vec![
             PersonalExpression {
-                text: "我阿".into(),
-                syllables: vec![syllable_id("wo").unwrap(), syllable_id("a").unwrap()],
+                text: "我隘".into(),
+                syllables: vec![syllable_id("wo").unwrap(), syllable_id("ai").unwrap()],
                 uses: 1,
                 last_tick: 1,
             },
@@ -169,7 +161,7 @@ fn equal_personal_evidence_uses_a_deterministic_text_tie() {
         .filter(|candidate| matches!(candidate.kind, CandidateKind::PersonalExpression { .. }))
         .map(|candidate| engine.resolve(&candidate.text).to_owned())
         .collect::<Vec<_>>();
-    assert_eq!(personal, ["我爱", "我阿"]);
+    assert_eq!(personal, ["我爱", "我隘"]);
 }
 
 #[test]

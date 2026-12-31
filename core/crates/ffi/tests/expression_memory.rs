@@ -32,7 +32,7 @@ impl Host {
     fn with_seed(expressions: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let dict = dir.path().join("sample.lx");
-        Base::from_tsv("我\two\t100\n爱\tai\t100\n好\thao\t100\n")
+        Base::from_tsv(engine::testkit::EXPRESSION_RECALL_TSV)
             .unwrap()
             .dict
             .save(&dict, 1)

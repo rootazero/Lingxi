@@ -49,7 +49,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 #[test]
-fn a_mounted_learner_flips_a_sentence_and_never_writes() {
+fn a_mounted_learner_preserves_static_sentences_and_never_writes() {
     let tmp = tempfile::tempdir().unwrap();
     let lx = sample_lm(tmp.path());
     let learn_dir = tmp.path().join("learn");
@@ -80,12 +80,8 @@ fn a_mounted_learner_flips_a_sentence_and_never_writes() {
         report.to_str().unwrap(),
     ]);
     assert!(on.status.success(), "{}", stderr(&on));
-    // 固定件的个人二元「你好 → 得」把首选从「你好的」翻成「你好得」
-    assert!(
-        stdout(&on).contains("top1 100.00% (1/1)"),
-        "{}",
-        stdout(&on)
-    );
+    // The mounted 你好 → 得 transition must leave the static result unchanged.
+    assert!(stdout(&on).contains("top1 0.00% (0/1)"), "{}", stdout(&on));
     let md = std::fs::read_to_string(&report).unwrap();
     assert!(md.contains("learning off"), "{md}");
     assert!(md.contains("用户词 1、计数 3、n-gram 1"), "{md}");
@@ -102,7 +98,7 @@ fn a_mounted_learner_flips_a_sentence_and_never_writes() {
         "on",
     ]);
     assert!(learning_on.status.success(), "{}", stderr(&learning_on));
-    assert!(stdout(&learning_on).contains("top1 100.00% (1/1)"));
+    assert!(stdout(&learning_on).contains("top1 0.00% (0/1)"));
     assert_eq!(snapshot(&learn_dir), before, "the mount never persists");
 }
 

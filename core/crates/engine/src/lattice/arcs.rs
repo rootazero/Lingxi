@@ -99,6 +99,11 @@ pub fn arcs_into(
             },
         };
         for word in words {
+            // Derived aliases are recalled against the input separately. Even an initial
+            // full match becomes a prefix arc as soon as another key is appended.
+            if lexicon.is_personal_expression(word) {
+                continue;
+            }
             arcs.push(Arc {
                 start,
                 end,

@@ -83,7 +83,7 @@ fn same_text_sentence_commits_as_one_selected_user_word() {
     ] {
         let learner = with_split_haode();
         let log = learner.log.clone();
-        let mut engine = Engine::new(sample_base_with_lm(), EngineConfig::new(scheme))
+        let mut engine = Engine::new(sample_base_with_lm(), EngineConfig::new(scheme.clone()))
             .with_learner(Box::new(learner));
         let frame = type_keys(&mut engine, keys);
         let index = frame
@@ -91,7 +91,10 @@ fn same_text_sentence_commits_as_one_selected_user_word() {
             .iter()
             .position(|c| engine.resolve(&c.text) == "豪的")
             .unwrap();
-        assert!(index < 3, "same-text sentence stays in its original tier");
+        let mut cold = Engine::new(sample_base_with_lm(), EngineConfig::new(scheme))
+            .with_learner(Box::new(with_user(&[("豪的", "hao de")])));
+        let cold_frame = type_keys(&mut cold, keys);
+        assert_eq!(frame.candidates, cold_frame.candidates);
         let candidate = &frame.candidates[index];
         assert!(matches!(candidate.text, TextRef::Static { word_id } if word_id == user_id(0)));
         assert_eq!(candidate.kind, CandidateKind::Word);
@@ -275,7 +278,7 @@ fn learning_off_still_tracks_the_last_commit_and_scores_user_words() {
     engine.handle(KeyEvent::Space);
     assert!(log.commits().is_empty());
     assert_eq!(engine.last_commit().map(|w| w.text.as_str()), Some("我"));
-    // Pausing writes retains the existing personal bigram contribution and user lexicon.
+    // Pausing writes retains user words without bringing personal bigrams into search.
     engine.reset();
     let frame = type_keys(&mut engine, "haodeni");
     assert!(
@@ -286,8 +289,8 @@ fn learning_off_still_tracks_the_last_commit_and_scores_user_words() {
     );
     assert_eq!(
         engine.resolve(&frame.candidates[0].text),
-        "豪的你",
-        "personal bigram still scores the sentence while learning is paused"
+        "好的你",
+        "paused learning must also retain the static head"
     );
     assert!(log.commits().is_empty());
 }
@@ -598,7 +601,7 @@ fn user_word_without_active_preference_competes_by_score_in_prefix_tier() {
 }
 
 #[test]
-fn a_personal_bigram_flips_a_sentence_and_shows_in_explain() {
+fn a_personal_bigram_changes_neither_sentence_nor_explain() {
     let mut plain = Engine::new(sample_base_with_lm(), quanpin());
     let frame = type_keys(&mut plain, "woxian");
     assert_eq!(plain.resolve(&frame.candidates[0].text), "我线");
@@ -611,15 +614,16 @@ fn a_personal_bigram_flips_a_sentence_and_shows_in_explain() {
     };
     let mut engine = engine_with(learner, true);
     let frame = type_keys(&mut engine, "woxian");
-    assert_eq!(engine.resolve(&frame.candidates[0].text), "我先");
-    let explain = engine.explain();
-    assert_eq!(explain.chosen[1].text, "先");
-    // 静态分是一元 + 回退（约 −7.86）；插值后约 −0.79
-    assert!(explain.chosen[1].transition > -1.0, "{:?}", explain.chosen);
+    assert_eq!(engine.resolve(&frame.candidates[0].text), "我线");
+    assert_eq!(
+        engine.candidates(0, usize::MAX),
+        plain.candidates(0, usize::MAX)
+    );
+    assert_eq!(engine.explain().chosen, plain.explain().chosen);
 }
 
 #[test]
-fn a_sentence_start_personal_bigram_lifts_but_does_not_take_the_first_candidate() {
+fn a_sentence_start_personal_bigram_leaves_all_positions_unchanged() {
     let mut plain = Engine::new(sample_base_with_lm(), quanpin());
     let frame = type_keys(&mut plain, "hao");
     let head = plain.resolve(&frame.candidates[0].text).to_string();
@@ -639,15 +643,18 @@ fn a_sentence_start_personal_bigram_lifts_but_does_not_take_the_first_candidate(
     let mut engine = engine_with(learner, true);
     type_keys(&mut engine, "wo");
     engine.handle(KeyEvent::Space);
-    // 前文是「我」：句首那一对不适用
+    // Compare both after an independent commit and after reset.
     let frame = type_keys(&mut engine, "hao");
     assert_ne!(engine.resolve(&frame.candidates[0].text), "豪");
     engine.handle(KeyEvent::Escape);
     engine.reset();
     let frame = type_keys(&mut engine, "hao");
-    // Learning reorders, but only an established explicit-pick preference replaces the head.
+    assert_eq!(
+        engine.candidates(0, usize::MAX),
+        plain.candidates(0, usize::MAX)
+    );
     assert_eq!(engine.resolve(&frame.candidates[0].text), head);
-    assert!(position(&engine, &frame) < unlearned);
+    assert_eq!(position(&engine, &frame), unlearned);
 }
 
 #[test]
@@ -656,7 +663,7 @@ fn predictions_after_a_user_word_are_empty_not_a_panic() {
     type_keys(&mut engine, "haode");
     select_text(&mut engine, "豪的");
     assert!(engine.predictions(5).is_empty());
-    // 下一次合成以用户词为首词上下文（bigram 查不到，回退），照常出候选
+    // 下一次独立合成从句首起算。
     let frame = type_keys(&mut engine, "ni");
     assert_eq!(engine.resolve(&frame.candidates[0].text), "你");
 }
@@ -724,7 +731,7 @@ fn local_heat_is_not_full_reading_preference() {
 }
 
 #[test]
-fn local_user_word_lifts_sentence_transition_once() {
+fn local_user_word_heat_preserves_the_static_transition() {
     let trace = |weight| {
         let mut learner = with_user(&[("豪匠", "hao jiang")]);
         learner.weights.insert("豪匠".into(), weight);
@@ -743,5 +750,5 @@ fn local_user_word_lifts_sentence_transition_once() {
         assert_eq!(arcs[1].key_range, (2, 10));
     }
     assert_eq!(cold[0], warm[0]);
-    assert!((warm[1].total - cold[1].total - heat).abs() < 1e-5);
+    assert_eq!(warm[1], cold[1]);
 }

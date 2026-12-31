@@ -39,14 +39,14 @@ fn all_pages_include_tail() {
         .collect::<String>();
     let host = HostHandle::with_dict(&tsv);
     let pages = host.all_pages(host.replay(&char_event(b'a')));
-    let visited: usize = pages.iter().map(|page| page.texts.len()).sum();
+    let visited: usize = pages.iter().map(|page| page.candidates.len()).sum();
     assert!(visited > 64);
     assert_eq!(visited, 97);
     let tail = pages.last().unwrap();
     assert!(!tail.more);
     assert!(host.replay(&noop_refresh()) == *tail);
     let selected = host.replay(&select_event(visited as u32 - 1));
-    assert_eq!(&selected.commit, tail.texts.last().unwrap());
+    assert_eq!(&selected.commit, &tail.candidates.last().unwrap().text);
 }
 
 struct Archive<'a> {
@@ -94,9 +94,9 @@ impl Archive<'_> {
 
 fn position(pages: &[ReplayPage], target: &str) -> Option<u32> {
     pages.iter().find_map(|page| {
-        page.texts
+        page.candidates
             .iter()
-            .position(|item| item == target)
+            .position(|item| item.text == target)
             .map(|i| page.start + i as u32)
     })
 }
@@ -122,8 +122,8 @@ fn observe(
         // SAFETY: no host call between track_a and reading this frame.
         let page = unsafe { ReplayPage::copy_from(frame) };
         trace.push(json!({
-            "key": i + 1, "ns": ns, "start": page.start, "count": page.texts.len(),
-            "rank_on_page": page.texts.iter().position(|s| s == target).map(|p| p + 1),
+            "key": i + 1, "ns": ns, "start": page.start, "count": page.candidates.len(),
+            "rank_on_page": page.candidates.iter().position(|s| s.text == target).map(|p| p + 1),
         }));
         frames.push(page);
     }
@@ -140,13 +140,13 @@ fn observe(
     let index = position(&pages, target);
     let retyped_rank = index.map(|i| i + 1);
     // Also record the actual top selection when the requested text is absent.
-    let selected = index.or_else(|| (!pages[0].texts.is_empty()).then_some(0));
+    let selected = index.or_else(|| (!pages[0].candidates.is_empty()).then_some(0));
     let commit = selected.map(|i| host.replay(&select_event(i)).commit);
     let commit_match = index.map(|_| commit.as_deref() == Some(target));
     let first_difference = frames
         .iter()
         .zip(cold)
-        .position(|(a, b)| a.texts != b.texts)
+        .position(|(a, b)| a.candidates != b.candidates)
         .map(|i| i + 1);
     let scheme = if archive.scheme == 0 {
         "quanpin"
@@ -160,7 +160,7 @@ fn observe(
             "keys": trace, "first_difference": first_difference, "backspace_matches": back == frames[frames.len()-2],
             "retype_matches": retype_matches, "page_starts": pages.iter().map(|p| p.start).collect::<Vec<_>>(),
             "initial_rank": initial_rank, "retyped_rank": retyped_rank,
-            "visited": pages.iter().map(|p| p.texts.len()).sum::<usize>(), "rank": retyped_rank,
+            "visited": pages.iter().map(|p| p.candidates.len()).sum::<usize>(), "rank": retyped_rank,
             "page": index.map(|i| i / PAGE_SIZE + 1), "selected_rank": selected.map(|i| i+1),
             "committed": commit.is_some_and(|text| !text.is_empty()), "commit_match": commit_match,
         })
@@ -193,7 +193,10 @@ fn check_setup_commit(actual: &str, expected: &str, index: u32) {
 fn archive_failure_messages_exclude_candidate_and_commit_text() {
     let page = |marker: &str| ReplayPage {
         start: 0,
-        texts: vec![marker.into()],
+        candidates: vec![ReplayCandidate {
+            text: marker.into(),
+            ..Default::default()
+        }],
         more: false,
         commit: marker.into(),
     };
@@ -311,6 +314,10 @@ fn join_pages(archive: &Archive, prefix: &str, selection: &str, reading: &str) -
     if !prefix.is_empty() {
         prime(&host, &archive.keys(prefix), selection);
     }
+    replay_pages(archive, &host, reading)
+}
+
+fn replay_pages(archive: &Archive, host: &HostHandle, reading: &str) -> Vec<ReplayPage> {
     let keys = archive.keys(reading);
     let mut frames = keys
         .iter()
@@ -324,7 +331,88 @@ fn join_pages(archive: &Archive, prefix: &str, selection: &str, reading: &str) -
     assert!(frames.pop().is_some_and(|previous| previous == back));
     let retyped = host.all_pages(host.replay(&char_event(*keys.last().unwrap())));
     assert!(pages == retyped);
+    for previous in pages.iter().rev().skip(1) {
+        let returned = host.replay(&LxEvent {
+            kind: ffi::abi::LX_EV_MOVE_PAGE,
+            arg1: (-1_i64) as u64,
+            ..noop_refresh()
+        });
+        assert!(
+            returned == *previous,
+            "return page start={}",
+            previous.start
+        );
+    }
     pages
+}
+
+fn assert_same_order(cold: &[ReplayPage], after: &[ReplayPage], mode: &str) {
+    for (before, current) in cold.iter().zip(after) {
+        assert_eq!(current.start, before.start, "{mode}");
+        let (after, cold) = (&current.candidates, &before.candidates);
+        if after != cold {
+            let offset = after.iter().zip(cold).take_while(|(a, b)| a == b).count();
+            eprintln!(
+                "{mode} first difference at index {}",
+                before.start as usize + offset
+            );
+        }
+        assert_eq!(after, cold);
+        assert_eq!(current.more, before.more, "{mode}");
+    }
+    assert_eq!(after.len(), cold.len(), "{mode}");
+}
+
+#[test]
+#[ignore = "requires explicit LINGXI_ACCURACY_DICT with base.lx and domain.lx"]
+fn stable_archive_order() {
+    let root = archive_path();
+    for domain in [false, true] {
+        let archive = Archive {
+            root: &root,
+            domain,
+            scheme: 0,
+        };
+        let pages = join_pages(&archive, "", "", PHRASE);
+        let cold = &pages[0].candidates;
+        assert_eq!(cold[0].text, "到时我通知你");
+        let empty = tempfile::tempdir().unwrap();
+        let host = archive.open(Some(empty.path()));
+        assert_same_order(&pages, &replay_pages(&archive, &host, PHRASE), "empty");
+        for (prefix, selection) in [("ni", "你"), ("tong zhi", "通知")] {
+            let after = join_pages(&archive, prefix, selection, PHRASE);
+            assert_same_order(&pages, &after, prefix);
+        }
+        let pending = tempfile::tempdir().unwrap();
+        let host = archive.open(Some(pending.path()));
+        explicit_pick(&host, &archive.keys(PHRASE), "倒是我通知你");
+        save_learning(&host);
+        assert_same_order(&pages, &replay_pages(&archive, &host, PHRASE), "one vote");
+        let reopened = archive.open(Some(pending.path()));
+        assert_same_order(&pages, &replay_pages(&archive, &reopened, PHRASE), "reopen");
+        let name = "fu ni qi shou gao";
+        let cold = join_pages(&archive, "", "", name);
+        let dir = tempfile::tempdir().unwrap();
+        let seed = archive.open(Some(dir.path()));
+        explicit_pick(&seed, &archive.keys("qi shou"), "起手");
+        save_learning(&seed);
+        let rows = learning_rows(dir.path());
+        assert_eq!(rows.dated_expressions.len(), 1);
+        let isolated = learning::tsv::Rows {
+            tick: rows.tick,
+            day: rows.day,
+            dated_expressions: rows.dated_expressions,
+            ..Default::default()
+        };
+        let local = tempfile::tempdir().unwrap();
+        assert_eq!(
+            learning::tsv::generation::persist(local.path(), &isolated).unwrap(),
+            0
+        );
+        assert_eq!(learning_rows(local.path()).expressions.len(), 1);
+        let host = archive.open(Some(local.path()));
+        assert_same_order(&cold, &replay_pages(&archive, &host, name), "expression");
+    }
 }
 
 #[cfg(feature = "join-competition")]
@@ -355,17 +443,12 @@ fn long_sentence_survives_prefix_join() {
                 for target in ["到时我通知你", "倒是我通知你"] {
                     let count = pages
                         .iter()
-                        .flat_map(|page| &page.texts)
-                        .filter(|text| *text == target)
+                        .flat_map(|page| &page.candidates)
+                        .filter(|item| item.text == target)
                         .count();
                     assert_eq!(count, 1, "domain={domain} scheme={scheme} prefix={prefix}");
                 }
-                if prefix.is_empty() || cfg!(feature = "limit-prefix-join") {
-                    assert_eq!((time, contrast), (Some(0), Some(1)));
-                } else if selection == "你" {
-                    assert_eq!(contrast, Some(0));
-                    assert!(time.is_some_and(|index| index <= 3));
-                }
+                assert_eq!((time, contrast), (Some(0), Some(1)));
             }
         }
     }
@@ -373,7 +456,7 @@ fn long_sentence_survives_prefix_join() {
 
 #[test]
 #[ignore = "requires explicit LINGXI_ACCURACY_DICT with base.lx and domain.lx"]
-fn short_join_remains_first() {
+fn short_join_remains_first_for_a_locked_prefix_only() {
     let root = archive_path();
     for domain in [false, true] {
         let archive = Archive {
@@ -396,7 +479,15 @@ fn short_join_remains_first() {
             ("zai", "再", "jian", "见"),
             ("ni", "你", "dao shi", "倒是"),
         ] {
-            let pages = join_pages(&archive, prefix, selection, tail);
+            let cold = join_pages(&archive, "", "", tail);
+            let independent = join_pages(&archive, prefix, selection, tail);
+            assert_same_order(&cold, &independent, prefix);
+            let host = archive.open(None);
+            let keys = archive.keys(&format!("{prefix} {tail}"));
+            let at = setup_index(&host, &keys, selection);
+            let locked = host.replay(&select_event(at));
+            assert!(locked.commit.is_empty());
+            let pages = host.all_pages(locked);
             assert_eq!(
                 position(&pages, expected),
                 Some(0),
@@ -495,7 +586,10 @@ fn explicit_full_reading_survives_reopen_across_schemes() {
                 choice,
                 &[],
             );
-            assert!(pages.last().unwrap().texts[0] == choice, "scheme={scheme}");
+            assert!(
+                pages.last().unwrap().candidates[0].text == choice,
+                "scheme={scheme}"
+            );
         }
     }
 }
@@ -536,7 +630,11 @@ fn archived_local_learning_replay() {
         let passive = tempfile::tempdir().unwrap();
         let host = archive.open(Some(passive.path()));
         let first = first_page(&host, &keys);
-        check_setup_commit(&host.replay(&space_event()).commit, &first.texts[0], 0);
+        check_setup_commit(
+            &host.replay(&space_event()).commit,
+            &first.candidates[0].text,
+            0,
+        );
         save_learning(&host);
         let accepted = learning_rows(passive.path());
         assert!(accepted.preferences.is_empty());
@@ -594,14 +692,13 @@ fn isolate_local_learning(rows: &learning::tsv::Rows, archive: &Archive, cold: &
         let host = archive.open(Some(dir.path()));
         let frames = observe_name(archive, &host, mode, cold);
         trace_local_score(archive, dir.path(), mode);
-        let head_changed = frames.last().unwrap().texts[0] != cold.last().unwrap().texts[0];
+        let head_changed =
+            frames.last().unwrap().candidates[0] != cold.last().unwrap().candidates[0];
         println!(
             "LEARNING mode={mode} domain={} head_changed={head_changed}",
             archive.domain
         );
-        if mode != "expression" {
-            assert!(!head_changed, "unexpected local lift from {mode}");
-        }
+        assert!(!head_changed, "unexpected local lift from {mode}");
     }
 }
 

@@ -2085,7 +2085,7 @@ fn candidate_popup_shows_starred_supplements_and_retires_their_hit_tokens() {
         )
         .unwrap();
     let frame = popup.state.frame.borrow().clone().unwrap();
-    let frame = frame.borrow();
+    let mut frame = frame.borrow_mut();
     let supplement = popup
         .view()
         .unwrap()
@@ -2095,7 +2095,39 @@ fn candidate_popup_shows_starred_supplements_and_retires_their_hit_tokens() {
         .layout
         .cells[0]
         .bounds;
-    assert!(frame.divider().unwrap().bottom <= supplement.top);
+    let divider = frame.divider().unwrap();
+    assert!(divider.bottom <= supplement.top);
+    let first = frame.layout.cells[0].bounds;
+    let second = frame
+        .layout
+        .cells
+        .iter()
+        .find(|cell| cell.bounds.top > first.bottom)
+        .unwrap();
+    let center = (first.bottom + second.bounds.top) / 2;
+    let window = MeasureDc::new(hwnd).unwrap();
+    let dc = unsafe { CreateCompatibleDC(Some(window.1)) };
+    let client = frame.client();
+    let bitmap = GdiObject::new(
+        unsafe { CreateCompatibleBitmap(window.1, client.right, client.bottom) }.into(),
+    )
+    .unwrap();
+    let selected = SelectedObject::new(dc, &bitmap).unwrap();
+    let colors = popup.state.palette.get();
+    if let Some(native) = &frame.native {
+        native.paint(dc, &frame, colors).unwrap();
+        assert_eq!(
+            unsafe { GetPixel(dc, first.left + 1, center) },
+            colors.divider
+        );
+    }
+    frame.paint(dc, colors).unwrap();
+    assert_eq!(
+        unsafe { GetPixel(dc, first.left + 1, center) },
+        colors.divider
+    );
+    drop(selected);
+    let _ = unsafe { DeleteDC(dc) };
 }
 
 #[cfg(test)]

@@ -180,6 +180,7 @@ final class KeyboardSession {
         } catch { throw .staleCandidate }
         guard selected.generation > frame.generation else { throw .staleCandidate }
         inputPolicy.clear(); selectionNavigated = false
+        defer { coordinator.didApplySelection(selected) }
         do { try receive(selected) } catch { throw .engine(error) }
     }
 
@@ -316,7 +317,7 @@ final class KeyboardSession {
             try receive(next)
         } catch { selectionNavigated = false; throw .engine(error) }
         switch event {
-        case .moveSelection, .movePage:
+        case .moveSelection:
             if frame?.highlight != previous?.highlight || frame?.windowStart != previous?.windowStart {
                 selectionNavigated = true
             }
@@ -484,6 +485,13 @@ final class KeyboardSession {
     }
 
     private func receive(_ next: IOSFrame, writesText: Bool = true, allowsSameGeneration: Bool = false, caret: Int? = nil) throws(IOSHostError) {
+        let selectionHost = engine
+        var accepted = false
+        defer {
+            if next.selectionToken != 0 {
+                try? selectionHost?.finishSelection(token: next.selectionToken, accepted: accepted)
+            }
+        }
         if let error = next.error { throw .ffi(error) }
         if let frame {
             guard next.sessionID == frame.sessionID,
@@ -508,8 +516,14 @@ final class KeyboardSession {
             if let commit = next.commit, !commit.isEmpty {
                 // insertText operates on selection; unmarkText alone leaves preedit in place.
                 // First replace our whole marked range, even if its selection is partial.
+                let target = observation?.documentID
                 removeOwnedMark()
+                let before = next.selectionToken == 0 ? nil : ContextObservation(proxy)
+                let readable = before != nil && target != nil && proxy.readableDocumentID == target
                 proxy.insertText(commit)
+                if readable, let before, proxy.readableDocumentID == target, selectionHost === engine {
+                    accepted = ContextObservation(proxy).verifiesInsertion(commit, from: before)
+                }
             }
             let marked = editing ?? next.markedText
             if marked.isEmpty {
@@ -555,6 +569,13 @@ private struct ContextObservation {
     }
 
     // Availability is not an edit. Each side supplies independent evidence only when known.
+    func verifiesInsertion(_ text: String, from previous: Self) -> Bool {
+        guard documentID == previous.documentID, let before, let left = previous.before,
+              let after, let right = previous.after, after.utf8.elementsEqual(right.utf8),
+              !before.utf8.elementsEqual(left.utf8), text.count <= Self.contextLimit else { return false }
+        return before.utf8.elementsEqual((left + text).suffix(Self.contextLimit).utf8)
+    }
+
     func provesChange(from previous: Self) -> Bool {
         if documentID != previous.documentID { return true }
         if let before, let oldBefore = previous.before, before != oldBefore { return true }

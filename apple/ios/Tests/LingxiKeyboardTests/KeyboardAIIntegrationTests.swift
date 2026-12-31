@@ -89,6 +89,9 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         self.native = native
         self.failRestoration = failRestoration
     }
+    func finishSelection(token: UInt64, accepted: Bool) throws(IOSHostError) {
+        try native.finishSelection(token: token, accepted: accepted)
+    }
     func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
         events.append(event)
         if case .space = event { spaceIntent = selectionIntent }

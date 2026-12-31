@@ -13,6 +13,9 @@ final class ObservedRustEngine: IOSRustEngine {
     private(set) var persistCount = 0
     private(set) var destroyCount = 0
     init(_ wrapped: any IOSRustEngine) { self.wrapped = wrapped }
+    func finishSelection(token: UInt64, accepted: Bool) throws(IOSHostError) {
+        try wrapped.finishSelection(token: token, accepted: accepted)
+    }
     func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
         processed.append(event)
         return try wrapped.process(event, selectionIntent: selectionIntent)

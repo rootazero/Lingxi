@@ -8,6 +8,7 @@ protocol TextDocumentProxying: AnyObject {
     func deleteBackward()
     func adjustTextPosition(byCharacterOffset offset: Int)
     var permitsTypingShortcuts: Bool { get }
+    var readableDocumentID: UUID? { get }
     var documentContextBeforeInput: String? { get }
     var documentContextAfterInput: String? { get }
     var documentIdentifier: UUID { get }
@@ -63,8 +64,19 @@ final class TextDocumentProxyAdapter: TextDocumentProxying {
         default: return false
         }
     }
-    var documentContextBeforeInput: String? { currentProxy().documentContextBeforeInput }
-    var documentContextAfterInput: String? { currentProxy().documentContextAfterInput }
+    var readableDocumentID: UUID? {
+        let proxy = currentProxy()
+        guard proxy.isSecureTextEntry != true, proxy.selectedText?.isEmpty != false else { return nil }
+        return readDocumentIdentifier(proxy)
+    }
+    var documentContextBeforeInput: String? {
+        let proxy = currentProxy()
+        return proxy.isSecureTextEntry == true ? nil : proxy.documentContextBeforeInput
+    }
+    var documentContextAfterInput: String? {
+        let proxy = currentProxy()
+        return proxy.isSecureTextEntry == true ? nil : proxy.documentContextAfterInput
+    }
     var documentIdentifier: UUID {
         let proxy = currentProxy()
         if let identifier = readDocumentIdentifier(proxy) { return identifier }

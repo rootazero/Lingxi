@@ -142,10 +142,11 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         let handle = try liveHandle()
         var raw = try EventEncoder.encode(event)
         raw.now_ms = advanceEventTime(raw.now_ms)
+        var token: UInt64 = 0
         var frame: UnsafePointer<LxFrame>?
-        let status = lx_host_process_with_selection_intent(handle, &raw, selectionIntent.rawValue, &frame)
+        let status = lx_host_process_deferred(handle, &raw, selectionIntent.rawValue, &frame, &token)
         try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_EVENT))
-        return try snapshot(frame, handle: handle)
+        return try snapshot(frame, handle: handle, selectionToken: token)
     }
 
     public func setScheme(_ scheme: IOSInputScheme) throws(IOSHostError) -> IOSFrame {
@@ -288,10 +289,11 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         tokenID: UInt64, generation: UInt64, selectionIntent: IOSSelectionIntent
     ) throws(IOSHostError) -> IOSFrame {
         let handle = try liveHandle()
+        var token: UInt64 = 0
         var frame: UnsafePointer<LxFrame>?
-        let status = lx_host_select_l2_candidate_with_intent(handle, tokenID, generation, selectionIntent.rawValue, &frame)
+        let status = lx_host_select_l2_candidate_deferred(handle, tokenID, generation, selectionIntent.rawValue, &frame, &token)
         try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_EVENT))
-        return try snapshot(frame, handle: handle)
+        return try snapshot(frame, handle: handle, selectionToken: token)
     }
 
     /// Republish the real native baseline after native AI invalidation, never reindex L2 as L1.
@@ -337,11 +339,12 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
     public func selectPromotionTarget(generation: UInt64, displayRevision: UInt64, stableID: UInt64,
                                       selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
         let handle = try liveHandle()
+        var token: UInt64 = 0
         var frame: UnsafePointer<LxFrame>?
-        let status = lx_host_select_l2_promotion_target_with_intent(handle, generation, displayRevision, stableID,
-            selectionIntent.rawValue, &frame)
+        let status = lx_host_select_l2_promotion_target_deferred(handle, generation, displayRevision, stableID,
+            selectionIntent.rawValue, &frame, &token)
         try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_EVENT))
-        return try snapshot(frame, handle: handle)
+        return try snapshot(frame, handle: handle, selectionToken: token)
     }
 
     private func promotionBytes(_ bytes: LxBytes) throws(IOSHostError) -> [UInt8] {
@@ -349,6 +352,11 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
               bytes.len == 0 || bytes.ptr != nil else { throw .invalidFrame("invalid promotion bytes") }
         guard let pointer = bytes.ptr else { return [] }
         return Array(UnsafeBufferPointer(start: pointer, count: Int(bytes.len)))
+    }
+
+    public func finishSelection(token: UInt64, accepted: Bool) throws(IOSHostError) {
+        let status = lx_host_finish_selection(try liveHandle(), token, accepted ? 1 : 0)
+        try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_EVENT))
     }
 
     public func persist() throws(IOSHostError) {
@@ -465,9 +473,9 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         return handle
     }
 
-    private func snapshot(_ pointer: UnsafePointer<LxFrame>?, handle: OpaquePointer) throws(IOSHostError) -> IOSFrame {
+    private func snapshot(_ pointer: UnsafePointer<LxFrame>?, handle: OpaquePointer, selectionToken: UInt64 = 0) throws(IOSHostError) -> IOSFrame {
         guard let pointer else { throw .invalidFrame("null frame") }
-        let copied = try FrameDecoder.decode(pointer)
+        let copied = try FrameDecoder.decode(pointer, selectionToken: selectionToken)
         // The getter itself ends the frame borrow. Every frame byte must already be owned.
         var display = LxBytes()
         let status = lx_host_display_pinyin(handle, copied.generation, &display)

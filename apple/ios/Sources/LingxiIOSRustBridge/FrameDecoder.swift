@@ -8,7 +8,7 @@ enum FrameDecoder {
     // each key can contribute at most one segment, plus the pending segment.
     private static let maxPreeditSegments: UInt32 = 49
 
-    static func decode(_ pointer: UnsafePointer<LxFrame>) throws(IOSHostError) -> IOSFrame {
+    static func decode(_ pointer: UnsafePointer<LxFrame>, selectionToken: UInt64 = 0) throws(IOSHostError) -> IOSFrame {
         // Read only the declared header before loading the current struct layout.
         let header = UnsafeRawPointer(pointer)
         guard header.load(as: UInt32.self) == UInt32(MemoryLayout<LxFrame>.size),
@@ -29,7 +29,7 @@ enum FrameDecoder {
             generation: raw.generation, sessionID: raw.session_id,
             preedit: preedit, candidates: candidates, pinyinChoices: pinyinChoices,
             windowStart: raw.window_start, highlight: raw.highlight,
-            commit: commit.isEmpty ? nil : commit,
+            commit: commit.isEmpty ? nil : commit, selectionToken: selectionToken,
             hasMore: raw.has_more == 1, truncated: raw.truncated == 1,
             persistHint: raw.persist_hint, error: try decodeError(raw)
         )

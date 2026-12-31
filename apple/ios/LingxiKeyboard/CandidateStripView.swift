@@ -50,6 +50,12 @@ enum CandidateStripView {
     // L1 cells always reserve at least 10.5 pt of trailing padding, even before AI arrives.
     private static let markerWidth = 10.0
 
+    static func labelFrame(for cell: CandidateStripLayout.Cell) -> CGRect {
+        var label = cell.textFrame.cgRect
+        if cell.candidate.isAI { label.size.width = max(0, label.width - markerWidth) }
+        return label
+    }
+
     static func measuredWidths(items: [IOSCandidatePresentation], traits: UITraitCollection) -> [Double] {
         let font = KeyboardKeyView.font(for: traits, candidates: true)
         return items.map { Double(($0.text as NSString).size(withAttributes: [.font: font]).width) }
@@ -83,7 +89,7 @@ enum CandidateStripView {
                 KeyboardKeyView.drawSymbol("sparkle", in: CGRect(x: textFrame.maxX - markerWidth, y: textFrame.midY - 5,
                     width: markerWidth, height: markerWidth), pointSize: 9, color: .secondaryLabel)
             }
-            KeyboardKeyView.drawText(cell.candidate.text, in: textFrame,
+            KeyboardKeyView.drawText(cell.candidate.text, in: labelFrame(for: cell),
                 font: KeyboardKeyView.font(for: traits, candidates: true), color: .label)
         }
         if let notice {

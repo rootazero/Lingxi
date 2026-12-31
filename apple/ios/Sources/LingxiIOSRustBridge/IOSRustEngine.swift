@@ -7,6 +7,7 @@ public enum IOSSelectionIntent: UInt32, Sendable { case passive = 0, explicit = 
 
 @MainActor
 public protocol IOSRustEngine: AnyObject {
+    func finishSelection(token: UInt64, accepted: Bool) throws(IOSHostError)
     func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame
     func setScheme(_ scheme: IOSInputScheme) throws(IOSHostError) -> IOSFrame
     func maintain(nowMs: UInt64) throws(IOSHostError) -> IOSFrame?
@@ -51,6 +52,10 @@ public protocol IOSRustStatisticsHost: AnyObject {
 }
 
 public extension IOSRustEngine {
+    func finishSelection(token: UInt64, accepted: Bool) throws(IOSHostError) {
+        throw .invalidFrame("Unexpected selection token")
+    }
+
     var learningAvailable: Bool { true }
     var learningDiagnostic: String? { nil }
     var auxiliaryDiagnostic: String? { nil }

@@ -261,9 +261,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         replaceWakes([])
         clearLookup()
         frame = selected
-        // A successful native commit must still reach receive(), even if AI cleanup fails afterwards.
-        do { try send(kind: 19, id: lifecycleIdentity(selected), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(3))) }
-        catch { fail(error) }
+        if selected.selectionToken == 0 { invalidateSelectionContext(selected) }
         return selected
     }
 
@@ -279,9 +277,19 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         clearWork(); clearPublication(); replaceWakes([])
         clearLookup()
         frame = selected
+        if selected.selectionToken == 0 { invalidateSelectionContext(selected) }
+        return selected
+    }
+
+    /// Context invalidation revokes a pending native receipt. Send it only after the proxy write settles.
+    public func didApplySelection(_ selected: IOSFrame) {
+        guard selected.selectionToken != 0, active, frame?.generation == selected.generation else { return }
+        invalidateSelectionContext(selected)
+    }
+
+    private func invalidateSelectionContext(_ selected: IOSFrame) {
         do { try send(kind: 19, id: lifecycleIdentity(selected), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(3))) }
         catch { fail(error) }
-        return selected
     }
 
     /// Call BEFORE destroying the shared handle. This never persists or destroys it.

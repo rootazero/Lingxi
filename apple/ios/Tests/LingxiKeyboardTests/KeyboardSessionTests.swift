@@ -4,9 +4,43 @@ import LingxiIOSRustBridge
 import LingxiIOSShared
 import Testing
 import UIKit
+import XCTest
 
 @MainActor
 struct KeyboardSessionTests {
+    @Test func testRepeatedTextRejectedAtUnchangedCursor() throws {
+        let host = UIKitProxyHost()
+        host.replaceDocument("前🙂后")
+        host.textView.selectedRange = NSRange(location: 3, length: 0)
+        let engine = ScriptedEngine()
+        engine.frames = [testFrame(1, pending: "ni"), testFrame(2, commit: "你"),
+                         testFrame(3, pending: "ni"), testFrame(4, commit: "你")]
+        let session = try scriptedSession(host, engine)
+        for step: UInt64 in [1, 3] {
+            host.dropsInsertions = step == 3
+            try session.handle(.char(110, nowMs: step))
+            try session.handle(.space(nowMs: step + 1))
+            #expect(host.textView.text == "前🙂你后")
+        }
+        #expect(host.writes.filter { $0 == "insert" }.count == 2)
+        #expect(engine.confirmations.map(\.0) == [2, 4])
+        #expect(engine.confirmations.map(\.1) == [true, false])
+        let secondReceipt = engine.confirmations.first { $0.0 == 4 && $0.1 }
+        XCTAssertNil(secondReceipt)
+    }
+
+    @Test func expandedClippedStarLeavesTextAndHitBoxSeparate() throws {
+        let item = IOSCandidatePresentation(text: "很长的候选词", target: .l2(tokenID: 7, generation: 1), isAI: true)
+        let strip = CandidateStripLayout.make(frame: testFrame(1),
+            bounds: KeyboardRect(x: 0, y: 0, width: 144, height: 46), expanded: true,
+            items: [item], itemTextWidths: [280])
+        let cell = try #require(strip.cells.first)
+        let text = CandidateStripView.labelFrame(for: cell)
+        #expect(text.maxX <= cell.textFrame.maxX - 10)
+        #expect(cell.hitFrame == cell.visualFrame)
+        #expect(cell.accessibilityFrame == cell.hitFrame)
+    }
+
     @Test(arguments: ["/", "@"]) func auxiliaryTriggersDoNotStartASCIIStructure(_ trigger: String) throws {
         let host = UIKitProxyHost()
         let engine = ScriptedEngine()

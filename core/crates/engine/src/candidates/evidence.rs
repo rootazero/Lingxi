@@ -302,19 +302,21 @@ fn prefer_reliable_phrase(entries: &mut [CandidateEvidence]) {
     }
 }
 
+fn wins_same_text(entry: &CandidateEvidence, previous: &CandidateEvidence) -> bool {
+    previous
+        .established_tick
+        .cmp(&entry.established_tick)
+        .then_with(|| compare_evidence(entry, previous))
+        .is_lt()
+}
+
 pub(crate) fn sort_and_dedupe(entries: Vec<CandidateEvidence>) -> Vec<CandidateEvidence> {
     let entries = merge_evidence(entries);
     let mut best = HashMap::<&str, usize>::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
         best.entry(entry.text())
             .and_modify(|old| {
-                let previous = &entries[*old];
-                if previous
-                    .established_tick
-                    .cmp(&entry.established_tick)
-                    .then_with(|| compare_evidence(entry, previous))
-                    .is_lt()
-                {
+                if wins_same_text(entry, &entries[*old]) {
                     *old = index;
                 }
             })
@@ -426,13 +428,8 @@ pub(crate) fn sort_and_place_resources(
         };
         output.insert(usize::min(2, output.len()), entry);
     }
-    // Resolve static anchors before adding new expressions. A matching base row already
-    // owns its slot, including the identity used for selection.
     if !personal.is_empty() {
-        let at = usize::from(!output.is_empty());
-        let mut additions = sort_and_dedupe(personal);
-        additions.retain(|entry| !output.iter().any(|base| base.text() == entry.text()));
-        output.splice(at..at, additions);
+        insert_personal_expressions(&mut output, personal);
     }
     // An explicit win moves only its own identity, after all static placement rules.
     if let Some(index) = output
@@ -442,6 +439,32 @@ pub(crate) fn sort_and_place_resources(
         output[..=index].rotate_right(1);
     }
     output
+}
+
+fn insert_personal_expressions(
+    output: &mut Vec<CandidateEvidence>,
+    personal: Vec<CandidateEvidence>,
+) {
+    let mut additions = sort_and_dedupe(personal);
+    additions.retain(|entry| {
+        let Some(index) = output.iter().position(|base| base.text() == entry.text()) else {
+            return true;
+        };
+        let base = &output[index];
+        // A prefix or spelling correction can display the same text but commit a different reading.
+        let same_identity = base.coverage.full
+            && base.coverage.complete
+            && base.coverage.exact_reading
+            && base.coverage.key_span == entry.coverage.key_span
+            && base.canonical_reading == entry.canonical_reading;
+        if same_identity || !wins_same_text(entry, base) {
+            return false;
+        }
+        output.remove(index);
+        true
+    });
+    let at = usize::from(!output.is_empty());
+    output.splice(at..at, additions);
 }
 
 fn full_span_chinese(entry: &CandidateEvidence, policy: ResourcePolicy) -> bool {

@@ -203,6 +203,56 @@ fn personal_expression_preserves_alternate_readings_and_paths() {
 }
 
 #[test]
+fn exact_personal_reading_beats_same_text_prefix_and_correction_on_selection() {
+    for (preferred, correction) in [(true, false), (false, false), (true, true), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+        confirm(&mut learner, "还得", "hai dei");
+        if preferred {
+            let mut seed = engine(learner, "quanpin");
+            seed.set_selection_threshold(engine::SelectionThreshold::try_from(1).unwrap());
+            type_keys(&mut seed, "haidei");
+            choose_explicitly(&mut seed, "还得");
+            seed.persist().unwrap();
+            learner = FileLearner::open(dir.path(), LearnerConfig::default());
+        }
+        let mut config = EngineConfig::new(InputScheme::QuanPin);
+        config.correction_enabled = correction;
+        let mut e = Engine::new(Base::from_tsv("还得\thai de\t100\n").unwrap(), config)
+            .with_learner(Box::new(learner));
+        type_keys(&mut e, "haidei");
+        let candidates = e.candidates(0, usize::MAX);
+        let mut matches = candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| e.resolve(&c.text) == "还得");
+        let (index, candidate) = matches.next().unwrap();
+        assert!(matches.next().is_none());
+        let preference = e.current_selection_preference();
+        let frame = e.handle(KeyEvent::Select(index as u32));
+        assert_eq!(
+            frame.commit.as_deref(),
+            Some("还得"),
+            "preferred={preferred}, correction={correction}"
+        );
+        assert!(e.keys().is_empty());
+        assert_eq!(
+            frame.confirmed_expression.unwrap().syllables,
+            key("hai dei")
+        );
+        assert_eq!(candidate.key_span, 6);
+        assert!(matches!(
+            candidate.kind,
+            CandidateKind::PersonalExpression { .. }
+        ));
+        if preferred {
+            assert_eq!(index, 0);
+            assert_eq!(preference.unwrap().target.syllables, key("hai dei"));
+        }
+    }
+}
+
+#[test]
 fn short_range_alias_is_owned_personal_candidate() {
     for raw in ["hh", "haoha", "haohao"] {
         let dir = tempfile::tempdir().unwrap();

@@ -1,5 +1,5 @@
 use crate::candidate_layout::{
-    pack_l1_rows, CellMeasure, L1PageLayout, L1Rows, PopupLayout, Presentation,
+    chevron_divider, pack_l1_rows, CellMeasure, L1PageLayout, L1Rows, PopupLayout, Presentation,
 };
 use crate::candidate_view::{CandidateHit, CandidateView, Selection, SupplementCandidate};
 use crate::com::Object;
@@ -10,6 +10,7 @@ use std::{ops::Range, rc::Rc};
 use windows::Win32::Foundation::{
     COLORREF, E_FAIL, E_INVALIDARG, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::DwmGetColorizationColor;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -879,10 +880,14 @@ fn candidate_popup_paints_the_entire_marker_at_the_exact_ellipsis_threshold() {
     let colors = Palette {
         background: white,
         outline: white,
+        divider: white,
         foreground: black,
         ordinal: black,
+        accent: black,
+        selection: white,
         selected: white,
         selected_text: black,
+        high_contrast: false,
     };
     let background = GdiObject::new(unsafe { CreateSolidBrush(white) }.into()).unwrap();
     for dpi in [96, 144, 192] {
@@ -939,6 +944,83 @@ fn candidate_popup_paints_the_entire_marker_at_the_exact_ellipsis_threshold() {
         );
         eprintln!("DPI {dpi}: rendered standalone marker at {marker_width} px");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn candidate_popup_marks_the_selected_candidate_with_the_accent_bar() {
+    use crate::candidate_layout::layout_measured_candidate_popup;
+
+    struct OffscreenDc(HDC);
+    impl Drop for OffscreenDc {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DeleteDC(self.0);
+            }
+        }
+    }
+
+    let popup = CandidatePopup::new(HWND::default(), |_| {}).unwrap();
+    let hwnd = popup.state.hwnd.get();
+    let window_dc = MeasureDc::new(hwnd).unwrap();
+    let offscreen = OffscreenDc(unsafe { CreateCompatibleDC(Some(window_dc.1)) });
+    let dc = offscreen.0;
+    let draft = measurement_test_draft();
+    let white = COLORREF(0x00ff_ffff);
+    let black = COLORREF(0);
+    let accent = COLORREF(0x00d8_640a);
+    let wash = COLORREF(0x00f0_00f0);
+    let colors = Palette {
+        background: white,
+        outline: white,
+        divider: white,
+        foreground: black,
+        ordinal: black,
+        accent,
+        selection: wash,
+        selected: accent,
+        selected_text: black,
+        high_contrast: false,
+    };
+    let prepared = PreparedL1Popup::measure(hwnd, &draft, 96).unwrap();
+    let rows = prepared.pack(600).unwrap();
+    let work = RECT {
+        right: 600,
+        bottom: 300,
+        ..Default::default()
+    };
+    let page = layout_measured_candidate_popup(&rows, 0..1, RECT::default(), work).unwrap();
+    let mut frame = prepared.frame(page, 0..1, 0).unwrap().unwrap();
+    let bounds = frame.layout.bounds;
+    let bitmap = GdiObject::new(
+        unsafe {
+            CreateCompatibleBitmap(
+                window_dc.1,
+                bounds.right - bounds.left,
+                bounds.bottom - bounds.top,
+            )
+        }
+        .into(),
+    )
+    .unwrap();
+    let _bitmap = SelectedObject::new(dc, &bitmap).unwrap();
+
+    frame.paint(dc, colors).unwrap();
+    let cell = &frame.layout.cells[0];
+    let height = cell.bounds.bottom - cell.bounds.top;
+    let middle = cell.bounds.top + height / 2;
+    let bar = cell.bounds.left + 1 + frame.accent_width / 2;
+    let pixel = unsafe { GetPixel(dc, bar, middle) }.0;
+    assert_eq!(
+        pixel, accent.0,
+        "the accent bar is missing at {bar},{middle}"
+    );
+    let behind = cell.bounds.left + 1 + frame.accent_width;
+    let pixel = unsafe { GetPixel(dc, behind, middle) }.0;
+    assert_eq!(
+        pixel, wash.0,
+        "the selected candidate has no wash at {behind}"
+    );
 }
 
 struct PopupFonts {
@@ -1164,6 +1246,7 @@ struct Frame {
     fonts: Rc<PopupFonts>,
     panel_diameter: i32,
     selected_diameter: i32,
+    accent_width: i32,
     chevron: Option<(RECT, bool)>,
 }
 
@@ -1183,6 +1266,7 @@ impl Frame {
             fonts,
             panel_diameter: scale(12, dpi)?,
             selected_diameter: scale(8, dpi)?,
+            accent_width: scale(3, dpi)?,
             chevron: None,
         })
     }
@@ -1222,22 +1306,62 @@ impl Frame {
         };
         let background = GdiObject::new(unsafe { CreateSolidBrush(colors.background) }.into())?;
         let outline = GdiObject::new(unsafe { CreatePen(PS_SOLID, 1, colors.outline) }.into())?;
-        let selected = GdiObject::new(unsafe { CreateSolidBrush(colors.selected) }.into())?;
-        let selected_pen =
-            GdiObject::new(unsafe { CreatePen(PS_SOLID, 1, colors.selected) }.into())?;
         if unsafe { FillRect(dc, &client, HBRUSH(background.0 .0)) } == 0 {
             return Err(E_FAIL.into());
         }
         round_rect(dc, &background, &outline, client, self.panel_diameter)?;
-        for (cell, item) in self.layout.cells.iter().zip(&self.items) {
-            if item.selected {
+        // The separator between the candidates and the expand control.
+        if let Some(separator) =
+            chevron_divider(self.chevron.map(|(rect, _)| rect), &self.layout.cells)
+        {
+            let divider = GdiObject::new(unsafe { CreateSolidBrush(colors.divider) }.into())?;
+            if unsafe { FillRect(dc, &separator, HBRUSH(divider.0 .0)) } == 0 {
+                return Err(E_FAIL.into());
+            }
+        }
+        // The selected candidate carries a soft accent wash and a leading accent bar.
+        if self.items.iter().any(|item| item.selected) {
+            let selected = GdiObject::new(unsafe { CreateSolidBrush(colors.selected) }.into())?;
+            let selected_pen =
+                GdiObject::new(unsafe { CreatePen(PS_SOLID, 1, colors.selected) }.into())?;
+            let selection = GdiObject::new(unsafe { CreateSolidBrush(colors.selection) }.into())?;
+            let selection_pen =
+                GdiObject::new(unsafe { CreatePen(PS_SOLID, 1, colors.selection) }.into())?;
+            let accent = GdiObject::new(unsafe { CreateSolidBrush(colors.accent) }.into())?;
+            let accent_pen =
+                GdiObject::new(unsafe { CreatePen(PS_SOLID, 1, colors.accent) }.into())?;
+            for (cell, item) in self.layout.cells.iter().zip(&self.items) {
+                if !item.selected {
+                    continue;
+                }
+                if colors.high_contrast {
+                    round_rect(
+                        dc,
+                        &selected,
+                        &selected_pen,
+                        cell.bounds,
+                        self.selected_diameter,
+                    )?;
+                    continue;
+                }
                 round_rect(
                     dc,
-                    &selected,
-                    &selected_pen,
+                    &selection,
+                    &selection_pen,
                     cell.bounds,
                     self.selected_diameter,
                 )?;
+                // The bar sits right before the ordinal of the selected item.
+                let height = cell.bounds.bottom - cell.bounds.top;
+                let bar = RECT {
+                    left: cell.bounds.left + 1,
+                    top: cell.bounds.top + height / 4,
+                    right: cell.bounds.left + 1 + self.accent_width,
+                    bottom: cell.bounds.bottom - height / 4,
+                };
+                if bar.right > bar.left && bar.bottom > bar.top {
+                    round_rect(dc, &accent, &accent_pen, bar, self.accent_width)?;
+                }
             }
         }
         unsafe {
@@ -1286,13 +1410,18 @@ impl Frame {
             }
         }
         for (index, (cell, item)) in self.layout.cells.iter().zip(&mut self.items).enumerate() {
-            let ordinal = if item.selected {
+            let highlighted = if colors.high_contrast {
                 colors.selected_text
+            } else {
+                colors.foreground
+            };
+            let ordinal = if item.selected {
+                highlighted
             } else {
                 colors.ordinal
             };
             let word = if item.selected {
-                colors.selected_text
+                highlighted
             } else {
                 colors.foreground
             };
@@ -1381,10 +1510,14 @@ fn draw_text(
 struct Palette {
     background: COLORREF,
     outline: COLORREF,
+    divider: COLORREF,
     foreground: COLORREF,
     ordinal: COLORREF,
+    accent: COLORREF,
+    selection: COLORREF,
     selected: COLORREF,
     selected_text: COLORREF,
+    high_contrast: bool,
 }
 
 /// Reads one of the user's light-theme switches. A missing value means the light theme.
@@ -1426,28 +1559,57 @@ impl Palette {
             return Self {
                 background: system(COLOR_WINDOW),
                 outline: system(COLOR_WINDOWTEXT),
+                divider: system(COLOR_WINDOWTEXT),
                 foreground: system(COLOR_WINDOWTEXT),
                 ordinal: system(COLOR_WINDOWTEXT),
+                accent: system(COLOR_HIGHLIGHT),
+                selection: system(COLOR_HIGHLIGHT),
                 selected: system(COLOR_HIGHLIGHT),
                 selected_text: system(COLOR_HIGHLIGHTTEXT),
+                high_contrast: true,
             };
         }
-        let (background, outline, foreground, ordinal, selected) =
-            if light_theme_disabled(w!("AppsUseLightTheme")) {
-                (0x242424, 0x686868, 0xf2f2f2, 0xbdbdbd, 0x075cb5)
-            } else {
-                (0xfcfcfc, 0xc7c7c7, 0x202020, 0x606060, 0x0a64d8)
-            };
         let rgb = |v: u32| COLORREF(((v & 0xff) << 16) | (v & 0xff00) | ((v >> 16) & 0xff));
+        let dark = light_theme_disabled(w!("AppsUseLightTheme"));
+        let (background, outline, divider, foreground, ordinal) = if dark {
+            (0x242424u32, 0x686868, 0x3f3f3f, 0xf2f2f2, 0xbdbdbd)
+        } else {
+            (0xfcfcfc, 0xc7c7c7, 0xe0e0e0, 0x202020, 0x606060)
+        };
+        let accent = system_accent();
         Self {
             background: rgb(background),
             outline: rgb(outline),
+            divider: rgb(divider),
             foreground: rgb(foreground),
             ordinal: rgb(ordinal),
-            selected: rgb(selected),
+            accent,
+            selection: mix(accent, rgb(background), if dark { 22 } else { 12 }),
+            selected: accent,
             selected_text: rgb(0xffffff),
+            high_contrast: false,
         }
     }
+}
+
+/// The system accent color, with the classic highlight color as the fallback.
+fn system_accent() -> COLORREF {
+    let mut color = 0u32;
+    let mut opaque = windows_core::BOOL(0);
+    if unsafe { DwmGetColorizationColor(&mut color, &mut opaque) }.is_ok() && color != 0 {
+        return COLORREF(color);
+    }
+    COLORREF(unsafe { GetSysColor(COLOR_HIGHLIGHT) })
+}
+
+/// Blends the accent into the background for the selection wash.
+fn mix(accent: COLORREF, background: COLORREF, weight: u32) -> COLORREF {
+    let channel = |shift: u32| {
+        let accent = (accent.0 >> shift) & 0xff;
+        let background = (background.0 >> shift) & 0xff;
+        (accent * weight + background * (100 - weight)) / 100
+    };
+    COLORREF(channel(16) | (channel(8) << 8) | (channel(0) << 16))
 }
 
 #[cfg(test)]

@@ -40,6 +40,9 @@ pub(crate) struct L1Rows {
     header_height: i64,
     chevron_width: i64,
     vertical_item_limit: Option<usize>,
+    // The measured text widths, kept beside the clipped flow cells.
+    word_widths: Vec<i32>,
+    ellipsis_width_px: i64,
 }
 
 impl L1Rows {
@@ -142,6 +145,7 @@ pub(crate) fn pack_l1_rows(
     let content_right = width - outer - chevron_width;
     let mut rows = Vec::new();
     let mut cells = Vec::with_capacity(measures.len());
+    let mut word_widths = Vec::with_capacity(measures.len());
     let mut start = 0;
     let mut right = outer;
     let row_limit = if presentation.vertical { 1 } else { item_limit };
@@ -164,6 +168,7 @@ pub(crate) fn pack_l1_rows(
         let word_left = ordinal_right + label_gap;
         let word_right = (word_left + word_width).min(content_right - inset);
         right = word_right + inset;
+        word_widths.push(measure.word_width);
         cells.push(CellLayout {
             bounds: rect(left, 0, right, row_height),
             ordinal: rect(ordinal_left, 0, ordinal_right, row_height),
@@ -183,7 +188,92 @@ pub(crate) fn pack_l1_rows(
         header_height: i64::from(presentation.header_height.max(0)),
         chevron_width,
         vertical_item_limit: presentation.vertical.then_some(item_limit),
+        word_widths,
+        ellipsis_width_px: i64::from(ellipsis_width_px),
     })
+}
+
+/// Lays the items of one page on uniform column starts, so every row of the
+/// page starts its first, second and later items at the same place. The row
+/// composition, the page ranges and the selection keep the measured flow.
+/// Returns None when the aligned columns cannot fit the content area, or when
+/// the page holds a single row; the caller then keeps the flow layout.
+fn aligned_page_cells(packed: &L1Rows, rows: &[Range<usize>]) -> Option<Vec<CellLayout>> {
+    if rows.len() < 2 || packed.vertical_item_limit.is_some() {
+        return None;
+    }
+    let columns = rows.iter().map(|row| row.len()).max()?;
+    let mut ordinal = vec![0i64; columns];
+    let mut widest = vec![0i64; columns];
+    let mut narrowest = vec![i64::MAX; columns];
+    for row in rows {
+        for (column, index) in row.clone().enumerate() {
+            let cell = packed.cells.get(index)?;
+            let width = *packed.word_widths.get(index)?;
+            ordinal[column] =
+                ordinal[column].max(i64::from(cell.ordinal.right - cell.ordinal.left));
+            widest[column] = widest[column].max(i64::from(width));
+            narrowest[column] = narrowest[column].min(i64::from(width));
+        }
+    }
+    let chrome = |column: usize| 2 * packed.inset + ordinal[column] + packed.label_gap;
+    let content_right = i64::from(packed.panel_width_px) - packed.outer - packed.chevron_width;
+    let total = |slot: &[i64]| -> i64 {
+        let mut right = packed.outer;
+        for column in 0..columns {
+            right += chrome(column) + slot[column];
+            if column + 1 < columns {
+                right += packed.gap;
+            }
+        }
+        right
+    };
+    // Narrow the widest columns first when the aligned columns are too wide.
+    let mut slot = widest;
+    while total(&slot) > content_right {
+        let excess = total(&slot) - content_right;
+        let mut target = None;
+        let mut headroom = 0;
+        for column in 0..columns {
+            let room = slot[column] - narrowest[column].max(packed.ellipsis_width_px);
+            if room > headroom {
+                headroom = room;
+                target = Some(column);
+            }
+        }
+        let column = target?;
+        slot[column] -= headroom.min(excess);
+    }
+    let mut lefts = Vec::with_capacity(columns);
+    let mut left = packed.outer;
+    for column in 0..columns {
+        lefts.push(left);
+        left += chrome(column) + slot[column] + packed.gap;
+    }
+    let mut cells = Vec::with_capacity(rows.iter().map(|row| row.len()).sum());
+    for row in rows {
+        for (column, index) in row.clone().enumerate() {
+            let word_left = lefts[column] + packed.inset + ordinal[column] + packed.label_gap;
+            let word_width = i64::from(packed.word_widths[index]).min(slot[column]);
+            let word_right = word_left + word_width;
+            cells.push(CellLayout {
+                bounds: rect(
+                    lefts[column],
+                    0,
+                    word_right + packed.inset,
+                    packed.row_height,
+                ),
+                ordinal: rect(
+                    lefts[column] + packed.inset,
+                    0,
+                    lefts[column] + packed.inset + ordinal[column],
+                    packed.row_height,
+                ),
+                word: rect(word_left, 0, word_right, packed.row_height),
+            });
+        }
+    }
+    Some(cells)
 }
 
 #[derive(Clone)]
@@ -226,6 +316,10 @@ pub(crate) fn layout_measured_candidate_popup(
         i64::from(anchor.top.min(work.bottom)) - packed.gap - height
     };
     let mut cells = Vec::with_capacity(page.len());
+    // A page with several rows is laid out on uniform column starts; a single
+    // row and the vertical layout keep the measured flow.
+    let aligned = aligned_page_cells(packed, rows);
+    let mut aligned_cursor = 0;
     for (index, row) in rows.iter().enumerate() {
         let top = first_top + index as i64 * stride;
         let at_row = |bounds: RECT| {
@@ -236,7 +330,15 @@ pub(crate) fn layout_measured_candidate_popup(
                 top + packed.row_height,
             )
         };
-        cells.extend(packed.cells[row.clone()].iter().map(|cell| CellLayout {
+        let source: &[CellLayout] = match &aligned {
+            Some(aligned) => {
+                let start = aligned_cursor;
+                aligned_cursor += row.len();
+                &aligned[start..aligned_cursor]
+            }
+            None => &packed.cells[row.clone()],
+        };
+        cells.extend(source.iter().map(|cell| CellLayout {
             bounds: at_row(cell.bounds),
             ordinal: at_row(cell.ordinal),
             word: at_row(cell.word),
@@ -368,6 +470,22 @@ pub(crate) fn layout_candidate_supplements(
         cells,
         chevron,
     })
+}
+
+/// The one pixel separator between the candidates and the expand control.
+pub(crate) fn chevron_divider(chevron: Option<RECT>, cells: &[CellLayout]) -> Option<RECT> {
+    let chevron = chevron?;
+    let top = cells.iter().map(|cell| cell.bounds.top).min()?;
+    let bottom = cells.iter().map(|cell| cell.bounds.bottom).max()?;
+    if bottom <= top {
+        return None;
+    }
+    Some(rect(
+        i64::from(chevron.left),
+        i64::from(top),
+        i64::from(chevron.left) + 1,
+        i64::from(bottom),
+    ))
 }
 
 fn rect(left: i64, top: i64, right: i64, bottom: i64) -> RECT {
@@ -553,6 +671,67 @@ mod tests {
         )
         .unwrap();
         assert_eq!(capped.rows(), &[0..3, 3..6, 6..8]);
+    }
+
+    #[test]
+    fn expanded_page_aligns_column_starts_across_rows() {
+        let measures = [
+            measure(40),
+            measure(100),
+            measure(40),
+            measure(100),
+            measure(40),
+        ];
+        let rows = pack_l1_rows(
+            &measures,
+            900,
+            96,
+            Presentation::default(),
+            8,
+            ELLIPSIS_WIDTH_PX,
+        )
+        .unwrap();
+        assert_eq!(rows.rows(), &[0..3, 3..5]);
+        let anchor = work(0, 20);
+        let screen = work(900, 600);
+        let page = layout_measured_candidate_popup(&rows, 0..5, anchor, screen).unwrap();
+        let cells = &page.popup.cells;
+        assert_eq!(cells.len(), 5);
+        // Every column starts at the same place in every row of the page.
+        assert_eq!(cells[0].word.left, cells[3].word.left);
+        assert_eq!(cells[0].bounds.left, cells[3].bounds.left);
+        assert_eq!(cells[1].word.left, cells[4].word.left);
+        assert_eq!(cells[1].bounds.left, cells[4].bounds.left);
+        // The measured text keeps its own width.
+        assert_eq!(cells[1].word.right - cells[1].word.left, 100);
+        assert_eq!(cells[4].word.right - cells[4].word.left, 40);
+        // A single row keeps the measured flow geometry.
+        let collapsed = layout_measured_candidate_popup(&rows, 0..3, anchor, screen).unwrap();
+        assert_eq!(collapsed.popup.cells[1].word.left, 88);
+    }
+
+    #[test]
+    fn divider_separates_the_candidates_from_the_expand_control() {
+        let measures = [measure(40), measure(100)];
+        let rows = pack_l1_rows(
+            &measures,
+            900,
+            96,
+            Presentation::default(),
+            8,
+            ELLIPSIS_WIDTH_PX,
+        )
+        .unwrap();
+        let anchor = work(0, 20);
+        let screen = work(900, 600);
+        let page = layout_measured_candidate_popup(&rows, 0..2, anchor, screen).unwrap();
+        let chevron = page.chevron.unwrap();
+        let divider = chevron_divider(page.chevron, &page.popup.cells).unwrap();
+        assert_eq!(divider.left, chevron.left);
+        assert_eq!(divider.right - divider.left, 1);
+        assert_eq!(divider.top, page.popup.cells[0].bounds.top);
+        assert_eq!(divider.bottom, page.popup.cells[1].bounds.bottom);
+        assert!(chevron_divider(None, &page.popup.cells).is_none());
     }
 
     #[test]

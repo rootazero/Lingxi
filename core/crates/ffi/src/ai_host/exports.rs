@@ -613,6 +613,12 @@ pub(crate) unsafe fn deliver_impl(
     }
     // SAFETY: result 非 NULL；caller 保证它指向本调用期间有效的 `LxAiResult`。
     let result_ref = unsafe { &*result };
+    if result_ref.kind == crate::ai_wire::local_decode::LOCAL_DECODE_RESULT_KIND {
+        // SAFETY: the caller owns this live handle; result bytes and non-null out_batch
+        // remain readable/writable for the call under the existing deliver contract.
+        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        return unsafe { inner.deliver_local_decode_result(result_ref, now_ms, out_batch) };
+    }
     if result_ref.kind == crate::ai_wire::local_context_score::LOCAL_CONTEXT_SCORE_RESULT_KIND {
         // SAFETY: the caller owns this live handle; result bytes and non-null out_batch
         // remain readable/writable for the call under the existing deliver contract.

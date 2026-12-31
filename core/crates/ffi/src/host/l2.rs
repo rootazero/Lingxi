@@ -10,7 +10,9 @@ use ai::{
     ContextRevision, Generation, L2Overlay, L2OverlayAnchor, L2OverlayConfig, L2OverlayHighlight,
     L2RankingInput,
 };
-use format::ai_contract::{CandidateSource, L2CandidateClaim, ProofKind, digest};
+use format::ai_contract::{
+    CandidateSource, L2CandidateClaim, ProofKind, ValidatedL2Candidate, digest,
+};
 
 /// Host-side promoted view handed to Swift so it can place the promoted word in
 /// the first slot and commit it with Space. `token_id = 0` means "no L2 token"
@@ -36,6 +38,10 @@ pub(crate) struct L2Input {
     pub(super) frame_generation: u64,
     pub(super) deadline_ms: u64,
     pub(super) local_context: Option<super::local_context_score::PendingLocalContext>,
+    /// Whole-sentence candidates of the local pinyin decoder that arrived
+    /// before the publication of this request. They are merged as supplements
+    /// and never decide a promotion.
+    pub(super) decode_candidates: Vec<ValidatedL2Candidate>,
 }
 
 /// Sentence and expression-completion admissions grant a supplemental choice only,
@@ -490,6 +496,7 @@ impl LxHostInner {
             frame_generation: self.generation,
             deadline_ms: 0,
             local_context,
+            decode_candidates: Vec::new(),
         });
         Ok(input)
     }
@@ -805,6 +812,28 @@ impl LxHostInner {
             _ => None,
         };
         let supplements = validated.excluding_text(promoted);
+        // The local pinyin decoder only supplements. Its candidates join after
+        // the promotion decision, so they can never claim the first slot.
+        let decoded = if pending.decode_candidates.is_empty() {
+            Vec::new()
+        } else {
+            let mut shown: Vec<&str> = supplements
+                .as_result()
+                .replacement_candidates
+                .iter()
+                .map(|candidate| candidate.text.as_str())
+                .collect();
+            if let Some(promoted) = promoted {
+                shown.push(promoted);
+            }
+            pending
+                .decode_candidates
+                .iter()
+                .filter(|candidate| !shown.contains(&candidate.text.as_str()))
+                .cloned()
+                .collect()
+        };
+        let supplements = supplements.with_appended_candidates(decoded);
         let overlay = L2Overlay::install_with_first_row(
             &snapshot,
             &supplements,

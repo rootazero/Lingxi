@@ -337,6 +337,7 @@ pub(crate) struct LxHostInner {
 pub mod auxiliary;
 mod l2;
 mod local_context_score;
+mod local_decode;
 pub mod resources;
 pub(crate) mod selection_intent;
 pub use selection_intent::{

@@ -8,6 +8,7 @@ pub mod l2_overlay;
 pub(crate) mod l2_promotion_wire;
 pub mod l2_timer;
 pub mod local_context_score;
+pub mod local_decode;
 mod reader;
 mod records;
 mod result;

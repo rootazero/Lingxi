@@ -1,6 +1,7 @@
 //! Focused production delivery tests; no baseline Cloud tests are modified.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
+mod decoder;
 mod exact_promotion;
 mod fallback_gates;
 mod large_baseline;

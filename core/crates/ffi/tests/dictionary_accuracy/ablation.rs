@@ -93,10 +93,10 @@ fn configurations(root: &Path) -> impl Iterator<Item = Archive<'_>> {
 fn focus() {
     let root = archive_path();
     for archive in configurations(&root) {
-        for (case, reading, target) in ARCHIVE_CASES
-            .into_iter()
-            .chain([("adverb", "dao shi", "倒是")])
-        {
+        for (case, reading, target) in ARCHIVE_CASES.into_iter().chain([
+            ("adverb", "dao shi", "倒是"),
+            ("time_word", "dao shi", "到时"),
+        ]) {
             let cold = observe(
                 &archive,
                 &archive.open(None),

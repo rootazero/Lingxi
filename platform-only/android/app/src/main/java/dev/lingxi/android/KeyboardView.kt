@@ -47,8 +47,8 @@ internal class KeyboardView(
     private val buttons = mutableMapOf<TextView, Key>()
     private var pad: Trackpad? = null
     private val chips = mutableSetOf<TextView>()
-    private val inlineRow = HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false }
-    private val inlineContainer = LinearLayout(context).apply { orientation = HORIZONTAL }
+    private val inlineContainer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) horizontal() else null
+    private val inlineRow = inlineContainer?.let(::scroller)
     private val composing = label("", if (compact) 12f else 14f).apply {
         setPadding(dp(8), 0, dp(8), 0)
         gravity = Gravity.CENTER_VERTICAL
@@ -66,9 +66,10 @@ internal class KeyboardView(
         setBackgroundColor(palette.background)
         addView(composing, LayoutParams(LayoutParams.MATCH_PARENT, dp(if (compact) 20 else 24)))
         addView(scroller(choices))
-        inlineRow.addView(inlineContainer)
-        addView(inlineRow, LayoutParams(LayoutParams.MATCH_PARENT, inlineHeight(resources)))
-        inlineRow.visibility = GONE
+        inlineRow?.let {
+            addView(it, LayoutParams(LayoutParams.MATCH_PARENT, inlineHeight(resources)))
+            it.visibility = GONE
+        }
         addView(scroller(candidates))
         addView(keys, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         refreshPalette()
@@ -135,6 +136,17 @@ internal class KeyboardView(
             if (paddingBottom != bottom) post(::requestLayout)
         }
         return super.onApplyWindowInsets(insets)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val oldTop = keys.top
+        val oldLeft = keys.left
+        val oldWidth = keys.width
+        super.onLayout(changed, left, top, right, bottom)
+        // The inline strip and insets can move the keys without rebuilding their rows.
+        if (previewKeyBounds != null && (changed || keys.top != oldTop || keys.left != oldLeft || keys.width != oldWidth)) {
+            hidePreview()
+        }
     }
 
     fun render(
@@ -286,18 +298,18 @@ internal class KeyboardView(
 
     /** 系统内联建议的独立横滚容器，就在原候选条旁边。 */
     fun addInlineSuggestion(view: View, position: Int) {
-        inlineContainer.addView(view, position)
-        inlineRow.visibility = VISIBLE
+        inlineContainer?.addView(view, position)
+        inlineRow?.visibility = VISIBLE
     }
 
     fun clearInlineSuggestions() {
-        inlineContainer.removeAllViews()
-        inlineRow.visibility = GONE
+        inlineContainer?.removeAllViews()
+        inlineRow?.visibility = GONE
     }
 
     /** 内联建议条可用的宽度和高度，供系统建议的尺寸计算使用。 */
     fun inlineArea(): InlineSuggestionArea =
-        InlineSuggestionArea((width - paddingLeft - paddingRight).coerceAtLeast(0), inlineRow.layoutParams.height)
+        InlineSuggestionArea((width - paddingLeft - paddingRight).coerceAtLeast(0), inlineRow?.layoutParams?.height ?: 0)
 
     private fun cancelGesture() {
         removeCallbacks(hold)
@@ -463,11 +475,7 @@ internal class KeyboardView(
     private fun button(text: String, description: String, special: Boolean, click: () -> Unit) =
         label(text, if (compact || special) 13f else 17f).apply {
             contentDescription = description
-            setTextColor(if (special) palette.functionText else palette.keyText)
-            background = GradientDrawable().apply {
-                setColor(palette.keyBackground)
-                cornerRadius = dp(6).toFloat()
-            }
+            styleKey(this, special)
             setOnClickListener { click() }
             isFocusable = true
             accessibilityDelegate = object : AccessibilityDelegate() {

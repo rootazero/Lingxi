@@ -8,6 +8,8 @@ import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.os.CancellationSignal;
+import android.os.Handler;
+import android.os.Looper;
 import android.service.autofill.AutofillService;
 import android.service.autofill.Dataset;
 import android.service.autofill.FillCallback;
@@ -35,7 +37,10 @@ public final class SyntheticAutofillService extends AutofillService {
                                         FillCallback callback) {
         if (cancellation.isCanceled()) return;
         FillResponse response = Build.VERSION.SDK_INT >= 30 ? responseFor(request) : null;
-        if (!cancellation.isCanceled()) callback.onSuccess(response);
+        // Return after the cold dictionary load, without restarting the editor or requesting again.
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (!cancellation.isCanceled()) callback.onSuccess(response);
+        }, 1500);
     }
 
     private FillResponse responseFor(FillRequest request) {

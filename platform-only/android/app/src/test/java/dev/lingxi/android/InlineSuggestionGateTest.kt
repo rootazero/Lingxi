@@ -33,11 +33,41 @@ class InlineSuggestionGateTest {
         assertTrue(gate.accept(editor = 1L, connection = 2L, hasSuggestions = true) < 0)
     }
 
-    @Test fun oneRequestAcceptsOneResponse() {
+    @Test fun oneRequestAcceptsSuccessiveResponsesAndRetiresOldInflations() {
         val gate = InlineSuggestionGate()
-        gate.begin(editor = 1L, connection = 1L)
-        assertTrue(gate.accept(editor = 1L, connection = 1L, hasSuggestions = true) > 0)
-        assertTrue(gate.accept(editor = 1L, connection = 1L, hasSuggestions = true) < 0)
+        gate.begin(1, 1)
+        val first = gate.accept(1, 1, true)
+        val second = gate.accept(1, 1, true)
+        assertTrue(first > 0 && second > first && second == gate.responseSequence())
+    }
+
+    @Test fun emptyResponseClearsOnlyThePresentation() {
+        val gate = InlineSuggestionGate()
+        gate.begin(1, 1)
+        val first = gate.accept(1, 1, true)
+        assertTrue(gate.accept(1, 1, false) < 0)
+        assertTrue(gate.responseSequence() > first)
+        assertTrue(gate.accept(1, 1, true) > first)
+    }
+
+    @Test fun temporaryLackOfSpaceRetiresInflationsButKeepsTheRequest() {
+        val gate = InlineSuggestionGate()
+        gate.begin(1, 1)
+        gate.dismiss()
+        val first = gate.accept(1, 1, true)
+        assertTrue(first > 0)
+        gate.dismiss()
+        assertTrue(gate.responseSequence() > first)
+        assertTrue(gate.accept(1, 1, true) > first)
+    }
+
+    @Test fun mismatchedEditorOrConnectionPermanentlyEndsThePairing() {
+        for ((editor, connection) in listOf(2L to 1L, 1L to 2L)) {
+            val gate = InlineSuggestionGate()
+            gate.begin(1, 1)
+            assertTrue(gate.accept(editor, connection, true) < 0)
+            assertTrue(gate.accept(1, 1, true) < 0)
+        }
     }
 
     @Test fun invalidateDropsThePendingRequest() {

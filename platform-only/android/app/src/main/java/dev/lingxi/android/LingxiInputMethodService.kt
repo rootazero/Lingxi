@@ -212,22 +212,26 @@ class LingxiInputMethodService : InputMethodService() {
      * 任何一项不过就不接收。渲染只挂载系统给的视图，交给系统处理点击和确认。
      */
     override fun onInlineSuggestionsResponse(response: InlineSuggestionsResponse): Boolean {
-        keyboard?.clearInlineSuggestions()
-        inlineSlots.clear()
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
-        val suggestions = response.inlineSuggestions
-        if (suggestions.isEmpty()) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !policy().canInlineSuggest) {
             resetInline()
             return false
         }
+        clearInlinePresentation()
+        val suggestions = response.inlineSuggestions
         val sequence = inlineGate.accept(editorGeneration, connectionId, suggestions.isNotEmpty())
         if (sequence < 0) return false
         val host = keyboard ?: return false
         val spec = inlineSpec ?: return false
         val generation = editorGeneration
-        fun current() = !destroyed && keyboard === host && host.isShown && host.isAttachedToWindow &&
-            inlineGate.responseSequence() == sequence && generation == editorGeneration &&
-            policy().canInlineSuggest && inlineRoomAvailable() && host.inlineArea().width >= spec.minWidth
+        fun current(): Boolean {
+            if (destroyed || keyboard !== host || inlineGate.responseSequence() != sequence ||
+                generation != editorGeneration) return false
+            if (!policy().canInlineSuggest) {
+                resetInline()
+                return false
+            }
+            return host.isShown && host.isAttachedToWindow && inlineRoomAvailable() && host.inlineArea().width >= spec.minWidth
+        }
         if (!current()) return false
         return InlineSuggestions.inflate(this, suggestions.take(spec.maxCount), spec) { index, view ->
             if (!current() || view.parent != null) return@inflate
@@ -235,12 +239,16 @@ class LingxiInputMethodService : InputMethodService() {
         }
     }
 
+    private fun clearInlinePresentation() {
+        inlineSlots.clear()
+        keyboard?.clearInlineSuggestions()
+    }
+
     private fun resetInline() {
         inlineGate.invalidate()
-        inlineSlots.clear()
         startingInline = null
         inlineSpec = null
-        keyboard?.clearInlineSuggestions()
+        clearInlinePresentation()
     }
 
     private fun inlineLayout(): InlineSuggestionLayout? {
@@ -531,7 +539,13 @@ class LingxiInputMethodService : InputMethodService() {
         }
         automatic = !chinese && canCompose() && layer == KeyLayer.Letters && resources?.autoCap != false &&
             activeEditor()?.sentenceBoundary() == true
-        if (inlineSpec != null && (!inlineRoomAvailable() || !policy().canInlineSuggest)) resetInline()
+        if (inlineSpec != null) {
+            if (!policy().canInlineSuggest) resetInline()
+            else if (!inlineRoomAvailable()) {
+                inlineGate.dismiss()
+                clearInlinePresentation()
+            }
+        }
         keyboard?.render(editorGeneration, frame,
             KeyboardLayout.rows(chineseLayout, scheme, layer, shift.upper(automatic), shift.locked, voice.active,
                 spelling.semicolonKey(frame,

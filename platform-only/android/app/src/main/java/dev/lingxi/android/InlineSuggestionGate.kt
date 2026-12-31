@@ -7,16 +7,16 @@ package dev.lingxi.android
  */
 internal class InlineSuggestionGate {
     private var responses = 0L
-    private var pending = false
-    private var pendingEditor = -1L
-    private var pendingConnection = -1L
+    private var paired = false
+    private var requestEditor = -1L
+    private var requestConnection = -1L
 
     /** 发起请求。上一个请求和它的回调立即失效。 */
     fun begin(editor: Long, connection: Long) {
         invalidate()
-        pending = true
-        pendingEditor = editor
-        pendingConnection = connection
+        paired = true
+        requestEditor = editor
+        requestConnection = connection
     }
 
     /**
@@ -24,15 +24,23 @@ internal class InlineSuggestionGate {
      * 没有配对请求、空响应、字段代次或连接变了都拒绝。
      */
     fun accept(editor: Long, connection: Long, hasSuggestions: Boolean): Long {
-        val paired = pending && editor == pendingEditor && connection == pendingConnection
-        invalidate()
-        return if (paired && hasSuggestions) responses else -1
+        if (!paired || editor != requestEditor || connection != requestConnection) {
+            invalidate()
+            return -1
+        }
+        dismiss()
+        return if (hasSuggestions) responses else -1
     }
 
-    /** 输入重启、视图结束、隐藏或销毁时作废未完成的请求。 */
-    fun invalidate() {
-        pending = false
+    /** 筛选为空或暂时不能展示时，只撤销当前响应，系统仍可继续发送。 */
+    fun dismiss() {
         responses++
+    }
+
+    /** 输入重启、视图结束、隐藏或销毁时作废整个请求。 */
+    fun invalidate() {
+        paired = false
+        dismiss()
     }
 
     /** 当前有效的响应序号，异步回调用它判断自己是否已经过期。 */

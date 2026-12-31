@@ -29,14 +29,11 @@ class SystemInlineAutofillTest {
     @Test fun inlineSuggestionIsRemovedForPrivateEditorsAndFillsOnce() {
         installQaDictionaryIfProvided()
         withTestServices {
-            // A cold Chinese engine suppresses inline responses while loading the dictionary.
-            shell("am start -W -S -n $editor/.TestEditorActivity")
-            focus("Second editor")
-            assertTrue(device.wait(Until.gone(By.text("正在加载词库…")), 20_000))
-            check(!device.hasObject(By.text("打开设置安装基础词库"))) { "Install a QA dictionary first" }
-
+            // The first field must work without warming up the Chinese engine on another editor.
             for (field in listOf("Second editor", "Password editor")) {
-                openEditorWithSuggestion()
+                openEditorWithSuggestion(reloadDuringRequest = field == "Second editor")
+                assertTrue(device.hasObject(By.desc("中")))
+                assertTrue(!device.hasObject(By.text("正在加载词库…")))
                 focus(field)
                 await("Inline suggestion still visible in $field") { suggestionBounds() == null }
                 observe { check(suggestionBounds() == null) { "Late inline suggestion in $field" } }
@@ -59,10 +56,35 @@ class SystemInlineAutofillTest {
         }
     }
 
-    private fun openEditorWithSuggestion(): Rect {
+    @Test fun filteringToEmptyAndBackRestoresSuggestionUntilCompositionStarts() {
+        installQaDictionaryIfProvided()
+        withTestServices {
+            openEditorWithSuggestion()
+            fun tap(key: String) = checkNotNull(device.wait(Until.findObject(By.desc(key)), 5_000)) { key }.click()
+            tap("123")
+            tap("1")
+            await("Nonmatching input did not clear the suggestion") {
+                device.hasObject(By.desc("First editor").text("1")) && suggestionBounds() == null
+            }
+            tap("退格")
+            await("Clearing the filter did not restore the suggestion") { suggestionBounds() != null }
+            tap("ABC")
+            // This prefix still matches the dataset, so only composition should suppress it.
+            tap("l")
+            assertTrue(device.wait(Until.hasObject(By.desc("First editor").text("l")), 5_000))
+            await("Composition did not clear the suggestion") { suggestionBounds() == null }
+            observe { check(suggestionBounds() == null) { "Suggestion visible during composition" } }
+        }
+    }
+
+    private fun openEditorWithSuggestion(reloadDuringRequest: Boolean = false): Rect {
         // Start a new Autofill session so each transition begins with a real, visible suggestion.
         shell("am start -W -S -n $editor/.TestEditorActivity")
         focus("First editor")
+        if (reloadDuringRequest) {
+            // Reproduce engine == null with a paired request even when the initial load was fast.
+            LingxiResources.store(instrumentation.targetContext.filesDir).resourcesChanged()
+        }
         await("No system InlineContentView attached to Lingxi's keyboard") { suggestionBounds() != null }
         device.waitForIdle()
         return checkNotNull(suggestionBounds())

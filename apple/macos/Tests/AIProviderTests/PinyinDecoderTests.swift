@@ -35,6 +35,39 @@ final class PinyinDecoderTests: XCTestCase {
         try await PinyinDecoderPackageStore.importPackage(from: source, into: selected, defaults: defaults)
     }
 
+    func testImportPreservesUnverifiedDirectoriesWithPackageFileNames() async throws {
+        let source = try Self.packageDirectory()
+        let root = source.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer {
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        defaults.set(source.path, forKey: PinyinDecoderPackageStore.selectionKey)
+        for name in ["NOTICE", "manifest.json", "decoder.onnx", "unrelated.txt"] {
+            let destination = root.appendingPathComponent(name)
+            if name == "decoder.onnx" || name == "unrelated.txt" {
+                try FileManager.default.copyItem(at: source, to: destination)
+            } else {
+                try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+            }
+            let original = Data("unrelated".utf8)
+            let file = destination.appendingPathComponent(name)
+            try original.write(to: file)
+            do {
+                try await PinyinDecoderPackageStore.importPackage(from: source, into: destination, defaults: defaults)
+                XCTFail("不得覆盖未验证目录 \(name)")
+            } catch PinyinDecoderError.invalidPackage {}
+            XCTAssertEqual(try Data(contentsOf: file), original)
+            XCTAssertEqual(PinyinDecoderPackageStore.selectedDirectory(defaults: defaults)?.path, source.path)
+        }
+        let empty = root.appendingPathComponent("empty")
+        try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: false)
+        try await PinyinDecoderPackageStore.importPackage(from: source, into: empty, defaults: defaults)
+        XCTAssertEqual(PinyinDecoderPackageStore.selectedDirectory(defaults: defaults)?.path, empty.path)
+    }
+
     func testDecoderRejectsIncompleteOrUnboundedPathsAndRespectsSegmentation() async throws {
         let decoder = PinyinDecoder(resourceDirectory: try Self.packageDirectory())
         for path in [[], ["zh"], ["ni", "x1"], Array(repeating: "ni", count: 33)] {

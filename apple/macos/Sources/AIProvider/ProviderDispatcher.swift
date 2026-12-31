@@ -2,12 +2,14 @@ import AIHostBridge
 import Foundation
 import os
 
-/// Cloud request lifecycle only; never routes through Rank/TrackBC adapters.
+/// L2 request lifecycle only; never routes through Rank/TrackBC adapters.
 /// Registration and revocation are synchronous on MainActor, before async provider work.
 @MainActor
 public final class AIL2ProviderDispatcher {
     private static let log = OSLog(subsystem: "com.lingxi.inputmethod", category: "L2Dispatch")
     public typealias Clock = @MainActor () -> UInt64
+    public enum DeliveryState { case staged, finished }
+
     private enum Target {
         case provider(any AIL2LanguageModelProvider)
         case scorer(any AILocalContextScoring)
@@ -30,18 +32,31 @@ public final class AIL2ProviderDispatcher {
     private let localScorer: (any AILocalContextScoring)?
     private let localDecoder: (any AILocalPinyinDecoding)?
     private let clock: Clock
-    private let deliver: @MainActor (AIL2ResultDelivery) -> Void
+    private let deliverToHost: @MainActor (AIL2ResultDelivery) -> DeliveryState
     private let failed: @MainActor (AIRequestStamp, Error?) -> Void
     private var entries: [UInt64: Entry] = [:]
     private var generation: UInt64 = 0
     private var revoked = false
     private var cancelled: Set<AIRequestStamp> = []
 
-    public init(handleEpoch: UInt64, local: (any AIL2LanguageModelProvider)? = nil,
+    public convenience init(handleEpoch: UInt64, local: (any AIL2LanguageModelProvider)? = nil,
                 cloud: (any AIL2LanguageModelProvider)? = nil,
                 localScorer: (any AILocalContextScoring)? = nil,
                 localDecoder: (any AILocalPinyinDecoding)? = nil, clock: @escaping Clock,
                 deliver: @escaping @MainActor (AIL2ResultDelivery) -> Void,
+                failed: @escaping @MainActor (AIRequestStamp, Error?) -> Void = { _, _ in }) {
+        self.init(handleEpoch: handleEpoch, local: local, cloud: cloud, localScorer: localScorer,
+                  localDecoder: localDecoder, clock: clock, deliverToHost: { delivery in
+                      deliver(delivery)
+                      return .finished
+                  }, failed: failed)
+    }
+
+    public init(handleEpoch: UInt64, local: (any AIL2LanguageModelProvider)? = nil,
+                cloud: (any AIL2LanguageModelProvider)? = nil,
+                localScorer: (any AILocalContextScoring)? = nil,
+                localDecoder: (any AILocalPinyinDecoding)? = nil, clock: @escaping Clock,
+                deliverToHost: @escaping @MainActor (AIL2ResultDelivery) -> DeliveryState,
                 failed: @escaping @MainActor (AIRequestStamp, Error?) -> Void = { _, _ in }) {
         self.handleEpoch = handleEpoch
         self.local = local
@@ -49,7 +64,7 @@ public final class AIL2ProviderDispatcher {
         self.localScorer = localScorer
         self.localDecoder = localDecoder
         self.clock = clock
-        self.deliver = deliver
+        self.deliverToHost = deliverToHost
         self.failed = failed
     }
 
@@ -135,7 +150,9 @@ public final class AIL2ProviderDispatcher {
                 case let .scorer(scorer):
                     deliveries = [try Self.localContextScoreDelivery(await scorer.score(request), owner: owner)]
                 case let .local(decoder, scorer):
-                    deliveries = try await Self.localDeliveries(request, owner: owner, decoder: decoder, scorer: scorer)
+                    guard let remaining = self?.remainingTime(for: request) else { return }
+                    deliveries = try await Self.localDeliveries(request, owner: owner, decoder: decoder,
+                                                               scorer: scorer, remaining: remaining)
                 case let .provider(provider):
                     deliveries = [try AIL2WireResultEncoder.delivery(await provider.run(request), owner: owner)]
                 }
@@ -149,9 +166,17 @@ public final class AIL2ProviderDispatcher {
                     return
                 }
                 entry.timeout.cancel()
-                for delivery in deliveries {
+                if let first = deliveries.first, self.deliverToHost(first) == .staged,
+                   first.kind == AIL2WireTag.localPinyinDecode {
+                    // Only the Rust response can tell us that a score is still pending.
                     guard self.entries[s.request_id]?.token == token, !Task.isCancelled else { return }
-                    self.deliver(delivery)
+                    guard request.deadline_ms > self.clock() else {
+                        self.cancelEntry(s.request_id)
+                        self.failed(owner, nil)
+                        return
+                    }
+                    let terminal = try deliveries.dropFirst().first ?? Self.emptyDelivery(request, owner: owner)
+                    _ = self.deliverToHost(terminal)
                 }
                 // Keep the original provider registered during the synchronous host gate.
                 // A coordinator-side stale/foreign rejection can still cancel that provider.
@@ -162,7 +187,7 @@ public final class AIL2ProviderDispatcher {
                 self.failed(owner, error)
             }
         }
-        let delay = request.deadline_ms - clockClamped(to: request.deadline_ms)
+        let delay = remainingTime(for: request)
         let timeout = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
             guard let self, self.entries[s.request_id]?.token == token else { return }
@@ -189,43 +214,84 @@ public final class AIL2ProviderDispatcher {
         invalidate()
     }
 
+    private enum LocalEvent {
+        case completed(Result<AIL2ResultDelivery?, Error>)
+        case cutoff
+    }
+
+    private func remainingTime(for request: AIL2Request) -> UInt64 {
+        request.deadline_ms - min(clock(), request.deadline_ms)
+    }
+
+    private static func emptyDelivery(_ request: AIL2Request, owner: AIRequestStamp) throws -> AIL2ResultDelivery {
+        let empty = AIL2ProviderRawResult(stamp: request.stamp, words: [], associations: [])
+        return try AIL2WireResultEncoder.delivery(empty, owner: owner)
+    }
+
     private static func localDeliveries(_ request: AIL2Request, owner: AIRequestStamp,
                                         decoder: any AILocalPinyinDecoding,
-                                        scorer: (any AILocalContextScoring)?) async throws -> [AIL2ResultDelivery] {
+                                        scorer: (any AILocalContextScoring)?,
+                                        remaining: UInt64) async throws -> [AIL2ResultDelivery] {
+        // A native run can outlive cancellation. A task group would wait for that run
+        // on scope exit, so only this stream's consumer owns the delivery gate.
+        let (events, sink) = AsyncStream<LocalEvent>.makeStream()
+        let decodeTask = Task {
+            do {
+                let decoded = try await decoder.decode(request)
+                let delivery = decoded.candidates.isEmpty || decoded.request != request.stamp
+                    ? nil : try AIL2ResultDelivery(localDecodeResult: decoded, owner: owner)
+                sink.yield(.completed(.success(delivery)))
+            } catch { sink.yield(.completed(.failure(error))) }
+        }
+        let scoreTask = Task {
+            guard let scorer else { return }
+            do {
+                let score = try localContextScoreDelivery(await scorer.score(request), owner: owner)
+                sink.yield(.completed(.success(score)))
+            } catch { sink.yield(.completed(.failure(error))) }
+        }
+        // Reserve up to 50 ms for the host gates. If neither run has returned a
+        // usable result, keep racing until the existing hard deadline.
+        let cutoff = Task {
+            let reserve = min(50, remaining / 10)
+            do { try await Task.sleep(for: .milliseconds(remaining - reserve)) } catch { return }
+            sink.yield(.cutoff)
+        }
+        defer {
+            sink.finish()
+            decodeTask.cancel()
+            scoreTask.cancel()
+            cutoff.cancel()
+        }
+        var outstanding = scorer == nil ? 1 : 2
+        var pastCutoff = false
         var deliveries: [AIL2ResultDelivery] = []
-        do {
-            let decoded = try await decoder.decode(request)
-            if !decoded.candidates.isEmpty, decoded.request == request.stamp {
-                deliveries.append(try AIL2ResultDelivery(localDecodeResult: decoded, owner: owner))
-            }
-        } catch {
+        var failure: Error?
+        for await event in events {
             try Task.checkCancellation()
-            if scorer == nil { throw error }
+            switch event {
+            case .cutoff: pastCutoff = true
+            case let .completed(result):
+                outstanding -= 1
+                do {
+                    if let delivery = try result.get(), delivery.stamp == request.stamp {
+                        if delivery.kind == AIL2WireTag.localPinyinDecode { deliveries.insert(delivery, at: 0) }
+                        else { deliveries.append(delivery) }
+                    }
+                } catch { failure = error }
+            }
+            if outstanding == 0 || (pastCutoff && !deliveries.isEmpty) { break }
         }
         try Task.checkCancellation()
-        if let scorer {
-            do {
-                deliveries.append(try localContextScoreDelivery(await scorer.score(request), owner: owner))
-                return deliveries
-            } catch {
-                try Task.checkCancellation()
-                if deliveries.isEmpty { throw error }
-            }
-        }
-        // If the scorer could not run, finish any staged supplements without a promotion.
-        if request.payload.context != nil || deliveries.isEmpty {
-            let empty = AIL2ProviderRawResult(stamp: request.stamp, words: [], associations: [])
-            deliveries.append(try AIL2WireResultEncoder.delivery(empty, owner: owner))
-        }
-        return deliveries
+        if !deliveries.isEmpty { return deliveries }
+        if let failure { throw failure }
+        return [try emptyDelivery(request, owner: owner)]
     }
 
     private static func localContextScoreDelivery(_ scores: AILocalContextScores,
                                                    owner: AIRequestStamp) throws -> AIL2ResultDelivery {
         try AIL2ResultDelivery(localContextScores: scores, owner: owner)
     }
-
-    private func clockClamped(to deadline: UInt64) -> UInt64 { min(clock(), deadline) }
 
     private func cancelEntry(_ id: UInt64) {
         guard let entry = entries.removeValue(forKey: id) else { return }

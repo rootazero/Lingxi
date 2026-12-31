@@ -746,50 +746,6 @@ impl LxHostInner {
                 );
                 LxStatus::StaleResult
             })?;
-        let candidate_count = validated.as_result().replacement_candidates.len();
-        let first_row_deduped_count = validated
-            .as_result()
-            .replacement_candidates
-            .iter()
-            .filter(|candidate| {
-                snapshot
-                    .candidates()
-                    .iter()
-                    .take(first_row_count)
-                    .any(|l1| l1.text() == candidate.text)
-            })
-            .count();
-        if first_row_deduped_count > 0 {
-            crate::ai_host::exports::l2_diagnostic(
-                "prepare",
-                "first_row_deduped",
-                current.request_id,
-                current.generation,
-                current.composition_revision,
-                current.l1_revision,
-                result.replacement_candidates.len(),
-                candidate_count.saturating_sub(first_row_deduped_count),
-                first_row_deduped_count,
-            );
-        }
-        crate::ai_host::exports::l2_diagnostic(
-            "prepare",
-            if candidate_count == 0 {
-                "legal_zero_candidates"
-            } else {
-                "candidates_validated"
-            },
-            current.request_id,
-            current.generation,
-            current.composition_revision,
-            current.l1_revision,
-            result.replacement_candidates.len(),
-            candidate_count,
-            result
-                .replacement_candidates
-                .len()
-                .saturating_sub(candidate_count),
-        );
         let highlight = snapshot
             .candidates()
             .get(self.highlight as usize)
@@ -836,6 +792,50 @@ impl LxHostInner {
                 .collect()
         };
         let supplements = supplements.with_appended_candidates(decoded);
+        // Count the two inputs before cross-model and visible-row deduplication.
+        let response_count = result.replacement_candidates.len() + pending.decode_candidates.len();
+        let diagnostic = |event, reason, total: usize, accepted: usize| {
+            crate::ai_host::exports::l2_diagnostic(
+                event,
+                reason,
+                current.request_id,
+                current.generation,
+                current.composition_revision,
+                current.l1_revision,
+                total,
+                accepted,
+                total.saturating_sub(accepted),
+            );
+        };
+        let candidate_count = supplements.as_result().replacement_candidates.len();
+        let first_row_deduped_count = supplements
+            .as_result()
+            .replacement_candidates
+            .iter()
+            .filter(|candidate| {
+                snapshot
+                    .candidates()
+                    .iter()
+                    .take(first_row_count)
+                    .any(|l1| l1.text() == candidate.text)
+            })
+            .count();
+        if first_row_deduped_count > 0 {
+            diagnostic(
+                "prepare",
+                "first_row_deduped",
+                candidate_count,
+                candidate_count - first_row_deduped_count,
+            );
+        }
+        if candidate_count > 0 {
+            diagnostic(
+                "prepare",
+                "candidates_validated",
+                response_count,
+                candidate_count,
+            );
+        }
         let overlay = L2Overlay::install_with_first_row(
             &snapshot,
             &supplements,
@@ -857,59 +857,36 @@ impl LxHostInner {
             .map_err(|_| LxStatus::InvalidArgument)?,
         )
         .map_err(|_error| {
-            crate::ai_host::exports::l2_diagnostic(
+            diagnostic(
                 "prepare",
                 "overlay_install",
-                current.request_id,
-                current.generation,
-                current.composition_revision,
-                current.l1_revision,
-                result.replacement_candidates.len(),
+                response_count,
                 candidate_count,
-                result
-                    .replacement_candidates
-                    .len()
-                    .saturating_sub(candidate_count),
             );
             LxStatus::StaleResult
         })?;
         if overlay.l1_prefix().len() != snapshot.candidates().len()
             || !overlay.displaced_l1().is_empty()
         {
-            crate::ai_host::exports::l2_diagnostic(
+            diagnostic(
                 "prepare",
                 "overlay_invariant",
-                current.request_id,
-                current.generation,
-                current.composition_revision,
-                current.l1_revision,
-                result.replacement_candidates.len(),
+                response_count,
                 candidate_count,
-                result
-                    .replacement_candidates
-                    .len()
-                    .saturating_sub(candidate_count),
             );
             return Err(LxStatus::Internal);
         }
         let has_l2 = overlay.has_l2();
-        crate::ai_host::exports::l2_diagnostic(
+        let published_count = overlay.l2_candidates().len();
+        diagnostic(
             "prepare",
             if has_l2 {
                 "publication_ready"
             } else {
                 "legal_zero_candidates"
             },
-            current.request_id,
-            current.generation,
-            current.composition_revision,
-            current.l1_revision,
-            result.replacement_candidates.len(),
-            candidate_count,
-            result
-                .replacement_candidates
-                .len()
-                .saturating_sub(candidate_count),
+            response_count,
+            published_count,
         );
         let identity = self.ai.last_identity();
         // 发布 L2 批次与解析 promotion 是**两件独立**的事（A/B 独立）：
@@ -978,7 +955,7 @@ impl LxHostInner {
                 || Ok(()),
             )
             .map_err(|error| {
-                crate::ai_host::exports::l2_diagnostic(
+                diagnostic(
                     "publish",
                     match error {
                         PublicationError::Contract => "publication_contract",
@@ -986,16 +963,8 @@ impl LxHostInner {
                         PublicationError::Install => "publication_install",
                         PublicationError::Publish => "publication_publish",
                     },
-                    current.request_id,
-                    current.generation,
-                    current.composition_revision,
-                    current.l1_revision,
-                    result.replacement_candidates.len(),
-                    candidate_count,
-                    result
-                        .replacement_candidates
-                        .len()
-                        .saturating_sub(candidate_count),
+                    response_count,
+                    published_count,
                 );
                 LxStatus::StaleResult
             })?;

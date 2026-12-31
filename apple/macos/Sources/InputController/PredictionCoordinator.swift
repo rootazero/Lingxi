@@ -599,7 +599,8 @@ public final class TrackBCoordinator {
     }
 
     /// Typed provider delivery. No stale callback may refresh facts or re-open a gate.
-    public func deliverL2(_ result: AIL2ResultDelivery) {
+    @discardableResult
+    public func deliverL2(_ result: AIL2ResultDelivery) -> AIL2ProviderDispatcher.DeliveryState {
         defer {
             if historyRequestOwner == result.owner,
                result.kind != AIL2WireTag.localPinyinDecode || pendingL2?.owner != result.owner {
@@ -611,7 +612,7 @@ public final class TrackBCoordinator {
                 && currentL2Config?.mode != .local)
                 || localAIAllowed else {
             rejectL2(result.owner)
-            return
+            return .finished
         }
         let s = result.stamp
         Self.log.error("[Coordinator] deliverL2 ENTER gen=\(result.owner.identity.generation, privacy: .public) curGen=\(self.generation, privacy: .public) pending=\(self.pendingL2 != nil ? 1 : 0, privacy: .public)")
@@ -625,16 +626,16 @@ public final class TrackBCoordinator {
             Self.log.error("[Coordinator] deliverL2 REJECT epoch=\(result.owner.handle_epoch == self.handleEpoch ? 1 : 0, privacy: .public) pendingOwner=\(self.pendingL2?.owner == result.owner ? 1 : 0, privacy: .public) pendingStamp=\(self.pendingL2?.stamp == s ? 1 : 0, privacy: .public) gen=\(result.owner.identity.generation, privacy: .public)/\(self.generation, privacy: .public) comp=\(result.owner.identity.composition_revision, privacy: .public)/\(self.compositionRevision, privacy: .public) sess=\(s.session_id == self.host?.session && s.activation_id == self.host?.activation ? 1 : 0, privacy: .public) cfg=\(s.config_revision, privacy: .public)/\(self.configRevision, privacy: .public) priv=\(s.privacy_revision, privacy: .public)/\(self.cloudPolicy?.consentRevision ?? 0, privacy: .public)")
             provider.cancel(result.owner)
             if deferredL2FollowUp?.owner == result.owner { deferredL2FollowUp = nil }
-            return
+            return .finished
         }
-        guard validateRecentHistory() else { return }
+        guard validateRecentHistory() else { return .finished }
         let now = clock()
         do {
             let batch = try bridge.deliverL2(result, now_ms: now)
             Self.log.info("[Coordinator] deliverL2 BRIDGE_RETURN effects=\(batch.effects.count, privacy: .public)")
             // A staged decode has no effects. Keep the pending history and wake until
             // the context score or terminal L2 publication consumes the same stamp.
-            if result.kind == AIL2WireTag.localPinyinDecode, batch.effects.isEmpty { return }
+            if result.kind == AIL2WireTag.localPinyinDecode, batch.effects.isEmpty { return .staged }
             let followUp = deferredL2FollowUp
             deferredL2FollowUp = nil
             handle(batch, now: now, trusted: false)
@@ -660,6 +661,7 @@ public final class TrackBCoordinator {
             }
             reject(error)
         }
+        return .finished
     }
 
     /// Typed L3 auto-correction delivery。stale/foreign/secure 结果零副作用丢弃。

@@ -538,6 +538,11 @@ fn run_event(
     Ok((effects, mixed_navigation))
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static L2_DIAGNOSTICS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 // Keep the fixed, metadata-only event schema aligned across publication gates.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn l2_diagnostic(
@@ -554,6 +559,8 @@ pub(crate) fn l2_diagnostic(
     let line = format!(
         "LINGXI_L2_PUBLICATION event={event} reason={reason} request_id={request_id} generation={generation} composition_revision={composition_revision} l1_revision={l1_revision} response_count={response_count} accepted_count={accepted_count} rejected_count={rejected_count}"
     );
+    #[cfg(test)]
+    L2_DIAGNOSTICS.with_borrow_mut(|lines| lines.push(line.clone()));
     l2_system_log(&line);
     l2_probe_line(&line);
 }

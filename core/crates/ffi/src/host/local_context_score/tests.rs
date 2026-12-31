@@ -1133,6 +1133,8 @@ fn decoder_stages_until_score_and_deduplicates_visible_l1() {
             .0,
         LxStatus::StaleResult
     );
+    use crate::ai_host::exports::L2_DIAGNOSTICS;
+    L2_DIAGNOSTICS.with_borrow_mut(Vec::clear);
     let (status, batch) = f.deliver(&scores);
     assert_eq!(status, LxStatus::Ok);
     // SAFETY: the terminal batch and its one effect live until the next host call.
@@ -1153,4 +1155,20 @@ fn decoder_stages_until_score_and_deduplicates_visible_l1() {
     assert_eq!(words, ["浩"]);
     assert!(!f.inner().promotion_pending());
     assert_eq!(f.inner().overlay_token_ids().len(), 1);
+    let diagnostics = L2_DIAGNOSTICS.take();
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|line| line.contains("reason=legal_zero_candidates")),
+        "{diagnostics:?}"
+    );
+    for reason in ["first_row_deduped", "publication_ready"] {
+        assert!(
+            diagnostics.iter().any(|line| {
+                line.contains(&format!("event=prepare reason={reason} "))
+                    && line.ends_with("response_count=2 accepted_count=1 rejected_count=1")
+            }),
+            "{diagnostics:?}"
+        );
+    }
 }

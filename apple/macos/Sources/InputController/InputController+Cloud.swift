@@ -135,11 +135,11 @@ extension InputController {
         let l2Dispatcher = AIL2ProviderDispatcher(handleEpoch: handleEpoch, local: localL2, cloud: cloud,
             localScorer: localL2 == nil ? Self.localContextScorer : nil,
             localDecoder: localL2 == nil ? Self.makeLocalPinyinDecoder() : nil,
-            clock: clock, deliver: { result in
+            clock: clock, deliverToHost: { result in
                 os_log(.debug, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "L2Dispatch"),
                        "[Dispatch] deliver closure called, box.value=%{public}@",
                        box.value == nil ? "nil" : "present")
-                box.value?.deliverL2(result)
+                return box.value?.deliverL2(result) ?? .finished
             },
             failed: { owner, error in
                 os_log(.debug, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "L2Dispatch"),

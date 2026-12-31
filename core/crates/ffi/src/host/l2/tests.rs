@@ -269,6 +269,11 @@ impl Host {
             unsafe { lx_host_ai_process(self.0, &event, &mut batch) },
             LxStatus::Ok
         );
+        assert!(!batch.is_null());
+        assert!(
+            unsafe { (*batch).effect_count } > 0,
+            "missing Scheduler wake"
+        );
         let effect = unsafe { &*(*batch).effects.ptr.cast::<crate::ai_abi::LxAiEffect>() };
         assert_eq!(effect.kind, crate::ai_wire::l2_timer::L2_WAKE_KIND);
         let wake_bytes =
@@ -283,6 +288,7 @@ impl Host {
             unsafe { lx_host_ai_process(self.0, &event, &mut batch) },
             LxStatus::Ok
         );
+        assert!(!batch.is_null());
         assert_eq!(unsafe { (*batch).effect_count }, 1);
         let effect = unsafe { &*(*batch).effects.ptr.cast::<crate::ai_abi::LxAiEffect>() };
         assert_eq!(effect.kind, 27);

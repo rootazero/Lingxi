@@ -376,10 +376,17 @@ public enum PinyinDecoderPackageStore {
             // 复制后按目标路径重新校验，避免复制过程引入不一致。
             _ = try PinyinDecoderPackage.verify(staging)
             if manager.fileExists(atPath: destination.path) {
-                // Only replace a package directory. Never discard unrelated user files.
-                let names = try manager.contentsOfDirectory(atPath: destination.path)
-                guard Set(names).isSubset(of: Set(PinyinDecoderPackage.fileLimits.keys).union(["manifest.json"])) else {
+                let attributes = try destination.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                guard attributes.isDirectory == true, attributes.isSymbolicLink == false else {
                     throw PinyinDecoderError.invalidPackage
+                }
+                let names = try manager.contentsOfDirectory(atPath: destination.path)
+                if !names.isEmpty {
+                    // 校验完整旧包，同时排除校验器不读取的额外文件。
+                    guard Set(names) == Set(PinyinDecoderPackage.fileLimits.keys).union(["manifest.json"]) else {
+                        throw PinyinDecoderError.invalidPackage
+                    }
+                    _ = try PinyinDecoderPackage.verify(destination)
                 }
                 _ = try manager.replaceItemAt(destination, withItemAt: staging)
             } else {

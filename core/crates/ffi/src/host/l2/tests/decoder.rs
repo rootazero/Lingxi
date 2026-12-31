@@ -88,7 +88,7 @@ fn published_supplements(batch: *const LxAiBatch) -> Vec<String> {
 }
 
 #[test]
-fn decoder_rejects_stale_and_wrong_reading() {
+fn decoder_rejects_wrong_reading_and_only_supplements() {
     let host = Host::new();
     let stamp = host.prepare();
     let l1_len = host.inner().l2_snapshot().unwrap().candidates().len();
@@ -112,8 +112,12 @@ fn decoder_rejects_stale_and_wrong_reading() {
     assert_eq!(view.l1_prefix, (0..l1_len as u32).collect::<Vec<_>>());
     assert!(view.displaced_l1.is_empty());
     assert!(view.result.decision.is_none(), "no promotion claim");
+}
 
-    // An edit retires the pending request: the same decode publishes nothing.
+#[test]
+fn decoder_rejects_first_delivery_after_edit() {
+    let host = Host::new();
+    let result = decode_result(&host.prepare(), &[(PROVEN_WORD, 0.4)]);
     host.inner()
         .handle_key(engine::KeyEvent::Char(b'a'), false)
         .unwrap();
@@ -153,15 +157,30 @@ fn decoder_rejects_unapproved_weights_and_changed_prefix() {
 
 #[test]
 fn decoder_rejects_cloud_dispatch() {
-    let host = Host::new();
-    let mut envelope = host.envelope();
-    envelope.privacy = crate::ai_wire::l2_codec::PRIVACY_CLOUD;
-    let input = host.inner().bind_l2_dispatch(envelope).unwrap();
-    host.inner().record_l2_request(&input, 650);
-    let generation = host.inner().generation;
-    host.inner().set_first_row_count(generation, 2).unwrap();
-    let result = decode_result(input.request(), &[(PROVEN_WORD, 0.5)]);
-    assert_eq!(deliver_decode(&host, &result, 110).0, LxStatus::StaleResult);
+    use crate::ai_wire::l2_codec::{PRIVACY_CLOUD, PRIVACY_LOCAL};
+    for privacy in [PRIVACY_LOCAL, PRIVACY_CLOUD] {
+        let host = Host::new();
+        host.inner().ai.runtime.update_privacy(ai::PrivacyContext {
+            allow_cloud: true,
+            secure_input: false,
+            full_access: true,
+        });
+        let mut envelope = host.envelope();
+        envelope.privacy = privacy;
+        let request = host.dispatch(envelope);
+        assert_eq!(request.privacy, privacy);
+        let generation = host.inner().generation;
+        host.inner().set_first_row_count(generation, 2).unwrap();
+        let result = decode_result(&request.stamp, &[(PROVEN_WORD, 0.5)]);
+        let (status, batch) = deliver_decode(&host, &result, 160);
+        if privacy == PRIVACY_LOCAL {
+            assert_eq!(status, LxStatus::Ok);
+            assert_eq!(published_supplements(batch), [PROVEN_WORD]);
+        } else {
+            assert_eq!(status, LxStatus::StaleResult);
+            assert!(batch.is_null());
+        }
+    }
 }
 
 #[test]

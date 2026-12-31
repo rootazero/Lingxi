@@ -9,6 +9,7 @@ import type {
   AiPreferences,
   AiState,
   AiSettingsResult,
+  CloudCheckResult,
   AiSettingsUpdate,
   InputMode,
   InputState,
@@ -49,10 +50,15 @@ export type WorkbenchHost = {
   outputSnapshot(): OutputSnapshot;
   outputProof(): OutputProofStatus;
   aiPreferences(): AiPreferences;
+  cloudCheckTarget(endpoint: string, models: boolean): string;
+  checkCloud(input: { endpoint: string; model: string; models: boolean; keyAction: string; key: string }): Promise<CloudCheckResult>;
+  cancelCloudCheck(): void;
   aiState(): AiState;
   setAiFirstRow(generation: number, count: number): void;
   advanceAi(): Promise<AiState>;
-  setCloudConsent(scope: string, granted: boolean): AiSettingsResult;
+  beginManualL2(generation: number): number | null;
+  manualL2(generation: number, request: string): Promise<AiState>;
+  setCloudConsent(scope: string, granted: boolean, target: string): AiSettingsResult;
   selectAi(token: string, generation: number): DesktopSnapshot;
   startRewrite(): Promise<AiState>;
   confirmRewrite(field: string, request: string): AiState;

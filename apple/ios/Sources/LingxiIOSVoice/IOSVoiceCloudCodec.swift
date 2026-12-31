@@ -22,19 +22,19 @@ enum IOSVoiceCloudCodec {
             var fields: [String: Any] = [
                 "model": settings.model,
                 "stream": false,
-                "max_tokens": tokenBudget(speed),
                 "messages": [
                     ["role": "system", "content": systemPrompt],
                     ["role": "user", "content": String(decoding: payload, as: UTF8.self)]
                 ]
             ]
-            let model = settings.model.lowercased()
-            if model.hasPrefix("minimax") {
-                fields["enable_thinking"] = speed != .fast && !model.contains("minimax-text-01")
-            } else if model.hasPrefix("o1") || model.hasPrefix("o3") || model.hasPrefix("o4") || model.contains("reasoning") {
-                fields["reasoning_effort"] = speed == .fast ? "low" : speed == .balanced ? "medium" : "high"
-            } else if model.contains("deepseek") {
-                fields["reasoning_effort"] = speed == .fast ? "none" : speed == .balanced ? "low" : "medium"
+            if let preset = settings.address.preset {
+                fields["max_tokens"] = tokenBudget(speed)
+                let model = settings.model.lowercased()
+                if preset == .miniMax && model.hasPrefix("minimax") {
+                    fields["enable_thinking"] = speed != .fast && !model.contains("minimax-text-01")
+                } else if preset == .deepSeek && model.contains("deepseek") {
+                    fields["reasoning_effort"] = speed == .fast ? "none" : speed == .balanced ? "low" : "medium"
+                }
             }
             let body = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
             guard body.count <= maximumRequestBytes else { throw IOSAIProviderError.requestTooLarge }

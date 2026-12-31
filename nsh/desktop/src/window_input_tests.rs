@@ -5,6 +5,93 @@ const UP: u32 = 0x101;
 const CHAR: u32 = 0x102;
 
 #[test]
+fn manual_lookup_matches_the_physical_slash_and_control_only() {
+    let mut input = Normalizer::default();
+    let ctrl = Modifiers { ctrl: true, ..Default::default() };
+    for key in [0xbf, 0xbd] {
+        let (consumed, events) = input.message(DOWN, key, 0x35 << 16, ctrl);
+        assert!(consumed);
+        assert_eq!(events[0].logical_key, "Slash");
+        assert!(!input.message(DOWN, key, 0x34 << 16, ctrl).0);
+        assert!(!input.message(DOWN, key, 0x135 << 16, ctrl).0);
+        assert!(!input.message(DOWN, key, 0x35 << 16, Modifiers { shift: true, ..ctrl }).0);
+    }
+}
+
+#[test]
+fn manual_lookup_repeat_keeps_the_original_consumption_until_release() {
+    let mut input = Normalizer::default();
+    let ctrl = Modifiers { ctrl: true, ..Default::default() };
+    let slash = 0x35 << 16;
+    let repeat = slash | (1 << 30);
+    assert!(!input.message(DOWN, 0xbf, slash, Modifiers::default()).0);
+    assert!(!input.message(DOWN, 0xbf, repeat, ctrl).0);
+    input.message(UP, 0xbf, slash, ctrl);
+    let (consumed, events) = input.message(DOWN, 0xbf, slash | 3, ctrl);
+    assert!(consumed);
+    assert_eq!(events.len(), 1);
+    assert!(input.message(DOWN, 0xbf, repeat, Modifiers::default()).0);
+    assert!(input.message(DOWN, 0xbf, repeat, ctrl).1.is_empty());
+    input.message(UP, 0xbf, slash, Modifiers::default());
+    assert!(input.message(DOWN, 0xbf, slash, ctrl).0);
+    input.clear();
+    assert!(!input.message(DOWN, 0xbf, repeat, ctrl).0);
+}
+
+#[test]
+fn manual_lookup_consumes_slash_char_after_control_release_until_slash_up() {
+    let mut input = Normalizer::default();
+    let ctrl = Modifiers { ctrl: true, ..Default::default() };
+    let plain = Modifiers::default();
+    let slash = 0x35 << 16;
+    let repeated = slash | (1 << 30);
+    input.message(DOWN, 0x11, 0x1d << 16, ctrl);
+    assert!(input.message(DOWN, 0xbf, slash, ctrl).0);
+    input.message(UP, 0x11, 0x1d << 16, plain);
+    assert_eq!(input.message(DOWN, 0xbf, repeated, plain), (true, vec![]));
+    assert_eq!(input.message(CHAR, b'/' as usize, repeated, plain), (true, vec![]));
+    input.message(UP, 0xbf, slash, plain);
+    assert!(!input.message(DOWN, 0xbf, slash, plain).0);
+    let (consumed, events) = input.message(CHAR, b'/' as usize, slash, plain);
+    assert!(consumed);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].decoded_text, "/");
+}
+
+#[test]
+fn manual_lookup_consumes_other_layout_characters_by_physical_key() {
+    let mut input = Normalizer::default();
+    let ctrl = Modifiers { ctrl: true, ..Default::default() };
+    let plain = Modifiers::default();
+    let slash = 0x35 << 16;
+    assert!(input.message(DOWN, 0xbd, slash, ctrl).0);
+    assert_eq!(input.message(CHAR, b'-' as usize, slash, ctrl), (true, vec![]));
+    input.message(UP, 0x11, 0x1d << 16, plain);
+    for scan in [0x34, 0x135] {
+        let (_, events) = input.message(CHAR, b'/' as usize, scan << 16, plain);
+        assert_eq!(events[0].decoded_text, "/");
+    }
+    input.message(UP, 0xbd, slash, plain);
+    assert!(!input.message(DOWN, 0xbd, slash, plain).0);
+    assert_eq!(input.message(CHAR, b'-' as usize, slash, plain).1[0].decoded_text, "-");
+}
+
+#[test]
+fn manual_lookup_consumes_shifted_repeat_after_control_release() {
+    let mut input = Normalizer::default();
+    let slash = 0x35 << 16;
+    let repeat = slash | (1 << 30);
+    let shift = Modifiers { shift: true, ..Default::default() };
+    assert!(input.message(DOWN, 0xbf, slash, Modifiers { ctrl: true, ..Default::default() }).0);
+    input.message(UP, 0x11, 0x1d << 16, Modifiers::default());
+    input.message(DOWN, 0x10, 0x2a << 16, shift);
+    assert_eq!(input.message(DOWN, 0xbf, repeat, shift), (true, vec![]));
+    assert_eq!(input.message(CHAR, b'?' as usize, repeat, shift), (true, vec![]));
+    input.message(UP, 0xbf, slash, shift);
+    assert_eq!(input.message(CHAR, b'?' as usize, slash, shift).1[0].decoded_text, "?");
+}
+
+#[test]
 fn window_input_decodes_utf16_pair_and_actual_char_repeat_count() {
     let mut input = Normalizer::default();
     assert!(

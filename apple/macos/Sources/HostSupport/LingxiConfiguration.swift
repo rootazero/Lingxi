@@ -1,3 +1,4 @@
+import LingxiAIShared
 import Foundation
 import LingxiDictionaryStorage
 import TranslationContracts
@@ -101,6 +102,16 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var fuzzyIanIang: Bool = false
     public var fuzzyUanUang: Bool = false
     public var inputModeSwitchKey: String = "shift"
+
+    public struct LookupShortcut: Codable, Equatable, Sendable {
+        public var keyCode: UInt16
+        public var modifiers: UInt64
+        public init(keyCode: UInt16, modifiers: UInt64) {
+            self.keyCode = keyCode
+            self.modifiers = modifiers
+        }
+    }
+    public var manualL2Hotkey: LookupShortcut? = .init(keyCode: 44, modifiers: 1 << 18)
     private var persistedInputScheme: String = "quanpin"
     private var persistedShuangpinScheme: String = "xiaohe"
     /// Runtime projection; preserve unsupported persisted values until an explicit selection.
@@ -203,11 +214,13 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var cloudEndpoint: String = "https://api.deepseek.com/v1/chat/completions"
     public var cloudModel: String = "deepseek-chat"
     public var cloudApiKey: String?
+    private var cloudKeyTarget: String?
+    public var voiceCloudConsent: VoiceCloudConsent?
     public var l2Consent: L2ConsentRecord?
 
     fileprivate enum CodingKeys: String, CodingKey, CaseIterable {
         case lastSuccessfulNonWubiScheme
-        case version, showPinyinInCandidates, inputModeSwitchKey, inputScheme, inputMethod, shuangpinScheme
+        case version, showPinyinInCandidates, manualL2Hotkey, inputModeSwitchKey, inputScheme, inputMethod, shuangpinScheme
         case schemaVersion, scheme // Read-only iOS migration aliases.
         case jianpinEnabled, chinesePunctuationMode, englishPunctuationMode
         case smartPunctuationEnabled, halfwidthPunctuationWindowMs
@@ -218,7 +231,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         case page_size, selection_threshold
         case fuzzy_z_zh, fuzzy_c_ch, fuzzy_s_sh, fuzzy_n_l, fuzzy_f_h, fuzzy_r_l
         case fuzzy_an_ang, fuzzy_en_eng, fuzzy_in_ing, fuzzy_ian_iang, fuzzy_uan_uang
-        case cloudEndpoint, cloudModel, cloudApiKey, l2Consent
+        case cloudEndpoint, cloudModel, cloudApiKey, cloudKeyTarget, l2Consent, voiceCloudConsent
         case ai_master_enabled, ai_response_speed, l2_enabled, provider
         case l2_replacement_slots
         case l3_auto_sentence_correction, l3_auto_consent, behavior_revision
@@ -242,6 +255,9 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
                                                    debugDescription: "Unsupported configuration version")
         }
         showPinyinInCandidates = try c.decodeIfPresent(Bool.self, forKey: .showPinyinInCandidates) ?? false
+        if c.contains(.manualL2Hotkey) {
+            manualL2Hotkey = try? c.decode(LookupShortcut.self, forKey: .manualL2Hotkey)
+        }
         inputModeSwitchKey = try c.decodeIfPresent(String.self, forKey: .inputModeSwitchKey) ?? "shift"
         let fallback = try c.decodeIfPresent(String.self, forKey: .lastSuccessfulNonWubiScheme)
         persistedLastSuccessfulNonWubiScheme = fallback.flatMap { scheme in
@@ -312,8 +328,18 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         fuzzyUanUang = try c.decodeIfPresent(Bool.self, forKey: .fuzzy_uan_uang) ?? false
         cloudEndpoint = try c.decodeIfPresent(String.self, forKey: .cloudEndpoint)
             ?? "https://api.deepseek.com/v1/chat/completions"
-        cloudModel = try c.decodeIfPresent(String.self, forKey: .cloudModel) ?? "deepseek-chat"
+        cloudModel = (try c.decodeIfPresent(String.self, forKey: .cloudModel) ?? "deepseek-chat")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         cloudApiKey = try c.decodeIfPresent(String.self, forKey: .cloudApiKey)
+        if c.contains(.cloudKeyTarget) {
+            if let binding = try? c.decode(String.self, forKey: .cloudKeyTarget),
+               binding == (try? CloudEndpoint(cloudEndpoint).consentTarget) {
+                cloudKeyTarget = binding
+            } else {
+                cloudApiKey = nil
+            }
+        }
+        voiceCloudConsent = try c.decodeIfPresent(VoiceCloudConsent.self, forKey: .voiceCloudConsent)
         l2Consent = try c.decodeIfPresent(L2ConsentRecord.self, forKey: .l2Consent)
 
         aiEnabled = try c.decodeIfPresent(Bool.self, forKey: .ai_master_enabled)
@@ -349,6 +375,20 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         // 已有显式 true 保留原值，但没有有效 consent 时仍不获自动权限（见 `l3AutoCorrectionEffective`）。
         l3AutoSentenceCorrection = try c.decodeIfPresent(Bool.self, forKey: .l3_auto_sentence_correction) ?? false
         l3AutoConsent = try c.decodeIfPresent(L3AutoConsent.self, forKey: .l3_auto_consent)
+        if let consent = l2Consent, consent.target == nil {
+            if let target = Self.legacyCloudTarget(cloudEndpoint, origin: consent.origin) {
+                l2Consent?.target = target
+            } else {
+                l2Consent = nil
+            }
+        }
+        if let consent = l3AutoConsent, consent.target == nil {
+            if let target = Self.legacyCloudTarget(cloudEndpoint, origin: consent.origin) {
+                l3AutoConsent?.target = target
+            } else {
+                l3AutoConsent = nil
+            }
+        }
         behaviorRevision = try c.decodeIfPresent(UInt64.self, forKey: .behavior_revision) ?? 0
         // 辅助码：旧配置没有这个键 → 关闭（默认值），不得因缺键而启用。
         auxiliary = (try c.decodeIfPresent(AuxiliaryCodeSettings.self, forKey: .auxiliary))
@@ -376,6 +416,7 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(version, forKey: .version)
         try c.encode(showPinyinInCandidates, forKey: .showPinyinInCandidates)
+        try c.encode(manualL2Hotkey, forKey: .manualL2Hotkey)
         try c.encode(inputModeSwitchKey, forKey: .inputModeSwitchKey)
         try c.encodeIfPresent(lastSuccessfulNonWubiScheme, forKey: .lastSuccessfulNonWubiScheme)
         try c.encode(persistedInputScheme, forKey: .inputScheme)
@@ -413,6 +454,8 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
         try c.encode(cloudEndpoint, forKey: .cloudEndpoint)
         try c.encode(cloudModel, forKey: .cloudModel)
         try c.encodeIfPresent(cloudApiKey, forKey: .cloudApiKey)
+        if cloudApiKey != nil { try c.encodeIfPresent(cloudKeyTarget, forKey: .cloudKeyTarget) }
+        try c.encodeIfPresent(voiceCloudConsent, forKey: .voiceCloudConsent)
         try c.encodeIfPresent(l2Consent, forKey: .l2Consent)
         try c.encode(aiEnabled, forKey: .ai_master_enabled)
         try c.encode(aiResponseSpeed, forKey: .ai_response_speed)
@@ -544,18 +587,35 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
 
     public static let `default` = LingxiConfiguration()
 
-    /// 当前 cloud endpoint 对应的 canonical origin（官方供应商白名单 + 默认端口）；
-    /// 未配置/未知/非 https 则为 `nil`，调用方必须 fail-closed。
-    public var canonicalCloudOrigin: String? {
-        OfficialCloudProvider.canonicalOrigin(forEndpoint: cloudEndpoint)
+    // 旧 macOS 对非根路径一律追加 chat/completions，包括已填完整路径的配置。
+    private static func legacyCloudTarget(_ endpoint: String, origin: String) -> String? {
+        guard let address = try? CloudEndpoint(endpoint), address.matches(origin: origin, target: nil),
+              let url = URL(string: endpoint) else { return nil }
+        let base = url.path.isEmpty || url.path == "/" ? url.appendingPathComponent("v1") : url
+        let path = base.appending(path: "chat/completions").path(percentEncoded: true)
+        return origin + path == address.consentTarget ? address.consentTarget : nil
     }
 
-    /// 独立 L3 consent 是否有效（granted、revision 非零、canonical L3 scope 与当前供应商 origin），
-    /// 判定与偏好 UI 共用 `L3AutoConsentPolicy`；origin/endpoint 的最终一致性仍由
-    /// `CloudGatekeeper` 在发送时刻复核。
+    public var canonicalCloudOrigin: String? { try? CloudEndpoint(cloudEndpoint).origin }
+
     public var l3AutoConsentIsValid: Bool {
-        guard let origin = canonicalCloudOrigin else { return false }
-        return L3AutoConsentPolicy.authorizes(l3AutoConsent, origin: origin)
+        L3AutoConsentPolicy.authorizes(l3AutoConsent, origin: cloudEndpoint)
+    }
+
+    public mutating func updateCloud(endpoint: String, model: String, key: CloudKeyUpdate) throws {
+        let address = try CloudEndpoint(endpoint)
+        let changed = (try? CloudEndpoint(cloudEndpoint).consentTarget) != address.consentTarget
+        if changed {
+            voiceCloudConsent = nil
+            l2Consent = nil
+            l3AutoConsent = nil
+            translationEndpointApproval = nil
+        }
+        cloudApiKey = key.resolve(previous: cloudApiKey, targetChanged: changed)
+        if case .set = key { cloudKeyTarget = address.consentTarget }
+        if cloudApiKey == nil { cloudKeyTarget = nil }
+        cloudEndpoint = endpoint
+        cloudModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// 自动替换的唯一判定：用户开关 **且** 有效独立 consent。
@@ -576,14 +636,40 @@ public struct LingxiConfiguration: Codable, Equatable, Sendable {
     public var wireL2ReplacementSlots: UInt32 { UInt32(l2ReplacementSlots) }
 }
 
+public struct VoiceCloudConsent: Codable, Equatable, Sendable {
+    public static let requiredFieldScope = "cloud-voice-refine-v1:transcript"
+    public let origin: String
+    public let target: String?
+    public let policyRevision: UInt64
+    public let fieldScope: String
+    public let granted: Bool
+
+    public init(origin: String, target: String, policyRevision: UInt64,
+                fieldScope: String = Self.requiredFieldScope, granted: Bool) {
+        self.origin = origin
+        self.target = target
+        self.policyRevision = policyRevision
+        self.fieldScope = fieldScope
+        self.granted = granted
+    }
+
+    public func authorizes(_ endpoint: String) -> Bool {
+        guard granted, policyRevision > 0, fieldScope == Self.requiredFieldScope,
+              let address = try? CloudEndpoint(endpoint) else { return false }
+        return origin == address.origin && target == address.consentTarget
+    }
+}
+
 public struct L2ConsentRecord: Codable, Equatable, Sendable {
     public var origin: String
+    public var target: String?
     public var policyRevision: UInt64
     public var fieldScope: String
     public var granted: Bool
 
-    public init(origin: String, policyRevision: UInt64, fieldScope: String, granted: Bool) {
+    public init(origin: String, target: String? = nil, policyRevision: UInt64, fieldScope: String, granted: Bool) {
         self.origin = origin
+        self.target = target
         self.policyRevision = policyRevision
         self.fieldScope = fieldScope
         self.granted = granted
@@ -592,10 +678,55 @@ public struct L2ConsentRecord: Codable, Equatable, Sendable {
 
 public final class LingxiConfigurationStore: @unchecked Sendable {
     public static let shared = LingxiConfigurationStore()
+    // IMK 的多个控制器共用一份待写记录。按键时即使镜像与目标相同，也可能已有更新的磁盘值。
+    @MainActor private var pendingPhoneticScheme: String?
+
+    @MainActor public func recordSuccessfulPhoneticScheme(_ scheme: String, deferSave: Bool) {
+        pendingPhoneticScheme = scheme
+        if !deferSave { persistPendingPhoneticScheme() }
+    }
+
+    @MainActor public func persistPendingPhoneticScheme() {
+        guard let scheme = pendingPhoneticScheme, var latest = try? loadIfPresent() else { return }
+        do {
+            if latest.lastSuccessfulNonWubiScheme != scheme {
+                latest.lastSuccessfulNonWubiScheme = scheme
+                try save(latest)
+            }
+            pendingPhoneticScheme = nil
+        } catch {
+            NSLog("Could not persist successful phonetic scheme: %@", String(describing: error))
+        }
+    }
+
+    // A successful nested write must neither reopen an outer write nor erase a failure.
+    @MainActor private var cloudWrites = 0
+    @MainActor private var needsCloudConfirmation = false
+    @MainActor public var cloudSuspended: Bool { cloudWrites > 0 || needsCloudConfirmation }
+    @MainActor public var cloudPauseReason: String? {
+        cloudSuspended ? "云端运行已暂停，请到偏好设置的云端页核对并选择「恢复云端」。" : nil
+    }
+
+    @MainActor public func withCloudWrite(_ write: () throws -> Void) rethrows {
+        cloudWrites += 1
+        defer { cloudWrites -= 1 }
+        do { try write() } catch {
+            needsCloudConfirmation = true
+            throw error
+        }
+    }
+
+    @MainActor public func resumeConfirmedCloud() -> Bool {
+        guard cloudWrites == 0, needsCloudConfirmation else { return false }
+        needsCloudConfirmation = false
+        return true
+    }
+
     private let fileURL: URL
     public var directoryURL: URL { fileURL.deletingLastPathComponent() }
     private let lock = NSLock()
 
+    private let beforeRead: (@Sendable () -> Void)?
     private let beforeWrite: (@Sendable (LingxiConfiguration) throws -> Void)?
 
     public convenience init(fileURL: URL? = nil) {
@@ -603,7 +734,8 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
     }
 
     /// Allows tests to fail a specific write without changing filesystem permissions.
-    init(fileURL: URL?, beforeWrite: (@Sendable (LingxiConfiguration) throws -> Void)?) {
+    init(fileURL: URL?, beforeRead: (@Sendable () -> Void)? = nil, beforeWrite: (@Sendable (LingxiConfiguration) throws -> Void)?) {
+        self.beforeRead = beforeRead
         self.beforeWrite = beforeWrite
         if let fileURL { self.fileURL = fileURL }
         else {
@@ -614,27 +746,39 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
     }
 
     public func load() throws -> LingxiConfiguration {
+        try loadIfPresent() ?? .default
+    }
+
+    public func loadIfPresent() throws -> LingxiConfiguration? {
+        beforeRead?()
         lock.lock(); defer { lock.unlock() }
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return .default }
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }
         return try JSONDecoder().decode(LingxiConfiguration.self, from: Data(contentsOf: fileURL))
     }
 
     /// 把旧版码表选择迁移为带来源的引用。迁移失败时保留旧字段，供 UI 通过诊断属性提示用户；
     /// 不会让 L1 或配置读取失败。
     public func load(migratingAuxiliaryTablesWith library: AuxiliaryTableLibrary) throws -> LingxiConfiguration {
-        let config = try load()
+        try loadWithSource(migratingAuxiliaryTablesWith: library).configuration
+    }
+
+    /// 缺少主配置时只在内存中采用旧码表，默认输入方案不代表用户已保存的选择。
+    public func loadWithSource(migratingAuxiliaryTablesWith library: AuxiliaryTableLibrary) throws
+        -> (configuration: LingxiConfiguration, filePresent: Bool) {
+        let saved = try loadIfPresent()
         auxiliaryMigrationDiagnostic = nil
-        guard config.auxiliary.selectedTable == nil else { return config }
+        var config = saved ?? .default
         do {
-            guard let reference = try library.migrate(config.auxiliary.storedSelection) else { return config }
-            var migrated = config
-            migrated.auxiliary.select(reference)
-            try save(migrated)
-            return migrated
+            if config.auxiliary.selectedTable == nil,
+               let reference = try library.migrate(config.auxiliary.storedSelection) {
+                config.auxiliary.select(reference)
+                if saved != nil { try save(config) }
+            }
         } catch {
             auxiliaryMigrationDiagnostic = "旧辅助码表迁移失败：\(error.localizedDescription)"
+            return (saved ?? .default, saved != nil)
         }
-        return config
+        return (config, saved != nil)
     }
 
     public private(set) var auxiliaryMigrationDiagnostic: String?

@@ -294,13 +294,17 @@ struct KeyboardLifecycleTests {
         #expect(root.showSchemeChoices(at: CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)))
         #expect(controller.presentedViewController == nil)
         let menu = try #require(controller.schemeChoiceMenu)
-        #expect(menu.labels == IOSInputScheme.allCases.map(\.displayName) + ["取消"])
+        #expect(menu.labels == IOSInputScheme.allCases.map(\.displayName) + ["AI 补查", "取消"])
         #expect(menu.superview === root)
         #expect(menu.accessibilityViewIsModal)
         #expect((root.accessibilityElements as? [UIView])?.first === menu)
         menu.layoutSubviews()
         let options = try #require(menu.accessibilityElements as? [UIAccessibilityElement])
-        #expect(options.count == IOSInputScheme.allCases.count + 1)
+        #expect(options.count == IOSInputScheme.allCases.count + 2)
+        let lookup = try #require(options.first { $0.accessibilityIdentifier == "keyboard.scheme.lookup" })
+        #expect(lookup.accessibilityTraits.contains(.notEnabled))
+        #expect(!lookup.accessibilityActivate())
+        #expect(controller.schemeChoiceMenu === menu)
         let choice = try #require(options.first { $0.accessibilityIdentifier == "keyboard.scheme.xiaohe" })
         #expect(choice.accessibilityActivate())
         #expect(controller.schemeChoiceMenu == nil)
@@ -468,6 +472,28 @@ struct KeyboardLifecycleTests {
         controller.viewWillAppear(false)
         #expect(configurations.count == 2)
         controller.viewWillDisappear(false)
+    }
+
+    @Test func interruptedCloudSaveKeepsPinyinCandidatesAndSchemePersistence() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration().withAI(masterEnabled: true, l2Enabled: true, provider: .cloud,
+                                                  responseSpeed: .fast, consent: nil))
+        try Data().write(to: directory.appendingPathComponent(".lingxi-cloud-changing"))
+        let controller = OfflineKeyboardController()
+        controller.configurationStore = store
+        let paths = try IOSResourcePaths(dictionaryPath: testConfiguration().dictionaryPath)
+        controller.resourcePaths = { paths }
+        controller.loadViewIfNeeded()
+        defer { controller.viewWillDisappear(false) }
+        let session = try #require(controller.session)
+        for key in "hao".utf8 { try session.handle(.char(key, nowMs: 1)) }
+        #expect(session.frame?.candidates.contains { $0.text == "好" } == true)
+        try session.handle(.reset(nowMs: 2))
+        #expect(controller.selectScheme(.xiaohe))
+        #expect(try store.load().scheme == .xiaohe)
+        #expect(store.cloudChangePending)
     }
 
     @Test func keyboardSchemeMutationPreservesExternalPrivacyAndConsentRevocation() throws {

@@ -1,14 +1,43 @@
 # corpus
 
 语料流水线：下载（HF 数据集按 revision、git 仓库按 commit）、OpenCC 繁转简、切句、过滤、去重、留出。
-只产出纯文本；切词、统计、打包在 `tools/lx-build`。入口是仓库根的 `Makefile`。
+语料清洗产出纯文本，离线发现另产出待审词表和审计清单。切词、统计、打包见 `core/tools/lx-build`，构建入口为 [core/Makefile](../../Makefile)。
+
+在仓库根目录先构建 `lx-build`，再运行测试。测试优先读取 `LXB` 指定的工具，其次读取
+`$CARGO_TARGET_DIR/debug/lx-build`，默认使用 `core/target/debug/lx-build`。覆盖路径时请使用绝对路径。
 
 ```bash
-uv run --directory tools/corpus pytest -q
-uv run --directory tools/corpus python -m corpus.cli download --sources sources.toml --raw ../../data/raw
+bash apple/Scripts/cargo-guarded.sh cargo build --locked -p lx-build
+uv run --directory core/tools/corpus pytest -q
+uv run --directory core/tools/corpus python -m corpus.cli download --sources sources.toml --raw ../../data/raw
 ```
 
 `sources.toml` 是唯一的版本来源；改它就是换数据。
+
+## 准确性评测与冻结（2026-12-31 修订）
+
+`corpus.accuracy_matrix` 的冻结清单记录样本和评分脚本的摘要。修改 `accuracy_matrix.py` 或
+`candidate_quality.py` 后，保留旧清单及其原始证据。新一轮评测须在调参前用已审核的来源分组、
+独立验收样本和预定种子执行 `python -m corpus.accuracy_matrix rows.json --seed SEED`，将输出另存为新版清单。
+两侧均按该版本生成证据并用 `--assess` 配对，禁止回填旧清单、替换摘要或将开发样本转入验收。
+
+使用默认构建路径时，在 `core/tools/corpus` 下执行
+`python -m corpus.accuracy_matrix --assess baseline.json candidate.json manifest.json --lx-build ../../target/debug/lx-build`。
+程序逐方案调用 `lx-build syllable-table --scheme 方案名`，命令失败、空表或格式错误均停止。
+直接调用 `assess(baseline, candidate, manifest, tables)` 时，用 `syllable_tables(lx_build)` 从独立工具取表，禁止从两侧报告取表。
+
+验收行按冻结音节拼接全拼并核对全拼规范键。全拼实际按键须等于全拼，七种双拼实际按键须逐键匹配各自的编码，
+小鹤还须核对小鹤规范键。缺表、缺音节、跳过的验收行均拒绝。留出集没有相应的冻结音节，沿用配对和分数检查。
+验收只核对正向编码，不反解同键音节（如小鹤的 `lo` 与 `luo`），无法验证报告中的「已评测」状态是否属实。
+评测报告不含加载时的词库摘要，评测后同时替换文件和声明无法发现。`focus` 回放行不含词库文件身份。
+
+### 离线发现与词库对照
+
+`lexicon discover` 使用同版评分脚本、样本和冻结清单，要求全新的输出目录。来源、版本、权限及摘要须符合
+[用途清单](sources.toml)。发现结果不自动进入词库。审核后才可在隔离的 `DATA` 目录下通过 `APPROVED_VOCAB`
+显式加入相对路径。`python -m corpus.accuracy_matrix --ablation ROOT` 可核对 `control`、`name`、`work`、`both`
+四组已生成的评测报告。机器上的文件和统计不能代替独立验收样本。
+参见[开发实验、逐项分母和复算命令](../../../docs/eval/2026-12-29-dictionary-accuracy.md)。
 
 ## 词表转换（lexicon）
 

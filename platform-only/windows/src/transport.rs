@@ -6,6 +6,7 @@ mod cloud_loopback;
 #[cfg(test)]
 pub(crate) use cloud_loopback::with_cloud_loopback;
 
+use crate::response_read::{after_read, PendingRead};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr;
@@ -31,135 +32,8 @@ use windows::Win32::Networking::WinHttp::{
 pub const MAX_REQUEST_BODY_BYTES: usize = 16 * 1024;
 pub const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_RESPONSE_HEADER_BYTES: usize = 16 * 1024;
-pub const MAX_ENDPOINT_BYTES: usize = 2 * 1024;
+pub use crate::endpoint::{EndpointError, LocalEndpoint, MAX_ENDPOINT_BYTES};
 const REQUEST_TIMEOUT_MS: i32 = 10_000;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LocalEndpoint {
-    host: String,
-    port: u16,
-    path: String,
-    secure: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EndpointError {
-    TooLong,
-    InvalidScheme,
-    InvalidAuthority,
-    DnsNameNotAllowed,
-    InvalidPort,
-    EmptyPath,
-}
-
-impl LocalEndpoint {
-    pub fn parse(value: &str) -> Result<Self, EndpointError> {
-        Self::parse_endpoint(value, false)
-    }
-
-    pub(crate) fn parse_cloud(value: &str) -> Result<Self, EndpointError> {
-        if value.len() > MAX_ENDPOINT_BYTES {
-            return Err(EndpointError::TooLong);
-        }
-        Self::parse_endpoint(&crate::ai::cloud_completion_endpoint(value), true)
-    }
-
-    fn parse_endpoint(value: &str, secure: bool) -> Result<Self, EndpointError> {
-        if value.len() > MAX_ENDPOINT_BYTES {
-            return Err(EndpointError::TooLong);
-        }
-        if value.chars().any(|c| c.is_control() || c.is_whitespace())
-            || value.contains(['@', '#', '?', '\\'])
-        {
-            return Err(EndpointError::InvalidAuthority);
-        }
-        let rest = value
-            .strip_prefix(if secure { "https://" } else { "http://" })
-            .ok_or(EndpointError::InvalidScheme)?;
-        let (authority, path) = rest.split_once('/').ok_or(EndpointError::EmptyPath)?;
-        if path.is_empty() {
-            return Err(EndpointError::EmptyPath);
-        }
-        let default_port = if secure { 443 } else { 80 };
-        let (host, port_text) = if let Some(ipv6) = authority.strip_prefix('[') {
-            let (host, suffix) = ipv6
-                .split_once(']')
-                .ok_or(EndpointError::InvalidAuthority)?;
-            host.parse::<std::net::Ipv6Addr>()
-                .map_err(|_| EndpointError::InvalidAuthority)?;
-            let port = if suffix.is_empty() {
-                None
-            } else {
-                Some(
-                    suffix
-                        .strip_prefix(':')
-                        .ok_or(EndpointError::InvalidAuthority)?,
-                )
-            };
-            (host, port)
-        } else {
-            match authority.split_once(':') {
-                Some((host, port)) => (host, Some(port)),
-                None => (authority, None),
-            }
-        };
-        let port = match port_text {
-            Some(port) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => port
-                .parse::<u16>()
-                .map_err(|_| EndpointError::InvalidPort)?,
-            Some(_) => return Err(EndpointError::InvalidPort),
-            None => default_port,
-        };
-        if port == 0 || host.is_empty() || host.len() > 253 {
-            return Err(EndpointError::InvalidAuthority);
-        }
-        let host = host
-            .parse::<std::net::IpAddr>()
-            .map(|address| address.to_string())
-            .unwrap_or_else(|_| host.to_ascii_lowercase());
-        if !secure && !matches!(host.as_str(), "127.0.0.1" | "::1") {
-            return Err(EndpointError::DnsNameNotAllowed);
-        }
-        if secure
-            && !host.contains(':')
-            && !host.split('.').all(|label| {
-                !label.is_empty()
-                    && label.len() <= 63
-                    && !label.starts_with('-')
-                    && !label.ends_with('-')
-                    && label
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            })
-        {
-            return Err(EndpointError::InvalidAuthority);
-        }
-        Ok(Self {
-            host,
-            port,
-            path: format!("/{path}"),
-            secure,
-        })
-    }
-
-    pub(crate) fn origin(&self) -> String {
-        let host = if self.host.contains(':') {
-            format!("[{}]", self.host)
-        } else {
-            self.host.clone()
-        };
-        let scheme = if self.secure { "https" } else { "http" };
-        if self.port == if self.secure { 443 } else { 80 } {
-            format!("{scheme}://{host}")
-        } else {
-            format!("{scheme}://{host}:{}", self.port)
-        }
-    }
-
-    pub fn port(&self) -> u16 {
-        self.port
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpResponse {
@@ -202,6 +76,7 @@ pub struct AsyncCancellation {
 }
 
 struct OwnerCompletion {
+    cancelled: AtomicBool,
     result: Mutex<Option<Result<(), TransportError>>>,
     ready: Condvar,
 }
@@ -209,6 +84,7 @@ struct OwnerCompletion {
 impl OwnerCompletion {
     fn new() -> Self {
         Self {
+            cancelled: AtomicBool::new(false),
             result: Mutex::new(None),
             ready: Condvar::new(),
         }
@@ -242,6 +118,7 @@ impl OwnerCompletion {
 
 impl AsyncCancellation {
     pub fn cancel(&self) -> Result<(), TransportError> {
+        self.owner_done.cancelled.store(true, Ordering::Release);
         let _ = self.command_tx.send(OwnerMessage::Cancel);
         Ok(())
     }
@@ -276,6 +153,7 @@ impl AsyncRequest {
     }
 
     pub fn cancel(&self) -> Result<(), TransportError> {
+        self.owner_done.cancelled.store(true, Ordering::Release);
         self.command_tx
             .send(OwnerMessage::Cancel)
             .map_err(|_| TransportError::OwnerDisconnected)
@@ -295,15 +173,17 @@ impl AsyncRequest {
 
 impl Drop for AsyncRequest {
     fn drop(&mut self) {
-        let _ = self.command_tx.send(OwnerMessage::Cancel);
+        let _ = self.cancel();
     }
 }
 
 pub fn start_post(endpoint: &str, body: &[u8]) -> Result<AsyncRequest, TransportError> {
-    start_owned_post(
+    start_owned_request(
+        "POST",
         LocalEndpoint::parse(endpoint)?,
         body,
         request_headers(None)?,
+        MAX_RESPONSE_BODY_BYTES,
     )
 }
 
@@ -329,13 +209,25 @@ pub(crate) fn start_cloud_post(
     let endpoint = LocalEndpoint::parse_cloud(endpoint)?;
     #[cfg(test)]
     let endpoint = cloud_loopback::project(endpoint);
-    start_owned_post(endpoint, body, request_headers(Some(key))?)
+    start_owned_request("POST", endpoint, body, request_headers(Some(key))?, MAX_RESPONSE_BODY_BYTES)
 }
 
-fn start_owned_post(
+pub(crate) fn start_cloud_models(address: &str, key: &str) -> Result<AsyncRequest, TransportError> {
+    let mut endpoint = LocalEndpoint::parse_cloud(address)?;
+    let models = crate::ai::cloud_models_endpoint(address)
+        .ok_or(TransportError::Endpoint(EndpointError::EmptyPath))?;
+    endpoint.path = models[endpoint.origin().len()..].to_owned();
+    #[cfg(test)]
+    let endpoint = cloud_loopback::project(endpoint);
+    start_owned_request("GET", endpoint, &[], request_headers(Some(key))?, crate::cloud_check::response_limit(true))
+}
+
+fn start_owned_request(
+    method: &'static str,
     endpoint: LocalEndpoint,
     body: &[u8],
     headers: Vec<u16>,
+    response_limit: usize,
 ) -> Result<AsyncRequest, TransportError> {
     if body.len() > MAX_REQUEST_BODY_BYTES {
         return Err(TransportError::RequestBodyTooLarge);
@@ -351,6 +243,9 @@ fn start_owned_post(
         .spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 run_owner(
+                    &owner_done_for_thread,
+                    response_limit,
+                    method,
                     endpoint,
                     body,
                     headers,
@@ -626,6 +521,7 @@ struct Owner {
     registration_token: Option<usize>,
     status_code: Option<u32>,
     content_length: Option<usize>,
+    response_limit: usize,
     response_body: Vec<u8>,
     read_buffer: Option<Vec<u8>>,
     pending_read: Option<PendingRead>,
@@ -634,14 +530,10 @@ struct Owner {
     result_sent: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PendingRead {
-    CloseSuccess,
-    CloseError,
-    ReadAgain,
-}
-
 fn run_owner(
+    completion: &OwnerCompletion,
+    response_limit: usize,
+    method: &'static str,
     endpoint: LocalEndpoint,
     body: Vec<u8>,
     headers: Vec<u16>,
@@ -650,6 +542,9 @@ fn run_owner(
     result_tx: Sender<Result<HttpResponse, TransportError>>,
 ) {
     let setup = Owner::setup(
+        completion,
+        response_limit,
+        method,
         endpoint,
         body,
         headers,
@@ -669,6 +564,9 @@ fn run_owner(
 
 impl Owner {
     fn setup(
+        completion: &OwnerCompletion,
+        response_limit: usize,
+        method: &str,
         endpoint: LocalEndpoint,
         body: Vec<u8>,
         headers: Vec<u16>,
@@ -684,7 +582,7 @@ impl Owner {
             endpoint.host.clone()
         };
         let host = wide(&server_name);
-        let method = wide("POST");
+        let method = wide(method);
         let path = wide(&endpoint.path);
         let session = unsafe {
             WinHttpOpen(
@@ -711,6 +609,7 @@ impl Owner {
             registration_token: None,
             status_code: None,
             content_length: None,
+            response_limit,
             response_body: Vec::new(),
             read_buffer: None,
             pending_read: None,
@@ -821,6 +720,13 @@ impl Owner {
                 .as_ref()
                 .and_then(|context| context.lifecycle.admit_api())
                 .ok_or(TransportError::CallbackClosed)?;
+            #[cfg(test)]
+            tests::pause_before_send(owner.endpoint.port);
+            if completion.cancelled.load(Ordering::Acquire) {
+                drop(_frame);
+                owner.cancel();
+                return Ok(owner);
+            }
             unsafe {
                 WinHttpSendRequest(
                     owner.request,
@@ -910,7 +816,9 @@ impl Owner {
                     if let Some(action) = self.pending_read.take() {
                         match action {
                             PendingRead::CloseSuccess => self.close_request(),
-                            PendingRead::CloseError => self.close_request(),
+                            PendingRead::TooLarge => {
+                                self.close_with_error(TransportError::ResponseBodyTooLarge)
+                            }
                             PendingRead::ReadAgain => self.issue_read(),
                         }
                     }
@@ -958,7 +866,7 @@ impl Owner {
             self.close_request();
         } else if self
             .content_length
-            .is_some_and(|length| length > MAX_RESPONSE_BODY_BYTES)
+            .is_some_and(|length| length > self.response_limit)
         {
             self.close_with_error(TransportError::ResponseBodyTooLarge);
         } else {
@@ -967,12 +875,9 @@ impl Owner {
     }
 
     fn issue_read(&mut self) {
-        let remaining = MAX_RESPONSE_BODY_BYTES.saturating_sub(self.response_body.len());
-        if remaining == 0 {
-            self.close_with_error(TransportError::ResponseBodyTooLarge);
-            return;
-        }
-        let buffer = vec![0u8; remaining.min(16 * 1024)];
+        let remaining = self.response_limit.saturating_sub(self.response_body.len());
+        // Without Content-Length only EOF distinguishes an exact fit from overflow.
+        let buffer = vec![0u8; remaining.clamp(1, 16 * 1024)];
         let pointer = buffer.as_ptr() as *mut c_void;
         let length = buffer.len() as u32;
         self.read_buffer = Some(buffer);
@@ -1001,32 +906,20 @@ impl Owner {
 
     fn read_complete(&mut self, bytes: Vec<u8>) {
         let capacity = self.read_buffer.as_ref().map(Vec::len).unwrap_or(0);
-        if bytes.len() > capacity
-            || self.response_body.len() + bytes.len() > MAX_RESPONSE_BODY_BYTES
-        {
-            self.pending_read = Some(PendingRead::CloseError);
-            self.close_error = Some(TransportError::ResponseBodyTooLarge);
-            return;
-        }
-        self.response_body.extend_from_slice(&bytes);
-        let complete = bytes.is_empty()
-            || self
-                .content_length
-                .is_some_and(|length| self.response_body.len() >= length)
-            || self.response_body.len() == MAX_RESPONSE_BODY_BYTES;
-        self.pending_read = Some(if complete {
-            if self.response_body.len() == MAX_RESPONSE_BODY_BYTES
-                && !self
-                    .content_length
-                    .is_some_and(|length| length <= MAX_RESPONSE_BODY_BYTES)
-            {
-                PendingRead::CloseError
-            } else {
-                PendingRead::CloseSuccess
-            }
+        let action = if bytes.len() > capacity {
+            PendingRead::TooLarge
         } else {
-            PendingRead::ReadAgain
-        });
+            after_read(
+                self.response_body.len(),
+                bytes.len(),
+                self.content_length,
+                self.response_limit,
+            )
+        };
+        if action != PendingRead::TooLarge {
+            self.response_body.extend_from_slice(&bytes);
+        }
+        self.pending_read = Some(action);
     }
 
     fn query_u32(&self, query: u32) -> Result<u32, TransportError> {
@@ -1299,12 +1192,49 @@ mod tests {
     use std::net::TcpListener;
     use std::time::Duration;
 
+    static BEFORE_SEND: Mutex<Option<(u16, Sender<()>, Receiver<()>)>> = Mutex::new(None);
+
+    pub(super) fn pause_before_send(port: u16) {
+        let mut gate = BEFORE_SEND.lock().unwrap();
+        if gate.as_ref().is_some_and(|entry| entry.0 == port) {
+            let (_, ready, resume) = gate.take().unwrap();
+            drop(gate);
+            ready.send(()).unwrap();
+            resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+    }
+
+    #[test]
+    fn cancellation_before_send_never_connects() {
+        for use_handle in [true, false] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let (ready, started) = mpsc::channel();
+            let (resume, blocked) = mpsc::channel();
+            *BEFORE_SEND.lock().unwrap() = Some((port, ready, blocked));
+            let request = start_post(&format!("http://127.0.0.1:{port}/blocked"), b"{}").unwrap();
+            let handle = request.cancellation_handle();
+            started.recv_timeout(Duration::from_secs(5)).unwrap();
+            if use_handle {
+                handle.cancel().unwrap();
+            } else {
+                request.cancel().unwrap();
+            }
+            resume.send(()).unwrap();
+            assert_eq!(request.wait(), Err(TransportError::Cancelled));
+            handle.wait_for_completion().unwrap();
+            assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        }
+    }
+
     fn loopback_server(
-        response: &'static [u8],
-        hold_open: bool,
+        response: &[u8],
+        hold_open: Option<Sender<()>>,
     ) -> (u16, std::thread::JoinHandle<Vec<u8>>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind loopback");
         let port = listener.local_addr().expect("local address").port();
+        let response = response.to_vec();
         let join = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept loopback");
             stream
@@ -1342,8 +1272,9 @@ mod tests {
                     }
                 }
             }
-            stream.write_all(response).expect("write response");
-            if hold_open {
+            stream.write_all(&response).expect("write response");
+            if let Some(sent) = hold_open {
+                sent.send(()).unwrap();
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let mut byte = [0u8; 1];
                 let _ = stream.read(&mut byte);
@@ -1357,7 +1288,7 @@ mod tests {
     fn loopback_post_returns_body_and_preserves_request_body() {
         let (port, server) = loopback_server(
             b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\naccepted",
-            false,
+            None,
         );
         let request = start_post(&format!("http://127.0.0.1:{port}/success"), br#"{"x":1}"#)
             .expect("start request");
@@ -1369,10 +1300,36 @@ mod tests {
     }
 
     #[test]
+    fn cloud_endpoint_redirect_never_forwards_post() {
+        let redirected = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        redirected.set_nonblocking(true).unwrap();
+        let destination = redirected.local_addr().unwrap();
+        let redirect = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{destination}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let (port, server) = loopback_server(redirect.as_bytes(), None);
+        let response = start_cloud_post(
+            &format!("http://127.0.0.1:{port}/team?version=1"),
+            b"{}",
+            "synthetic",
+        )
+        .unwrap()
+        .wait()
+        .unwrap();
+        assert_eq!(response.status_code, 307);
+        assert!(server
+            .join()
+            .unwrap()
+            .starts_with(b"POST /team/chat/completions?version=1 "));
+        let redirected_posts = redirected.incoming().take_while(Result::is_ok).count();
+        assert_eq!(redirected_posts, 0);
+    }
+
+    #[test]
     fn loopback_redirect_is_returned_without_following() {
         let (port, server) = loopback_server(
             b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            false,
+            None,
         );
         let response = start_post(&format!("http://127.0.0.1:{port}/redirect"), b"{}")
             .expect("start")
@@ -1384,10 +1341,57 @@ mod tests {
     }
 
     #[test]
+    fn loopback_unknown_length_body_obeys_chat_and_model_limits() {
+        for models in [false, true] {
+            let limit = crate::cloud_check::response_limit(models);
+            for chunked in [false, true] {
+                for (length, json) in [(limit, false), (limit + 1, false), (limit + 1, true)] {
+                    let mut body = if json && models {
+                        br#"{"data":[{"id":"ok"}]}"#.to_vec()
+                    } else if json {
+                        br#"{"choices":[{"message":{"content":"ok"}}]}"#.to_vec()
+                    } else {
+                        Vec::new()
+                    };
+                    body.resize(length, if json { b' ' } else { b'x' });
+                    let mut response = b"HTTP/1.1 200 OK\r\nConnection: close\r\n".to_vec();
+                    if chunked {
+                        response.extend_from_slice(b"Transfer-Encoding: chunked\r\n\r\n");
+                        response.extend_from_slice(format!("{length:x}\r\n").as_bytes());
+                    } else {
+                        response.extend_from_slice(b"\r\n");
+                    }
+                    response.extend_from_slice(&body);
+                    if chunked {
+                        response.extend_from_slice(b"\r\n0\r\n\r\n");
+                    }
+                    let (port, server) = loopback_server(&response, None);
+                    let address = format!("http://127.0.0.1:{port}/body");
+                    let result = start_owned_request(
+                        if models { "GET" } else { "POST" },
+                        LocalEndpoint::parse(&address).unwrap(),
+                        &[],
+                        request_headers(None).unwrap(),
+                        limit,
+                    )
+                    .unwrap()
+                    .wait();
+                    server.join().unwrap();
+                    if length == limit {
+                        assert_eq!(result.unwrap().body, body);
+                    } else {
+                        assert_eq!(result.unwrap_err(), TransportError::ResponseBodyTooLarge);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn loopback_response_body_cap_is_enforced_before_reading_body() {
         let (port, server) = loopback_server(
             b"HTTP/1.1 200 OK\r\nContent-Length: 65537\r\nConnection: close\r\n\r\n",
-            false,
+            None,
         );
         let result = start_post(&format!("http://127.0.0.1:{port}/large"), b"{}")
             .expect("start")
@@ -1402,7 +1406,7 @@ mod tests {
         response.extend(std::iter::repeat_n(b'X', MAX_RESPONSE_HEADER_BYTES));
         response.extend_from_slice(b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         let response: &'static [u8] = Box::leak(response.into_boxed_slice());
-        let (port, server) = loopback_server(response, false);
+        let (port, server) = loopback_server(response, None);
         let result = start_post(&format!("http://127.0.0.1:{port}/large-header"), b"{}")
             .expect("start")
             .wait();
@@ -1411,14 +1415,15 @@ mod tests {
     }
     #[test]
     fn cancellation_completes_while_read_is_pending() {
+        let (sent, received) = mpsc::channel();
         let (port, server) = loopback_server(
             b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1024\r\nConnection: keep-alive\r\n\r\n",
-            true,
+            Some(sent),
         );
         let request =
             start_post(&format!("http://127.0.0.1:{port}/blocked"), b"{}").expect("start");
         let cancellation = request.cancellation_handle();
-        std::thread::sleep(Duration::from_millis(50));
+        received.recv_timeout(Duration::from_secs(5)).unwrap();
         let cancel_result = cancellation.cancel_and_wait();
         assert!(cancel_result.is_ok(), "owner completion: {cancel_result:?}");
         let result = request.wait();
@@ -1464,7 +1469,7 @@ mod tests {
     fn cancellation_completion_is_repeatable_across_clones_after_owner_exit() {
         let (port, server) = loopback_server(
             b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            false,
+            None,
         );
         let request =
             start_post(&format!("http://127.0.0.1:{port}/complete"), b"{}").expect("start");
@@ -1665,6 +1670,7 @@ mod tests {
             registration_token: Some(token),
             status_code: None,
             content_length: None,
+            response_limit: MAX_RESPONSE_BODY_BYTES,
             response_body: Vec::new(),
             read_buffer: Some(vec![0; 8]),
             pending_read: None,

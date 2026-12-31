@@ -1,0 +1,421 @@
+import AppKit
+import CloudAI
+import Foundation
+@testable import HostSupport
+import LingxiVoiceHost
+import Testing
+import RustVoiceBridgeFFI
+@testable import InputController
+
+@MainActor
+struct VoiceCloudConsentTests {
+    private let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let endpoint = "https://voice.example/team?lang=en"
+    private let destination = "https://voice.example/team/chat/completions?lang=en"
+
+    private func pipeline(_ store: LingxiConfigurationStore, _ transport: FakeCloudTransport) -> VoicePipeline {
+        let router = VoiceRefinementRouter(local: WiringRouteRefiner(), cloudTransport: transport)
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(),
+            refiner: router, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: true)
+        )
+        let adapter = VoicePipelineTargetAdapter(secureInputProvider: { false })
+        adapter.activate(client: WiringTextInput())
+        let pipeline = VoicePipeline(
+            host: host, settingsStore: VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice.json")),
+            targetAdapter: adapter, refinementRouter: router, cloudSettingsStore: CloudAISettingsStore(configStore: store),
+            routeSettingsStore: L2SettingsStore(configStore: store), overlayPresentation: .headless
+        )
+        pipeline.update(settings: host.settings)
+        router.replaceCloudTransport(transport)
+        return pipeline
+    }
+
+    private func configuredStore() throws -> LingxiConfigurationStore {
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"), beforeWrite: { config in
+            if config.cloudModel == "fail-save" { throw CocoaError(.fileWriteNoPermission) }
+        })
+        var config = LingxiConfiguration.default
+        config.aiEnabled = true
+        config.l2Enabled = true
+        config.provider = .cloud
+        try config.updateCloud(endpoint: endpoint, model: "test", key: .set("fixture"))
+        try store.save(config)
+        return store
+    }
+
+    private func refine(_ pipeline: VoicePipeline) async throws -> String {
+        let router = try #require(pipeline.refinementRouter)
+        let id = UUID()
+        router.begin(requestID: id, take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1),
+                     target: try #require(pipeline.targetAdapter.currentTarget()))
+        return try await router.refine(text: "Hello", locale: Locale(identifier: "en-US"), requestID: id)
+    }
+
+    @Test func missingConsentPublishesOriginalOnceWithoutCloudTimeout() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try configuredStore()
+        let url = directory.appendingPathComponent("config.json")
+        var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        json.removeValue(forKey: "cloudKeyTarget")
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        try #require(try store.load().cloudApiKey != nil)
+        let transport = FakeCloudTransport()
+        let router = VoiceRefinementRouter(local: WiringRouteRefiner(), cloudTransport: transport)
+        let provider = WiringProvider()
+        let output = WiringOutput()
+        let adapter = VoicePipelineTargetAdapter(secureInputProvider: { false })
+        let client = WiringTextInput()
+        adapter.activate(client: client)
+        let host = VoiceHost(bridge: try RustVoiceBridge(), capture: WiringCapture(), provider: provider,
+            environment: VoiceTestEnvironment(adapter: adapter), output: output, clock: WaitingClock(), refiner: router,
+            settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: true))
+        let voice = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice.json")),
+            targetAdapter: adapter, refinementRouter: router, cloudSettingsStore: CloudAISettingsStore(configStore: store),
+            routeSettingsStore: L2SettingsStore(configStore: store), overlayPresentation: .headless)
+        voice.update(settings: host.settings)
+        router.replaceCloudTransport(transport)
+        voice.start()
+        for _ in 0..<1000 where host.state != .capturing(preview: "") { await Task.yield() }
+        try #require(host.state == .capturing(preview: ""))
+        let take = try #require(host.currentTake)
+        voice.stop()
+        await provider.finish(take: take, text: "Hello")
+        for _ in 0..<1000 where host.currentTake != nil { await Task.yield() }
+        #expect(host.currentTake == nil)
+        #expect(output.texts == ["Hello"])
+        #expect(transport.startCount == 0)
+        withExtendedLifetime(client) {}
+    }
+
+    @Test(arguments: ["ai", "provider", "key"])
+    func translationWindowFailureSurvivesModelSave(_ change: String) async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let initial = try configuredStore()
+        var config = try initial.load()
+        config.voiceCloudConsent = .init(origin: "https://voice.example", target: destination, policyRevision: 1, granted: true)
+        try initial.save(config)
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"), beforeWrite: { value in
+            if !value.aiEnabled || value.provider == .local || value.cloudApiKey == nil { throw CocoaError(.fileWriteNoPermission) }
+        })
+        let first = TranslationSettingsController(store: store)
+        try first.reload()
+        switch change {
+        case "ai": first.configuration.aiEnabled = false
+        case "provider": first.configuration.provider = .local
+        default: first.clearKey = true
+        }
+        first.save()
+        #expect(store.cloudSuspended)
+        let reopened = TranslationSettingsController(store: store)
+        try reopened.reload()
+        reopened.configuration.cloudModel = "replacement"
+        reopened.save()
+        #expect(try store.load().cloudModel == "replacement")
+        #expect(store.cloudSuspended)
+        #expect(reopened.status.contains("恢复云端"))
+        let transport = FakeCloudTransport(startError: CloudRewriteStartFailure.gateClosed)
+        let blocked = pipeline(store, transport)
+        _ = try? await refine(blocked)
+        #expect(transport.startCount == 0)
+    }
+
+    @Test func failedVoiceRevocationCanRecoverAtNewTargetWithoutRegranting() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let initial = try configuredStore()
+        var config = try initial.load()
+        config.voiceCloudConsent = .init(origin: "https://voice.example", target: destination, policyRevision: 1, granted: true)
+        try initial.save(config)
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"), beforeWrite: { saved in
+            if saved.voiceCloudConsent?.granted == false { throw CocoaError(.fileWriteNoPermission) }
+        })
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { nil })
+        preferences.saveVoiceConsent(confirmed: try store.load())
+        #expect(store.cloudSuspended)
+        let editor = TranslationSettingsController(store: store)
+        try editor.reload()
+        editor.configuration.cloudEndpoint = "https://new.example/team"
+        editor.key = "new-fixture"
+        editor.approved = true
+        editor.save()
+        #expect(store.cloudSuspended)
+        preferences.confirmCloudRecovery { message in
+            #expect(message.contains("https://new.example/team/chat/completions"))
+            #expect(message.contains("翻译：随 AI 总开关（开），已授权"))
+            #expect(message.components(separatedBy: "语音：").last?.contains("未授权") == true)
+            #expect(!message.contains("new-fixture"))
+            return true
+        }
+        #expect(!store.cloudSuspended)
+        #expect(try store.load().voiceCloudConsent == nil)
+        let transport = FakeCloudTransport(startError: CloudRewriteStartFailure.gateClosed)
+        let voice = pipeline(store, transport)
+        await #expect(throws: VoiceRefinementError.requestInvalidated) { try await refine(voice) }
+        #expect(transport.startCount == 0)
+    }
+
+    @Test func failedVoiceRevocationSurvivesUnrelatedSaves() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let initial = try configuredStore()
+        var config = try initial.load()
+        config.voiceCloudConsent = .init(origin: "https://voice.example", target: destination, policyRevision: 1, granted: true)
+        try initial.save(config)
+        let fail = directory.appendingPathComponent("fail")
+        try Data().write(to: fail)
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"), beforeWrite: { _ in
+            if FileManager.default.fileExists(atPath: fail.path) { throw CocoaError(.fileWriteNoPermission) }
+        })
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { nil })
+        preferences.saveVoiceConsent(confirmed: try store.load())
+        try FileManager.default.removeItem(at: fail)
+        #expect(try store.load().voiceCloudConsent?.granted == true)
+        #expect(store.cloudPauseReason?.contains("恢复云端") == true)
+        let editor = TranslationSettingsController(store: store)
+        try editor.reload()
+        editor.configuration.cloudModel = "changed"
+        editor.save()
+        #expect(try store.load().cloudModel == "changed")
+        preferences.showWindow()
+        for action in ["translation", "cloud", "l3"] {
+            if action == "cloud" { _ = preferences.perform(NSSelectorFromString("saveCloudSettings:"), with: NSButton()) }
+            if action == "l3" {
+                preferences.grantL3Auto(origin: destination)
+                #expect(try store.load().l3AutoSentenceCorrection)
+            }
+            #expect(store.cloudPauseReason?.contains("恢复云端") == true)
+            #expect(store.cloudSuspended)
+            let transport = FakeCloudTransport(startError: CloudRewriteStartFailure.gateClosed)
+            let blocked = pipeline(store, transport)
+            await #expect(throws: VoiceRefinementError.requestInvalidated) { try await refine(blocked) }
+            #expect(transport.startCount == 0)
+        }
+        preferences.saveVoiceConsent(confirmed: try store.load())
+        #expect(try store.load().voiceCloudConsent?.granted == false)
+        #expect(store.cloudSuspended)
+        preferences.confirmCloudRecovery { _ in true }
+        #expect(!store.cloudSuspended)
+        let transport = FakeCloudTransport(startError: CloudRewriteStartFailure.gateClosed)
+        let revoked = pipeline(store, transport)
+        await #expect(throws: VoiceRefinementError.requestInvalidated) { try await refine(revoked) }
+        #expect(transport.startCount == 0)
+    }
+
+    @Test func failedMasterOffBlocksVoiceAfterSavingL3() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original = try configuredStore()
+        var config = try original.load()
+        config.voiceCloudConsent = .init(origin: "https://voice.example", target: destination, policyRevision: 1, granted: true)
+        try original.save(config)
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"), beforeWrite: { config in
+            if !config.aiEnabled { throw CocoaError(.fileWriteNoPermission) }
+        })
+        let settings = L2SettingsStore(configStore: store)
+        var disabled = settings.load()
+        disabled.aiMasterEnabled = false
+        #expect(throws: (any Error).self) {
+            try InputController.saveCloudChange(store: store) { try settings.save(disabled) }
+        }
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { nil })
+        preferences.showWindow()
+        preferences.grantL3Auto(origin: destination)
+        #expect(try store.load().l3AutoSentenceCorrection)
+        #expect(store.cloudSuspended)
+        let transport = FakeCloudTransport(startError: CloudRewriteStartFailure.gateClosed)
+        let voice = pipeline(store, transport)
+        await #expect(throws: VoiceRefinementError.requestInvalidated) { try await refine(voice) }
+        #expect(transport.startCount == 0)
+    }
+
+    @Test(arguments: ["Preferences.voiceEnabled", "Preferences.voiceRefinement"])
+    func failedVoiceSwitchCancelsAllControllers(_ id: String) async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try configuredStore()
+        var config = try store.load()
+        config.voiceCloudConsent = .init(origin: "https://voice.example", target: destination, policyRevision: 1, granted: true)
+        try store.save(config)
+        let transport = FakeCloudTransport()
+        let voice = pipeline(store, transport)
+        let result = Task { try await refine(voice) }
+        for _ in 0..<1000 where transport.startCount == 0 { await Task.yield() }
+        try #require(transport.startCount == 1)
+        let settings = voice.settingsStore
+        let preferences = PreferencesWindowController(configStore: store, activeController: { nil },
+                                                       presentation: .headless, voiceSettingsStore: settings)
+        preferences.configureVoice(pipeline: voice)
+        defer { preferences.close() }
+        preferences.show(category: .voice)
+        func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+        let root = try #require(preferences.window?.contentView)
+        let toggle = try #require(views(root).first { $0.accessibilityIdentifier() == id } as? NSButton)
+        try #require(toggle.state == .on)
+        let delay = try #require(views(root).first { $0.accessibilityIdentifier() == "Preferences.voiceOverlayDismissDelay" } as? NSPopUpButton)
+        delay.selectItem(at: (delay.indexOfSelectedItem + 1) % delay.numberOfItems)
+        NSApplication.shared.sendAction(delay.action!, to: delay.target, from: delay)
+        #expect(transport.task?.cancelled == false)
+        let data = try Data(contentsOf: settings.fileURL)
+        try FileManager.default.removeItem(at: settings.fileURL)
+        try FileManager.default.createDirectory(at: settings.fileURL, withIntermediateDirectories: false)
+        toggle.state = .off
+        NSApplication.shared.sendAction(toggle.action!, to: toggle.target, from: toggle)
+        try FileManager.default.removeItem(at: settings.fileURL)
+        try data.write(to: settings.fileURL)
+        #expect(store.cloudSuspended)
+        #expect(transport.task?.cancelled == true)
+        transport.complete(.success("Hello."))
+        await #expect(throws: VoiceRefinementError.requestInvalidated) { try await result.value }
+        let other = FakeCloudTransport(startError: CloudRewriteStartFailure.gateClosed)
+        let blocked = pipeline(store, other)
+        await #expect(throws: VoiceRefinementError.requestInvalidated) { try await refine(blocked) }
+        #expect(other.startCount == 0)
+        preferences.show(category: .voice)
+        toggle.state = .off
+        NSApplication.shared.sendAction(toggle.action!, to: toggle.target, from: toggle)
+        #expect(store.cloudSuspended)
+        preferences.confirmCloudRecovery { _ in true }
+        #expect(!store.cloudSuspended)
+        let saved = try settings.load()
+        #expect(!(id == "Preferences.voiceEnabled" ? saved.enabled : saved.refinementEnabled))
+    }
+
+    @Test func cloudKeyBindingVectors() throws {
+        struct Vector: Decodable { let usable: Bool; let config: LingxiConfiguration }
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../../testdata/cloud-key-bindings.json")
+        let rows = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [Any])
+        for row in rows {
+            let vector = try JSONDecoder().decode(Vector.self, from: JSONSerialization.data(withJSONObject: row))
+            #expect((vector.config.cloudApiKey != nil) == vector.usable)
+            #expect(vector.config.cloudModel == "example")
+        }
+    }
+
+    @Test func legacyModelWorksAfterGrantingVoiceOnly() async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try configuredStore()
+        let url = directory.appendingPathComponent("config.json")
+        var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        json["cloudModel"] = "  test  "
+        json.removeValue(forKey: "cloudKeyTarget")
+        try JSONSerialization.data(withJSONObject: json).write(to: url)
+        var config = try store.load()
+        #expect(config.cloudModel == "test")
+        config.voiceCloudConsent = .init(origin: "https://voice.example", target: destination, policyRevision: 1, granted: true)
+        try store.save(config)
+        let transport = FakeCloudTransport()
+        let voice = pipeline(store, transport)
+        let result = Task { try await refine(voice) }
+        for _ in 0..<1000 where transport.startCount == 0 { await Task.yield() }
+        try #require(transport.startCount == 1)
+        transport.complete(.success("Hello."))
+        #expect(try await result.value == "Hello.")
+    }
+
+    @Test func cloudKeyTargetPersistsUntilClear() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try configuredStore()
+        let url = directory.appendingPathComponent("config.json")
+        var current = try store.load()
+        try store.save(current)
+        let saved = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(saved["cloudKeyTarget"] as? String == destination)
+        try current.updateCloud(endpoint: endpoint, model: "test", key: .clear)
+        try store.save(current)
+        let cleared = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(cleared["cloudKeyTarget"] == nil)
+    }
+
+    @Test(arguments: ["key", "candidate", "translation", "oldSwitch", "origin", "target", "scope", "revision", "denied"])
+    func missingVoiceGrantNeverStartsTransport(_ kind: String) async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try configuredStore()
+        var config = try store.load()
+        if kind == "candidate" {
+            config.l2Consent = .init(origin: "https://voice.example", target: destination, policyRevision: 1,
+                                     fieldScope: CloudL2ConsentPolicy.fieldScope, granted: true)
+        } else if kind == "translation" {
+            config.translationEndpointApproval = .init(endpoint: destination)
+        } else if kind == "oldSwitch" {
+            let settings = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice.json"))
+            try settings.save(VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: true))
+        } else if kind != "key" {
+            config.voiceCloudConsent = .init(
+                origin: kind == "origin" ? "https://another.example" : "https://voice.example",
+                target: kind == "target" ? destination + "2" : destination,
+                policyRevision: kind == "revision" ? 0 : 1,
+                fieldScope: kind == "scope" ? CloudL2ConsentPolicy.fieldScope : VoiceCloudConsent.requiredFieldScope,
+                granted: kind != "denied")
+        }
+        try store.save(config)
+        let transport = FakeCloudTransport(startError: CloudRewriteStartFailure.gateClosed)
+        let voice = pipeline(store, transport)
+        await #expect(throws: VoiceRefinementError.requestInvalidated) { try await refine(voice) }
+        #expect(transport.startCount == 0)
+    }
+
+    @Test(arguments: ["valid", "path", "query", "key", "revoke", "failure", "otherController"])
+    func checksSavedGrantAgainBeforeUsingResult(_ change: String) async throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try configuredStore()
+        var config = try store.load()
+        config.voiceCloudConsent = .init(origin: "https://voice.example", target: destination,
+                                         policyRevision: 1, granted: true)
+        try store.save(config)
+        let transport = FakeCloudTransport()
+        let voice = pipeline(store, transport)
+        let result = Task { try await refine(voice) }
+        for _ in 0..<1000 where transport.startCount == 0 { await Task.yield() }
+        try #require(transport.startCount == 1)
+        switch change {
+        case "path", "query":
+            let next = change == "path" ? "https://voice.example/new?lang=en" : "https://voice.example/team?lang=fr"
+            try config.updateCloud(endpoint: next, model: "test", key: .keep)
+            #expect(config.voiceCloudConsent == nil)
+        case "key": try config.updateCloud(endpoint: endpoint, model: "test", key: .set("replacement"))
+        case "revoke": config.voiceCloudConsent = nil
+        case "failure", "otherController":
+            let secondTransport = FakeCloudTransport(startError: CloudRewriteStartFailure.gateClosed)
+            let other = pipeline(store, secondTransport)
+            let editor = TranslationSettingsController(store: store)
+            try editor.reload()
+            editor.configuration.cloudModel = change == "failure" ? "fail-save" : "changed"
+            editor.save()
+            #expect(store.cloudSuspended == (change == "failure"))
+            #expect(try store.load().cloudModel == (change == "failure" ? "test" : "changed"))
+            #expect(transport.task?.cancelled == true)
+            await #expect(throws: VoiceRefinementError.requestInvalidated) { try await refine(other) }
+            if change == "failure" {
+                let newVoice = pipeline(store, secondTransport)
+                await #expect(throws: VoiceRefinementError.requestInvalidated) { try await refine(newVoice) }
+                editor.configuration.cloudModel = "retry"
+                editor.save()
+                #expect(store.cloudSuspended)
+                let preferences = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { nil })
+                preferences.confirmCloudRecovery { _ in true }
+                #expect(!store.cloudSuspended)
+            }
+            #expect(secondTransport.startCount == 0)
+        default: break
+        }
+        if change != "failure" && change != "otherController" { try store.save(config) }
+        transport.complete(.success("Hello."))
+        if change == "valid" {
+            #expect(try await result.value == "Hello.")
+        } else {
+            await #expect(throws: VoiceRefinementError.requestInvalidated) { try await result.value }
+        }
+    }
+}
+
+private struct WaitingClock: VoiceClock {
+    var nowMilliseconds: UInt64 { 0 }
+    func sleep(milliseconds: UInt64) async { try? await Task.sleep(for: .seconds(10)) }
+}
+
+@MainActor
+private struct VoiceTestEnvironment: VoiceEnvironment {
+    let adapter: VoicePipelineTargetAdapter
+    func requestPermissions() async -> VoicePermissionStatus { .authorized }
+    func isSecureInputEnabled() -> Bool { false }
+    func currentTarget() -> VoiceTargetToken? { adapter.currentTarget() }
+}

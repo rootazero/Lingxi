@@ -1,3 +1,0 @@
-import LingxiAIShared
-
-public typealias OfficialCloudProvider = LingxiAIShared.OfficialCloudProvider

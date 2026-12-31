@@ -54,12 +54,56 @@ public enum IOSAIKeyboardInvalidation: Sendable {
             generation: work?.request.generation ?? frame.generation,
             secureInput: live.secureInput, fullAccess: live.fullAccess)
     }
+    private var rankWake: IOSAIIdentity?
+    private var lookupToken: UUID?
+    public private(set) var lookupMessage: String? {
+        didSet { if oldValue != lookupMessage { publicationDidChange?() } }
+    }
+    public var canLookup: Bool {
+        admitted() && rankWake != nil && frame?.preedit.isEmpty == false && frame?.windowStart == 0
+    }
+
+    public func manualLookup() {
+        dismissLookupMessage()
+        guard canLookup, let rankWake else { lookupMessage = "当前无法补查"; return }
+        do {
+            let result = try engine.manualL2(rankWake, nowMs: clock())
+            switch result.action {
+            case 1, 2: // 已派发或复用在途。只有派发才消费剩余的自动唤醒。
+                if result.action == 1 {
+                    replaceWakes([])
+                    try consume(result.batch)
+                    guard work != nil else { lookupMessage = "补查失败"; return }
+                }
+                lookupToken = work?.token
+                lookupMessage = lookupToken == nil ? "当前无法补查" : "正在补查"
+            case 3: lookupMessage = nil
+            default: lookupMessage = "当前无法补查"
+            }
+        } catch let error as IOSAICoordinatorError {
+            lookupMessage = "补查失败"
+            failAndCancel(error)
+        }
+        catch { lookupMessage = "补查失败" }
+    }
+
+    private func clearLookup() {
+        rankWake = nil
+        dismissLookupMessage()
+    }
+
+    public func dismissLookupMessage() {
+        guard lookupMessage != nil else { return }
+        lookupToken = nil
+        lookupMessage = nil
+    }
+
     private var active = false
     private var frame: IOSFrame?
     private var contextRevision: UInt64 = 0
     private var nativeSecure: Bool?
     private var measurement: (generation: UInt64, count: UInt32)?
-    private var work: (token: UUID, request: AIL2Request, effect: IOSAIEffect)?
+    private var work: (token: UUID, request: AIL2Request, effect: IOSAIEffect, followUp: IOSAIPendingWake?)?
     // Tests can retain a work handle and join it after ownership has changed.
     private(set) var task: Task<Void, Never>?
 
@@ -95,6 +139,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     /// Owner calls Track A FIRST, then updates its live facts, then observes the owned frame.
     public func observe(_ event: IOSInputEvent, frame: IOSFrame) throws(IOSAICoordinatorError) {
         guard active else { throw .invalidLifecycle }
+        clearLookup()
         clearWork()
         replaceWakes([])
         // Native view navigation rebinds an installed stable projection, never ordinal Swift targets.
@@ -136,6 +181,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     public func invalidate(_ reason: IOSAIKeyboardInvalidation, frame: IOSFrame) throws(IOSAICoordinatorError) {
         guard active else { throw .invalidLifecycle }
         if case .scheme = reason { try deactivate(); return }
+        clearLookup()
         let hadProjection = promotion != nil
         clearWork()
         clearPublication()
@@ -150,21 +196,23 @@ public enum IOSAIKeyboardInvalidation: Sendable {
             } else {
                 try send(kind: 19, id: id, payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(3)))
             }
-            if hadProjection, let native = engine as? any IOSRustPromotionEngine {
-                let restored = try native.restoreL1View(generation: frame.generation)
-                self.frame = restored
-                projectionDidChange?(restored)
-            }
+            if hadProjection { try restoreL1(frame) }
             try refreshContext(id: lifecycleIdentity(self.frame ?? frame))
         }
+    }
+
+    private func restoreL1(_ frame: IOSFrame) throws(IOSHostError) {
+        guard let native = engine as? any IOSRustPromotionEngine else { return }
+        let restored = try native.restoreL1View(generation: frame.generation, nowMs: clock())
+        self.frame = restored
+        projectionDidChange?(restored)
     }
 
     public func setFirstRowCount(_ count: UInt32, generation: UInt64) throws(IOSAICoordinatorError) {
         guard active, frame?.generation == generation else { throw .staleSelection }
         try protect { try engine.setFirstRowCount(count, generation: generation) }
-        // Native installed projections do not depend on row count (host/l2.rs).
+        // Rust only discards a stale publication. Keep the provider task and its deadline.
         if promotion == nil && (measurement?.generation != generation || measurement?.count != count) {
-            clearWork()
             clearPublication()
         }
         measurement = (generation, count)
@@ -175,14 +223,19 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     public func advance(nowMs: UInt64) throws(IOSAICoordinatorError) {
         guard active else { return }
         if let deadline = requestDeadlineMs, nowMs >= deadline {
-            fail(.provider(.deadlineExceeded))
-            cancelNative()
+            failAndCancel(.provider(.deadlineExceeded))
             return
         }
         let due = pendingWakes.filter { $0.deadlineMs <= nowMs }.sorted { $0.deadlineMs < $1.deadlineMs }
         replaceWakes(pendingWakes.filter { $0.deadlineMs > nowMs })
         try protect {
             for wake in due {
+                // Keep the original Rust wake on the exact request until delivery releases its slot.
+                if wake.eventKind == 7, let current = work, current.request.privacy == .local,
+                   !current.request.payload.timing_eligible, admitted() {
+                    work?.followUp = wake
+                    continue
+                }
                 if wake.eventKind == 28 { clearWork() }
                 try consume(engine.processAI(.init(identity: wake.identity, kind: wake.eventKind, nowMs: nowMs, payload: wake.payload)))
             }
@@ -198,6 +251,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         clearWork()
         clearPublication()
         replaceWakes([])
+        clearLookup()
         frame = selected
         // A successful native commit must still reach receive(), even if AI cleanup fails afterwards.
         do { try send(kind: 19, id: lifecycleIdentity(selected), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(3))) }
@@ -215,6 +269,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
             stableID: stableID, selectionIntent: selectionIntent) }
         catch { fail(.bridge(error)); throw .bridge(error) }
         clearWork(); clearPublication(); replaceWakes([])
+        clearLookup()
         frame = selected
         do { try send(kind: 19, id: lifecycleIdentity(selected), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(3))) }
         catch { fail(error) }
@@ -225,6 +280,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     public func deactivate() throws(IOSAICoordinatorError) {
         guard active else { return }
         active = false
+        clearLookup()
         defer { identity = nil }
         clearWork()
         clearPublication()
@@ -271,6 +327,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
             switch effect.kind {
             case 1:
                 let wake = try IOSAIKeyboardWire.debounce(effect)
+                rankWake = wake.identity
                 replaceWakes(pendingWakes.filter { $0.eventKind != 7 } + [wake])
             case 29:
                 let decoded: AIL2Wake
@@ -290,10 +347,9 @@ public enum IOSAIKeyboardInvalidation: Sendable {
                         if ready.canApply {
                             let applied = try native.applyPromotion(generation: ready.frameGeneration,
                                 displayRevision: ready.displayRevision, stableID: ready.stableID)
-                            let snapshot = try native.promotionSnapshot(generation: applied.generation)
                             frame = applied
-                            promotion = snapshot
                             promotionFrame = applied
+                            promotion = try native.promotionSnapshot(generation: applied.generation)
                             publication = overlay.rebindingFrameGeneration(applied.generation)
                             projectionDidChange?(applied)
                         }
@@ -306,13 +362,18 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     }
 
     private func dispatch(_ effect: IOSAIEffect) throws(IOSAICoordinatorError) {
-        let request: AIL2Request
-        do { request = try AIL2WireCodec.decodeL2Request(effect.payload) } catch { throw .wire }
-        guard admitted() else { throw .provider(.admissionDenied) }
+        // Rust has already revoked the previous selection tokens, even if decoding fails.
         clearPublication()
+        let request: AIL2Request
+        do { request = try AIL2WireCodec.decodeL2Request(effect.payload) } catch {
+            // Kind 27 already owns a native slot, before Swift can create work.
+            failAndCancel(.wire, requestIdentity: effect.identity)
+            return
+        }
         let token = UUID()
         task?.cancel()
-        work = (token, request, effect)
+        work = (token, request, effect, nil)
+        guard admitted() else { throw .provider(.admissionDenied) }
         runtime.update(configuration: configuration, context: providerContext)
         scheduleDidChange?()
         let runtime = runtime
@@ -327,32 +388,73 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     }
 
     private func complete(_ raw: AIL2ProviderRawResult, token: UUID) {
-        guard let work, work.token == token, admitted() else { return }
+        guard let work, work.token == token else { return }
+        guard admitted() else { failAndCancel(.provider(.admissionDenied)); return }
         do {
             let payload = IOSAIKeyboardWire.u32(4) + IOSAIKeyboardWire.u32(5) + (try AIL2WireResultEncoder.encodeRaw(raw))
             let batch = try engine.deliverAI(.init(identity: work.effect.identity, status: 0, kind: 5,
                 errorCode: 0, payload: payload), nowMs: clock())
-            // DELIVER owns the staged overlay. aiSnapshot() would discard it.
-            try consume(batch)
+            // Rust 已接受结果。此后的发布失败只能按生命周期撤销展示。
             self.work = nil
             task = nil
+            try consume(batch)
+            if lookupToken == token {
+                lookupToken = nil
+                lookupMessage = publication?.tokenIDs.isEmpty != false && promotion == nil ? "没有新增" : nil
+            }
             replaceWakes(pendingWakes.filter { $0.eventKind != 28 })
-            scheduleDidChange?()
-        } catch let error as IOSHostError { fail(.bridge(error)); cancelNative() }
-        catch let error as IOSAICoordinatorError { fail(error); cancelNative() }
-        catch { fail(.wire); cancelNative() }
+        } catch let error as IOSHostError {
+            if case .invalidDeliveryBatch = error { self.work = nil }
+            failAndCancel(.bridge(error), token: token)
+            return
+        } catch let error as IOSAICoordinatorError {
+            if case .bridge(.promotionFrameCopyFailed(let cause)) = error {
+                failAndCancel(.bridge(cause), restoreView: true, token: token)
+            } else {
+                failAndCancel(error, restoreView: promotionFrame != nil, token: token)
+            }
+            return
+        } catch { failAndCancel(.wire); return }
+
+        if let wake = work.followUp, self.work == nil, rankWake == wake.identity, admitted() {
+            do { try send(kind: wake.eventKind, id: wake.identity, payload: wake.payload) }
+            catch {
+                // A failed wake before replacement leaves the completed publication selectable.
+                if self.work != nil { failAndCancel(error) }
+            }
+        }
+        scheduleDidChange?()
     }
 
     private func providerFailed(_ error: IOSAIProviderError, token: UUID) {
         guard work?.token == token else { return }
-        fail(.provider(error))
-        cancelNative()
+        failAndCancel(.provider(error))
     }
 
-    private func cancelNative() {
-        guard active, let frame else { return }
-        do { try send(kind: 19, id: lifecycleIdentity(frame), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(8))) }
-        catch { lastError = error }
+    private func failAndCancel(_ error: IOSAICoordinatorError, restoreView: Bool = false, token: UUID? = nil,
+                               requestIdentity: IOSAIIdentity? = nil) {
+        let failedLookup = lookupToken == (token ?? work?.token) ? lookupToken : nil
+        let failedIdentity = identity
+        let failedGeneration = frame?.generation
+        let requestIdentity = requestIdentity ?? work?.effect.identity
+        fail(error)
+        if let failedLookup, lookupToken == failedLookup {
+            lookupToken = nil
+            lookupMessage = error == .provider(.missingCredential) ? "当前无法补查" : "补查失败"
+        }
+        // 同步通知可能已切换上下文或派发新请求，旧失败不能撤销它们。
+        guard active, let frame, frame.generation == failedGeneration, work == nil else { return }
+        // 保留投递或发布失败的原始诊断。
+        defer { if token != nil { lastError = error } }
+        do {
+            if identity == failedIdentity {
+                try send(kind: 19, id: requestIdentity ?? lifecycleIdentity(frame), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(8)))
+            }
+            // 上下文变化已撤销 AI 时，同一帧仍需恢复 L1 才能按原候选上屏。
+            if restoreView { try restoreL1(frame) }
+        } catch let error as IOSHostError { lastError = .bridge(error) }
+        catch let error as IOSAICoordinatorError { lastError = error }
+        catch { lastError = .wire }
     }
 
     private func clearWork() {
@@ -377,9 +479,11 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     }
     private func fail(_ error: IOSAICoordinatorError) {
         lastError = error
+        let hadWakes = !pendingWakes.isEmpty
+        pendingWakes = []
         clearWork()
         clearPublication()
-        replaceWakes([])
+        if hadWakes { scheduleDidChange?() }
     }
     private func protect(_ operation: () throws -> Void) throws(IOSAICoordinatorError) {
         let failure: IOSAICoordinatorError
@@ -387,8 +491,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         catch let error as IOSAICoordinatorError { failure = error }
         catch let error as IOSHostError { failure = .bridge(error) }
         catch { failure = .wire }
-        fail(failure)
-        cancelNative()
+        failAndCancel(failure)
         throw failure
     }
 }

@@ -21,6 +21,7 @@ public protocol IOSRustEngine: AnyObject {
 /// AI operations share the Track A handle; L1-only adapters need not implement them.
 @MainActor
 public protocol IOSRustAIEngine: IOSRustEngine {
+    func manualL2(_ identity: IOSAIIdentity, nowMs: UInt64) throws(IOSHostError) -> (action: UInt32, batch: IOSAIBatch)
     func processAI(_ event: IOSAIEvent) throws(IOSHostError) -> IOSAIBatch
     func deliverAI(_ result: IOSAIResult, nowMs: UInt64) throws(IOSHostError) -> IOSAIBatch
     func aiSnapshot() throws(IOSHostError) -> IOSAIBatch
@@ -30,7 +31,7 @@ public protocol IOSRustAIEngine: IOSRustEngine {
 
 @MainActor
 public protocol IOSRustPromotionEngine: IOSRustAIEngine {
-    func restoreL1View(generation: UInt64) throws(IOSHostError) -> IOSFrame
+    func restoreL1View(generation: UInt64, nowMs: UInt64) throws(IOSHostError) -> IOSFrame
     func promotionReadiness(generation: UInt64) throws(IOSHostError) -> L2PromotionReadiness
     func applyPromotion(generation: UInt64, displayRevision: UInt64, stableID: UInt64) throws(IOSHostError) -> IOSFrame
     func promotionSnapshot(generation: UInt64) throws(IOSHostError) -> L2PromotionSnapshot

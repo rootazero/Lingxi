@@ -61,6 +61,13 @@ fn ai_export_signatures() {
         ffi::lx_host_ai_process;
     let _: unsafe extern "C" fn(*mut LxHost, *const LxAiInput, *mut *const LxAiBatch) -> LxStatus =
         ffi::lx_host_ai_process_input;
+    let _: unsafe extern "C" fn(
+        *mut LxHost,
+        *const LxAiIdentity,
+        u64,
+        *mut u32,
+        *mut *const LxAiBatch,
+    ) -> LxStatus = ffi::lx_host_ai_manual_l2;
 
     let _: unsafe extern "C" fn(
         *mut LxHost,

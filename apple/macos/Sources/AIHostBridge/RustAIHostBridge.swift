@@ -54,6 +54,11 @@ public final class RustAIHostBridge: AIHostBridgeProtocol {
         return try AIWireCodec.decode(batch)
     }
 
+    public func manualL2(_ identity: AIIdentity, now_ms: UInt64) throws -> (action: UInt32, batch: OwnedAIBatch) {
+        let result = try host.withBackendTransaction { try $0.aiManualL2(identity.transport, nowMs: now_ms) }
+        return (result.action, try AIWireCodec.decode(result.batch))
+    }
+
     public func deliverL2(_ result: AIL2ResultDelivery, now_ms: UInt64) throws -> OwnedAIBatch {
         guard result.owner.handle_epoch == handleEpoch else { throw AIHostBridgeError.foreignHandleEpoch }
         var writer = AIL2WireResultWriter()

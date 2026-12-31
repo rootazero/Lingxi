@@ -99,6 +99,15 @@ pub fn sentences(
             < class_limit
         {
             out.push(sentence);
+            continue;
+        }
+        #[cfg(feature = "join-competition")]
+        if limit > 1
+            && trace.protected
+            && sentence.all_exact
+            && let Some(last) = out.iter_mut().rfind(|s| s.correction == 0)
+        {
+            *last = sentence;
         }
     }
     // 这 K 条也是（ai 的）SentenceScorer 的输入集合：重打分的接缝在此。

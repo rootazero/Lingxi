@@ -2,7 +2,7 @@
 //
 // L3 自动句界纠错授权策略契约测试（纯值，不启动 AppKit）。
 // 覆盖：默认关闭、显式同意构造合法 consent、authorizes 的 fail-closed 判定、
-// 授权绑定官方供应商 origin（DeepSeek / MiniMax）、非官方 / 近似域名 / 自定义端口拒绝、
+// 授权绑定完整请求地址，覆盖自定义端口、路径和查询参数、
 // 状态文案区分「本地不支持 / 缺授权 / 能力未证实 / 已启用」。
 
 import Foundation
@@ -11,7 +11,7 @@ import XCTest
 
 final class L3AutoConsentPolicyTests: XCTestCase {
     /// 默认供应商（DeepSeek）的 canonical origin。
-    private let deepSeek = OfficialCloudProvider.defaultOrigin
+    private let deepSeek = "https://api.deepseek.com"
     /// 第二个受支持供应商（MiniMax）的 canonical origin。
     private let miniMax = "https://api.minimaxi.com"
 
@@ -40,25 +40,26 @@ final class L3AutoConsentPolicyTests: XCTestCase {
                        "授权绑定到具体供应商：换主机必须重新授权")
     }
 
-    /// 非官方 origin（近似域名 / 明文 / 自定义端口）不得产生授权记录。
-    func testGrantedConsentRejectsNonOfficialOrigins() {
-        for origin in ["https://evil.example", "https://api.deepseek.com.evil.example",
-                       "https://api.deepseek.com:8443", "http://api.deepseek.com"] {
-            XCTAssertNil(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: origin),
-                         "非官方 origin 不得授权：\(origin)")
+    func testGrantsBindToExplicitCompatibleTargets() throws {
+        for origin in ["https://evil.example", "https://api.deepseek.com.evil.example", "https://api.deepseek.com:8443"] {
+            let grant = try XCTUnwrap(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: origin))
+            XCTAssertTrue(L3AutoConsentPolicy.authorizes(grant, origin: origin))
+            XCTAssertFalse(L3AutoConsentPolicy.authorizes(grant, origin: origin + "/other"))
+            XCTAssertFalse(L3AutoConsentPolicy.authorizes(grant, origin: origin + "?v=2"))
         }
+        XCTAssertNil(L3AutoConsentPolicy.grantedConsent(previous: nil, origin: "http://api.deepseek.com"))
     }
 
-    /// `canonicalOrigin` 只接受官方 HTTPS 默认端口；近似域名 / 自定义端口 / 明文一律 nil。
-    func testCanonicalOriginAcceptsOfficialHostsOnly() {
+    func testCanonicalOriginAcceptsCompatibleHosts() {
         XCTAssertEqual(L3AutoConsentPolicy.canonicalOrigin(forEndpoint: "https://api.deepseek.com/v1"), deepSeek)
         XCTAssertEqual(L3AutoConsentPolicy.canonicalOrigin(forEndpoint: "https://api.minimaxi.com/v1/chat/completions"),
                        miniMax)
         XCTAssertEqual(L3AutoConsentPolicy.canonicalOrigin(forEndpoint: "https://API.MINIMAXI.COM:443/v1"), miniMax,
                        "主机大小写与显式 443 都规范化到同一 origin")
-        for endpoint in ["https://api.deepseek.com.evil.example/v1", "https://api.deepseek.com:8443/v1",
-                         "http://api.deepseek.com/v1", "https://user@api.deepseek.com/v1",
-                         "https://api.deepseek.com/v1?x=1"] {
+        for endpoint in ["https://api.deepseek.com.evil.example/v1", "https://api.deepseek.com:8443/v1", "https://api.deepseek.com/v1?x=1"] {
+            XCTAssertNotNil(L3AutoConsentPolicy.canonicalOrigin(forEndpoint: endpoint))
+        }
+        for endpoint in ["http://api.deepseek.com/v1", "https://user@api.deepseek.com/v1"] {
             XCTAssertNil(L3AutoConsentPolicy.canonicalOrigin(forEndpoint: endpoint), endpoint)
         }
     }
@@ -74,15 +75,15 @@ final class L3AutoConsentPolicyTests: XCTestCase {
 
     func testAuthorizesRejectsEachInvalidDimension() throws {
         func make(revision: UInt64 = 1, scope: String = L3AutoConsent.defaultScopeCloud,
-                  origin: String = OfficialCloudProvider.defaultOrigin,
+                  origin: String = "https://api.deepseek.com",
                   granted: Bool = true) -> L3AutoConsent {
             L3AutoConsent(origin: origin, policyRevision: revision, fieldScope: scope, granted: granted)
         }
         XCTAssertFalse(L3AutoConsentPolicy.authorizes(make(revision: 0), origin: deepSeek), "revision 0 无效")
         XCTAssertFalse(L3AutoConsentPolicy.authorizes(make(scope: "cloud-l2-v1:composition"), origin: deepSeek),
                        "L2 scope 不得授权 L3")
-        XCTAssertFalse(L3AutoConsentPolicy.authorizes(make(origin: "https://evil.example"), origin: "https://evil.example"),
-                       "非官方 origin 即使自我一致也不授权")
+        XCTAssertFalse(L3AutoConsentPolicy.authorizes(make(origin: "https://evil.example"), origin: "https://evil.example/team"),
+                       "旧授权不能覆盖其他路径")
         XCTAssertFalse(L3AutoConsentPolicy.authorizes(make(granted: false), origin: deepSeek), "granted=false 是撤回")
         XCTAssertTrue(L3AutoConsentPolicy.authorizes(make(), origin: deepSeek))
     }

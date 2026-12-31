@@ -1,3 +1,4 @@
+import LingxiAIShared
 import LingxiIOSAI
 import LingxiIOSRustBridge
 import LingxiIOSShared
@@ -30,6 +31,18 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     private let scrollView = UIScrollView()
     private let stack = UIStackView()
     private let statusLabel = UILabel()
+    private weak var endpointField: UITextField?
+    private weak var modelField: UITextField?
+    private weak var keyField: UITextField?
+    private let checkDestination = UILabel()
+    private static let pausedCloudPrompt = "云端已暂停，请核对已保存的设置并恢复云端。"
+    private let checkStatus = UILabel()
+    private let modelChoices = UIButton(type: .system)
+    private lazy var resumeCloudButton = actionButton("恢复云端", id: "cloud.resume", action: #selector(confirmCloudRecovery))
+    // Non-nil only during the synchronous editingDidEnd callbacks triggered by selection.
+    private var selectionEditSaved: Bool?
+    var checkTransport = IOSBoundedURLSessionTransport()
+    private(set) var checkTask: Task<Void, Never>?
     private var auxiliaryImportRule = AuxiliaryRule.none
     private let auxiliaryTableList = DictionaryResourceListView(identifierPrefix: "dictionary.auxiliary")
     private let otherResourceList = DictionaryResourceListView(identifierPrefix: "dictionary.resource")
@@ -117,7 +130,13 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         return status + " 本机不可用时保留本地 L1 输入，不会自动切换云端。"
     }
 
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        cancelCheck()
+    }
+
     private func renderRows() {
+        cancelCheck()
         for arranged in stack.arrangedSubviews {
             stack.removeArrangedSubview(arranged)
             arranged.removeFromSuperview()
@@ -136,6 +155,19 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             stack.addArrangedSubview(row)
         }
         if category == .cloud {
+            checkDestination.numberOfLines = 0
+            checkDestination.lineBreakMode = .byCharWrapping
+            checkDestination.font = .preferredFont(forTextStyle: .footnote)
+            checkStatus.numberOfLines = 0
+            checkStatus.accessibilityIdentifier = "cloud.checkStatus"
+            modelChoices.setTitle("选择模型 ID", for: .normal)
+            modelChoices.showsMenuAsPrimaryAction = true
+            updateCheckDestination()
+            stack.addArrangedSubview(row(title: "服务检查", controls: [checkDestination,
+                actionButton("获取模型", id: "cloud.models", action: #selector(fetchModels)),
+                modelChoices, actionButton("测试连接", id: "cloud.test", action: #selector(testConnection)), checkStatus]))
+            resumeCloudButton.isHidden = !model.cloudChangePending
+            stack.addArrangedSubview(resumeCloudButton)
             let consented = model.configuration.l2Consent?.granted == true
             let consentButton = actionButton(
                 consented ? "撤销云端 L2 授权" : "确认云端 L2 授权",
@@ -233,7 +265,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             return row(title: descriptor.title, detail: "已应用 mask=0x\(String(model.configuration.fuzzyMask, radix: 16)); 键盘下次启用时由 Rust 校验。")
         case "aiEnabled": return row(title: descriptor.title, control: toggle(descriptor.id, model.configuration.aiMasterEnabled))
         case "cloudResponseSpeed":
-            return row(title: descriptor.title, control: segmented(id: descriptor.id,
+            return row(title: descriptor.title, detail: "自定义服务使用通用参数，响应速度选项不生效。", control: segmented(id: descriptor.id,
                 items: IOSAIResponseSpeed.allCases.map { speedTitle($0) }, selected: IOSAIResponseSpeed.allCases.firstIndex(of: model.configuration.aiResponseSpeed) ?? 0))
         case "l2Enabled": return row(title: descriptor.title, control: toggle(descriptor.id, model.configuration.l2Enabled))
         case "correctionTailSlots":
@@ -243,12 +275,37 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
                        control: segmented(id: descriptor.id, items: ["本机", "云端"], selected: model.configuration.provider == .cloud ? 1 : 0))
         case "l3AutoCorrectionStatus":
             return row(title: descriptor.title, detail: "iOS 键盘扩展 v1 不执行 macOS 的 probe/readback 句界自动纠错；此限制不是已启用的持久化声明。")
-        case "cloudEndpoint": return row(title: descriptor.title, control: textField(id: descriptor.id, text: model.configuration.cloudEndpoint, placeholder: "https://..."))
+        case "cloudEndpoint": return row(title: descriptor.title, control: textField(id: descriptor.id, text: model.configuration.cloudEndpoint, placeholder: "HTTPS 地址，密钥请填入 Key 栏"))
         case "cloudModel": return row(title: descriptor.title, control: textField(id: descriptor.id, text: model.configuration.cloudModel, placeholder: "模型名称"))
         case "cloudAPIKey":
             let field = textField(id: descriptor.id, text: "", placeholder: model.configuration.cloudApiKey == nil ? "输入 API key（明文写入 config.json）" : "已保存；输入新 key 替换")
             field.isSecureTextEntry = true
-            let clear = actionButton("清除 key", id: "cloudAPIKey.clear", action: #selector(clearCloudKey))
+            // Keep the target shown with this field even if another editor refreshes the model.
+            let target = model.displayedCloudTarget
+            field.addAction(UIAction { [weak self, weak field] _ in
+                guard let self, let key = field?.text, !key.isEmpty else { return }
+                guard let target, let address = try? CloudEndpoint(self.endpointField?.text ?? ""),
+                      address.consentTarget == target else {
+                    self.cancelCheck()
+                    if target == nil, let saved = try? CloudEndpoint(self.model.configuration.cloudEndpoint),
+                       saved == (try? CloudEndpoint(self.endpointField?.text ?? "")) {
+                        self.showCloudStatus("请先修复并保存模型 ID，再填写密钥。")
+                    } else {
+                        self.showCloudStatus("地址尚未保存，密钥未保存。请先结束地址编辑，再填写密钥。")
+                    }
+                    return
+                }
+                let saved = self.model.updateCloudAPIKey(key, displayedTarget: target)
+                if saved || self.selectionEditSaved == nil { field?.text = "" }
+                self.finishCloudEdit(saved)
+            }, for: .editingDidEnd)
+            let clear = UIButton(type: .system)
+            clear.setTitle("清除 key", for: .normal)
+            clear.accessibilityIdentifier = "cloudAPIKey.clear"
+            clear.addAction(UIAction { [weak self] _ in
+                guard let self else { return }
+                self.refreshAfterSave(self.model.updateCloudAPIKey(nil, displayedTarget: target))
+            }, for: .touchUpInside)
             return row(title: descriptor.title, detail: "API key 只保存到 config.json；不会使用系统凭据服务、不会记录或回显完整 key。", controls: [field, clear])
         case "voiceEnabled", "voiceOverlayDismissDelay", "voiceLocale", "voiceRefinement", "voiceRoute", "voicePrivacy", "voiceCloudSettings":
             return voiceProjectionRow(for: descriptor)
@@ -302,7 +359,9 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         case "voiceRefinement": detail = config.voiceSettings.refinementEnabled ? "已启用终稿精炼" : "未启用"
         case "voiceRoute": detail = config.provider == .cloud ? "云端（仍需独立语音授权）" : "本机"
         case "voicePrivacy": detail = voiceCoordinator.voiceCloudAdmissionText
-        case "voiceCloudSettings": detail = "主机 \(config.cloudEndpoint)；字段范围 cloud-voice-refine-v1:transcript；独立授权不由保存 key 推断。"
+        case "voiceCloudSettings":
+            let destination = try? IOSCloudSettings(endpoint: config.cloudEndpoint, model: config.cloudModel).consentTarget
+            detail = "目的地址 \(destination ?? "无效地址")；字段范围 cloud-voice-refine-v1:transcript；独立授权不由保存 key 推断。"
         case "voiceModelStatus": detail = modelStatusText(voiceCoordinator.modelStatus)
         case "voiceModelDownload": detail = "必须由用户主动点击下载；开始听写不会自动下载。"
         case "voicePermissions": detail = permissionText(voiceCoordinator.microphoneStatus)
@@ -346,13 +405,21 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
 
     private func textField(id: String, text: String, placeholder: String) -> UITextField {
         let field = UITextField()
+        if id == "cloudEndpoint" { endpointField = field }
+        if id == "cloudModel" { modelField = field }
+        if id == "cloudAPIKey" { keyField = field }
+        if category == .cloud {
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.addTarget(self, action: #selector(cloudDraftChanged(_:)), for: .editingChanged)
+        }
         field.text = text
         field.placeholder = placeholder
         field.borderStyle = .roundedRect
         field.accessibilityIdentifier = id
         field.accessibilityLabel = SettingsItemDispositionRegistry.descriptor(for: id)?.title ?? id
         field.adjustsFontForContentSizeCategory = true
-        field.addTarget(self, action: #selector(textFieldChanged(_:)), for: .editingDidEnd)
+        if id != "cloudAPIKey" { field.addTarget(self, action: #selector(textFieldChanged(_:)), for: .editingDidEnd) }
         return field
     }
 
@@ -443,20 +510,34 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     }
 
     @objc private func textFieldChanged(_ sender: UITextField) {
-        let saved: Bool
+        if model.cloudChangePending, model.displayedCloudTarget == nil,
+           let endpoint = endpointField?.text, let name = modelField?.text {
+            // Keep both drafts until the user has repaired the pair.
+            guard (try? IOSCloudSettings(endpoint: endpoint, model: name)) != nil else { return }
+            refreshAfterSave(model.repairCloudSettings(endpoint: endpoint, model: name))
+            return
+        }
         switch sender.accessibilityIdentifier {
-        case "cloudEndpoint": saved = model.updateCloudEndpoint(sender.text ?? "")
-        case "cloudModel": saved = model.updateCloudModel(sender.text ?? "")
-        case "cloudAPIKey":
-            guard let key = sender.text, !key.isEmpty else { return }
-            saved = model.updateCloudAPIKey(key)
+        case "cloudEndpoint":
+            let previous = model.displayedCloudTarget
+            let saved = model.updateCloudEndpoint(sender.text ?? "")
+            finishCloudEdit(saved)
+            if saved, model.displayedCloudTarget != previous, model.configuration.cloudApiKey == nil {
+                showCloudStatus("地址已保存，请填写密钥。")
+            }
+        case "cloudModel": finishCloudEdit(model.updateCloudModel(sender.text ?? ""))
         default: return
         }
-        refreshAfterSave(saved)
     }
 
-    @objc private func clearCloudKey() {
-        refreshAfterSave(model.updateCloudAPIKey(nil))
+    private func finishCloudEdit(_ saved: Bool) {
+        if selectionEditSaved != nil && !saved {
+            selectionEditSaved = false
+            cancelCheck()
+            statusLabel.text = model.diagnostic
+            return
+        }
+        refreshAfterSave(saved)
     }
 
     @objc private func toggleL2Consent(_ sender: UIButton) {
@@ -752,14 +833,178 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
         refresh()
     }
 
+    private func cancelCheck() {
+        checkTask?.cancel()
+        checkTask = nil
+        modelChoices.isHidden = true
+        modelChoices.menu = nil
+        checkStatus.text = nil
+    }
+
+    @objc private func cloudDraftChanged(_ field: UITextField) {
+        cancelCheck()
+        if field === endpointField {
+            keyField?.text = ""
+            updateCheckDestination()
+        }
+    }
+
+    private func updateCheckDestination() {
+        guard let address = try? CloudEndpoint(endpointField?.text ?? "") else {
+            checkDestination.text = CloudServiceCheck.Failure.address.message
+            return
+        }
+        checkDestination.text = """
+        获取模型：\(address.modelsURL?.absoluteString ?? "请手填模型 ID")
+        测试连接：\(address.consentTarget)
+        点击将向相应地址发送密钥，测试连接可能少量计费。可直接手填模型 ID。
+        """
+    }
+
+    @objc private func fetchModels() { checkCloud(.models) }
+    @objc private func testConnection() { checkCloud(.connection) }
+
+    private func showCloudStatus(_ message: String) {
+        let paused = model.cloudChangePending
+        resumeCloudButton.isHidden = !paused
+        checkStatus.text = paused ? Self.pausedCloudPrompt : message
+    }
+
+    private func checkCloud(_ action: CloudServiceCheck) {
+        cancelCheck()
+        let saved = model.configuration
+        guard model.cloudSettingsAreCurrent(saved) else {
+            showCloudStatus("云端已暂停或设置有变化，请重新进入设置核对。")
+            return
+        }
+        guard let endpoint = try? CloudEndpoint(endpointField?.text ?? "") else {
+            checkStatus.text = CloudServiceCheck.Failure.address.message
+            return
+        }
+        let name = modelField?.text ?? ""
+        if action == .connection, (try? IOSCloudSettings(endpoint: endpoint.consentTarget, model: name)) == nil {
+            checkStatus.text = "请填写有效的模型 ID，最长 256 个 UTF-8 字节。"
+            return
+        }
+        let draft = keyField?.text ?? ""
+        let same = model.displayedCloudTarget == endpoint.consentTarget
+        let key = draft.isEmpty && same ? saved.cloudApiKey ?? "" : draft
+        let request: URLRequest
+        do {
+            try IOSCloudSettings.validateKey(key)
+            request = try action.request(endpoint: endpoint, model: name, key: key)
+        } catch {
+            checkStatus.text = ((error as? CloudServiceCheck.Failure) ?? .key).message
+            return
+        }
+        checkStatus.text = "正在请求…"
+        checkTask = Task { [weak self, checkTransport] in
+            @MainActor func current() -> Bool {
+                guard let self, !Task.isCancelled else { return false }
+                guard self.model.cloudSettingsAreCurrent(saved), (try? CloudEndpoint(self.endpointField?.text ?? "")) == endpoint,
+                      self.modelField?.text == name, self.keyField?.text == draft else {
+                    self.checkTask = nil
+                    self.checkStatus.text = "设置已变化，请重新核对。"
+                    return false
+                }
+                return true
+            }
+            let result: Result<[String], CloudServiceCheck.Failure>
+            do {
+                let operation = checkTransport.makeOperation(for: action)
+                guard current() else { operation.cancel(); return }
+                try operation.start(request, timeout: 10)
+                let bytes = try await operation.value()
+                result = .success(try action.decode(bytes, request: request, maximumModelBytes: IOSCloudSettings.maximumModelBytes).ids)
+            } catch let error as IOSAIProviderError {
+                switch error {
+                case .httpStatus(let code): result = .failure(action.failure(status: code))
+                case .responseTooLarge: result = .failure(.oversized)
+                case .deadlineExceeded: result = .failure(.timeout)
+                default: result = .failure(.network)
+                }
+            } catch { result = .failure((error as? CloudServiceCheck.Failure) ?? .network) }
+            guard let self, current() else { return }
+            checkTask = nil
+            switch result {
+            case .failure(let failure): checkStatus.text = failure.message
+            case .success(let ids):
+                if action == .connection { checkStatus.text = CloudServiceCheck.success; return }
+                checkStatus.text = "请选择或手填模型 ID。"
+                modelChoices.menu = UIMenu(children: ids.map { id in
+                    UIAction(title: id) { [weak self] _ in
+                        guard let self else { return }
+                        let warning = "请先核对地址和密钥，再重新获取模型。"
+                        let editing = self.modelField?.isFirstResponder == true || self.endpointField?.isFirstResponder == true
+                        let unsavedKey = editing ? "请先完成当前编辑，再填写密钥并获取模型。" : "密钥尚未保存。请点入密钥框确认后，再重新获取模型。"
+                        guard self.model.cloudSettingsAreCurrent(saved),
+                              (try? CloudEndpoint(self.endpointField?.text ?? "")) == endpoint,
+                              self.keyField?.text == draft, self.modelField?.text == name,
+                              draft.isEmpty || self.model.displayedCloudTarget == endpoint.consentTarget else {
+                            self.showCloudStatus(editing && !draft.isEmpty ? unsavedKey : warning)
+                            return
+                        }
+                        // Ending another edit can rebuild the form and discard the pending key.
+                        if !draft.isEmpty, self.keyField?.isFirstResponder != true {
+                            self.checkStatus.text = unsavedKey
+                            return
+                        }
+                        self.selectionEditSaved = true
+                        self.view.endEditing(true)
+                        let savedEdit = self.selectionEditSaved
+                        self.selectionEditSaved = nil
+                        let current = self.model.configuration
+                        guard savedEdit == true, self.keyField?.text?.isEmpty == true,
+                              self.model.cloudSettingsAreCurrent(current),
+                              self.model.displayedCloudTarget == endpoint.consentTarget,
+                              current.cloudApiKey == key, self.model.updateCloudModel(id, expected: current) else {
+                            let pendingKey = !draft.isEmpty && self.keyField?.text == draft
+                                && self.model.displayedCloudTarget == endpoint.consentTarget
+                            self.showCloudStatus(pendingKey ? unsavedKey : warning)
+                            return
+                        }
+                        self.refresh()
+                    }
+                })
+                modelChoices.isHidden = false
+            }
+        }
+    }
+
+    @objc private func confirmCloudRecovery() {
+        model.reload()
+        refresh()
+        let config = model.configuration
+        guard model.cloudChangePending,
+              let settings = try? IOSCloudSettings(endpoint: config.cloudEndpoint, model: config.cloudModel) else { return }
+        let target = settings.consentTarget
+        func state(_ enabled: Bool) -> String { enabled ? "开" : "关" }
+        func grant(_ granted: Bool) -> String { granted ? "已授权" : "未授权" }
+        let message = """
+        上次未保存的撤销可能已丢失。请核对磁盘上的设置。
+        目的地址：\(target)
+        模型：\(config.cloudModel)　密钥：\(config.cloudApiKey?.isEmpty == false ? "有" : "无")
+        AI：\(state(config.aiMasterEnabled))　提供方：\(config.provider == .cloud ? "云端" : "本机")　隐私模式：\(state(config.privacyMode))
+        候选：\(state(config.l2Enabled))，\(grant(settings.authorizesCandidates(config.l2Consent)))
+        L3：\(state(config.l3AutoSentenceCorrection))，未授权（iOS 键盘不支持自动纠错上云）
+        语音：\(state(config.voiceEnabled))　精修：\(state(config.voiceSettings.refinementEnabled))，\(grant(settings.authorizesVoice(config.voiceCloudConsent)))
+        """
+        confirm("恢复云端", message, "恢复云端") { [weak self] in
+            guard let self else { return }
+            self.refreshAfterSave(self.model.resumeCloud(confirmed: config))
+        }
+    }
+
     private func cloudConsentExplanation() -> String {
         guard model.configuration.provider == .cloud else {
             return "先选择云端提供方；保存 API key 不会自动产生授权。"
         }
-        guard model.configuration.l2Consent?.granted == true else {
-            return "未授权。授权范围为 \(IOSL2Consent.requiredFieldScope)，实际发送还需安全输入、隐私、Full Access、generation 与 endpoint gate。"
+        let config = model.configuration
+        guard let settings = try? IOSCloudSettings(endpoint: config.cloudEndpoint, model: config.cloudModel) else {
+            return "云端地址无效，请将密钥填入 Key 栏。"
         }
-        return "已保存明确授权；若主机、范围或配置变化，准入会关闭并需重新确认。"
+        return "目的地址 \(settings.consentTarget)，字段范围 \(IOSL2Consent.requiredFieldScope)。仅用于拼音候选，数据将关联第三方账户并受其保留政策影响。更改目的地址后需要重新授权。"
+
     }
 
     private func speedTitle(_ speed: IOSAIResponseSpeed) -> String {
@@ -860,6 +1105,7 @@ private extension MainAppVoiceCoordinator {
         case .voiceDisabled: "语音未启用"
         case .refinementDisabled: "终稿精炼未启用，原始听写保留"
         case .aiMasterDisabled: "AI 总开关关闭，原始听写保留"
+        case .changePending: "请到云端设置核对并选择「恢复云端」。"
         case .privacyModeEnabled: "隐私模式已启用，语音云端精炼已禁用，原始听写保留"
         case .missingConsent: "缺少独立语音云端授权，原始听写保留"
         case .staleOrigin: "授权主机已过期，原始听写保留"

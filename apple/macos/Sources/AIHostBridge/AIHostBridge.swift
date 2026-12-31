@@ -606,6 +606,7 @@ public protocol AIHostBridgeProtocol: AnyObject {
                                 selectionIntent: SelectionIntent) throws -> FrameSnapshot
     func process(_ event: AIEvent, now_ms: UInt64) throws -> OwnedAIBatch
     func deliver(_ result: AIProviderResult, now_ms: UInt64) throws -> OwnedAIBatch
+    func manualL2(_ identity: AIIdentity, now_ms: UInt64) throws -> (action: UInt32, batch: OwnedAIBatch)
     func deliverL2(_ result: AIL2ResultDelivery, now_ms: UInt64) throws -> OwnedAIBatch
     func l2Timer(owner: AIRequestStamp, generation: UInt64, deadline: UInt64, now_ms: UInt64) throws -> OwnedAIBatch
     func snapshot() throws -> OwnedAIBatch
@@ -658,6 +659,10 @@ public extension AIHostBridgeProtocol {
     }
 
     func l2Timer(owner: AIRequestStamp, generation: UInt64, deadline: UInt64, now_ms: UInt64) throws -> OwnedAIBatch {
+        throw AIHostBridgeError.l2Unsupported
+    }
+
+    func manualL2(_ identity: AIIdentity, now_ms: UInt64) throws -> (action: UInt32, batch: OwnedAIBatch) {
         throw AIHostBridgeError.l2Unsupported
     }
 

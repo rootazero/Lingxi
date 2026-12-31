@@ -194,6 +194,11 @@ fn read_request(stream: &mut TcpStream) -> RecordedRequest {
         assert!(bytes.len() <= 32 * 1024);
         if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
             let headers = String::from_utf8(bytes[..end].to_vec()).unwrap();
+            if headers.starts_with("GET ") {
+                assert!(!headers.lines().any(|line| line.to_ascii_lowercase().starts_with("content-length:") && line.split_once(':').unwrap().1.trim() != "0"));
+                assert_eq!(bytes.len(), end + 4);
+                return RecordedRequest { headers, body: Value::Null };
+            }
             let length = headers
                 .lines()
                 .find_map(|line| {
@@ -358,6 +363,9 @@ fn saved_protocol_publishes_real_kind28_tokens_and_commits_once_with_one_and_two
             .contains("authorization:"));
         assert_eq!(record.body["model"], "fixture-local-model");
         assert_eq!(record.body["stream"], false);
+        assert_eq!(record.body["temperature"], 0);
+        assert_eq!(record.body["max_tokens"], 512);
+        assert_eq!(record.body.as_object().unwrap().len(), 5);
         let user: Value =
             serde_json::from_str(record.body["messages"][1]["content"].as_str().unwrap()).unwrap();
         assert_eq!(user["normalized_pinyin"], "ni");
@@ -725,4 +733,114 @@ fn opaque_completion_cannot_transfer_to_another_real_host() {
     no_tokens(&other);
     host.complete_local_l2_request(completion, now).unwrap();
     assert_eq!(host.l2_overlay().unwrap().token_ids.len(), 2);
+}
+
+#[test]
+fn settings_checks_send_only_the_explicit_draft_and_do_not_grant_access() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = TestDir::new();
+    dir.store().save_ai(&AiPreferences::default()).unwrap();
+    let mut host = host(&dir);
+    let before = fs::read(dir.0.join("config.json")).unwrap();
+    for models in [true, false] {
+        let data = if models { json!({"data":[{"id":"one"},{"id":"two"}]}) }
+            else { json!({"choices":[{"message":{"content":"ok"}}]}) };
+        let fixture = Fixture::new(200, data.to_string().into_bytes(), false);
+        let address = format!("{}/team?version=1", fixture.origin());
+        assert!(host.start_cloud_check(&address, "o3", SecretUpdate::Keep, models).is_err());
+        let (id, job) = host.start_cloud_check(&address, "o3", SecretUpdate::Replace("fixture-draft".into()), models).unwrap();
+        let record = fixture.received();
+        assert!(record.headers.contains("Authorization: Bearer fixture-draft"));
+        let (result, auto_fill) = job.wait().unwrap();
+        assert!(!auto_fill);
+        assert!(host.finish_ai_request(id));
+        if models {
+            assert!(record.headers.starts_with("GET /team/models?version=1 "));
+            assert_eq!(result, ["one", "two"]);
+        } else {
+            assert!(record.headers.starts_with("POST /team/chat/completions?version=1 "));
+            assert_eq!(record.body, json!({"model":"o3","stream":false,"messages":[{"role":"user","content":"Reply OK"}]}));
+            assert!(result.is_empty());
+        }
+        assert!(fs::read(dir.0.join("config.json")).unwrap() == before);
+        assert!(!host.ai_preferences().has_cloud_key);
+        assert!(host.ai_preferences().cloud_consent.is_none());
+    }
+}
+
+#[test]
+fn settings_checks_block_stale_keys_and_failed_local_saves_then_recover() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = TestDir::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+    let mut host = host(&dir);
+    let mut initial = update(&host, "http://127.0.0.1:1234/v1/chat/completions");
+    initial.provider = ProviderPreference::Local;
+    initial.cloud_endpoint = endpoint.clone();
+    initial.cloud_key = SecretUpdate::Replace("fixture-old".into());
+    host.configure_ai(initial.clone()).unwrap();
+    let mut external = dir.store().load_ai().unwrap();
+    initial.cloud_key = SecretUpdate::Replace("fixture-new".into());
+    initial.clone().apply(&mut external).unwrap();
+    dir.store().save_ai(&external).unwrap();
+    assert!(host.start_cloud_check(&endpoint, "m", SecretUpdate::Keep, true).is_err());
+    host.configure_ai(initial.clone()).unwrap();
+    let path = dir.0.join("config.json");
+    for change_key in [true, false] {
+        if change_key {
+            initial.cloud_key = SecretUpdate::Replace("fixture-replaced".into());
+        } else {
+            initial.cloud_key = SecretUpdate::Keep;
+            initial.cloud_model = "other".into();
+        }
+        let backup = dir.0.join("backup");
+        fs::rename(&path, &backup).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(host.configure_ai(initial.clone()).is_err());
+        fs::remove_dir(&path).unwrap();
+        fs::rename(backup, &path).unwrap();
+        assert!(host.start_cloud_check(&endpoint, "m", SecretUpdate::Keep, true).is_err());
+        assert_eq!(listener.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        host.configure_ai(initial.clone()).unwrap();
+    }
+    let fixture = Fixture::on_listener(listener, 200, br#"{"data":[{"id":"one"}]}"#.to_vec(), true);
+    let (id, job) = host.start_cloud_check(&endpoint, "m", SecretUpdate::Keep, true).unwrap();
+    assert!(fixture.received().headers.contains("Authorization: Bearer fixture-replaced"));
+    focus_lost(&mut host);
+    let mut changed = dir.store().load_ai().unwrap();
+    changed.cloud_model = "changed-in-flight".into();
+    dir.store().save_ai(&changed).unwrap();
+    fixture.release.send(()).unwrap();
+    assert!(job.wait().is_ok());
+    assert_eq!(host.finish_cloud_check(id), Err("设置已在别处变化，请重新打开设置核对"));
+}
+
+#[test]
+fn settings_models_filter_echoes_before_return_and_only_list_gets_large_budget() {
+    let _guard = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let dir = TestDir::new();
+    dir.store().save_ai(&AiPreferences::default()).unwrap();
+    let mut host = host(&dir);
+    let before = fs::read(dir.0.join("config.json")).unwrap();
+    let key = "fixture-12345678";
+    let mut data = serde_json::to_vec(&json!({"data":[{"id":key},{"id":format!("x/{key}")},{"id":"safe"}]})).unwrap();
+    data.resize(1_000_000, b' ');
+    for (models, size) in [(true, 1_000_000), (true, 4 * 1024 * 1024 + 1), (false, 65537)] {
+        data.resize(size, b' ');
+        let fixture = Fixture::new(200, data.clone(), false);
+        let (id, job) = host.start_cloud_check(&fixture.origin(), "m", SecretUpdate::Replace(key.into()), models).unwrap();
+        fixture.received();
+        let result = job.wait();
+        host.finish_cloud_check(id).unwrap();
+        if size == 1_000_000 {
+            let (ids, auto_fill) = result.unwrap();
+            assert_eq!(ids, ["safe"]);
+            assert!(!auto_fill);
+        } else {
+            assert_eq!(result.unwrap_err(), "响应过长，请检查服务设置。");
+        }
+        assert!(fs::read(dir.0.join("config.json")).unwrap() == before);
+    }
 }

@@ -46,7 +46,7 @@ enum QuickReplyReadiness: Equatable, Sendable {
 /// 预览 / 生成阶段的呈现缝（生产为 `QuickReplyWindowController`，测试用 fake）。
 @MainActor
 protocol QuickReplyPresenting: AnyObject {
-    func showClipboard(_ clipboard: String)
+    func showClipboard(_ clipboard: String, destination: String)
     func setGenerating(_ generating: Bool)
     func showReply(_ reply: String)
     func showFailure(_ message: String)
@@ -108,6 +108,7 @@ final class QuickReplyCoordinator {
     private var generation: UInt64 = 0
     private var pinnedTarget: QuickReplyTarget?
     private var clipboardSnapshot: String?
+    private var confirmedTarget: String?
     private var task: Task<Void, Never>?
     /// 当前屏幕上「有效预览」所属的 generation；nil 表示没有可确认的预览。
     /// 生成开始、生成失败、上下文 / 授权变化、取消都会把它置 nil，
@@ -145,6 +146,7 @@ final class QuickReplyCoordinator {
         let hadStaleState = clipboardSnapshot != nil || previewGeneration != nil
         previewGeneration = nil
         clipboardSnapshot = nil
+        confirmedTarget = nil
         pinnedTarget = nil
         task?.cancel()
         task = nil
@@ -177,14 +179,19 @@ final class QuickReplyCoordinator {
         }
         guard let raw else { return }
         // generation 已在入口处推进（本轮唯一一次），这里不再重复 advance。
+        guard let destination = service.destination else {
+            presenter.showFailure("云端地址无效，请重新设置。")
+            return
+        }
+        confirmedTarget = destination
         pinnedTarget = target
         clipboardSnapshot = raw
-        presenter.showClipboard(raw)
+        presenter.showClipboard(raw, destination: destination)
     }
 
     /// 「生成回复」：第二次明确点击才发送；背景只在勾选授权后进入请求。
     func generate(memory: String, memoryAuthorized: Bool) {
-        guard !isGenerating, let clipboard = clipboardSnapshot else { return }
+        guard !isGenerating, let clipboard = clipboardSnapshot, let confirmedTarget else { return }
         // 一开始就作废上一次的预览：本次失败绝不允许再确认旧文本。
         previewGeneration = nil
         if let message = readiness().rejectionMessage {
@@ -226,7 +233,11 @@ final class QuickReplyCoordinator {
         task = Task { [weak self] in
             let result: Result<String, Error>
             do {
-                result = .success(try await service.generate(input: input))
+                result = .success(try await service.generate(input: input, confirmedTarget: confirmedTarget) { [weak self] in
+                    guard let self else { return false }
+                    return self.readiness() == .ready && !self.secureProvider() && self.privacyAllowed()
+                        && self.pinnedTarget == self.targetProvider()
+                })
             } catch {
                 result = .failure(error)
             }
@@ -273,6 +284,7 @@ final class QuickReplyCoordinator {
         task = nil
         isGenerating = false
         clipboardSnapshot = nil
+        confirmedTarget = nil
         pinnedTarget = nil
         previewGeneration = nil
         presenter.closePanel()
@@ -320,6 +332,7 @@ final class QuickReplyCoordinator {
             return false
         }
         clipboardSnapshot = nil
+        confirmedTarget = nil
         pinnedTarget = nil
         previewGeneration = nil
         presenter.closePanel()
@@ -348,14 +361,14 @@ extension InputController {
     /// 生命周期入口：停用 / 会话结束 / 窗口关闭时由 controller 调用，取消在途请求并关闭窗口。
     @MainActor
     func cancelQuickReply() {
-        QuickReplyRuntime.shared?.cancel()
+        QuickReplyRuntime.cancelIfBound(to: self)
     }
 
     /// 生成时读取云端就绪状态：AI 总开关、provider、config.json 中的 key。
     func quickReplyReadiness() -> QuickReplyReadiness {
         let settings = l2SettingsStoreInternal.load()
         guard settings.aiMasterEnabled else { return .aiMasterDisabled }
-        guard settings.provider == .cloud else { return .localMode }
+        guard !cloudSettingsFault, settings.provider == .cloud else { return .localMode }
         let apiKey = cloudSettingsPersistence.loadSettings().apiKey
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return apiKey.isEmpty ? .cloudNotConfigured : .ready
@@ -389,6 +402,10 @@ enum QuickReplyRuntime {
 
     static var shared: QuickReplyCoordinator? { coordinatorStorage }
 
+    static func cancelIfBound(to controller: InputController) {
+        if boundController === controller { coordinatorStorage?.cancel() }
+    }
+
     static func coordinator(for controller: InputController) -> QuickReplyCoordinator {
         if let cached = coordinatorStorage, boundController === controller { return cached }
         // controller 变了（或上一个 owner 已释放）：先取消旧协调器的在途请求、作废旧预览，
@@ -401,7 +418,7 @@ enum QuickReplyRuntime {
         boundController = nil
         weak let weakController = controller
         let coordinator = QuickReplyCoordinator(
-            service: CloudQuickReplyService(),
+            service: CloudQuickReplyService(settingsStore: CloudAISettingsStore(configStore: controller.configStore)),
             clipboardProvider: {
                 // 仅在此处（菜单点击路径）读取一次；无 timer / 无轮询。
                 NSPasteboard.general.string(forType: .string)

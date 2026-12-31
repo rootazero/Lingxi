@@ -7,6 +7,7 @@ import Foundation
 import HostSupport
 import OSLog
 import RustHostBridge
+import RustHostBridgeFFI
 
 /// Provider 物理派发端口：生产经 ``AIProviderDispatcher``（进程唯一 FM slot），测试同步记录。
 /// 只传 owned V2 请求（Task 5/8）；结果另经 ``TrackBCoordinator/deliver(_:)`` 回到 MainActor。
@@ -149,6 +150,8 @@ public struct TrackBPublication: Equatable, Sendable {
     }
 }
 
+public enum L2PublicationResult: Equatable { case failed, unchanged, displayed }
+
 /// 输入控制器侧的发布面：几何预构建、同 tuple 帧展示、续写独立区。全部只显示，不写文档。
 @MainActor
 public protocol TrackBPublishing: AnyObject {
@@ -180,12 +183,12 @@ public protocol TrackBPublishing: AnyObject {
     func initialV2PageCount() -> UInt32?
     func measureV2Preview(_ preview: OwnedDisplayPreviewV2) -> UInt32?
     /// 独立 L2 已验证投影；不得转成旧 V2/Rank publication。
-    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> Bool
+    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> L2PublicationResult
     func clearL2Overlay()
 }
 
 public extension TrackBPublishing {
-    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> Bool { false }
+    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> L2PublicationResult { .failed }
     func clearL2Overlay() {}
 }
 
@@ -252,6 +255,48 @@ public final class TrackBCoordinator {
     /// 由 `InputController` 在激活时注入（绑定当次客户端对象）。
     var userHistoryEvidenceVerifier: ((AIUtf16Span, String) -> Bool)?
     private var shown: UInt64?
+    private var rankWake: AIIdentity?
+    private var lookupFeedbackOwner: AIRequestStamp?
+    var lookupFeedback: ((String?) -> Void)?
+
+    var canLookup: Bool {
+        guard let rankWake, host != nil, !cloudSecure, currentL2Config?.aiEnabled == true,
+              rankWake.generation == generation, rankWake.input_epoch == inputEpoch,
+              rankWake.composition_revision == compositionRevision else { return false }
+        if currentL2Config?.mode == .local { return localAIAllowed }
+        guard let cloudPolicy else { return false }
+        return cloudPolicy.aiEnabled && cloudPolicy.privacyAllowsAI && !cloudPolicy.secureInputActive
+            && cloudPolicy.targetConfigured && cloudPolicy.consentGranted && cloudPolicy.configuration != nil
+    }
+
+    func dismissLookup() {
+        lookupFeedbackOwner = nil
+        lookupFeedback?(nil)
+        lookupFeedback = nil
+    }
+
+    @discardableResult
+    func manualLookup() throws -> Bool {
+        guard canLookup, let rankWake else { return false }
+        let now = clock()
+        let result = try bridge.manualL2(rankWake, now_ms: now)
+        switch result.action {
+        case 1, 2:
+            if result.action == 1 { handle(result.batch, now: now, trusted: true) }
+            lookupFeedbackOwner = pendingL2?.owner
+            lookupFeedback?(pendingL2 == nil ? "当前无法补查" : "正在补查")
+        case 3: dismissLookup()
+        default: return false
+        }
+        return true
+    }
+
+    private func finishLookup(_ owner: AIRequestStamp, message: String?) {
+        guard lookupFeedbackOwner == owner else { return }
+        lookupFeedbackOwner = nil
+        lookupFeedback?(message)
+    }
+
     private var pendingL2: (owner: AIRequestStamp, stamp: AIL2RequestStamp, deferFollowUp: Bool, deadline: UInt64)?
     // Can outlive the visible request during ordinary phonetic input.
     private var historyRequestOwner: AIRequestStamp?
@@ -477,11 +522,11 @@ public final class TrackBCoordinator {
         cloudOwnCommitVerified = false
         invalidateCloudRequests()
         clearContinuation()
-        publisher?.clearV2Order(.reset)
         let now = clock()
         userHistoryContext.clear()
         pushUserHistoryContext(force: true, now: now)
         ingestKeyMetadata(.reset(identity: identity(frameGeneration: 0), reason: reason), now_ms: now)
+        publisher?.clearV2Order(.reset)
     }
 
     public func secureChanged(_ secure: Bool) {
@@ -554,14 +599,20 @@ public final class TrackBCoordinator {
     }
 
     /// Typed provider delivery. No stale callback may refresh facts or re-open a gate.
-    public func deliverL2(_ result: AIL2ResultDelivery) {
+    @discardableResult
+    public func deliverL2(_ result: AIL2ResultDelivery) -> AIL2ProviderDispatcher.DeliveryState {
         defer {
-            if historyRequestOwner == result.owner { historyRequestOwner = nil }
+            if historyRequestOwner == result.owner,
+               result.kind != AIL2WireTag.localPinyinDecode || pendingL2?.owner != result.owner {
+                historyRequestOwner = nil
+            }
         }
-        guard (result.kind != AIL2WireTag.localContextScore && currentL2Config?.mode != .local)
+        guard (result.kind != AIL2WireTag.localContextScore
+                && result.kind != AIL2WireTag.localPinyinDecode
+                && currentL2Config?.mode != .local)
                 || localAIAllowed else {
             rejectL2(result.owner)
-            return
+            return .finished
         }
         let s = result.stamp
         Self.log.error("[Coordinator] deliverL2 ENTER gen=\(result.owner.identity.generation, privacy: .public) curGen=\(self.generation, privacy: .public) pending=\(self.pendingL2 != nil ? 1 : 0, privacy: .public)")
@@ -575,13 +626,16 @@ public final class TrackBCoordinator {
             Self.log.error("[Coordinator] deliverL2 REJECT epoch=\(result.owner.handle_epoch == self.handleEpoch ? 1 : 0, privacy: .public) pendingOwner=\(self.pendingL2?.owner == result.owner ? 1 : 0, privacy: .public) pendingStamp=\(self.pendingL2?.stamp == s ? 1 : 0, privacy: .public) gen=\(result.owner.identity.generation, privacy: .public)/\(self.generation, privacy: .public) comp=\(result.owner.identity.composition_revision, privacy: .public)/\(self.compositionRevision, privacy: .public) sess=\(s.session_id == self.host?.session && s.activation_id == self.host?.activation ? 1 : 0, privacy: .public) cfg=\(s.config_revision, privacy: .public)/\(self.configRevision, privacy: .public) priv=\(s.privacy_revision, privacy: .public)/\(self.cloudPolicy?.consentRevision ?? 0, privacy: .public)")
             provider.cancel(result.owner)
             if deferredL2FollowUp?.owner == result.owner { deferredL2FollowUp = nil }
-            return
+            return .finished
         }
-        guard validateRecentHistory() else { return }
+        guard validateRecentHistory() else { return .finished }
         let now = clock()
         do {
             let batch = try bridge.deliverL2(result, now_ms: now)
             Self.log.info("[Coordinator] deliverL2 BRIDGE_RETURN effects=\(batch.effects.count, privacy: .public)")
+            // A staged decode has no effects. Keep the pending history and wake until
+            // the context score or terminal L2 publication consumes the same stamp.
+            if result.kind == AIL2WireTag.localPinyinDecode, batch.effects.isEmpty { return .staged }
             let followUp = deferredL2FollowUp
             deferredL2FollowUp = nil
             handle(batch, now: now, trusted: false)
@@ -598,9 +652,16 @@ public final class TrackBCoordinator {
             }
         } catch {
             Self.log.error("[Coordinator] deliverL2 BRIDGE_THROW error=\(String(describing: error), privacy: .public)")
-            rejectL2(result.owner)
+            // RustAIHostBridge 仅在原生投递成功后解码返回批次，此时请求槽已释放。
+            finishLookup(result.owner, message: "补查失败")
+            if error is AIL2WireError || error is AIWireError || error is RustFFIBackend.DeliveryCopyError {
+                if pendingL2?.owner == result.owner { reset(reason: .providerFailure) }
+            } else {
+                rejectL2(result.owner)
+            }
             reject(error)
         }
+        return .finished
     }
 
     /// Typed L3 auto-correction delivery。stale/foreign/secure 结果零副作用丢弃。
@@ -818,6 +879,7 @@ public final class TrackBCoordinator {
                    Mirror(reflecting: effect).children.first?.label ?? String(describing: effect))
             switch effect {
             case let .rankWake(id, kind, deadline, payload):
+                if trusted, kind == AITimerKind.debounce.rawValue { rankWake = id }
                 schedule(id, kind: kind, deadline: deadline, token: payload.timer_token)
             case let .rankRequest(id, _, _, payload):
                 let config = frozenRequestConfig()
@@ -861,11 +923,20 @@ public final class TrackBCoordinator {
                 // 诊断或由专门入口消费的 effect：此处不产生 UI/学习/新请求副作用。
                 continue
             case let .l2Request(id, _, _, payload):
-                let dx = { (why: String) in
+                func dx(_ why: String) {
                     os_log(.error, log: logger, "[Coordinator] L2REJECT %{public}@", why)
+                    if trusted { reportL2Failure(id) }
                 }
                 guard trusted else {
                     dx("untrusted"); continue
+                }
+                // Rust 在派发时已撤销旧提升。复用同代次恢复路径，不清除新请求。
+                if l2Overlay != nil {
+                    l2Overlay = nil
+                    publisher?.clearL2Overlay()
+                }
+                if publisher?.currentV2Publication() == nil {
+                    publisher?.clearV2Order(.superseded)
                 }
                 guard let config = currentL2Config else {
                     dx("no-config"); continue
@@ -947,18 +1018,20 @@ public final class TrackBCoordinator {
                 }
                 // 原子终结：同一个 L2 请求只允许生效一次，重复/迟到结果不再匹配。
                 pendingL2 = nil
-                guard !overlay.candidates.isEmpty || !overlay.tokenIDs.isEmpty else {
-                    // Promote-only completion must reach the host readiness authority too.
-                    l2Overlay = nil
-                    if publisher?.publishL2Overlay(overlay) != true { publisher?.clearL2Overlay() }
-                    continue
-                }
-                l2Overlay = overlay
-                if publisher?.publishL2Overlay(overlay) != true {
+                // 仅提升、无补充的结果也可能在 Rust 留下待发布的投影。
+                l2Overlay = overlay.candidates.isEmpty && overlay.tokenIDs.isEmpty ? nil : overlay
+                switch publisher?.publishL2Overlay(overlay) ?? .failed {
+                case .displayed: finishLookup(pending.owner, message: nil)
+                case .unchanged: finishLookup(pending.owner, message: "没有新增")
+                case .failed:
+                    let feedback = lookupFeedbackOwner == pending.owner ? lookupFeedback : nil
+                    lookupFeedback = nil
                     // 发布失败只终结本次 L2；不得降级成 L1 下标选择或重置 L1。
                     l2Overlay = nil
                     publisher?.clearL2Overlay()
                     reset(reason: .providerFailure)
+                    lookupFeedback = feedback
+                    feedback?("补查失败")
                 }
             case let .l3Auto(id, effect):
                 guard let host, id.session_id == host.session, id.activation_token == host.activation,
@@ -1042,6 +1115,8 @@ public final class TrackBCoordinator {
     /// 只丢弃本地可见的 L2 状态，不取消已在飞行中的网络请求。
     /// 用于「输入继续推进」这类不应否决已发请求的场景；结果仍由身份校验拦截。
     func discardPendingL2Surface() {
+        rankWake = nil
+        dismissLookup()
         deferredL2FollowUp = nil
         pendingL2 = nil
         l2Overlay = nil
@@ -1055,6 +1130,8 @@ public final class TrackBCoordinator {
     }
 
     private func freezePendingForNavigation() {
+        rankWake = nil
+        dismissLookup()
         historyRequestOwner = nil
         provider.invalidate()
         deferredL2FollowUp = nil
@@ -1062,15 +1139,22 @@ public final class TrackBCoordinator {
     }
 
     /// Provider 失败/超时只关闭本次请求和 overlay，不触发重试或切换 Provider。
-    public func rejectL2(_ owner: AIRequestStamp) {
+    public func rejectL2(_ owner: AIRequestStamp, unavailable: Bool = false) {
         if historyRequestOwner == owner { historyRequestOwner = nil }
         guard pendingL2?.owner == owner else { return }
+        finishLookup(owner, message: unavailable ? "当前无法补查" : "补查失败")
         provider.cancel(owner)
         deferredL2FollowUp = nil
         pendingL2 = nil
         l2Overlay = nil
         publisher?.clearL2Overlay()
-        reset(reason: .providerFailure)
+        reportL2Failure(owner.identity)
+    }
+
+    private func reportL2Failure(_ identity: AIIdentity) {
+        // Only the failed request is released. A delayed callback cannot reset its replacement.
+        do { _ = try bridge.process(.reset(identity: identity, reason: .providerFailure), now_ms: clock()) }
+        catch { reject(error) }
     }
 
     /// 从最近一次 `L2ConfigV2` 取出冻结的 `L2RequestConfigV2`；未推送配置时按

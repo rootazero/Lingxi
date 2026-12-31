@@ -183,7 +183,18 @@ impl LxHostInner {
     /// 清投影与待应用 grant（输入修改、隐藏、scheme/context/privacy/focus 变化都走这里）。
     /// revision/id 计数器只增不减，因此旧 payload 永远不会与新 id 撞上。
     pub(crate) fn clear_l2_projection(&mut self) {
-        self.l2_projection = None;
+        if let Some(projection) = self.l2_projection.take() {
+            self.highlight = match projection.slot(self.highlight as usize) {
+                Some(ProjectionSlot {
+                    target: SlotTarget::L1 { base_index },
+                    ai_promoted: false,
+                    ..
+                }) => base_index,
+                _ => 0,
+            };
+            // 撤销首槽插入或前移只会让其他候选左移，仍在窗口内时保留起点。
+            self.window_start = self.window_start.min(self.highlight);
+        }
         self.l2_pending_promotion = None;
         self.promotion_token = None;
     }

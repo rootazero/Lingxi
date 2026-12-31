@@ -79,6 +79,14 @@ static void setError(NSError **error, LXContextORTError code) {
 }
 
 - (nullable instancetype)initWithModelPath:(NSString *)modelPath error:(NSError **)error {
+    return [self initWithPath:modelPath data:nil error:error];
+}
+
+- (nullable instancetype)initWithModelData:(NSData *)modelData error:(NSError **)error {
+    return [self initWithPath:nil data:modelData error:error];
+}
+
+- (nullable instancetype)initWithPath:(nullable NSString *)path data:(nullable NSData *)data error:(NSError **)error {
     if (!(self = [super init])) return nil;
     if (NSThread.isMainThread || std::string(OrtGetApiBase()->GetVersionString()) != "1.24.2" ||
         std::string(Ort::GetApi().GetBuildInfoString()).find("3ba85bd") == std::string::npos) {
@@ -91,7 +99,11 @@ static void setError(NSError **error, LXContextORTError code) {
         Ort::SessionOptions options;
         options.SetIntraOpNumThreads(1);
         options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-        _session.emplace(*_env, modelPath.UTF8String, options);
+        if (data) {
+            _session.emplace(*_env, data.bytes, data.length, options);
+        } else {
+            _session.emplace(*_env, path.UTF8String, options);
+        }
         return self;
     } catch (const std::exception &) {
         setError(error, LXContextORTErrorUnavailable);
@@ -101,7 +113,19 @@ static void setError(NSError **error, LXContextORTError code) {
 
 - (nullable NSDictionary<NSString *, LXContextORTTensor *> *)runWithInputs:(NSDictionary<NSString *, LXContextORTTensor *> *)inputs
                                                                   error:(NSError **)error {
+    return [self runWithInputs:inputs
+                   outputNames:@[@"scores", @"next_k", @"next_v", @"next_h", @"next_z"]
+                        error:error];
+}
+
+- (nullable NSDictionary<NSString *, LXContextORTTensor *> *)runWithInputs:(NSDictionary<NSString *, LXContextORTTensor *> *)inputs
+                                                              outputNames:(NSArray<NSString *> *)outputNames
+                                                                   error:(NSError **)error {
     if (NSThread.isMainThread) {
+        setError(error, LXContextORTErrorRun);
+        return nil;
+    }
+    if (outputNames.count == 0) {
         setError(error, LXContextORTErrorRun);
         return nil;
     }
@@ -113,8 +137,10 @@ static void setError(NSError **error, LXContextORTError code) {
             names.push_back(key.UTF8String);
             values.push_back([inputs[key] value]);
         }
-        constexpr std::array<const char *, 5> outputs = {"scores", "next_k", "next_v", "next_h", "next_z"};
-        std::array<OrtValue *, 5> rawOutputs = {};
+        std::vector<const char *> outputs;
+        outputs.reserve(outputNames.count);
+        for (NSString *name in outputNames) outputs.push_back(name.UTF8String);
+        std::vector<OrtValue *> rawOutputs(outputs.size(), nullptr);
         auto status = Ort::GetApi().Run(*_session, nullptr, names.data(), values.data(), values.size(),
             outputs.data(), outputs.size(), rawOutputs.data());
         std::vector<Ort::Value> results;

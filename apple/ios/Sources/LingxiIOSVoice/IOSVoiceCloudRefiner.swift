@@ -155,9 +155,7 @@ import LingxiVoiceContracts
               current.voiceSettings.enabled,
               current.voiceSettings.refinementEnabled else { throw .admissionDenied }
         let settings = try cloudSettings(current)
-        guard let consent = current.voiceCloudConsent,
-              consent.isValid,
-              consent.origin == settings.origin else { throw .admissionDenied }
+        guard settings.authorizesVoice(current.voiceCloudConsent) else { throw .admissionDenied }
         return value
     }
 }

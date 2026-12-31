@@ -10,6 +10,8 @@ extension InputController {
     @MainActor
     func setUtilityInputMode(_ mode: InputMode) {
         guard let client = hostContext.sync({ session?.client }), let bridge else { return }
+        let previousMode = inputMode
+        defer { if previousMode != inputMode { trackB?.reset() } }
         if mode == .translation {
             guard !secureInputProvider() else { return }
             do {
@@ -34,35 +36,52 @@ extension InputController {
     }
 
     @MainActor
+    func refreshTranslationSettings() {
+        guard inputMode == .translation, let client = hostContext.sync({ session?.client }) else { return }
+        configureTranslation(client: client)
+    }
+
+    @MainActor
     func configureTranslation(client: any IMKTextInput) {
         translationExecutor?.cancelAll()
         translationLastEffects = []
         translationProviderRevision &+= 1
         let settings = config
-        let cloudConfigured = settings.provider == .cloud
-            && (try? TranslationEndpointPolicy.validate(endpoint: settings.cloudEndpoint, approval: settings.translationEndpointApproval)) != nil
-            && (URL(string: settings.cloudEndpoint)?.host == "localhost"
-                || URL(string: settings.cloudEndpoint)?.host == "127.0.0.1"
-                || URL(string: settings.cloudEndpoint)?.host == "[::1]"
+        let approved = try? TranslationEndpointPolicy.validate(endpoint: settings.cloudEndpoint,
+                                                              approval: settings.translationEndpointApproval)
+        let cloudConfigured = !cloudSettingsFault && settings.provider == .cloud && approved != nil
+            && (["127.0.0.1", "::1", "[::1]"].contains(approved?.host ?? "")
                 || !(settings.cloudApiKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             && !settings.cloudModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let local = localTranslationOverride
         let configured = settings.provider == .cloud ? cloudConfigured
-            : FileManager.default.fileExists(atPath: HYMTModelCatalog.installedURL.path)
+            : local != nil || FileManager.default.fileExists(atPath: HYMTModelCatalog.installedURL.path)
         let secureInputProvider = self.secureInputProvider
+        let service = cloudTranslationService
+        let store = configStore
+        let savedGate: @MainActor @Sendable () -> Bool = {
+            guard cloudConfigured, !store.cloudSuspended, !secureInputProvider(),
+                  let saved = try? store.load() else { return false }
+            return saved.provider == .cloud && saved.aiEnabled && !saved.privacyMode
+                && saved.cloudEndpoint == settings.cloudEndpoint && saved.cloudModel == settings.cloudModel
+                && saved.cloudApiKey == settings.cloudApiKey && saved.translationEndpointApproval == settings.translationEndpointApproval
+        }
         translationExecutor = TranslationExecutor(run: { request, onPhase in
             guard !secureInputProvider() else { throw CloudTranslationError.notConfigured }
             if request.providerKind == .local {
+                if let local { return try await local(request, onPhase) }
                 return try await LocalTranslationService.shared.translate(request, onPhase: onPhase)
             }
-            return try await CloudTranslationService().translate(request, endpoint: settings.cloudEndpoint,
+            return try await service.translate(request, endpoint: settings.cloudEndpoint,
                 approval: settings.translationEndpointApproval, model: settings.cloudModel, apiKey: settings.cloudApiKey,
-                enabled: settings.aiEnabled, secure: secureInputProvider())
+                enabled: settings.aiEnabled, secure: secureInputProvider(), savedGate: savedGate)
         }, send: { [weak self] command in
             guard let self, self.inputMode == .translation,
                   let client = self.hostContext.sync({ self.session?.client }),
                   self.translationTarget == self.utilityTargetToken(client), !self.secureInputProvider() else {
                 self?.translationExecutor?.cancelAll(); return
             }
+            if case .translationResult = command, settings.provider == .cloud, !savedGate() { return }
             self.runTranslationCommand(command, client: client)
         })
         translationTarget = utilityTargetToken(client)

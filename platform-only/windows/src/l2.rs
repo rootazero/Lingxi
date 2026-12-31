@@ -34,6 +34,7 @@ pub(crate) struct OwnedL2Wake {
     pub generation: u64,
     pub deadline_ms: u64,
     pub timer_token: u64,
+    defer_until_request: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -46,6 +47,7 @@ pub(crate) struct L2Adapter {
     enabled: bool,
     scope_active: bool,
     wake: Option<OwnedL2Wake>,
+    rank_identity: Option<LxAiIdentity>,
     request: Option<(LxAiIdentity, L2RequestEnvelope)>,
     overlay: Option<L2OverlayView>,
 }
@@ -61,6 +63,7 @@ impl L2Adapter {
             enabled: false,
             scope_active: false,
             wake: None,
+            rank_identity: None,
             request: None,
             overlay: None,
         }
@@ -82,6 +85,7 @@ impl L2Adapter {
 
     pub(crate) fn freeze_pending(&mut self) {
         self.wake = None;
+        self.rank_identity = None;
         self.request = None;
     }
 
@@ -94,6 +98,7 @@ impl L2Adapter {
         self.config_revision = config_revision.max(1);
         self.enabled = enabled;
         self.wake = None;
+        self.rank_identity = None;
         self.request = None;
         self.overlay = None;
     }
@@ -126,11 +131,13 @@ impl L2Adapter {
                         .try_into()
                         .expect("validated wake payload length"),
                 );
+                self.rank_identity = Some(effect.identity);
                 self.wake = Some(OwnedL2Wake {
                     identity: effect.identity,
                     generation: effect.identity.generation,
                     deadline_ms: effect.arg1,
                     timer_token,
+                    defer_until_request: None,
                 });
             }
             if effect.kind == L2_OVERLAY_KIND {
@@ -179,8 +186,37 @@ impl L2Adapter {
         )
     }
 
+    pub(crate) fn manual_l2(&mut self, host: *mut LxHost, now_ms: u64) -> Result<u32, String> {
+        use ffi::ai_abi::{lx_host_ai_manual_l2, LX_AI_L2_DISPATCHED, LX_AI_L2_UNAVAILABLE};
+        let Some(identity) = self.rank_identity else {
+            return Ok(LX_AI_L2_UNAVAILABLE);
+        };
+        let mut batch = ptr::null();
+        let mut action = LX_AI_L2_UNAVAILABLE;
+        // SAFETY: the owning FfiHost is exclusively borrowed through the immediate batch copy.
+        let status = unsafe { lx_host_ai_manual_l2(host, &identity, now_ms, &mut action, &mut batch) };
+        if status != LxStatus::Ok {
+            return Err(format!("lx_host_ai_manual_l2 returned {status:?}"));
+        }
+        if action == LX_AI_L2_DISPATCHED {
+            self.clear_wake();
+            self.remember_effects(&copy_batch(batch)?);
+        } else if action == ffi::ai_abi::LX_AI_L2_IN_FLIGHT {
+            if let (Some(wake), Some((_, request))) = (&mut self.wake, &self.request) {
+                wake.defer_until_request = Some(request.request_id);
+            }
+        }
+        Ok(action)
+    }
+
     pub(crate) fn pending_wake(&self) -> Option<OwnedL2Wake> {
-        self.wake.clone()
+        let wake = self.wake.as_ref()?;
+        if let Some(id) = wake.defer_until_request {
+            if self.request.as_ref().is_some_and(|(_, r)| r.request_id == id) {
+                return None;
+            }
+        }
+        Some(wake.clone())
     }
 
     pub(crate) fn clear_wake(&mut self) {

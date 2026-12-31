@@ -21,3 +21,13 @@
     MIT，`Copyright (c) 2020 lemon234071`）。**注意**：这是 `master` 分支 HEAD 上的文件，
     不是与 HF 数据集钉死 revision 一一对应的快照，只作为 MIT 许可的佐证材料，不是权威
     依据——权威依据是上面的 HF 数据集卡字段。
+
+## 2026-12-29 修订 · 新增用途全部拒绝
+
+上文记录既有统计配方。固定版本的 [HF 数据集卡](https://huggingface.co/datasets/silver/lccc/blob/5bd582fa28cd7143f2f9c852e08e23089d677c44/README.md)
+在元数据标记 MIT，正文许可段未补全。[原始项目中文免责声明](https://github.com/thu-coai/CDial-GPT#免责声明)
+明确将 LCCC **数据集和预训练对话模型**限于科研。仓库代码许可无法解决数据集条款冲突。
+
+`[lccc.accuracy]` 分别拒绝新增词表发现、本地模型训练、权重分发。只用固定版本
+`valid` 和 `test` 作排重，不读取 `train`，不提供 LCCC 短语、训练文件或权重。旧混合文本
+含验证和测试内容，也不能用作独立评测。旧统计配方仍有许可风险，须另行裁决。

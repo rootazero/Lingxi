@@ -130,7 +130,9 @@ pub struct WindowsHost {
     ai_admission_open: bool,
     // Transient input and engine changes cannot recover a failed cloud settings save.
     ai_cloud_save_failed: bool,
-    ai_cancellations: Vec<(u64, Box<dyn AiRequestCancellation>)>,
+    // Local-only providers can keep admitting input while cloud settings checks are paused.
+    cloud_check_paused: bool,
+    ai_cancellations: Vec<(u64, Box<dyn AiRequestCancellation>, bool)>,
     next_ai_request_id: u64,
     #[cfg(windows)]
     local_provider: crate::provider::LocalProviderState,
@@ -355,6 +357,7 @@ impl WindowsHost {
                     ai_output_epoch: 0,
                     ai_admission_open: false,
                     ai_cloud_save_failed: false,
+                    cloud_check_paused: false,
                     ai_cancellations: Vec::new(),
                     next_ai_request_id: 0,
                     #[cfg(windows)]
@@ -406,6 +409,7 @@ impl WindowsHost {
                 ai_output_epoch: 0,
                 ai_admission_open: false,
                 ai_cloud_save_failed: false,
+                cloud_check_paused: false,
                 ai_cancellations: Vec::new(),
                 next_ai_request_id: 0,
                 #[cfg(windows)]
@@ -496,6 +500,7 @@ impl WindowsHost {
             ai_output_epoch: 0,
             ai_admission_open: false,
             ai_cloud_save_failed: false,
+            cloud_check_paused: false,
             ai_cancellations: Vec::new(),
             next_ai_request_id: 0,
             #[cfg(windows)]
@@ -630,12 +635,6 @@ impl WindowsHost {
                 self.snapshot()
             }
             InputPhase::KeyDown => {
-                // Win32 delivers a physical key before its decoded text. Keep published
-                // choices until the text arrives, and across ordinary L1 highlight moves.
-                let keep_overlay = input.decoded_text.is_empty()
-                    && (is_modifier_key(&input.logical_key)
-                        || matches!(input.logical_key.as_str(), "Unidentified" | "Tab" | "ArrowLeft" | "ArrowRight"));
-                self.invalidate_ai_input_context_with_overlay(keep_overlay);
                 if !input.repeat || input.logical_key != "Unidentified" {
                     self.last_candidate_repeat = None;
                 }
@@ -958,6 +957,16 @@ impl WindowsHost {
                 entry.combined = true;
             }
             return self.snapshot();
+        }
+        let lookup = input.logical_key == "Slash" && input.ctrl && !input.shift && !input.alt
+            && !input.meta && !input.alt_gr && self.input_mode == InputMode::Chinese
+            && !self.frame.preedit.is_empty();
+        if !lookup && !matches!(input.logical_key.as_str(), "AltLeft" | "AltRight" | "MetaLeft" | "MetaRight") {
+            // Win32 delivers a physical key before its decoded text. Keep published
+            // choices until the text arrives, and across ordinary L1 highlight moves.
+            let keep_overlay = input.decoded_text.is_empty()
+                && matches!(input.logical_key.as_str(), "Unidentified" | "Tab" | "ArrowLeft" | "ArrowRight");
+            self.invalidate_ai_input_context_with_overlay(keep_overlay);
         }
         self.mark_combined(&input.logical_key, !input.decoded_text.is_empty());
         if input.meta || (input.ctrl && !input.alt_gr) || (input.alt && !input.alt_gr) {
@@ -1514,7 +1523,7 @@ impl WindowsHost {
                 engine.invalidate_l2();
             }
         }
-        let requests_signalled = match self.signal_ai_requests() {
+        let requests_signalled = match self.signal_ai_requests(false) {
             Ok(()) => true,
             Err(error) => {
                 self.error = Some(error);
@@ -1531,7 +1540,7 @@ impl WindowsHost {
         self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
         self.ai_admission_open = false;
         let identity_advanced = self.close_ai_admission();
-        if let Err(error) = self.signal_ai_requests() {
+        if let Err(error) = self.signal_ai_requests(false) {
             self.error = Some(error);
             self.error_status = "aiCancellationError";
         }
@@ -1637,6 +1646,49 @@ impl WindowsHost {
         self.ai_preferences.view()
     }
 
+    #[cfg(any(windows, test))]
+    fn validate_cloud_check(&self) -> Result<(), &'static str> {
+        // A settings check is independent of the candidate feature switch.
+        if self.cloud_check_paused {
+            return Err("云端发送已暂停，请先核对并保存设置。");
+        }
+        let current = &self.ai_preferences;
+        let matches = self.config_store.as_ref().and_then(|store| store.load_ai().ok())
+            .is_some_and(|saved| saved.cloud_endpoint == current.cloud_endpoint
+                && saved.cloud_model == current.cloud_model && saved.cloud_key() == current.cloud_key());
+        if !matches {
+            return Err("设置已在别处变化，请重新打开设置核对");
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub fn finish_cloud_check(&mut self, id: u64) -> Result<(), &'static str> {
+        if !self.finish_ai_request(id) {
+            return Err("检查已取消。");
+        }
+        self.validate_cloud_check()
+    }
+
+    #[cfg(windows)]
+    pub fn start_cloud_check(
+        &mut self, address: &str, model: &str, key: crate::ai::SecretUpdate, models: bool,
+    ) -> Result<(u64, crate::cloud_check::CloudCheck), &'static str> {
+        self.validate_cloud_check()?;
+        let job = crate::cloud_check::CloudCheck::start(&self.ai_preferences, address, model, &key, models)?;
+        let id = self.register_cancellation(Box::new(job.cancellation_handle()), true)
+            .map_err(|_| "无法开始检查，请重新打开设置。")?;
+        Ok((id, job))
+    }
+
+    fn cloud_fields_changed(&self, next: &AiPreferences) -> bool {
+        next.cloud_endpoint != self.ai_preferences.cloud_endpoint
+            || next.cloud_model != self.ai_preferences.cloud_model
+            || next.cloud_key() != self.ai_preferences.cloud_key()
+            || next.cloud_consent != self.ai_preferences.cloud_consent
+            || next.l3_auto_consent != self.ai_preferences.l3_auto_consent
+    }
+
     pub fn configure_ai(&mut self, update: AiSettingsUpdate) -> Result<AiPreferencesView, String> {
         #[cfg(windows)]
         self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
@@ -1644,38 +1696,41 @@ impl WindowsHost {
         let mut next = self.ai_preferences.clone();
         let involves_cloud = self.ai_preferences.provider == crate::ai::ProviderPreference::Cloud
             || update.provider == crate::ai::ProviderPreference::Cloud;
+        let key_changed = update.cloud_key != crate::ai::SecretUpdate::Keep;
         if let Err(error) = update.apply(&mut next) {
             if involves_cloud {
                 self.ai_cloud_save_failed = true;
+                self.cloud_check_paused = true;
                 self.output.revoke_proof();
                 self.close_ai_admission();
                 self.cancel_ai_requests_and_wait()?;
             }
             return Err(error.settings_message().to_owned());
         }
+        let touches_cloud = involves_cloud || key_changed || self.cloud_fields_changed(&next);
+        let save_failed = |host: &mut Self, error: String| {
+            host.ai_cloud_save_failed |= involves_cloud;
+            host.cloud_check_paused |= touches_cloud;
+            host.ai_admission_open = previous_admission_open && !host.ai_cloud_save_failed;
+            error
+        };
         let next_config_revision = self
             .ai_config_revision
             .checked_add(1)
-            .ok_or_else(|| "AI configuration revision exhausted".to_owned())?;
+            .ok_or_else(|| save_failed(self, "AI configuration revision exhausted".to_owned()))?;
         let store = self
             .config_store
             .clone()
-            .ok_or_else(|| "configuration path is unavailable".to_owned())?;
+            .ok_or_else(|| save_failed(self, "configuration path is unavailable".to_owned()))?;
         self.output.revoke_proof();
         let identity_advanced = self.close_ai_admission();
-        if let Err(error) = self.cancel_ai_requests_and_wait() {
-            self.ai_admission_open = previous_admission_open;
-            return Err(error);
-        }
+        self.cancel_ai_requests_and_wait().map_err(|error| save_failed(self, error))?;
         if !identity_advanced {
-            self.ai_admission_open = previous_admission_open;
-            return Err("AI output revision exhausted".to_owned());
+            return Err(save_failed(self, "AI output revision exhausted".to_owned()));
         }
-        if let Err(error) = store.save_ai(&next) {
-            self.ai_cloud_save_failed |= involves_cloud;
-            self.ai_admission_open = previous_admission_open && !self.ai_cloud_save_failed;
-            return Err(format!("AI settings were not saved: {error}"));
-        }
+        store.save_ai(&next).map_err(|error| {
+            save_failed(self, format!("AI settings were not saved: {error}"))
+        })?;
         self.ai_preferences = next;
         self.ai_config_revision = next_config_revision;
         if let Some(engine) = self.engine.as_mut() {
@@ -1684,12 +1739,15 @@ impl WindowsHost {
                 self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled,
                 &self.ai_preferences,
             ) {
+                self.ai_cloud_save_failed |= self.ai_preferences.provider == crate::ai::ProviderPreference::Cloud;
+                self.cloud_check_paused |= touches_cloud;
                 self.error = Some(error.clone());
                 self.error_status = "aiError";
                 return Err(error);
             }
         }
         self.ai_cloud_save_failed = false;
+        self.cloud_check_paused = false;
         self.ai_admission_open = true;
         Ok(self.ai_preferences.view())
     }
@@ -1742,6 +1800,14 @@ impl WindowsHost {
         self.engine.as_ref().and_then(FfiHost::pending_l2_request)
     }
 
+    /// The workbench can reuse a fired wake without manufacturing a new identity.
+    pub fn manual_l2(&mut self) -> Result<u32, String> {
+        if !self.ai_workbench_allowed() || self.frame.preedit.is_empty() || self.frame.window_start != 0 {
+            return Ok(ffi::ai_abi::LX_AI_L2_UNAVAILABLE);
+        }
+        self.engine.as_mut().ok_or_else(|| "engine is unavailable".to_owned())?.manual_l2()
+    }
+
     pub fn fire_l2_wake(&mut self, now_ms: u64) -> Result<DesktopSnapshot, String> {
         if !self.ai_workbench_allowed() { return Err("此目标不允许 AI".into()); }
         let engine = self
@@ -1750,6 +1816,31 @@ impl WindowsHost {
             .ok_or_else(|| "engine is unavailable".to_owned())?;
         engine.fire_l2_wake(now_ms)?;
         Ok(self.snapshot())
+    }
+
+    /// Release a rejected second stage only while the same request has no provider job.
+    pub fn release_unstarted_l2_request(&mut self, request_id: u64) {
+        let Some(request) = self.engine.as_ref().and_then(FfiHost::pending_l2_request) else { return };
+        if request.request_id != request_id { return; }
+        #[cfg(windows)]
+        if self.local_provider.started.as_ref() == Some(&request) { return; }
+        let _ = self.fail_l2_request(&request, self.ai_now_ms());
+    }
+
+    /// A failed worker may finish after a same-generation replacement has started.
+    pub fn fail_l2_request(
+        &mut self,
+        expected: &ffi::ai_wire::L2RequestEnvelope,
+        now_ms: u64,
+    ) -> Result<(), String> {
+        let engine = self
+            .engine
+            .as_mut()
+            .ok_or_else(|| "engine is unavailable".to_owned())?;
+        if engine.pending_l2_request().as_ref() != Some(expected) {
+            return Err("stale L2 failure".to_owned());
+        }
+        engine.fail_l2_request(now_ms)
     }
 
     pub fn deliver_l2_result(
@@ -2269,7 +2360,7 @@ impl WindowsHost {
             .filter(|grant| {
                 grant.granted
                     && grant.policy_revision != 0
-                    && grant.origin == admission.origin
+                    && grant.matches_endpoint(&self.ai_preferences.cloud_endpoint)
                     && grant.field_scope == CLOUD_REWRITE_SCOPE
             })
             .map(|grant| grant.policy_revision)
@@ -2443,18 +2534,26 @@ impl WindowsHost {
         &mut self,
         cancellation: Box<dyn AiRequestCancellation>,
     ) -> Result<u64, String> {
+        self.register_cancellation(cancellation, false)
+    }
+
+    fn register_cancellation(
+        &mut self,
+        cancellation: Box<dyn AiRequestCancellation>,
+        settings_check: bool,
+    ) -> Result<u64, String> {
         let id = self.next_ai_request_id;
         self.next_ai_request_id = id
             .checked_add(1)
             .ok_or_else(|| "AI request identity exhausted".to_owned())?;
-        self.ai_cancellations.push((id, cancellation));
+        self.ai_cancellations.push((id, cancellation, settings_check));
         Ok(id)
     }
 
     pub fn finish_ai_request(&mut self, id: u64) -> bool {
         let previous_len = self.ai_cancellations.len();
         self.ai_cancellations
-            .retain(|(request_id, _)| *request_id != id);
+            .retain(|(request_id, _, _)| *request_id != id);
         previous_len != self.ai_cancellations.len()
     }
 
@@ -2472,9 +2571,12 @@ impl WindowsHost {
         true
     }
 
-    fn signal_ai_requests(&self) -> Result<(), String> {
+    fn signal_ai_requests(&self, include_settings: bool) -> Result<(), String> {
         let mut first_error = None;
-        for (_, cancellation) in &self.ai_cancellations {
+        for (_, cancellation, settings_check) in &self.ai_cancellations {
+            if *settings_check && !include_settings {
+                continue;
+            }
             if let Err(error) = cancellation.cancel() {
                 first_error.get_or_insert(error);
             }
@@ -2483,9 +2585,9 @@ impl WindowsHost {
     }
 
     fn cancel_ai_requests_and_wait(&mut self) -> Result<(), String> {
-        self.signal_ai_requests()?;
+        self.signal_ai_requests(true)?;
         let mut first_error = None;
-        for (_, cancellation) in &self.ai_cancellations {
+        for (_, cancellation, _) in &self.ai_cancellations {
             if let Err(error) = cancellation.wait_for_completion() {
                 first_error.get_or_insert(error);
             }
@@ -2586,6 +2688,10 @@ impl WindowsHost {
                         };
                         let mut applied = self.apply_settings_inner(config, false);
                         if applied.persistence_error.is_empty() {
+                            let cloud = ai.provider == crate::ai::ProviderPreference::Cloud;
+                            let touches_cloud = cloud
+                                || self.ai_preferences.provider == crate::ai::ProviderPreference::Cloud
+                                || self.cloud_fields_changed(&ai);
                             self.ai_preferences = ai;
                             self.ai_config_revision = next_revision;
                             let enabled = self.ai_preferences.master_enabled
@@ -2597,6 +2703,8 @@ impl WindowsHost {
                                     &self.ai_preferences,
                                 ) {
                                     self.ai_admission_open = false;
+                                    self.ai_cloud_save_failed |= cloud;
+                                    self.cloud_check_paused |= touches_cloud;
                                     applied.persistence_error = error.clone();
                                     self.error = Some(error);
                                     self.error_status = "aiError";
@@ -2605,6 +2713,7 @@ impl WindowsHost {
                         }
                         if applied.persistence_error.is_empty() {
                             self.ai_cloud_save_failed = false;
+                            self.cloud_check_paused = false;
                             self.ai_admission_open = true;
                             applied.settings = self.config.clone();
                         }
@@ -3642,6 +3751,7 @@ impl WindowsHost {
                 candidate.source == ffi::abi::LX_CAND_SOURCE_STATIC
                     && candidate.kind != ffi::abi::LX_CAND_KIND_PERSONAL_EXPRESSION
             });
+        let was_navigated = self.selection_navigated;
         let selection_intent = match &event {
             HostEvent::Select(_) => LX_SELECTION_INTENT_EXPLICIT,
             HostEvent::Space if self.selection_navigated => LX_SELECTION_INTENT_EXPLICIT,
@@ -3742,7 +3852,18 @@ impl WindowsHost {
                 if !self.pending_adoption_failed {
                     self.error = None;
                 }
-                if is_navigation {
+                // Only a revoked projection republishes the same composition on selection.
+                let refresh = selected_index.is_some() && had_candidates
+                    && !frame.raw_input.is_empty() && frame.generation == self.frame.generation
+                    && frame.commit.is_empty() && utility_commit.is_none()
+                    && !self.frame.auxiliary_active;
+                // Date queries can forward ordinary selections through the utility protocol.
+                #[cfg(windows)]
+                let refresh = refresh && !calculator && !toolbar_shortcut;
+                if refresh {
+                    // Both promotion layouts put the promoted target at absolute index zero.
+                    self.selection_navigated = was_navigated && self.frame.highlight != 0;
+                } else if is_navigation {
                     self.selection_navigated = had_candidates && !frame.candidates.is_empty();
                 }
                 if let Some(text) = utility_commit {
@@ -3805,7 +3926,7 @@ impl WindowsHost {
                         self.error = Some("native output capacity exhausted".to_owned());
                         self.error_status = "engineError";
                     }
-                } else if selected_index.is_some() && !frame.raw_input.is_empty() {
+                } else if !refresh && selected_index.is_some() && !frame.raw_input.is_empty() {
                     self.partial_output_trusted &= candidate_trusted;
                     self.partial_expression_admitted &= candidate_admitted;
                 } else if matches!(event, HostEvent::Backspace)
@@ -3823,7 +3944,7 @@ impl WindowsHost {
                     self.partial_expression_admitted = true;
                 }
                 self.frame = frame;
-                if schedule_l2 && composition_allowed && self.ai_workbench_allowed() {
+                if !refresh && schedule_l2 && composition_allowed && self.ai_workbench_allowed() {
                     if let Some((kind, arg0)) = l2_input {
                         if let Some(engine) = self.engine.as_mut() {
                             if let Err(message) = engine.refresh_l2_input_scope() {
@@ -3899,6 +4020,430 @@ fn digit_event(value: &str, window_start: u32, candidate_count: usize) -> Option
 
 #[cfg(test)]
 mod tests {
+    use super::{AiSettingsUpdate, ConfigStore, DesktopConfig, WindowsHost};
+    use crate::ai::{ProviderPreference, SecretUpdate};
+    use std::fs;
+
+    fn local_settings(host: &WindowsHost) -> AiSettingsUpdate {
+        let view = host.ai_preferences();
+        AiSettingsUpdate {
+            master_enabled: true,
+            l2_enabled: true,
+            l3_auto_consent: false,
+            provider: ProviderPreference::Local,
+            replacement_slots: view.replacement_slots,
+            local_endpoint: view.local_endpoint,
+            local_model: view.local_model,
+            cloud_endpoint: view.cloud_endpoint,
+            cloud_model: view.cloud_model,
+            response_speed: view.response_speed,
+            cloud_consent: view.cloud_consent,
+            cloud_key: SecretUpdate::Keep,
+        }
+    }
+
+    fn lookup_host(case: &str) -> (WindowsHost, std::path::PathBuf) {
+        lookup_host_with_input(case, "ni", None, DesktopConfig::default())
+    }
+
+    fn lookup_host_with_input(
+        case: &str, keys: &str, dictionary: Option<&str>, config: DesktopConfig,
+    ) -> (WindowsHost, std::path::PathBuf) {
+        use super::{InputPhase, WindowInput};
+        let root = std::env::temp_dir().join(format!("lingxi-lookup-{case}-{}", std::process::id()));
+        let mut resources = crate::test_resources::resources();
+        if let Some(rows) = dictionary {
+            fs::create_dir_all(&root).unwrap();
+            resources.base = root.join("base.lx");
+            dict::Dictionary::parse_tsv(rows).unwrap().save(&resources.base, 1).unwrap();
+        }
+        let mut host = WindowsHost::create(
+            config,
+            super::HostPaths {
+                resources,
+                learning_dir: root.join("learning"),
+                config: ConfigStore::at(root.join("config.json")),
+            },
+        );
+        host.configure_ai(local_settings(&host)).unwrap();
+        host.process_verified_workbench_input(WindowInput {
+            phase: InputPhase::Text, logical_key: String::new(), decoded_text: keys.into(), ctrl: false,
+            shift: false, alt: false, meta: false, caps_lock: false, alt_gr: false, repeat: false,
+        });
+        (host, root)
+    }
+
+    #[test]
+    fn revoked_projection_preserves_ordinary_choice() {
+        verify_revoked_projection("ordinary");
+    }
+
+    #[test]
+    fn revoked_projection_drops_promoted_intent() {
+        verify_revoked_projection("promoted");
+    }
+
+    #[test]
+    fn revoked_projection_refreshes_punctuation_without_error() {
+        verify_revoked_projection("punctuation");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn revoked_projection_preserves_ordinary_choice_through_utilities() {
+        let config = DesktopConfig {
+            input_scheme: "xiaohe".into(),
+            date_time_candidates_enabled: false,
+            ..DesktopConfig::default()
+        };
+        let rows = "吸\txi\t8000\n细\txi\t2000\n能\tneng\t8000\n器\tqi\t8000\n气\tqi\t2000\n吸能器\txi neng qi\t9000\n细能器\txi neng qi\t8000\n";
+        let (host, root) = lookup_host_with_input("xingqi", "xingqi", Some(rows), config);
+        let settings = host.engine.as_ref().unwrap().reconcile_settings(&host.config).unwrap();
+        assert_eq!(settings.input_scheme, "xiaohe");
+        assert!(!settings.date_time_candidates_enabled);
+        assert_eq!(host.frame.raw_input, "xingqi");
+        verify_projection_selection("ordinary", host, root, "吸能气", ["xi", "neng", "qi"]);
+    }
+
+    fn install_test_promotion(host: &mut WindowsHost, text: &str, syllables: [&str; 3]) {
+        use format::ai_contract::{CandidateSource, L2CandidateClaim, ProofKind, ValidatedL2Candidate};
+        let stamp = host.pending_l2_request().unwrap().stamp;
+        let mut claim = L2CandidateClaim {
+            text: text.into(), typed_syllables: syllables.map(String::from).into(),
+            normalized_syllables: syllables.map(String::from).into(), continuation_syllables: vec![],
+            key_span: stamp.remaining_key_span, proof_digest: [0; 32], proof_kind: ProofKind::Exact,
+            source: CandidateSource::L2Candidate,
+        };
+        claim.proof_digest = claim.digest_for(&stamp.registration_stamp());
+        let payload = ffi::ai_wire::l2_codec::encode_l2_result(&ai::L2Result {
+            schema_version: 1, request: stamp.clone(), associations: vec![], sentence_candidate: None,
+            replacement_candidates: vec![ValidatedL2Candidate::from_wire(claim).unwrap()],
+            decision: Some(ai::DecisionClaim {
+                action: ai::DECISION_ACTION_PROMOTE, target: text.into(), pinyin: syllables.join(" "),
+                span: Some(stamp.remaining_key_span), quote: String::new(), model_confidence_bits: 1.0_f32.to_bits(),
+            }),
+        }).unwrap();
+        let shown = host.deliver_l2_result(&payload, host.ai_now_ms()).unwrap();
+        assert!(host.l2_promotion_installed());
+        assert_eq!(shown.candidates[0].text, text);
+    }
+
+    fn verify_revoked_projection(case: &str) {
+        // Full static words make a real L1 commit eligible for trusted output.
+        let rows = "好\thao\t8000\n号\thao\t2000\n好好好\thao hao hao\t9000\n好好号\thao hao hao\t8000\n";
+        let (host, root) = lookup_host_with_input(case, "haohaohao", Some(rows), DesktopConfig::default());
+        verify_projection_selection(case, host, root, "号号号", ["hao"; 3]);
+    }
+
+    fn verify_projection_selection(
+        case: &str, mut host: WindowsHost, root: std::path::PathBuf, text: &str, syllables: [&str; 3],
+    ) {
+        use super::{InputPhase, WindowInput};
+        let baseline = host.snapshot();
+        host.set_l2_first_row_count(baseline.generation, 2).unwrap();
+        let (_, deadline, _) = host.pending_l2_wake().unwrap();
+        host.engine.as_mut().unwrap().advance_clock(deadline);
+        host.fire_l2_wake(host.ai_now_ms()).unwrap();
+        install_test_promotion(&mut host, text, syllables);
+        let input = |phase, key: &str, text: &str| WindowInput {
+            phase, logical_key: key.into(), decoded_text: text.into(), ctrl: false,
+            shift: false, alt: false, meta: false, caps_lock: false, alt_gr: false, repeat: false,
+        };
+        let punctuation = case == "punctuation";
+        let ordinary = case == "ordinary";
+        if punctuation {
+            let (_, wake, _) = host.pending_l2_wake().unwrap();
+            host.engine.as_mut().unwrap().advance_clock(wake - deadline);
+            host.fire_l2_wake(host.ai_now_ms()).unwrap();
+        } else {
+            for key in ["ArrowRight", if ordinary { "ArrowRight" } else { "ArrowLeft" }] {
+                host.process_verified_workbench_input(input(InputPhase::KeyDown, key, ""));
+                host.process_verified_workbench_input(input(InputPhase::KeyUp, key, ""));
+            }
+            assert!(host.selection_navigated);
+            assert_eq!(host.frame.highlight, if ordinary { 2 } else { 0 });
+            let mut settings = local_settings(&host);
+            settings.l2_enabled = false;
+            host.configure_ai(settings).unwrap();
+        }
+        assert!(!host.l2_promotion_installed());
+        let expected = baseline.candidates[usize::from(ordinary)].text.clone();
+        let generation = host.frame.generation;
+        let key = if punctuation { "," } else { " " };
+        let refreshed = host.process_verified_workbench_input(input(InputPhase::Text, key, key));
+        let partial = (host.partial_output_trusted, host.partial_expression_admitted);
+        assert!(host.output_snapshot().text.is_empty());
+        assert_eq!(refreshed.generation, generation);
+        assert!(refreshed.commit.is_empty());
+        let visible = &refreshed.candidates[(refreshed.highlight - refreshed.window_start) as usize].text;
+        assert_eq!(visible, &expected);
+        let committed = host.process_verified_workbench_input(input(InputPhase::Text, " ", " "));
+        let intent = host.engine.as_ref().unwrap().last_selection_intent;
+        let output = host.output_snapshot();
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+        assert!(refreshed.error.is_empty(), "{} {}", refreshed.status, refreshed.error);
+        assert!(committed.error.is_empty(), "{}", committed.error);
+        assert_eq!(&output.text, visible);
+        assert_eq!(&committed.commit, visible);
+        assert_eq!(intent, Some(if ordinary { ffi::LX_SELECTION_INTENT_EXPLICIT } else { ffi::LX_SELECTION_INTENT_PASSIVE }));
+        assert_eq!(partial, (true, true));
+        assert!(output.spans[0].trusted);
+    }
+
+    #[test]
+    fn reused_lookup_defers_follow_up_until_completion() {
+        let (mut host, root) = lookup_host("deferred");
+        let generation = host.snapshot().generation;
+        host.set_l2_first_row_count(generation, 2).unwrap();
+        let (_, deadline, _) = host.pending_l2_wake().unwrap();
+        host.engine.as_mut().unwrap().advance_clock(deadline);
+        host.fire_l2_wake(host.ai_now_ms()).unwrap();
+        let original = host.pending_l2_request().unwrap();
+        let follow_up = host.pending_l2_wake().unwrap();
+        assert_eq!(host.manual_l2().unwrap(), 2);
+        assert!(host.pending_l2_wake().is_none());
+        host.engine.as_mut().unwrap().advance_clock(follow_up.1 - deadline);
+        let _ = host.fire_l2_wake(host.ai_now_ms());
+        let pending = host.pending_l2_request().map(|r| r.request_id);
+        let payload = ffi::ai_wire::l2_codec::encode_l2_result(&ai::L2Result {
+            schema_version: 1, request: original.stamp.clone(), replacement_candidates: vec![],
+            associations: vec![], sentence_candidate: None, decision: None,
+        }).unwrap();
+        host.deliver_l2_result(&payload, host.ai_now_ms()).unwrap();
+        let wake = host.pending_l2_wake();
+        let replayed = host.fire_l2_wake(host.ai_now_ms()).is_ok();
+        let replacement = host.pending_l2_request().map(|r| r.request_id);
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(pending, Some(original.request_id));
+        assert_eq!(wake, Some(follow_up));
+        assert!(replayed);
+        assert!(replacement.is_some_and(|id| id != original.request_id));
+    }
+
+    #[test]
+    fn rejected_lookup_start_releases_only_its_unstarted_request() {
+        let (mut host, root) = lookup_host("rejected");
+        assert_eq!(host.manual_l2().unwrap(), 1);
+        let original = host.pending_l2_request().unwrap();
+        let before = host.ai_admission_identity().output_epoch;
+        assert!(host.close_ai_admission());
+        assert_ne!(before, host.ai_admission_identity().output_epoch);
+        host.release_unstarted_l2_request(original.request_id);
+        let retry = host.manual_l2().unwrap();
+        let replacement = host.pending_l2_request().unwrap();
+        host.release_unstarted_l2_request(original.request_id);
+        let current = host.pending_l2_request();
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(retry, 1);
+        assert_ne!(replacement.request_id, original.request_id);
+        assert_eq!(current, Some(replacement));
+    }
+
+    #[test]
+    fn verified_lookup_reuses_automatic_request() {
+        use super::{InputPhase, WindowInput};
+        let (mut host, root) = lookup_host("automatic");
+        let event = |phase, key: &str, ctrl| WindowInput {
+            phase, logical_key: key.into(), decoded_text: String::new(), ctrl,
+            shift: false, alt: false, meta: false, caps_lock: false, alt_gr: false, repeat: false,
+        };
+        let (_, deadline, _) = host.pending_l2_wake().unwrap();
+        host.engine.as_mut().unwrap().advance_clock(deadline);
+        host.fire_l2_wake(host.ai_now_ms()).unwrap();
+        let request = host.pending_l2_request().unwrap();
+        for input in [
+            event(InputPhase::KeyDown, "ControlLeft", true),
+            event(InputPhase::KeyDown, "Slash", true),
+            event(InputPhase::KeyUp, "Slash", true),
+            event(InputPhase::KeyUp, "ControlLeft", false),
+        ] {
+            host.process_verified_workbench_input(input);
+        }
+        let action = host.manual_l2().unwrap();
+        let pending = host.pending_l2_request();
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(action, 2);
+        assert_eq!(pending, Some(request));
+    }
+
+    #[test]
+    fn cloud_check_immediately_accepts_saved_deepseek_model() {
+        for (address, expected) in [
+            ("https://api.deepseek.com", "deepseek-flash"),
+            ("https://gateway.example/v1", "deepseek-chat"),
+        ] {
+            let root = std::env::temp_dir().join(format!("lingxi-check-model-{}", std::process::id()));
+            let path = root.join("config.json");
+            let store = ConfigStore::at(path.clone());
+            let mut host = WindowsHost::failed(DesktopConfig::default(), Some(store.clone()), "test", String::new());
+            let mut next = local_settings(&host);
+            next.cloud_endpoint = address.into();
+            next.cloud_model = "deepseek-chat".into();
+            let saved = host.configure_ai(next).unwrap();
+            let check = host.validate_cloud_check();
+            let json: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            let loaded = store.load_ai().unwrap();
+            fs::remove_dir_all(root).unwrap();
+            assert_eq!(check, Ok(()));
+            assert_eq!(saved.cloud_model, expected);
+            assert_eq!(json["cloudModel"], expected);
+            assert_eq!(loaded.cloud_model, expected);
+        }
+    }
+
+    #[test]
+    fn failed_switch_to_cloud_keeps_admission_closed_across_input_until_reload() {
+        let root = std::env::temp_dir().join(format!("lingxi-switch-cloud-{}", std::process::id()));
+        let path = root.join("config.json");
+        let backup = root.join("backup");
+        let mut host = WindowsHost::create(
+            DesktopConfig::default(),
+            super::HostPaths {
+                resources: crate::test_resources::resources(),
+                learning_dir: root.join("learning"),
+                config: ConfigStore::at(path.clone()),
+            },
+        );
+        host.configure_ai(local_settings(&host)).unwrap();
+        assert!(host.ai_admission_open && host.validate_cloud_check().is_ok());
+        fs::rename(&path, &backup).unwrap();
+        fs::create_dir(&path).unwrap();
+        let mut switch = local_settings(&host);
+        switch.provider = ProviderPreference::Cloud;
+        assert!(host.configure_ai(switch).unwrap_err().starts_with("AI settings were not saved:"));
+        assert_eq!(host.ai_preferences().provider, ProviderPreference::Local);
+        assert!(!host.ai_admission_open);
+        let type_key = |host: &mut WindowsHost, text: &str| {
+            host.process_key(crate::types::DesktopKey {
+                key: text.into(),
+                text: text.into(),
+                ..Default::default()
+            });
+            host.ai_admission_open
+        };
+        let after_switch = type_key(&mut host, "n");
+        let mut local = local_settings(&host);
+        local.local_model = "unsaved-local-model".into();
+        assert!(host.configure_ai(local).unwrap_err().starts_with("AI settings were not saved:"));
+        let after_local = type_key(&mut host, "i");
+        assert!(!host.reload_config().persistence_error.is_empty());
+        let after_reload = type_key(&mut host, "h");
+        fs::remove_dir(&path).unwrap();
+        fs::rename(backup, &path).unwrap();
+        assert!(host.validate_cloud_check().is_err());
+        let reloaded = host.reload_config();
+        assert!(reloaded.persistence_error.is_empty(), "{reloaded:?}");
+        assert!(host.ai_admission_open && host.validate_cloud_check().is_ok());
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!([after_switch, after_local, after_reload], [false; 3]);
+    }
+
+    #[test]
+    fn cloud_check_pauses_only_cloud_when_local_save_cannot_finish() {
+        struct FailedWait;
+        impl crate::ai::AiRequestCancellation for FailedWait {
+            fn cancel(&self) -> Result<(), String> {
+                Ok(())
+            }
+
+            fn wait_for_completion(&self) -> Result<(), String> {
+                Err("wait failed".into())
+            }
+        }
+
+        for reason in [
+            "wait failed",
+            "AI configuration revision exhausted",
+            "AI output revision exhausted",
+            "configuration path is unavailable",
+        ] {
+            let root = std::env::temp_dir().join(format!("lingxi-check-early-{}", std::process::id()));
+            let store = ConfigStore::at(root.join("config.json"));
+            let mut host = WindowsHost::failed(DesktopConfig::default(), Some(store), "test", String::new());
+            host.configure_ai(local_settings(&host)).unwrap();
+            assert!(host.validate_cloud_check().is_ok() && host.ai_admission_open);
+            match reason {
+                "wait failed" => {
+                    host.register_ai_cancellation(Box::new(FailedWait)).unwrap();
+                }
+                "AI configuration revision exhausted" => host.ai_config_revision = u64::MAX,
+                "AI output revision exhausted" => host.ai_output_epoch = u64::MAX,
+                _ => host.config_store = None,
+            }
+            let mut next = local_settings(&host);
+            next.cloud_model = "other-model".into();
+            let error = host.configure_ai(next).err();
+            let check = host.validate_cloud_check();
+            fs::remove_dir_all(root).unwrap();
+            assert_eq!(error.as_deref(), Some(reason));
+            assert_eq!(check, Err("云端发送已暂停，请先核对并保存设置。"), "{reason}");
+            assert!(host.ai_admission_open, "{reason}");
+        }
+    }
+
+    #[test]
+    fn cloud_check_pauses_only_cloud_on_local_save_failure() {
+        let root = std::env::temp_dir().join(format!("lingxi-check-save-{}", std::process::id()));
+        let path = root.join("config.json");
+        let store = ConfigStore::at(path.clone());
+        let mut host = WindowsHost::failed(DesktopConfig::default(), Some(store), "test", String::new());
+        let mut initial = local_settings(&host);
+        initial.cloud_key = SecretUpdate::Replace("fixture-key".into());
+        host.configure_ai(initial).unwrap();
+        let mut invalid = local_settings(&host);
+        invalid.cloud_key = SecretUpdate::Replace("wrong format".into());
+        assert!(host.configure_ai(invalid).is_err());
+        assert!(host.validate_cloud_check().is_ok() && host.ai_admission_open);
+        for replace in [true, false] {
+            let mut next = local_settings(&host);
+            if replace {
+                next.cloud_key = SecretUpdate::Replace("fixture-other".into());
+            } else {
+                next.cloud_model = "other-model".into();
+            }
+            let backup = root.join("backup");
+            fs::rename(&path, &backup).unwrap();
+            fs::create_dir(&path).unwrap();
+            assert!(host.configure_ai(next.clone()).is_err());
+            fs::remove_dir(&path).unwrap();
+            fs::rename(backup, &path).unwrap();
+            assert!(host.validate_cloud_check().is_err());
+            assert!(host.ai_admission_open);
+            host.invalidate_ai_input_context();
+            assert!(host.ai_admission_open);
+            host.configure_ai(next).unwrap();
+            assert!(host.validate_cloud_check().is_ok() && host.ai_admission_open);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn cloud_check_rejects_external_credentials_model_address_or_read_failure() {
+        let root = std::env::temp_dir().join(format!("lingxi-check-disk-{}", std::process::id()));
+        let path = root.join("config.json");
+        let store = ConfigStore::at(path.clone());
+        let mut host = WindowsHost::failed(DesktopConfig::default(), Some(store.clone()), "test", String::new());
+        host.configure_ai(local_settings(&host)).unwrap();
+        assert!(host.validate_cloud_check().is_ok());
+        for change in 0..4 {
+            let mut external = host.ai_preferences.clone();
+            match change {
+                0 => external.set_cloud_key(SecretUpdate::Replace("external-key".into())),
+                1 => external.cloud_model = "other".into(),
+                2 => external.cloud_endpoint = "https://example.invalid/v1".into(),
+                _ => fs::write(&path, b"{").unwrap(),
+            }
+            if change != 3 { store.save_ai(&external).unwrap(); }
+            assert_eq!(host.validate_cloud_check(), Err("设置已在别处变化，请重新打开设置核对"));
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     use super::digit_event;
 
     #[test]

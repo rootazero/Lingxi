@@ -175,7 +175,7 @@ final class QuickReplyMemoryStrictPolicyTests: XCTestCase {
 /// `makeRequest` 前所有校验都在本地完成，正常不会触网；此替身只用于保证真的没触网。
 private final class RejectingTransport: CloudQuickReplyTransporting, @unchecked Sendable {
     func send(url: URL, body: Data, apiKey: String,
-              rejectRedirects: Bool, timeoutInterval: TimeInterval?) async throws -> Data {
+              timeoutInterval: TimeInterval?) async throws -> Data {
         XCTFail("本地校验失败时不得触网")
         throw CloudQuickReplyError.invalidResponse
     }

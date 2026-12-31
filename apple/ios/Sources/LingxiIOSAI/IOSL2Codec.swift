@@ -81,19 +81,21 @@ enum IOSL2Codec {
     static func cloudBody(prompt: IOSL2Prompt, settings: IOSCloudSettings, speed: IOSAIResponseSpeed) throws(IOSAIProviderError) -> Data {
         guard prompt.user.utf8.count <= maximumBodyBytes else { throw .requestTooLarge }
         let model = settings.model.lowercased()
-        let miniMaxText01 = model.contains("minimax-text-01")
+        let preset = settings.address.preset
+        let miniMaxText01 = preset == .miniMax && model.contains("minimax-text-01")
         var fields: [String: Any] = [
-            "model": settings.model, "stream": false, "temperature": 0.3,
-            "max_tokens": tokenBudget(speed),
+            "model": settings.model, "stream": false,
             "messages": [["role": "system", "content": IOSL2Prompt.instructions], ["role": "user", "content": prompt.user]]
         ]
-        if !miniMaxText01 { fields["response_format"] = ["type": "json_object"] }
-        if model.hasPrefix("minimax") {
-            fields["enable_thinking"] = speed != .fast && !miniMaxText01
-        } else if model.hasPrefix("o1") || model.hasPrefix("o3") || model.hasPrefix("o4") || model.contains("reasoning") {
-            fields["reasoning_effort"] = speed == .fast ? "low" : speed == .balanced ? "medium" : "high"
-        } else if model.contains("deepseek") {
-            fields["reasoning_effort"] = speed == .fast ? "none" : speed == .balanced ? "low" : "medium"
+        if preset != nil {
+            fields["temperature"] = 0.3
+            fields["max_tokens"] = tokenBudget(speed)
+            if !miniMaxText01 { fields["response_format"] = ["type": "json_object"] }
+            if preset == .miniMax && model.hasPrefix("minimax") {
+                fields["enable_thinking"] = speed != .fast && !miniMaxText01
+            } else if preset == .deepSeek && model.contains("deepseek") {
+                fields["reasoning_effort"] = speed == .fast ? "none" : speed == .balanced ? "low" : "medium"
+            }
         }
         do {
             let bytes = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
@@ -111,7 +113,7 @@ enum IOSL2Codec {
                   let message = choices[0]["message"] as? [String: Any],
                   let content = message["content"] as? String, !content.isEmpty
             else { throw IOSAIProviderError.invalidResponse }
-            return try decodeInner(Data(content.utf8), request: request)
+            return try decodeInner(Data(CloudEndpoint.unwrapJSONFence(content).utf8), request: request)
         } catch let error as IOSAIProviderError { throw error }
         catch { throw .invalidResponse }
     }

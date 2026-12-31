@@ -785,3 +785,6 @@ fn cloud_l2_exact_missing_word_revoked_by_secure_or_user_choice() {
         }
     }
 }
+
+#[path = "cloud_l2_end_to_end/fallback.rs"]
+mod fallback;

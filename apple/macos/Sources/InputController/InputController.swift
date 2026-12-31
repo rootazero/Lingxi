@@ -141,6 +141,8 @@ public final class InputController: IMKInputController {
     @MainActor var utilityRefreshTimer: Timer?
     @MainActor var translationPanel: TranslationPanelController?
     @MainActor var translationExecutor: TranslationExecutor?
+    @MainActor var localTranslationOverride: TranslationExecutor.Run?
+    @MainActor var cloudTranslationService = CloudTranslationService()
     @MainActor var translationTarget: UInt64?
     @MainActor var translationProviderRevision: UInt64 = 0
     @MainActor var translationLastEffects: [TranslationEffect] = []
@@ -443,8 +445,8 @@ public final class InputController: IMKInputController {
         bridgeError = nil
         navigation = bridge.map { CandidateNavigationCoordinator(bridge: $0) }
         if let bridge, let navigation { installTrackB(bridge: bridge, handleEpoch: navigation.handleIdentity) }
-        syncPersistedInputSettingsToBridge()
-        reconcileWubiScheme(config, client: nil)
+        let settingsLoaded = syncPersistedInputSettingsToBridge()
+        reconcileWubiScheme(config, client: nil, settingsLoaded: settingsLoaded)
         appliedDictionaryGeneration = DictionaryUpdateCoordinator.shared.generation
         NotificationCenter.default.post(name: Self.dictionaryHostDidAdopt, object: self)
     }
@@ -570,20 +572,16 @@ public final class InputController: IMKInputController {
         return preferred && ready && idle ? HostConfig.schemeWubi86 : nil
     }
 
-    func recordSuccessfulPhoneticScheme(_ scheme: String, in stored: inout LingxiConfiguration) {
+    func recordSuccessfulPhoneticScheme(_ scheme: String, in stored: inout LingxiConfiguration, deferSave: Bool = false) {
         lastSuccessfulPhoneticScheme = scheme
-        guard stored.lastSuccessfulNonWubiScheme != scheme else { return }
-        var updated = stored
-        updated.lastSuccessfulNonWubiScheme = scheme
-        do {
-            try configStore.save(updated)
-            stored = updated
-        } catch {
-            NSLog("Could not persist successful phonetic scheme: %@", String(describing: error))
+        stored.lastSuccessfulNonWubiScheme = scheme
+        MainActor.assumeIsolated { [configStore] in
+            configStore.recordSuccessfulPhoneticScheme(scheme, deferSave: deferSave)
         }
     }
 
-    func reconcileWubiScheme(_ stored: LingxiConfiguration, client: (any IMKTextInput)?) {
+    func reconcileWubiScheme(_ stored: LingxiConfiguration, client: (any IMKTextInput)?,
+                             settingsLoaded: Bool, fromKeyDown: Bool = false) {
         let preferred = stored.inputMethod == .wubi
         guard preferred || isWubiActive, let bridge else { return }
         nonisolated(unsafe) let controller = self
@@ -644,11 +642,15 @@ public final class InputController: IMKInputController {
         }
         if !isWubiActive {
             if !preferred {
-                var updated = stored
-                recordSuccessfulPhoneticScheme(stored.inputScheme, in: &updated)
-                config = updated
+                if !settingsLoaded {
+                    lastSuccessfulPhoneticScheme = stored.inputScheme
+                } else {
+                    var updated = stored
+                    recordSuccessfulPhoneticScheme(stored.inputScheme, in: &updated, deferSave: fromKeyDown)
+                    config = updated
+                }
             }
-            if let client { activatePrediction(client: client) }
+            if fromKeyDown, let client { activatePrediction(client: client, useMirror: true) }
         }
     }
 
@@ -659,14 +661,17 @@ public final class InputController: IMKInputController {
         }
     }
 
-    private func syncPersistedInputSettingsToBridge() {
-        guard let bridge else { return }
-        var stored = (try? configStore.load(migratingAuxiliaryTablesWith: auxiliaryTableLibrary())) ?? .default
+    private func syncPersistedInputSettingsToBridge() -> Bool {
+        guard let bridge else { return false }
+        // 文件缺失或损坏时的临时全拼不能覆盖待重试的成功记录。
+        let loaded = try? configStore.loadWithSource(migratingAuxiliaryTablesWith: auxiliaryTableLibrary())
+        var stored = loaded?.configuration ?? .default
+        let filePresent = loaded?.filePresent ?? false
         let schemeCode = Self.initialSchemeCode(for: stored)
         do {
             if !isWubiActive {
                 try setEffectivePhoneticScheme(schemeCode, bridge: bridge)
-                if stored.inputMethod != .wubi {
+                if filePresent, stored.inputMethod != .wubi {
                     recordSuccessfulPhoneticScheme(stored.inputScheme, in: &stored)
                 }
             }
@@ -679,6 +684,7 @@ public final class InputController: IMKInputController {
                    "[Config] Failed to push persisted input settings on activation: %{public}@",
                    String(describing: error))
         }
+        return filePresent
     }
 
     /// 加载配置（启动时调用）
@@ -700,6 +706,8 @@ public final class InputController: IMKInputController {
             // 禁止 AI 与学习，L1 输入不受影响；下次成功的边界会重新置真。
             configMirrorLoaded = false
         }
+        currentCloudSettings = CloudAISettings(config)
+        currentL2Consent = config.candidateConsent
         let historyEnabled = config.clipboardHistoryEnabled
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated {
@@ -839,10 +847,50 @@ public final class InputController: IMKInputController {
     var cloudSettingsPersistence: any CloudSettingsPersisting = SystemCloudSettingsPersistence()
     /// 最近一次成功保存的 Cloud 设置；`nil` 时按持久化读取。
     var currentCloudSettings: CloudAISettings?
-    /// Cloud 设置保存失败后置真：镜像不完整 → gate 保持关闭，直到下一次成功保存。
-    var cloudSettingsFault = false
-    /// L2/L3 设置的任一组成写入失败后保持 fail-closed；不能被生命周期刷新或 endpoint 保存绕过。
-    var l2SettingsFault = false
+    @MainActor private static let cloudControllers = NSHashTable<InputController>.weakObjects()
+
+    var cloudSettingsFault: Bool {
+        let store = configStore
+        return MainActor.assumeIsolated { store.cloudSuspended }
+    }
+
+    static let cloudWillChange = Notification.Name("LingxiCloudWillChange")
+
+    @MainActor
+    static func saveCloudChange(store: LingxiConfigurationStore, _ write: () throws -> Void) throws {
+        try store.withCloudWrite {
+            NotificationCenter.default.post(name: cloudWillChange, object: store)
+            VoicePipeline.suspendCloud(store: store)
+            for controller in cloudControllers.allObjects where controller.configStore === store {
+                if controller.currentProviderPolicy == .cloud { controller.closeCloud() }
+                controller.trackCCloud?.cancelAll()
+                if controller.config.provider == .cloud {
+                    controller.translationExecutor?.cancelAll()
+                    controller.cancelQuickReply()
+                }
+            }
+            try write()
+            refreshCloudMirrors(store: store, saved: try store.load())
+        }
+        if !store.cloudSuspended { reopenCloud(store: store) }
+    }
+
+    @MainActor
+    static func refreshCloudMirrors(store: LingxiConfigurationStore, saved: LingxiConfiguration) {
+        for controller in cloudControllers.allObjects where controller.configStore === store {
+            controller.refreshSavedCloudSettings(saved)
+        }
+    }
+
+    @MainActor
+    static func reopenCloud(store: LingxiConfigurationStore) {
+        for controller in cloudControllers.allObjects where controller.configStore === store {
+            guard controller.config.provider == .cloud || controller.currentProviderPolicy == .cloud else { continue }
+            controller.refreshCloudPolicy()
+            controller.refreshTranslationSettings()
+        }
+    }
+
     /// 组成中收到的落盘提示（宿主队列上访问）；组成结束或停用时落盘。
     private var persistPending = false
     /// AI 默认关闭：真实端侧模型运行需用户单独授权后以 `defaults write` 开启。
@@ -917,7 +965,8 @@ public final class InputController: IMKInputController {
         self.bridgeError = nil
         self.navigation = CandidateNavigationCoordinator(bridge: bridge)
         self.continuationPanel = MainActor.assumeIsolated { ContinuationPanelController() }
-        self.l2SettingsStoreInternal = L2SettingsStore()
+        self.l2SettingsStoreInternal = L2SettingsStore(configStore: configStore)
+        self.cloudSettingsPersistence = SystemCloudSettingsPersistence(configStore: configStore)
         self.configStore = configStore
         self.secureInputProvider = secureInputProvider
         super.init(server: nil, delegate: nil, client: nil)
@@ -939,6 +988,7 @@ public final class InputController: IMKInputController {
         // 避免在非隔离上下文里 capture self 触发 sending 诊断。
         let controllerBox = WeakControllerBox(self)
         MainActor.assumeIsolated {
+            if let controller = controllerBox.value { Self.cloudControllers.add(controller) }
             panel.installSelectNotificationBridge()
             panel.installToggleNotificationBridge()
             // 唯一布局回调入口：面板在 show/update 真正应用布局后报一次真实首行 L1 条数。
@@ -1010,7 +1060,7 @@ public final class InputController: IMKInputController {
             let localAdapter = LocalProviderAdapter(
                 inner: AppleFoundationModelsProvider(backend: SystemFoundationModelBackend())
             )
-            let settingsStore = CloudAISettingsStore()
+            let settingsStore = CloudAISettingsStore(configStore: controller.configStore)
             let stack = Self.makePredictionStack(
                 ai: ai, handleEpoch: epoch, local: localAdapter, settingsStore: settingsStore,
                 sessionConfiguration: .ephemeral, timers: TrackBDispatchTimers(),
@@ -1031,8 +1081,14 @@ public final class InputController: IMKInputController {
                 CloudRewriteTransport(configuration: frozen, settingsStore: settingsStore)
             }, deliver: { cBox.value?.deliver($0) })
             let trackC = TrackCCoordinator(bridge: ai, trackB: coordinator, handleEpoch: epoch,
-                sender: TrackCPolicyRouter.port(policy: { Self.trackCPolicy() }, mock: Self.mockSender(cBox),
-                                                cloud: cloud),
+                sender: TrackCPolicyRouter.port(policy: { [weak controller] in
+                    let policy = Self.trackCPolicy()
+                    guard policy == .cloud else { return policy }
+                    guard let controller, !controller.cloudSettingsFault, !controller.secureInputProvider(),
+                          let saved = try? controller.configStore.load(), saved.aiEnabled, saved.provider == .cloud,
+                          !saved.privacyMode else { return .disabled }
+                    return .cloud
+                }, mock: Self.mockSender(cBox), cloud: cloud),
                 clock: { DispatchTime.now().uptimeNanoseconds / 1_000_000 })
             cBox.value = trackC
             let cHost = TrackCInputHost(controller: controller)
@@ -1068,6 +1124,15 @@ public final class InputController: IMKInputController {
             menu.addItem(item)
         }
         menu.addItem(.separator())
+        nonisolated(unsafe) let controller = self
+        let lookup = NSMenuItem(title: "AI 补查当前输入", action: nil, keyEquivalent: "")
+        if MainActor.assumeIsolated({ controller.canLookup }) {
+            lookup.target = self
+            lookup.action = #selector(lookupCurrentInput(_:))
+        } else {
+            lookup.isEnabled = false
+        }
+        menu.addItem(lookup)
         let aiAdjustment = NSMenuItem(
             title: "AI 改写所选文本…",
             action: #selector(adjustSelectedText(_:)),
@@ -1096,6 +1161,28 @@ public final class InputController: IMKInputController {
         preferences.target = self
         menu.addItem(preferences)
         return menu
+    }
+
+    @MainActor private var canLookup: Bool {
+        inputMode == .chinese && !isWubiActive && !secureInputProvider()
+            && hostContext.sync { session?.hasComposition == true } && trackB?.canLookup == true
+    }
+
+    @MainActor private func lookupCurrentComposition() -> (consumed: Bool, message: String?) {
+        guard inputMode == .chinese, !isWubiActive, !secureInputProvider(),
+              hostContext.sync({ session?.hasComposition == true }) else { return (false, nil) }
+        guard let trackB, trackB.canLookup else { return (false, "当前无法补查") }
+        trackB.lookupFeedback = { [weak panel] message in panel?.showLookupFeedback(message) }
+        do {
+            return try trackB.manualLookup() ? (true, nil) : (false, "当前无法补查")
+        } catch { return (false, "补查失败") }
+    }
+
+    @objc private func lookupCurrentInput(_ sender: Any?) {
+        nonisolated(unsafe) let controller = self
+        MainActor.assumeIsolated {
+            if let message = controller.lookupCurrentComposition().message { controller.panel.showLookupFeedback(message) }
+        }
     }
 
     @objc private func selectChineseMode(_ sender: Any?) {
@@ -1133,7 +1220,7 @@ public final class InputController: IMKInputController {
     @objc private func adjustSelectedText(_ sender: Any?) {
         let atomicClient = hostContext.sync { session?.client }
         guard IMKL3AtomicCapabilityProbe.probe(client: atomicClient) != .unavailable else { return }
-        guard let trackC, let trackB else { return }
+        guard Self.trackCPolicy() != .cloud || !cloudSettingsFault, let trackC, let trackB else { return }
         guard !secureInputProvider() else {
             showCloudAIAlert(title: "无法改写", message: "安全输入场景禁止使用 AI 改写。", style: .warning)
             return
@@ -1145,17 +1232,11 @@ public final class InputController: IMKInputController {
             showCloudAIAlert(title: "无法改写", message: "请先选中不超过 4000 字符的完整文本。", style: .warning)
             return
         }
-        let redacted = CloudAIPrivacy.redact(proof.text)
-        // 脱敏标记可能让文本变长：同样受 C 容量约束，超限给出准确提示而不是笼统失败。
-        guard redacted.utf8.count <= UTF16RangeProof.maxUTF8Bytes,
-              redacted.utf16.count <= UTF16RangeProof.maxUTF16Units else {
+        let configRevision = MainActor.assumeIsolated { trackB.configRevision }
+        guard let target = Self.rewriteTarget(proof, configRevision: configRevision) else {
             showCloudAIAlert(title: "无法改写", message: "脱敏后的文本超过长度上限，请缩短选区。", style: .warning)
             return
         }
-        let configRevision = MainActor.assumeIsolated { trackB.configRevision }
-        let target = AICPreviewTarget(original: proof.text, redacted: redacted,
-            selected_range: AIUtf16Span(location: UInt64(proof.location), length: UInt64(proof.length)),
-            proof: nil, config_revision: configRevision, confirm_nonce: 0)
         do {
             let preview = try MainActor.assumeIsolated { () throws -> RewritePreview in
                 guard let stamp = trackB.idleStamp() else { throw TrackCError.disabled }
@@ -1181,6 +1262,16 @@ public final class InputController: IMKInputController {
         }
     }
 
+    static func rewriteTarget(_ proof: UTF16RangeProof, configRevision: UInt64) -> AICPreviewTarget? {
+        let redacted = CloudAIPrivacy.redact(proof.text)
+        // 脱敏标记可能让文本变长：同样受 C 容量约束，超限给出准确提示而不是笼统失败。
+        guard redacted.utf8.count <= UTF16RangeProof.maxUTF8Bytes,
+              redacted.utf16.count <= UTF16RangeProof.maxUTF16Units else { return nil }
+        return AICPreviewTarget(original: proof.text, redacted: redacted,
+            selected_range: AIUtf16Span(location: UInt64(proof.location), length: UInt64(proof.length)),
+            proof: nil, config_revision: configRevision, confirm_nonce: 0)
+    }
+
     /// 选区两侧有界读取的上下文窗口（UTF-16 单元）；足以容纳常见 ZWJ/组合序列。
     private static let selectionContextUnits = 16
 
@@ -1204,12 +1295,9 @@ public final class InputController: IMKInputController {
     /// 云端发送前的可用性检查（只给原因，不含 key 或原文）；可用返回 `nil`。
     private static func cloudUnavailableReason(_ configuration: CloudAIConfiguration?) -> String? {
         guard let configuration else { return "偏好设置中的 Endpoint 或 Model 无效。" }
-        guard let host = configuration.completionsURL.host?.lowercased(),
-              CloudRewriteTransport.defaultAllowedHosts.contains(host) else {
-            let allowed = CloudL2Configuration.allowedHosts.sorted().joined(separator: " / ")
-            return "Endpoint 主机不在允许列表（仅 \(allowed)）。"
-        }
-        let key = CloudAISettingsStore().load().apiKey
+        let saved = CloudAISettingsStore().load()
+        guard (try? saved.configuration()) == configuration else { return "目的地址已更改，请重新确认。" }
+        let key = saved.apiKey
         guard !key.isEmpty else {
             return "请先在偏好设置中保存 API key。"
         }
@@ -1218,7 +1306,7 @@ public final class InputController: IMKInputController {
 
     private static func trackCDestination(_ configuration: CloudAIConfiguration?) -> String {
         guard trackCPolicy() == .cloud else { return "本机模拟（不联网）" }
-        return "第三方云端服务 \(configuration?.completionsURL.host ?? "（配置无效）")"
+        return "第三方云端服务 \(configuration?.completionsURL.absoluteString ?? "（配置无效）")"
     }
 
     private func confirmCloudAIPrivacyPreview(_ redactedText: String, destination: String) -> Bool {
@@ -1251,7 +1339,7 @@ public final class InputController: IMKInputController {
         let configRevision = MainActor.assumeIsolated { trackB?.configRevision ?? 0 }
         return TrackCGateState(secure: secureInputProvider(), activation: max(activation, 1),
                                client: client == nil ? 0 : currentClientToken, selection: selection,
-                               selectedText: text, configRevision: configRevision, policy: policy)
+                               selectedText: text, configRevision: configRevision, policy: policy == .cloud && cloudSettingsFault ? .disabled : policy)
     }
 
     /// 只在用户点击「复制」后写剪贴板；不读剪贴板。
@@ -2000,6 +2088,7 @@ public final class InputController: IMKInputController {
         }
         guard let client = senderClient else { return }
         dictionaryUnavailableNotified = false
+        MainActor.assumeIsolated { controller.configStore.persistPendingPhoneticScheme() }
         // 先回读输入模式配置（切换键/标点）：偏好窗口在别的实例上保存后，本实例下次激活生效。
         refreshInputModeSettings()
         let historyEnabled = config.clipboardHistoryEnabled
@@ -2013,7 +2102,7 @@ public final class InputController: IMKInputController {
         // Inject learning day before first engine process
         updateLearningDayIfNeeded()
         // 先同步持久化方案/简拼：必须在 `resetEngineOnHostQueue` 之前，让新引擎以新设置建状态。
-        syncPersistedInputSettingsToBridge()
+        let settingsLoaded = syncPersistedInputSettingsToBridge()
         hostContext.sync {
             // 新会话开始前复位 Rust 侧状态；用 Reset 返回帧的 generation 建基线（I1）。
             resetEngineOnHostQueue(nowMs: nowMs)
@@ -2040,12 +2129,12 @@ public final class InputController: IMKInputController {
         MainActor.assumeIsolated { panel.setClientBundleIdentifier(bundleIdentifier) }
         // 未知 bundle / 隐私限制在这里先判定，AI 激活时 facts 已经是收紧后的结果。
         refreshPrivacyPolicy(client: client)
-        reconcileWubiScheme(config, client: client)
+        reconcileWubiScheme(config, client: client, settingsLoaded: settingsLoaded)
         activatePrediction(client: client)
     }
 
     /// AI 激活：身份取自当前会话；配置默认关闭。
-    private func activatePrediction(client: any IMKTextInput) {
+    private func activatePrediction(client: any IMKTextInput, useMirror: Bool = false) {
         guard !isWubiActive, trackB != nil else { return }
         let (sessionId, activation) = hostContext.sync { (session?.sessionId ?? 0, currentActivation) }
         let clientToken = UInt64(UInt(bitPattern: ObjectIdentifier(client as AnyObject).hashValue)) | 1
@@ -2058,7 +2147,7 @@ public final class InputController: IMKInputController {
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated {
             controller.activatePrediction(session: max(sessionId, 1), activation: max(activation, 1),
-                           clientToken: clientToken, secure: secure)
+                           clientToken: clientToken, secure: secure, useMirror: useMirror)
         }
     }
 
@@ -2072,7 +2161,7 @@ public final class InputController: IMKInputController {
     /// 激活 Track B 的可测入口：读 L2 设置/许可 → activate → 下推 V2 配置 → 刷新 cloud 镜像。
     /// `updateL2Config` 的 `now_ms` 取协调器同一时钟（cloud 截止时间以此为发起时刻）。
     @MainActor
-    func activatePrediction(session: UInt64, activation: UInt64, clientToken: UInt64, secure: Bool) {
+    func activatePrediction(session: UInt64, activation: UInt64, clientToken: UInt64, secure: Bool, useMirror: Bool = false) {
         NSLog("[Lingxi DEBUG] activatePrediction called - session:%llu activation:%llu client:%llu secure:%d", session, activation, clientToken, secure)
         guard !isWubiActive, let coordinator = trackB else {
             NSLog("[Lingxi DEBUG] trackB is nil, returning")
@@ -2104,23 +2193,18 @@ public final class InputController: IMKInputController {
             l2VerifiedFeedbackReceipt = nil
         }
         l2FeedbackOwner = feedbackOwner
-        if l2SettingsFault {
-            // A new activation resets the coordinator. Replay only the accepted
-            // snapshot (if any), without reading disk or advancing AI revisions.
-            // The bridge handle survives host reset. A legacy config would overwrite
-            // Rust's retained settings before an identical V2 replay (a no-op).
-            let accepted = currentL2Config
+        let saved = useMirror ? (configMirrorLoaded ? self.config : nil) : l2SettingsStoreInternal.savedConfiguration()
+        // A missing file also produces a disabled in-memory default. Never publish it as an accepted first save.
+        if cloudSettingsFault, currentL2Config == nil, saved == nil || (useMirror && saved?.aiEnabled == false) {
             lastSecureForTrackB = secure
             coordinator.activate(session: session, activation: activation, client: clientToken,
-                                 legacyConfig: accepted == nil ? TrackBConfig.disabled : nil,
-                                 secure: secure)
-            if let accepted { coordinator.updateL2Config(accepted, now_ms: coordinator.clock()) }
+                                 legacyConfig: TrackBConfig.disabled, secure: secure)
             refreshCloudPolicy()
             return
         }
         // Task 6：设置从 ``L2SettingsStore`` 取（默认 / 迁移 / 损坏回退均由 store 负责）。
-        let loaded = l2SettingsStoreInternal.load()
-        let consent = l2SettingsStoreInternal.loadConsent()
+        let loaded = saved?.l2Settings ?? .defaults
+        let consent = saved?.candidateConsent
         NSLog("[Lingxi DEBUG] loaded settings: aiMaster=%d l2=%d l2Prov=%@ slots=%d", loaded.aiMasterEnabled, loaded.l2Enabled, String(describing: loaded.provider), loaded.l2ReplacementSlots)
         NSLog("[Lingxi DEBUG] consent: granted=%d origin=%@ fieldScope=%@", consent?.granted ?? false, consent?.origin ?? "nil", consent?.fieldScope ?? "nil")
         os_log(.info, log: logger, "[IC] loaded settings: aiMaster=%{public}@ l2=%{public}@ l2Prov=%{public}@ l2Assoc=%{public}@ slots=%{public}d",
@@ -2131,7 +2215,10 @@ public final class InputController: IMKInputController {
                loaded.l2ReplacementSlots)
         os_log(.info, log: logger, "[IC] consent: granted=%{public}@",
                String(describing: consent?.granted))
-        let endpoint = cloudSettingsPersistence.loadSettings().endpoint
+        let cloud = useMirror ? CloudAISettings(saved ?? .default) : cloudSettingsPersistence.loadSettings()
+        currentCloudSettings = cloud
+        currentL2Consent = consent
+        if let saved { config = saved }
         if let accepted = currentL2Config {
             // Activation rule once a V2 snapshot was accepted: V2 only, never a legacy
             // config. `handleIdentity` hashes the bridge object, not the native handle, and
@@ -2141,7 +2228,7 @@ public final class InputController: IMKInputController {
             let candidate = Self.makeL2ConfigV2(settings: loaded, consent: consent,
                                                 configRevision: l2ConfigRevision,
                                                 capabilityRevision: l2CapabilityRevision,
-                                                endpoint: endpoint)
+                                                endpoint: cloud.endpoint, hasCloudKey: !cloud.apiKey.isEmpty)
             var publish = accepted
             if candidate != accepted {
                 let (configRevision, configOverflow) = l2ConfigRevision.addingReportingOverflow(1)
@@ -2150,12 +2237,11 @@ public final class InputController: IMKInputController {
                     publish = Self.makeL2ConfigV2(settings: loaded, consent: consent,
                                                   configRevision: configRevision,
                                                   capabilityRevision: capabilityRevision,
-                                                  endpoint: endpoint)
+                                                  endpoint: cloud.endpoint, hasCloudKey: !cloud.apiKey.isEmpty)
                     l2ConfigRevision = configRevision
                     l2CapabilityRevision = capabilityRevision
                     currentL2Config = publish
                     currentProviderPolicy = loaded.provider
-                    currentL2Consent = consent
                 }
             }
             lastSecureForTrackB = secure
@@ -2166,7 +2252,7 @@ public final class InputController: IMKInputController {
             return
         }
         let v2 = Self.makeL2ConfigV2(settings: loaded, consent: consent, configRevision: 1, capabilityRevision: 1,
-                                     endpoint: endpoint)
+                                     endpoint: cloud.endpoint, hasCloudKey: !cloud.apiKey.isEmpty)
         os_log(.info, log: logger, "[IC] v2 config: aiEnabled=%{public}@ mode=%{public}@ cloudReady=%{public}@",
                String(describing: v2.aiEnabled), String(describing: v2.mode), String(describing: v2.cloudReady))
         let config = TrackBConfig(
@@ -2177,7 +2263,6 @@ public final class InputController: IMKInputController {
         )
         currentL2Config = v2
         currentProviderPolicy = loaded.provider
-        currentL2Consent = consent
         l2ConfigRevision = 1
         l2CapabilityRevision = 1
         lastSecureForTrackB = secure
@@ -2251,7 +2336,8 @@ public final class InputController: IMKInputController {
             controller.cancelQuickReply()
         }
 
-        // 5) 持久化学习状态（安全输入下后端会跳过写盘，§7.3）。
+        // 5) 保存回退方案，再持久化学习状态（安全输入下后端会跳过学习写盘，§7.3）。
+        MainActor.assumeIsolated { controller.configStore.persistPendingPhoneticScheme() }
         hostContext.sync {
             persistPending = false
             try? bridge?.persist()
@@ -2273,8 +2359,10 @@ public final class InputController: IMKInputController {
     private var lastCapsLockState: Bool = false
     private var modifierPressTime: TimeInterval = 0
     private var modifierUsedInChord = false
+    private var lookupPress: (keyCode: UInt16, consumed: Bool)?
 
     private func resetModifierTap() {
+        lookupPress = nil
         lastShiftState = false
         lastControlState = false
         lastCapsLockState = false
@@ -2389,6 +2477,27 @@ public final class InputController: IMKInputController {
         if event.type == .keyDown || event.type == .leftMouseDown || event.type == .rightMouseDown {
             modifierUsedInChord = true
         }
+        var lookupMessage: String?
+        if event.type == .keyDown {
+            nonisolated(unsafe) let controller = self
+            if !event.isARepeat { lookupPress = nil }
+            if event.isARepeat, let lookupPress, lookupPress.keyCode == event.keyCode {
+                return lookupPress.consumed
+            }
+            if config.manualL2Hotkey?.matches(event) == true, let client = sender as? any IMKTextInput,
+               hostContext.sync({ session?.client === client }) {
+                guard !event.isARepeat else { return false }
+                let result = MainActor.assumeIsolated { controller.lookupCurrentComposition() }
+                lookupPress = (event.keyCode, result.consumed)
+                if result.consumed { return true }
+                lookupMessage = result.message
+            } else {
+                MainActor.assumeIsolated {
+                    controller.trackB?.dismissLookup()
+                    controller.panel.showLookupFeedback(nil)
+                }
+            }
+        }
         if event.type == .leftMouseDown || event.type == .rightMouseDown {
             l2PendingEdit = nil
             invalidateL3ProducedSpans(reason: 3)
@@ -2397,12 +2506,16 @@ public final class InputController: IMKInputController {
             }
             return false
         }
-        if !event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) {
+        if event.type == .keyDown, !event.modifierFlags.isDisjoint(with: Self.handedBackModifiers) {
             l2PendingEdit = nil
             // 包括应用 undo/paste/cut；不碰宿主 undo 栈，也不读正文。
             invalidateL3ProducedSpans(reason: 4)
         }
-        
+        if let lookupMessage {
+            nonisolated(unsafe) let controller = self
+            MainActor.assumeIsolated { controller.panel.showLookupFeedback(lookupMessage) }
+        }
+
         // 处理修饰键事件
         if event.type == .flagsChanged {
             let pipeline = voicePipeline
@@ -2414,7 +2527,7 @@ public final class InputController: IMKInputController {
         guard event.type == .keyDown else { return false }
         let senderClient = sender as? any IMKTextInput
         if let senderClient, hostContext.sync({ session?.client === senderClient }) {
-            reconcileWubiScheme(config, client: senderClient)
+            reconcileWubiScheme(config, client: senderClient, settingsLoaded: configMirrorLoaded, fromKeyDown: true)
         }
         if !isWubiActive, auxiliaryActive, event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
            let text = event.characters, text.utf8.count == 1, let key = text.utf8.first,
@@ -3625,11 +3738,11 @@ public final class InputController: IMKInputController {
     ///
     /// 剩余未 promote 的 L2 token 仍以独立补充槽展示（Rust 主表**不**拼接它们）；
     /// 已进入主投影的 token / 同字不得双显。
-    fileprivate func trackBPublishL2(_ overlay: AIL2ValidatedOverlay) -> Bool {
-        guard currentLocalAIAllowed, !auxiliaryActive else { return false }
+    fileprivate func trackBPublishL2(_ overlay: AIL2ValidatedOverlay) -> L2PublicationResult {
+        guard currentLocalAIAllowed, !auxiliaryActive else { return .failed }
         guard SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText,
               hostContext.sync({ session?.client != nil && (session?.hasComposition ?? false)
-                  && lastAppliedGeneration == overlay.frameGeneration }) else { return false }
+                  && lastAppliedGeneration == overlay.frameGeneration }) else { return .failed }
         let applied = applyPendingL2Promotion(generation: overlay.frameGeneration)
         if applied == nil {
             // 拒绝 / 未安装：保留已通过的 L1 帧，只记录被拒的 promote view。
@@ -3671,7 +3784,7 @@ public final class InputController: IMKInputController {
         } else {
             l2Feedback.clearBatch()
         }
-        return true
+        return applied != nil || !visibleSupplements.isEmpty ? .displayed : .unchanged
     }
 
     /// readiness → apply 的唯一生产入口（测试也经此路径，而不是绕过 trackB 直调 bridge）。
@@ -3695,6 +3808,8 @@ public final class InputController: IMKInputController {
                   snapshot.frameGeneration == frame.generation,
                   snapshot.displayRevision == readiness.displayRevision,
                   snapshot.slots.contains(where: { $0.aiPromoted }) else { return nil }
+            // 提升与原帧同代次，但横排不能复用提升前的 L1 视口。
+            navigation?.invalidateCandidates()
             return (frame, session?.client)
         }
         guard let (frame, client) = args, client != nil else { return nil }
@@ -3778,8 +3893,13 @@ public final class InputController: IMKInputController {
             return true
         }
         guard accepted else { return nil }
-        displayCandidates(frame: frame, client: client, showsComposition: true)
         let panel = self.panel
+        let previous = MainActor.assumeIsolated { panel.visibleSnapshot }
+        let revoked = previous?.isPromotionProjection == true && frame.promotionSnapshot == nil
+        if revoked, let previous, previous.aiPromotedIndices.contains(previous.highlight) {
+            hostContext.sync { selectionIntentTracker.invalidate() }
+        }
+        displayCandidates(frame: frame, client: client, showsComposition: true, preserveRestoredWindow: revoked)
         let generation = hostContext.sync { lastAppliedGeneration }
         guard MainActor.assumeIsolated({ panel.visibleSnapshot?.generation }) == generation else { return nil }
         return TrackBPublication(frameGeneration: generation)
@@ -3831,6 +3951,10 @@ public final class InputController: IMKInputController {
         if needsHide {
             let panel = self.panel
             MainActor.assumeIsolated { panel.hide(preserveComposition: true) }
+        } else if (reason == .reset || reason == .superseded), inputMode != .translation,
+                  hostContext.sync({ promotionInstalled != nil && session?.hasComposition == true }) {
+            // Rust 已撤销提升，保留组合时须用原生 L1 帧重建面板选择身份。
+            trackBRecoverPublicationFailure()
         }
     }
 
@@ -4390,7 +4514,8 @@ public final class InputController: IMKInputController {
     }
 
     /// 候选入口统一建立真实布局；查询不触及文档，导航结果也不再次进入 apply。
-    private func displayCandidates(frame: FrameSnapshot, client: any IMKTextInput, showsComposition: Bool) {
+    private func displayCandidates(frame: FrameSnapshot, client: any IMKTextInput, showsComposition: Bool,
+                                   preserveRestoredWindow: Bool = false) {
         let panel = self.panel
         // Bug fix (2026-10-21): 只要有内容（候选词或拼音输入）就显示面板。
         // 参考 qingjian: 即使没有候选词，只要有 preedit 就应该显示面板，让用户看到自己输入的拼音。
@@ -4490,9 +4615,17 @@ public final class InputController: IMKInputController {
             let snapshot = visibleSnapshot(frame: frame, indices: [])
             let expanded = MainActor.assumeIsolated { panel.isExpanded }
             CandidatePanelDebugTrace.write("[display.measure] packing=\(String(describing: values.packing)) expanded=\(expanded) total=\(total)")
-            let result = try hostContext.sync {
-                try navigation.reconcile(highlight: frame.highlight, snapshot: snapshot, expanded: expanded,
-                                         measure: Self.measure(using: values))
+            let result: CandidateNavigationResult? = try hostContext.sync {
+                let measure = Self.measure(using: values)
+                if preserveRestoredWindow {
+                    // 优先接受 Rust 恢复的窗口，避免同窗口 setView 冻结后续请求。
+                    let plan = CandidateNavigationPlan(start: frame.windowStart, highlight: frame.highlight)
+                    do {
+                        return try navigation.accept(frame: frame, plan: plan, expanded: expanded, measure: measure)
+                    } catch CandidateNavigationError.invalidSlice { }
+                }
+                return try navigation.reconcile(highlight: frame.highlight, snapshot: snapshot, expanded: expanded,
+                                                measure: measure)
             }
             guard let result else { throw CandidateNavigationError.invalidSlice }
             CandidatePanelDebugTrace.write("[display.result] rows=\(result.viewport.rows.count) items=\(result.viewport.items.count) expanded=\(expanded)")
@@ -4577,65 +4710,36 @@ public final class InputController: IMKInputController {
     }
 
     public func applyL2Settings(_ settings: L2Settings, consent: L2Consent?) throws {
-        // 云端 L2：先同步失效旧登记并关闭 gate；失败时保持关闭（fail-closed），成功后按新快照重开。
-        nonisolated(unsafe) let controller = self
-        MainActor.assumeIsolated { controller.closeCloud() }
         try settings.validate()
-        do {
-            try l2SettingsStoreInternal.save(settings, consent: consent)
-        } catch {
-            l2SettingsFault = true
-            throw error
-        }
-        l2SettingsFault = false
-        // 全部落盘成功后才递增 revision 并推 V2。
-        l2ConfigRevision &+= 1
-        l2CapabilityRevision &+= 1
-        let config = Self.makeL2ConfigV2(
-            settings: settings,
-            consent: consent ?? l2SettingsStoreInternal.loadConsent(),
-            configRevision: l2ConfigRevision,
-            capabilityRevision: l2CapabilityRevision,
-            endpoint: (currentCloudSettings ?? cloudSettingsPersistence.loadSettings()).endpoint
-        )
-        currentL2Config = config
-        currentProviderPolicy = settings.provider
-        currentL2Consent = consent ?? l2SettingsStoreInternal.loadConsent()
-        let coordinator = trackB
-        let snapshot = config
-        MainActor.assumeIsolated {
-            if let coordinator { coordinator.updateL2Config(snapshot, now_ms: coordinator.clock()) }
-            controller.refreshCloudPolicy()
+        nonisolated(unsafe) let controller = self
+        try MainActor.assumeIsolated {
+            try Self.saveCloudChange(store: controller.configStore) {
+                try controller.l2SettingsStoreInternal.save(settings, consent: consent)
+            }
         }
     }
 
     /// L2 状态：仅 `currentL2Config` 不为 `nil` 时（首次激活后）返回。
     public var currentL2Configuration: L2ConfigV2? { currentL2Config }
 
-    /// 官方供应商白名单是唯一的 endpoint 授权边界：`endpoint` 命中白名单即为可上云，
-    /// 不再要求额外的 L2 consent 记录。`endpoint` 为 nil（调用方没有 endpoint 事实）时
-    /// 沿用同一白名单语义但不做主机断言，只按开关判定。
     public static func cloudPolicy(for settings: L2Settings, consent: L2Consent? = nil,
                                    endpoint: String? = nil) -> L2CloudPolicy {
         if !settings.aiMasterEnabled || !settings.l2Enabled { return .disabled }
         switch settings.provider {
         case .local: return .disabled
         case .cloud:
-            if let endpoint {
-                return CloudL2Configuration.canonicalOrigin(forEndpoint: endpoint) != nil ? .cloud : .mockOnly
-            }
-            return .cloud
+            return CloudL2ConsentPolicy.authorizes(consent, endpoint: endpoint) ? .cloud : .mockOnly
         }
     }
 
     /// 云端 L2 wire 需要一个稳定且非零的 revision（Rust 侧 `consent_revision > 0` 为 cloud 准入
     /// 前置条件，且会回填到 request stamp 的 `privacy_revision` 供回传核对）。
-    /// 该值只由配置 revision 派生，不再依赖已废弃的手动 L2 授权记录。
+    /// 该值只由配置 revision 派生。
     public static func cloudConsentRevision(for configRevision: UInt64) -> UInt64 {
         max(configRevision, 1)
     }
 
-    /// 构造 V2 配置：是否可上云只看开关 + 官方白名单 endpoint，`consent` 参数仅保留源码兼容。
+    /// 构造 V2 配置：上云需同时满足开关、完整目的地址、密钥及独立字段授权。
     /// Task 5：把 L2Settings 新字段映射到 wire V2 旧字段；新字段（l3_* / behaviorRevision /
     /// aiResponseSpeed）由 gatekeeper/projection 层处理，不通过 V2 wire。
     public static func makeL2ConfigV2(
@@ -4643,7 +4747,8 @@ public final class InputController: IMKInputController {
         consent: L2Consent? = nil,
         configRevision: UInt64,
         capabilityRevision: UInt64,
-        endpoint: String? = nil
+        endpoint: String? = nil,
+        hasCloudKey: Bool = false
     ) -> L2ConfigV2 {
         let policy = cloudPolicy(for: settings, consent: consent, endpoint: endpoint)
         return L2ConfigV2(
@@ -4656,7 +4761,7 @@ public final class InputController: IMKInputController {
             tailSlots: UInt32(settings.l2ReplacementSlots),
             cloudPolicy: policy,
             consentRevision: cloudConsentRevision(for: configRevision),
-            cloudReady: settings.aiMasterEnabled && settings.l2Enabled && policy == .cloud,
+            cloudReady: policy == .cloud && hasCloudKey,
             localModelIdentity: settings.provider == .local ? Self.localContextModelIdentity : nil
         )
     }
@@ -5154,7 +5259,7 @@ private final class TrackBInputPublisher: TrackBPublishing {
 
     func canPublishInstalledOrder(_ prepared: OwnedPreparedOrder) -> Bool { controller?.trackBCanPublish() ?? false }
     func publishInstalledFrame(_ frame: FrameSnapshot) -> TrackBPublication? { controller?.trackBPublish(frame) }
-    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> Bool { controller?.trackBPublishL2(overlay) ?? false }
+    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> L2PublicationResult { controller?.trackBPublishL2(overlay) ?? .failed }
     func clearL2Overlay() { controller?.trackBClearL2() }
     func resetAfterPublicationFailure() { controller?.trackBRecoverPublicationFailure() }
     func showContinuation(_ display: ContinuationDisplay) { controller?.trackBShow(display) }

@@ -77,7 +77,7 @@ final class ExpressionPerformancePublisher: TrackBPublishing {
     func currentV2Publication() -> V2Publication? { nil }
     func initialV2PageCount() -> UInt32? { 1 }
     func measureV2Preview(_ preview: OwnedDisplayPreviewV2) -> UInt32? { 1 }
-    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> Bool { overlays.append(overlay); return true }
+    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> L2PublicationResult { overlays.append(overlay); return overlay.tokenIDs.isEmpty ? .unchanged : .displayed }
     func clearL2Overlay() {}
 }
 

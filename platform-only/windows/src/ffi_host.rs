@@ -53,6 +53,8 @@ pub(crate) enum HostEvent {
 pub(crate) struct FfiHost {
     handle: NonNull<LxHost>,
     started: Instant,
+    #[cfg(test)]
+    pub(crate) last_selection_intent: Option<u32>,
     learning_enabled: bool,
     learning_write_disabled: bool,
     selection_threshold: u32,
@@ -228,6 +230,8 @@ impl FfiHost {
         let mut host = Self {
             handle,
             started: Instant::now(),
+            #[cfg(test)]
+            last_selection_intent: None,
             learning_enabled,
             // Rejected temporary handles must never publish learning on Drop.
             learning_write_disabled: true,
@@ -412,6 +416,10 @@ impl FfiHost {
         self.l2.pending_wake()
     }
 
+    pub(crate) fn manual_l2(&mut self) -> Result<u32, String> {
+        self.l2.manual_l2(self.handle.as_ptr(), self.now_ms())
+    }
+
     pub(crate) fn fire_l2_wake(&mut self, now_ms: u64) -> Result<(), String> {
         let wake = self
             .l2
@@ -435,6 +443,19 @@ impl FfiHost {
 
     pub(crate) fn pending_l2_request(&self) -> Option<ffi::ai_wire::L2RequestEnvelope> {
         self.l2.request()
+    }
+
+    pub(crate) fn fail_l2_request(&mut self, now_ms: u64) -> Result<(), String> {
+        let identity = self
+            .l2
+            .current_request_identity()
+            .ok_or_else(|| "no L2 request is pending".to_owned())?;
+        // Reset(ProviderFailure) carries the original request identity, never an idle reset.
+        let mut payload = l2::AI_SCHEMA_VERSION.to_le_bytes().to_vec();
+        payload.extend_from_slice(&8_u32.to_le_bytes());
+        l2::process_event(self.handle.as_ptr(), identity, 19, now_ms, &payload)?;
+        self.l2.clear_request();
+        Ok(())
     }
 
     pub(crate) fn deliver_l2_result(&mut self, payload: &[u8], now_ms: u64) -> Result<(), String> {
@@ -489,6 +510,11 @@ impl FfiHost {
             .is_ok_and(|frame| l2::promotion_installed(self.handle.as_ptr(), frame.generation))
     }
 
+    #[cfg(test)]
+    pub(crate) fn advance_clock(&mut self, millis: u64) {
+        self.started -= std::time::Duration::from_millis(millis);
+    }
+
     pub(crate) fn now_ms(&self) -> u64 {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
@@ -498,6 +524,10 @@ impl FfiHost {
         event: HostEvent,
         selection_intent: u32,
     ) -> Result<DesktopSnapshot, String> {
+        #[cfg(test)]
+        {
+            self.last_selection_intent = Some(selection_intent);
+        }
         let (kind, arg0, arg1) = match event {
             HostEvent::Char(character) => (LX_EV_CHAR, u64::from(character), 0),
             HostEvent::Backspace => (LX_EV_BACKSPACE, 0, 0),
@@ -565,6 +595,10 @@ impl FfiHost {
         append: impl FnOnce(&str) -> bool,
     ) -> Result<DesktopSnapshot, String> {
         use serde_json::json;
+        #[cfg(test)]
+        {
+            self.last_selection_intent = Some(selection_intent);
+        }
         self.configure_utilities(settings)?;
         if settings.0 && date_query {
             use windows::Win32::System::SystemInformation::GetLocalTime;

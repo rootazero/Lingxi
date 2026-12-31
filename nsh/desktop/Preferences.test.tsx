@@ -14,6 +14,8 @@ async function openPreferences(params: Record<string, unknown> = {}) {
         clearLearningStatistics: null,
         clearPersonalExpressions: null,
         configureAi: null,
+        setCloudConsent: null,
+        checkCloud: null,
       },
     },
   });
@@ -206,6 +208,31 @@ test("scheme choice commits once and displays the host returned scheme", async (
     expect(calls(app, "applySettings")[before].data).toMatchObject({ settings: { inputScheme: code } });
     expect(app.texts()).toContain("输入方案：ziranma");
   }
+  app.dispose();
+});
+
+test("fixture binds rewrite consent to the displayed target", async () => {
+  const app = await openPreferences();
+  await app.press("设置分类：云服务");
+  await app.press("AI 模式：云端");
+  await app.press("授权云端显式改写");
+  await app.press("确认授权当前地址和字段范围");
+  expect(JSON.stringify(calls(app, "setCloudConsent"))).toContain("https://api.example.com/v1/chat/completions");
+  expect(app.texts()).toContain("云端授权已保存。");
+  app.dispose();
+});
+
+test("stale confirmation keeps the previous grant", async () => {
+  const target = "https://api.example.com/v1/chat/completions";
+  const cloudConsent = { origin: "https://api.example.com", target, policyRevision: 1, fieldScope: "previous", granted: true };
+  const app = await openPreferences({ aiPreferences: { cloudConsent }, targetAtConsent: "https://api.example.com/new/chat/completions" });
+  await app.press("设置分类：云服务");
+  await app.press("AI 模式：云端");
+  await app.press("授权云端显式改写");
+  await app.press("确认授权当前地址和字段范围");
+  expect(JSON.stringify(calls(app, "setCloudConsent"))).toContain(target);
+  expect(app.texts()).toContain("保存失败：目的地址已变化；云端发送门保持关闭");
+  expect(app.texts()).toContain(`当前授权：${target} · previous`);
   app.dispose();
 });
 
@@ -459,6 +486,16 @@ test("L2 save uses response speed without saving the cloud draft", async () => {
   expect(calls(app, "configureAi").at(-1)?.data).toMatchObject({
     responseSpeed: "deep", cloudEndpoint: draftEndpoint, cloudKeyAction: "replace", cloudKeyProvided: true,
   });
+});
+
+test("editing the cloud endpoint clears a pending replacement before save", async () => {
+  const app = await openPreferences();
+  await app.press("设置分类：云服务");
+  await app.type("API key", "fixture-cloud-draft");
+  await app.type("Cloud Endpoint", "/other");
+  expect(app.value("API key")).toBe("");
+  await app.press("保存 AI 设置");
+  expect(calls(app, "configureAi").at(-1)?.data).toMatchObject({ cloudKeyAction: "keep", cloudKeyProvided: false });
 });
 
 test("AI settings report native save failures and explicit key clearing", async () => {
@@ -932,7 +969,7 @@ test("production AI Preferences save and grant use the real generated native hos
   expect(app.texts().join(" · ")).toContain("密钥：已配置（不回显）");
   expect(app.texts().join(" · ")).not.toContain("synthetic-ui-only-key");
   await app.press("授权云端显式改写");
-  await app.press("确认授权当前主机和字段范围");
+  await app.press("确认授权当前地址和字段范围");
   expect(app.texts()).toContain("云端授权已保存。");
   expect(app.texts().join(" · ")).toContain("cloud-rewrite-v1:produced-text");
   await app.press("设置分类：词库");
@@ -1018,4 +1055,78 @@ test("auxiliary tables download from the input page, then are selected on the di
   await app.press("设置分类：通用");
   await app.press("设置分类：词库");
   expect(app.shows("确认删除 笔画")).toBe(false);
+});
+
+test("cloud checks require an explicit click and keep manual model and consent independent", async () => {
+  const app = await openPreferences();
+  await app.press("设置分类：云服务");
+  expect(calls(app, "checkCloud").length).toBe(0);
+  await app.type("API key", "draft-only");
+  await app.press("获取模型");
+  expect(calls(app, "checkCloud").at(-1)?.data).toMatchObject({ models: true, replacement: true });
+  expect(app.texts().join("")).toContain("直接手填模型 ID");
+  await app.clear("Cloud Model");
+  await app.type("Cloud Model", "my-deepseek");
+  await app.press("测试连接");
+  expect(calls(app, "checkCloud").at(-1)?.data).toMatchObject({ models: false, model: "my-deepseek" });
+  expect(calls(app, "configureAi").length).toBe(0);
+  expect(calls(app, "setCloudConsent").length).toBe(0);
+  expect(JSON.stringify(app.host.posts())).not.toContain("draft-only");
+  expect(app.texts().join("")).not.toContain("draft-only");
+  await app.press("保存 AI 设置");
+  expect(app.value("Cloud Model")).toBe("my-deepseek");
+});
+
+test("a filtered list requires selection even when one valid model remains", async () => {
+  const app = await openPreferences({ models: ["remaining"], filtered: true });
+  await app.press("设置分类：云服务");
+  const before = app.value("Cloud Model");
+  await app.press("获取模型");
+  expect(app.value("Cloud Model")).toBe(before);
+  await app.press("选择模型");
+  await app.press("remaining");
+  expect(app.value("Cloud Model")).toBe("remaining");
+});
+
+test("five hundred models leave the settings controls in place", async () => {
+  const app = await openPreferences({ models: Array.from({ length: 500 }, (_, index) => `model-${index}`) });
+  await app.press("设置分类：云服务");
+  await app.press("获取模型");
+  expect(app.texts()).not.toContain("model-499");
+  await app.press("选择模型");
+  await app.keyboard.press("End");
+  await app.keyboard.press("Enter");
+  expect(app.value("Cloud Model")).toBe("model-499");
+  await app.press("保存 AI 设置");
+  expect(app.value("Cloud Model")).toBe("model-499");
+});
+
+test("multiple models require a choice and an endpoint edit invalidates the list", async () => {
+  const app = await openPreferences({ models: ["first", "second"] });
+  await app.press("设置分类：云服务");
+  const before = app.value("Cloud Model");
+  await app.press("获取模型");
+  expect(app.value("Cloud Model")).toBe(before);
+  await app.press("选择模型");
+  await app.press("second");
+  expect(app.value("Cloud Model")).toBe("second");
+  await app.press("获取模型");
+  expect(app.shows("选择模型")).toBe(true);
+  await app.press("选择模型");
+  expect(app.shows("first")).toBe(true);
+  await app.keyboard.press("Escape");
+  await app.type("Cloud Endpoint", "/new");
+  expect(app.shows("选择模型")).toBe(false);
+  expect(app.texts()).not.toContain("first");
+});
+
+test("a late single model cannot replace the draft after changing address", async () => {
+  const app = await openPreferences({ models: ["old-model"], delayedCheck: true });
+  await app.press("设置分类：云服务");
+  const before = app.value("Cloud Model");
+  await app.press("获取模型");
+  await app.type("Cloud Endpoint", "/other");
+  expect(calls(app, "checkCloud").at(-1)?.data).toMatchObject({ finished: true });
+  expect(app.value("Cloud Model")).toBe(before);
+  expect(calls(app, "configureAi").length).toBe(0);
 });

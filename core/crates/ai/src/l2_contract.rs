@@ -575,6 +575,64 @@ impl LocallyValidatedL2Result {
     pub fn associations(&self) -> &[ValidatedAssociation] {
         &self.associations
     }
+    /// Append already locally proven candidates after the ranked provider candidates.
+    /// The appended order is preserved because scores of different models are never
+    /// compared with each other.
+    pub fn with_appended_candidates(&self, extra: Vec<ValidatedL2Candidate>) -> Self {
+        if extra.is_empty() {
+            return self.clone();
+        }
+        let mut result = self.clone();
+        result.result.replacement_candidates.extend(extra);
+        result
+    }
+}
+
+/// One whole-sentence candidate produced by the local pinyin decoder. The score
+/// is model internal and only orders candidates inside this decode set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct L2DecodeCandidate {
+    pub text: String,
+    pub score: f32,
+}
+
+/// Versioned local pinyin decode result. It carries no reading proof: the host
+/// re-proves every character against the local dictionary before publication.
+#[derive(Clone, Debug, PartialEq)]
+pub struct L2DecodeResult {
+    pub schema_version: u32,
+    pub request: L2RequestStamp,
+    pub model_digest: Digest,
+    pub policy_version: u32,
+    pub candidates: Vec<L2DecodeCandidate>,
+}
+impl L2DecodeResult {
+    pub fn validate(&self) -> Result<(), TrackBCError> {
+        if self.schema_version != AI_CONTRACT_SCHEMA
+            || self.model_digest == [0; 32]
+            || self.policy_version == 0
+        {
+            return Err(TrackBCError::Identity);
+        }
+        self.request.validate()?;
+        if self.candidates.len() > L2_MAX_CANDIDATES {
+            return Err(TrackBCError::Budget);
+        }
+        for (index, candidate) in self.candidates.iter().enumerate() {
+            clean_text(&candidate.text, L2_TEXT_SCALARS, L2_TEXT_BYTES)
+                .map_err(|_| TrackBCError::Field)?;
+            if !candidate.score.is_finite() {
+                return Err(TrackBCError::Field);
+            }
+            if self.candidates[..index]
+                .iter()
+                .any(|previous| previous.text == candidate.text)
+            {
+                return Err(TrackBCError::Duplicate);
+            }
+        }
+        Ok(())
+    }
 }
 impl L2ProviderResponse {
     /// `prove_reading` MUST call the local Engine reading/key prover for this

@@ -24,7 +24,7 @@ final class FakeQuickReplyPresenter: QuickReplyPresenting {
     private(set) var closeCount = 0
     private(set) var invalidateCount = 0
 
-    func showClipboard(_ clipboard: String) { clipboardShown = clipboard }
+    func showClipboard(_ clipboard: String, destination: String) { clipboardShown = clipboard }
     func setGenerating(_ generating: Bool) { generatingStates.append(generating) }
     func showReply(_ reply: String) { replies.append(reply) }
     func showFailure(_ message: String) { failures.append(message) }
@@ -39,7 +39,7 @@ final class FailingQuickReplyTransport: CloudQuickReplyTransporting, @unchecked 
     }
 
     func send(url: URL, body: Data, apiKey: String,
-              rejectRedirects: Bool, timeoutInterval: TimeInterval?) async throws -> Data {
+              timeoutInterval: TimeInterval?) async throws -> Data {
         throw Failure()
     }
 }
@@ -53,7 +53,7 @@ final class SucceedThenFailQuickReplyTransport: CloudQuickReplyTransporting, @un
     init(successes: Int) { remainingSuccesses = successes }
 
     func send(url: URL, body: Data, apiKey: String,
-              rejectRedirects: Bool, timeoutInterval: TimeInterval?) async throws -> Data {
+              timeoutInterval: TimeInterval?) async throws -> Data {
         let succeed: Bool = lock.withLock {
             if remainingSuccesses > 0 {
                 remainingSuccesses -= 1
@@ -85,7 +85,7 @@ final class RecordingQuickReplyTransport: CloudQuickReplyTransporting, @unchecke
     func setReply(_ reply: String) { lock.withLock { replyStorage = reply } }
 
     func send(url: URL, body: Data, apiKey: String,
-              rejectRedirects: Bool, timeoutInterval: TimeInterval?) async throws -> Data {
+              timeoutInterval: TimeInterval?) async throws -> Data {
         let reply = lock.withLock { () -> String in
             callsStorage.append(Call(url: url, body: body, apiKey: apiKey))
             return replyStorage
@@ -105,7 +105,7 @@ final class BlockingQuickReplyTransport: CloudQuickReplyTransporting, @unchecked
     var callCount: Int { lock.withLock { callsStorage } }
 
     func send(url: URL, body: Data, apiKey: String,
-              rejectRedirects: Bool, timeoutInterval: TimeInterval?) async throws -> Data {
+              timeoutInterval: TimeInterval?) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             lock.withLock {
                 callsStorage += 1
@@ -313,6 +313,32 @@ final class QuickReplyCoordinatorTests: XCTestCase {
         XCTAssertTrue(payload["user_authorized_memory"] is NSNull)
         try await waitUntil { !self.presenter.replies.isEmpty }
         XCTAssertEqual(presenter.replies, ["好的。"])
+    }
+
+    func testChangedDestinationAfterPreviewNeverSendsClipboard() async throws {
+        let coordinator = makeCoordinator(transport: transport)
+        coordinator.begin()
+        XCTAssertNotNil(presenter.clipboardShown)
+        try settingsStore.save(CloudAISettings(endpoint: "https://api.deepseek.com/team", apiKey: "synthetic"))
+        coordinator.generate(memory: "", memoryAuthorized: false)
+        try await waitUntil { !coordinator.isGenerating }
+        XCTAssertEqual(transport.callCount, 0)
+        XCTAssertFalse(presenter.failures.isEmpty)
+        XCTAssertEqual(presenter.failures.last, "云端设置无效或授权已变化，请求未发送。")
+    }
+
+    func testChangedSettingsAfterSendDiscardsReplyAndReportsTransmission() async throws {
+        let blocking = BlockingQuickReplyTransport()
+        let coordinator = makeCoordinator(transport: blocking)
+        coordinator.begin()
+        coordinator.generate(memory: "", memoryAuthorized: false)
+        try await waitUntil { blocking.callCount == 1 }
+        try settingsStore.save(CloudAISettings(model: "changed", apiKey: "test-quick-reply-key"))
+        blocking.complete()
+        try await waitUntil { !coordinator.isGenerating }
+        XCTAssertEqual(blocking.callCount, 1)
+        XCTAssertTrue(presenter.replies.isEmpty)
+        XCTAssertEqual(presenter.failures.last, "请求已发送，因设置或授权已变化，未采用返回结果。")
     }
 
     func testAuthorizedMemoryIsSent() async throws {

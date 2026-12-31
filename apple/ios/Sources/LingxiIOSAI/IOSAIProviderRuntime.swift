@@ -3,7 +3,7 @@ import LingxiAIShared
 import LingxiIOSShared
 
 @MainActor public final class IOSAIProviderRuntime: IOSLanguageModelProvider {
-    nonisolated public static let l2FieldScope = "cloud-l2-v1:composition.keys,composition.candidates,context"
+    nonisolated public static let l2FieldScope = IOSL2Consent.requiredFieldScope
     private let clock: @MainActor @Sendable () -> UInt64
     private let transport: any IOSAICloudTransport
     private let localBackend: any IOSAILocalBackend
@@ -143,9 +143,7 @@ import LingxiIOSShared
         case .cloud:
             guard context.fullAccess, r.privacy == .cloud else { throw .admissionDenied }
             let settings = try cloudSettings()
-            guard let consent = configuration.l2Consent, consent.granted, consent.policyRevision != 0,
-                  consent.origin == settings.origin, consent.fieldScope == Self.l2FieldScope
-            else { throw .admissionDenied }
+            guard settings.authorizesCandidates(configuration.l2Consent) else { throw .admissionDenied }
         }
     }
 

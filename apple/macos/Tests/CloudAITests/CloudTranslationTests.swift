@@ -18,7 +18,11 @@ struct CloudTranslationTests {
             }
         }
         #expect(throws: (any Error).self) { try TranslationEndpointPolicy.validate(endpoint: endpoint, approval: nil) }
-        for local in ["http://localhost:11434/v1/chat/completions", "http://127.0.0.1:11434/v1/chat/completions", "http://[::1]:11434/v1/chat/completions"] {
+        let localhost = "http://localhost:11434/v1/chat/completions"
+        #expect(throws: CloudTranslationError.invalidEndpoint) {
+            try TranslationEndpointPolicy.validate(endpoint: localhost, approval: TranslationEndpointApproval(endpoint: localhost))
+        }
+        for local in ["http://127.0.0.1:11434/v1/chat/completions", "http://[::1]:11434/v1/chat/completions"] {
             #expect(try TranslationEndpointPolicy.validate(endpoint: local, approval: TranslationEndpointApproval(endpoint: local)).scheme == "http")
         }
     }
@@ -30,7 +34,7 @@ struct CloudTranslationTests {
         let service = CloudTranslationService(transport: transport)
         let request = TranslationRequest(requestID: 3, generation: 4, source: "hello", sourceRevision: 1,
                                          targetToken: 7, targetLanguage: .zh, providerRevision: 2, providerKind: .cloud)
-        let endpoint = "http://localhost:11434/v1/chat/completions"
+        let endpoint = "http://127.0.0.1:11434/v1/chat/completions"
         let result = try await service.translate(request, endpoint: endpoint, approval: TranslationEndpointApproval(endpoint: endpoint),
                                                  model: "qwen", apiKey: nil, enabled: true, secure: false)
         #expect(result.request == request)

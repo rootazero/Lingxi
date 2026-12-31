@@ -1,7 +1,10 @@
 pub mod ai;
+#[cfg(any(windows, test))]
+pub mod cloud_check;
 pub mod config;
 pub mod desktop;
 pub mod dictionary_library;
+mod endpoint;
 mod ffi_host;
 pub mod host;
 pub mod input;
@@ -11,6 +14,8 @@ pub mod offline_settings;
 #[cfg(windows)]
 pub mod provider;
 pub mod resources;
+#[cfg(any(windows, test))]
+mod response_read;
 #[cfg(windows)]
 pub mod rewrite;
 #[cfg(test)]

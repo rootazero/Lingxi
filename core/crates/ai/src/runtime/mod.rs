@@ -397,18 +397,24 @@ impl AiRuntime {
         self.scheduler.issue_l2_ready(now_ms, input, privacy)
     }
 
-    /// Native local scores require the current issued request and owned local context.
-    /// Platform sensitive-target admission remains the host's fail-closed policy gate.
-    pub fn local_context_request_is_current(&self, input: &L2RankingInput) -> bool {
+    /// A decoder does not require prior text, but must still own the issued scheduler slot.
+    pub fn local_decode_request_is_current(&self, input: &L2RankingInput) -> bool {
         self.track_b_v2_config()
-            .is_some_and(|config| config.ai_enabled && config.mode == crate::L2ProviderMode::Local)
+            .is_none_or(|config| config.ai_enabled && config.mode == crate::L2ProviderMode::Local)
             && !self.track_bc.secure
             && !self.privacy_context.secure_input
-            && self.track_bc.version_context_eligible()
-            && input.payload().context.is_some()
-            && self.l2_request_context().as_ref() == input.payload().context.as_ref()
+            && (input.payload().context.is_none()
+                || (self.track_bc.version_context_eligible()
+                    && self.l2_request_context().as_ref() == input.payload().context.as_ref()))
             && self.scheduler.l2_slot().is_some_and(|slot| slot.issued())
             && self.scheduler.l2_input() == Some(input)
+    }
+
+    /// Native local scores additionally require a configured model and owned local context.
+    pub fn local_context_request_is_current(&self, input: &L2RankingInput) -> bool {
+        self.track_b_v2_config().is_some()
+            && input.payload().context.is_some()
+            && self.local_decode_request_is_current(input)
     }
 
     /// L2 取消：发出 Cancel effect 当且仅当旧槽位已 issued。

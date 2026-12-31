@@ -61,8 +61,11 @@ enum Command {
     Count(commands::count::Options),
     /// 留出集加两列：全拼按键、小鹤按键
     Keys(commands::keys::Options),
-    /// 运行时音节及小鹤编码，TSV写至stdout，供历史键对恢复使用
-    SyllableTable,
+    /// 导出运行时音节及内置双拼编码（TSV），默认小鹤供历史键对恢复使用
+    SyllableTable {
+        #[arg(long, default_value = "xiaohe")]
+        scheme: String,
+    },
     /// vocab.tsv + counts/ → .lx（META、词库、语言模型）与报告
     Pack(Box<commands::pack::Options>),
     /// 两份 vocab 合成一份：base 赢（行逐字节不动），add 里独有的 text 追加在后
@@ -96,7 +99,7 @@ fn main() -> ExitCode {
         Command::MergeVocab(options) => commands::merge_vocab::run(&options),
         Command::FilterVocab(options) => commands::filter_vocab::run(&options),
         Command::Keys(options) => commands::keys::run(&options),
-        Command::SyllableTable => commands::syllable_table::run(),
+        Command::SyllableTable { scheme } => commands::syllable_table::run(&scheme),
         Command::Pack(options) => commands::pack::run(&options),
         Command::Report { path, word, top } => commands::report::run(&path, word.as_deref(), top),
     };

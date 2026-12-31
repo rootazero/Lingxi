@@ -268,3 +268,52 @@ pub unsafe fn assert_batch_header(
     );
     assert_eq!(b.identity.client_token, expected_identity.client_token);
 }
+
+/// Copy the window before the next host event invalidates the borrowed frame.
+// Avoid Debug so a failing archive assertion cannot print candidate or commit text.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ReplayPage {
+    pub start: u32,
+    pub texts: Vec<String>,
+    pub more: bool,
+    pub commit: String,
+}
+
+impl HostHandle {
+    pub fn replay(&self, event: &ffi::abi::LxEvent) -> ReplayPage {
+        let frame = track_a(self.0, event);
+        // SAFETY: track_a succeeded and no intervening event has changed the frame.
+        unsafe { ReplayPage::copy_from(frame) }
+    }
+
+    pub fn all_pages(&self, first: ReplayPage) -> Vec<ReplayPage> {
+        assert_eq!(first.start, 0);
+        let mut pages = vec![first];
+        while let Some(last) = pages.last().filter(|page| page.more) {
+            let next = self.replay(&ffi::abi::LxEvent {
+                kind: ffi::abi::LX_EV_MOVE_PAGE,
+                arg1: 1,
+                ..noop_refresh()
+            });
+            assert!(next.start > last.start, "page did not advance");
+            assert_eq!(next.start as usize, last.start as usize + last.texts.len());
+            assert!(!next.texts.is_empty(), "has_more promised another item");
+            pages.push(next);
+        }
+        pages
+    }
+}
+
+impl ReplayPage {
+    /// The frame must remain valid for the duration of the copy.
+    pub unsafe fn copy_from(frame: *const ffi::abi::LxFrame) -> Self {
+        unsafe {
+            ReplayPage {
+                start: (*frame).window_start,
+                texts: frame_texts(frame),
+                more: (*frame).has_more != 0,
+                commit: frame_commit(frame),
+            }
+        }
+    }
+}

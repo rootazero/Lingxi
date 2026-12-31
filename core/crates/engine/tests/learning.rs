@@ -1,13 +1,14 @@
 //! 学习接线的端到端用例（spec §7.4、§7.5、§8.1、§8.3，分期 4）：用 testkit 的 FakeLearner 观察
 //! 引擎给学习层的回调、落盘提示与 epoch 重解析，以及用户词与个人 bigram 的排序黄金用例。
 #![allow(clippy::unwrap_used, clippy::expect_used)]
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use engine::lexicon::user_id;
 use engine::testkit::{FakeLearner, sample_base_with_lm, sample_dictionary, user_dictionary};
 use engine::{
-    Base, CandidateKind, Commit, Engine, EngineConfig, Error, Frame, InputScheme, JoinedWord,
-    KeyEvent, LearnError, NoLearner, SENTENCE_START, SegmentSource, TextRef, syllable_id,
+    ActiveSelection, Base, CandidateKind, Commit, Engine, EngineConfig, Error, Frame, InputScheme,
+    JoinedWord, KeyEvent, LearnError, Learner, NoLearner, SENTENCE_START, SegmentSource,
+    SelectionIntent, TextRef, UserLexicon, syllable_id,
 };
 
 fn quanpin() -> EngineConfig {
@@ -658,4 +659,89 @@ fn predictions_after_a_user_word_are_empty_not_a_panic() {
     // 下一次合成以用户词为首词上下文（bigram 查不到，回退），照常出候选
     let frame = type_keys(&mut engine, "ni");
     assert_eq!(engine.resolve(&frame.candidates[0].text), "你");
+}
+
+#[derive(Default)]
+struct ChoiceRecorder {
+    active: Rc<RefCell<Vec<ActiveSelection>>>,
+    hot: bool,
+}
+impl Learner for ChoiceRecorder {
+    fn user_words(&self) -> Option<&dyn UserLexicon> {
+        None
+    }
+    fn user_words_epoch(&self) -> u32 {
+        0
+    }
+    fn weight(&self, text: &str) -> f32 {
+        if self.hot && text == "先" {
+            3.0_f32.ln()
+        } else {
+            0.0
+        }
+    }
+    fn personal_log_prob(&self, _: &[&str], _: &str) -> Option<(f32, f32)> {
+        None
+    }
+    fn on_commit(&mut self, commit: &Commit) {
+        self.hot |= commit.segments.iter().any(|s| s.text == "先");
+    }
+    fn on_active_selections(&mut self, selections: &[ActiveSelection]) {
+        self.active.borrow_mut().extend_from_slice(selections);
+    }
+    fn persist_hint(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn local_heat_is_not_full_reading_preference() {
+    let learner = ChoiceRecorder::default();
+    let active = learner.active.clone();
+    let mut engine = Engine::new(sample_base_with_lm(), quanpin()).with_learner(Box::new(learner));
+    let frame = type_keys(&mut engine, "xian");
+    let index = frame
+        .candidates
+        .iter()
+        .position(|c| engine.resolve(&c.text) == "先")
+        .unwrap();
+    let selected = engine
+        .handle_with_selection_intent(KeyEvent::Select(index as u32), SelectionIntent::Explicit);
+    assert_eq!(selected.commit.as_deref(), Some("先"));
+    engine.reset();
+    type_keys(&mut engine, "woxian");
+    assert!(engine.current_selection_preference().is_none());
+    assert!(engine.handle(KeyEvent::Space).commit.is_some());
+    let votes = active.borrow();
+    let full_reading_votes = votes
+        .iter()
+        .filter(|v| v.target.syllables == syl("wo xian"))
+        .count();
+    assert_eq!(full_reading_votes, 0);
+    assert_eq!(votes.len(), 1);
+    assert_eq!(votes[0].target.syllables, syl("xian"));
+    assert_eq!(votes[0].target.text, "先");
+}
+
+#[test]
+fn local_user_word_lifts_sentence_transition_once() {
+    let trace = |weight| {
+        let mut learner = with_user(&[("豪匠", "hao jiang")]);
+        learner.weights.insert("豪匠".into(), weight);
+        let mut engine = engine_with(learner, true);
+        type_keys(&mut engine, "wohaojiang");
+        engine.explain().chosen
+    };
+    let cold = trace(0.0);
+    let heat = 3.0_f32.ln();
+    let warm = trace(heat);
+    for arcs in [&cold, &warm] {
+        assert_eq!(
+            arcs.iter().map(|a| a.text.as_str()).collect::<Vec<_>>(),
+            ["我", "豪匠"]
+        );
+        assert_eq!(arcs[1].key_range, (2, 10));
+    }
+    assert_eq!(cold[0], warm[0]);
+    assert!((warm[1].total - cold[1].total - heat).abs() < 1e-5);
 }

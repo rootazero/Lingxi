@@ -51,6 +51,22 @@
 | Android 系统自动填充 | [字段策略](../../platform-only/android/app/src/main/java/dev/lingxi/android/EditorPolicy.kt)、[会话](../../platform-only/android/app/src/main/java/dev/lingxi/android/InlineSuggestionGate.kt)、[建议视图](../../platform-only/android/app/src/main/java/dev/lingxi/android/InlineSuggestions.kt)、[系统测试](../../platform-only/android/app/src/androidTest/java/dev/lingxi/android/SystemInlineAutofillTest.kt) |
 | Linux 设置与 fcitx5 保存 | [GTK 窗口](../../platform-only/linux/settings/src/ui.rs)、[D-Bus](../../platform-only/linux/settings/src/dbus.rs)、[冲突检测](../../platform-only/linux/settings/src/state.rs)、[插件写入](../../platform-only/linux/fcitx5/src/config_apply.h)、[可选包](../../platform-only/linux/package-deb.sh) |
 
+## 中文输入准确性与 AI 补查
+
+[评测、复算与回退](../eval/2026-12-29-dictionary-accuracy.md) · [操作清单](../guides/2026-12-25-system-input-method-checklist.md) · [设计](../superpowers/specs/2026-12-29-dictionary-accuracy-design.md) · [云端授权与凭据迁移](../governance/privacy-and-cloud.md)
+
+| 要定位的行为 | 入口 |
+| --- | --- |
+| 冻结、来源配对、分桶和放行 | [命令与限制](../../core/tools/corpus/README.md)、[`freeze` 和 `assess`](../../core/tools/corpus/corpus/accuracy_matrix.py)、[配对检验](../../core/tools/corpus/corpus/candidate_quality.py)、[拒绝反例](../../core/tools/corpus/tests/test_accuracy_matrix.py) |
+| 跨段拼接与完整精确路径实验（默认关闭） | [特性](../../core/crates/engine/Cargo.toml)、[转移评分](../../core/crates/engine/src/scorer.rs)、[搜索竞争](../../core/crates/engine/src/lattice/beam.rs)、[整句候选](../../core/crates/engine/src/candidates/sentence.rs)、[学习与完整偏好回归](../../core/crates/engine/tests/learning.rs) |
+| 许可、离线发现与独立建库 | [用途清单](../../core/tools/corpus/sources.toml)、[`lexicon discover`](../../core/tools/corpus/corpus/lexicon/discover.py)、[`APPROVED_VOCAB`](../../core/Makefile)、[构建与读音测试](../../core/tools/corpus/tests/test_discover.py) |
+| 逐键、翻页、重开、选中和提交回读 | [正式归档回放](../../core/crates/ffi/tests/dictionary_accuracy.rs)、[`focus` 和 `selectable`](../../core/crates/ffi/tests/dictionary_accuracy/ablation.rs)、[尾键与初始化](../../core/crates/ffi/examples/installed_dictionary_latency.rs) |
+| 独立拼音解码器（macOS 本地实验，默认关闭） | [模型包和推理](../../apple/macos/Sources/LocalContextModel/PinyinDecoder.swift)、[本地派发](../../apple/macos/Sources/AIProvider/ProviderDispatcher.swift)、[读音证明与融合](../../core/crates/ffi/src/host/local_decode.rs)、[隔离客户端验证](../../apple/macos/Tests/TrackBTests/PinyinDecoderIntegrationTests.swift) |
+| 拼音解码训练与离线评测 | [数据与复现](../../core/tools/experiments/pinyin_decoder/README.md)、[训练](../../core/tools/experiments/pinyin_decoder/train.py)、[导出](../../core/tools/experiments/pinyin_decoder/export.py)、[评分](../../core/tools/experiments/pinyin_decoder/evaluate.py) |
+| 兼容服务、获取模型与测试连接 | [共用向量](../../testdata/cloud-endpoints.tsv)、[Apple 地址](../../apple/shared/Sources/LingxiAIShared/CloudEndpoint.swift)、[Apple 连接检查](../../apple/shared/Sources/LingxiAIShared/CloudServiceCheck.swift)、[Windows 地址](../../platform-only/windows/src/endpoint.rs)、[Windows 连接检查](../../platform-only/windows/src/cloud_check.rs) |
+| 自动与主动补查、在途复用及撤销 | [Scheduler](../../core/crates/ai/src/scheduler.rs)、[派发门禁](../../core/crates/ffi/src/host/l2/fallback.rs)、[`lx_host_ai_manual_l2`](../../core/crates/ffi/src/ai_abi.rs)、[C 头文件](../../core/crates/ffi/include/lingxi_track_b_ai.h)、[调度回归](../../core/crates/ffi/src/host/l2/tests/fallback_gates.rs) |
+| 补查入口与反馈 | [macOS 输入控制器](../../apple/macos/Sources/InputController/InputController.swift)、[iOS 键盘](../../apple/ios/LingxiKeyboard/KeyboardRootView.swift)、[iOS 协调器](../../apple/ios/Sources/LingxiIOSAI/IOSAIKeyboardCoordinator.swift)、[Windows nsh 预览](../../nsh/desktop/Workbench.tsx)、[工作台桥接](../../platform-only/windows/src/l2.rs) |
+
 ## 按键、候选与验证
 
 | 要定位的行为 | 入口 |

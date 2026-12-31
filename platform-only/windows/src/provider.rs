@@ -152,13 +152,9 @@ pub(crate) fn encode_request(
             "context": context,
         })
     };
-    let mut body = json!({
-        "model": if cloud { &preferences.cloud_model } else { &preferences.local_model }, "stream": false, "temperature": 0,
-        "max_tokens": 512,
-        "messages": [{"role":"system", "content":SYSTEM}, {"role":"user", "content":user.to_string()}],
-    });
-    if cloud {
-        use crate::ai::AiResponseSpeed::{Balanced, Deep, Fast};
+    let messages = json!([{"role":"system", "content":SYSTEM}, {"role":"user", "content":user.to_string()}]);
+    let body = if cloud {
+        use crate::ai::{AiResponseSpeed::{Balanced, Deep, Fast}, CloudPreset};
 
         let candidate_count = user["l1_preview"].as_array().map_or(0, Vec::len);
         let speed = preferences.response_speed;
@@ -167,36 +163,30 @@ pub(crate) fn encode_request(
             Balanced => (candidate_count * 8).clamp(1024, 2048),
             Deep => (candidate_count * 16).clamp(2048, 4096),
         };
-        body["max_tokens"] = json!(max_tokens);
+        let mut body = preferences.cloud_body(messages, max_tokens);
         let model = preferences.cloud_model.to_ascii_lowercase();
-        if model.starts_with("minimax") {
-            body["enable_thinking"] = json!(speed != Fast && !model.contains("minimax-text-01"));
-        } else if model.starts_with("o1") || model.starts_with("o3") || model.starts_with("o4")
-            || model.contains("reasoning")
-        {
-            body["reasoning_effort"] = json!(match speed {
-                Fast => "low",
-                Balanced => "medium",
-                Deep => "high",
-            });
-        } else if crate::ai::cloud_origin(&preferences.cloud_endpoint).as_deref()
-            == Some("https://api.deepseek.com")
-            && model.starts_with("deepseek-")
-        {
-            body["reasoning_effort"] = json!(match speed {
-                Fast => "none",
-                Balanced => "low",
-                Deep => "high",
-            });
-            body["response_format"] = json!({"type": "json_object"});
-        } else if model.contains("deepseek") {
-            body["reasoning_effort"] = json!(match speed {
-                Fast => "none",
-                Balanced => "low",
-                Deep => "medium",
-            });
+        match preferences.cloud_preset() {
+            Some(CloudPreset::MiniMax) if model.starts_with("minimax") => {
+                body["enable_thinking"] = json!(speed != Fast && !model.contains("minimax-text-01"));
+            }
+            Some(CloudPreset::DeepSeek) if model.contains("deepseek") => {
+                let standard = model.starts_with("deepseek-");
+                body["reasoning_effort"] = json!(match speed {
+                    Fast => "none",
+                    Balanced => "low",
+                    Deep if standard => "high",
+                    Deep => "medium",
+                });
+                if standard {
+                    body["response_format"] = json!({"type": "json_object"});
+                }
+            }
+            _ => {}
         }
-    }
+        body
+    } else {
+        json!({"model":preferences.local_model,"stream":false,"temperature":0,"max_tokens":512,"messages":messages})
+    };
     let bytes = serde_json::to_vec(&body).map_err(|_| LocalL2Error::RequestTooLarge)?;
     if bytes.len() > REQUEST_LIMIT {
         return Err(LocalL2Error::RequestTooLarge);
@@ -288,7 +278,12 @@ fn decode_response(request: &L2RequestEnvelope, bytes: &[u8]) -> Result<Vec<u8>,
     {
         return Err(LocalL2Error::UnsupportedResult);
     }
-    let response: WordsResponse = serde_json::from_str(&choice.message.content)
+    let content = if request.privacy == ffi::ai_wire::l2_codec::PRIVACY_CLOUD {
+        crate::ai::unwrap_json_fence(&choice.message.content)
+    } else {
+        &choice.message.content
+    };
+    let response: WordsResponse = serde_json::from_str(content)
         .map_err(|_| LocalL2Error::MalformedResponse)?;
     if response.schema_version != 1 || response.words.len() > 4 {
         return Err(LocalL2Error::MalformedResponse);
@@ -572,8 +567,9 @@ pub(crate) fn encode_l3_request(
     let user = json!({"schema_version":request.schema_version,"correction_kind":request.correction_kind.wire_value(),
         "provider_scope":request.provider_scope.wire_value(),"expected_text":request.expected_text,
         "expected_utf8_digest":request.expected_utf8_digest,"sentence_length_scalars":request.sentence_length_scalars});
-    let bytes=serde_json::to_vec(&json!({"model":preferences.cloud_model,"stream":false,"temperature":0,"max_tokens":1024,
-        "messages":[{"role":"system","content":L3_SYSTEM},{"role":"user","content":user.to_string()}]})).map_err(|_|CloudL3Error::RequestTooLarge)?;
+    let messages = json!([{"role":"system","content":L3_SYSTEM},{"role":"user","content":user.to_string()}]);
+    let bytes = serde_json::to_vec(&preferences.cloud_body(messages, 1024))
+        .map_err(|_| CloudL3Error::RequestTooLarge)?;
     if bytes.len() > REQUEST_LIMIT {
         return Err(CloudL3Error::RequestTooLarge);
     }
@@ -631,7 +627,7 @@ fn decode_l3_response(
     {
         return Err(CloudL3Error::MalformedResponse);
     }
-    let response: L3WireResponse = serde_json::from_str(&choice.message.content)
+    let response: L3WireResponse = serde_json::from_str(crate::ai::unwrap_json_fence(&choice.message.content))
         .map_err(|_| CloudL3Error::MalformedResponse)?;
     match response {
         L3WireResponse::Abstain {

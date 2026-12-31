@@ -12,6 +12,15 @@ import os
 @MainActor
 public final class VoicePipeline: NSObject {
     private static let startupLog = Logger(subsystem: "com.lingxi.inputmethod", category: "VoiceStartup")
+    // Each IMK controller owns a pipeline, while preferences only notify the active controller.
+    private static let pipelines = NSHashTable<VoicePipeline>.weakObjects()
+
+    static func suspendCloud(store: LingxiConfigurationStore) {
+        for pipeline in pipelines.allObjects where pipeline.cloudSettingsStore?.configStore === store {
+            pipeline.refinementRouter?.suspendCloud()
+        }
+    }
+
     public let host: VoiceHost
     public private(set) lazy var overlay = VoiceOverlayController(
         host: host,
@@ -62,6 +71,7 @@ public final class VoicePipeline: NSObject {
         self.openPreferences = openPreferences
         self.hotkeyMonitor = hotkeyMonitor ?? VoiceHotkeyMonitor(hotkey: host.settings.hotkey)
         super.init()
+        Self.pipelines.add(self)
         Self.startupLog.notice("created \(String(describing: ObjectIdentifier(self)), privacy: .public) enabled=\(host.settings.enabled)")
         self.hotkeyMonitor?.onStart = { [weak self] in
             guard let self else { return }
@@ -185,11 +195,15 @@ public final class VoicePipeline: NSObject {
         canonical.overlayPlacement = .bottomCenter
         canonical.selectedLocaleIdentifier = VoiceSettingsStore.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier)
         canonical.overlayDismissDelaySeconds = VoiceSettings.normalizedOverlayDismissDelaySeconds(settings.overlayDismissDelaySeconds)
-        host.settings = canonical
         try? settingsStore.save(canonical)
-        _ = hotkeyMonitor?.update(hotkey: canonical.hotkey)
+        applySavedSettings(canonical, refreshRoute: true)
+    }
+
+    func applySavedSettings(_ settings: VoiceSettings, refreshRoute: Bool) {
+        host.settings = settings
+        _ = hotkeyMonitor?.update(hotkey: settings.hotkey)
         syncHotkeyMonitor()
-        refreshRefinementRoute()
+        if refreshRoute { refreshRefinementRoute() }
     }
 
     public func updateRoute(
@@ -320,6 +334,8 @@ public final class VoicePipeline: NSObject {
             routeAIEnabled = settings.aiMasterEnabled && settings.l2Enabled
             routeConfigurationRevision = max(routeConfigurationRevision &+ 1, settings.behaviorRevision)
         }
+        let store = cloudSettingsStore?.configStore
+        let saved = try? store?.load()
         let cloudSettings = cloudSettingsStore?.load()
         let cloudConfiguration = cloudSettings.flatMap { try? $0.configuration() }
         let endpoint = cloudConfiguration?.endpoint ?? CloudAIConfiguration.defaultEndpoint
@@ -353,7 +369,21 @@ public final class VoicePipeline: NSObject {
                 secureInputEnabled: targetAdapter.isSecureInputEnabled(),
                 target: targetAdapter.currentTarget(),
                 cloudEndpoint: endpoint,
-                cloudModel: model
+                cloudModel: model,
+                voiceConsent: saved?.voiceCloudConsent,
+                savedGate: { [weak self] in
+                    guard let self, let store, let saved,
+                          !store.cloudSuspended,
+                          let voice = try? self.settingsStore.load(), voice.enabled, voice.refinementEnabled,
+                          !self.targetAdapter.isSecureInputEnabled(),
+                          self.targetAdapter.currentTarget() == self.refinementRouter?.routeState.target,
+                          let current = try? store.load(), current.aiEnabled, current.l2Enabled,
+                          current.provider == .cloud, !current.privacyMode, current.behaviorRevision == saved.behaviorRevision,
+                          current.cloudEndpoint == endpoint, current.cloudModel == model,
+                          current.cloudApiKey == saved.cloudApiKey, !(current.cloudApiKey ?? "").isEmpty,
+                          current.voiceCloudConsent == saved.voiceCloudConsent else { return false }
+                    return current.voiceCloudConsent?.authorizes(endpoint) == true
+                }
             ),
             cloudTransport: transport
         )

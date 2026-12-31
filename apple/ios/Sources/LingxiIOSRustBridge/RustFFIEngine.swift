@@ -12,6 +12,7 @@ import LingxiIOSShared
 @MainActor
 public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost {
     private var handle: OpaquePointer?
+    private(set) var lastEventMs: UInt64 = 0
     private var learningLease: IOSLearningStorageLease?
     private let statisticsDayProvider: (@MainActor () -> UInt32)?
     private var statisticsDay: UInt32?
@@ -131,9 +132,16 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         try refreshAuxiliaryConfiguration(configuration)
     }
 
+    // 处理按键前同步撤销投影时，恢复事件可能晚于原按键取时。维护也推进同一表达记忆时钟。
+    private func advanceEventTime(_ nowMs: UInt64) -> UInt64 {
+        lastEventMs = max(lastEventMs, nowMs)
+        return lastEventMs
+    }
+
     public func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
         let handle = try liveHandle()
         var raw = try EventEncoder.encode(event)
+        raw.now_ms = advanceEventTime(raw.now_ms)
         var frame: UnsafePointer<LxFrame>?
         let status = lx_host_process_with_selection_intent(handle, &raw, selectionIntent.rawValue, &frame)
         try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_EVENT))
@@ -153,7 +161,7 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
     public func maintain(nowMs: UInt64) throws(IOSHostError) -> IOSFrame? {
         let handle = try liveHandle()
         var frame: UnsafePointer<LxFrame>?
-        let status = lx_host_maintain(handle, nowMs, &frame)
+        let status = lx_host_maintain(handle, advanceEventTime(nowMs), &frame)
         try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_MAINTAIN))
         return try snapshot(frame, handle: handle)
     }
@@ -205,6 +213,14 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         return try snapshot(frame, handle: handle)
     }
 
+    public func manualL2(_ identity: IOSAIIdentity, nowMs: UInt64) throws(IOSHostError) -> (action: UInt32, batch: IOSAIBatch) {
+        var id = identity.native
+        var action = UInt32.max
+        var batch: UnsafePointer<LxAiBatch>?
+        let status = lx_host_ai_manual_l2(try liveHandle(), &id, nowMs, &action, &batch)
+        return (action, try IOSAICodec.copyBatch(status: status, batch, stage: UInt32(LX_STAGE_EVENT)))
+    }
+
     public func processAI(_ event: IOSAIEvent) throws(IOSHostError) -> IOSAIBatch {
         let handle = try liveHandle()
         guard event.payload.count <= IOSAICodec.eventPayloadBytes else {
@@ -244,7 +260,15 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
             )
             return lx_host_ai_deliver(handle, &raw, nowMs, &batch)
         }
-        return try IOSAICodec.copyBatch(status: status, batch, stage: UInt32(LX_STAGE_EVENT))
+        return try Self.copyDeliveryBatch(status: status, batch)
+    }
+
+    static func copyDeliveryBatch(status: UInt32, _ batch: UnsafePointer<LxAiBatch>?) throws(IOSHostError) -> IOSAIBatch {
+        do { return try IOSAICodec.copyBatch(status: status, batch, stage: UInt32(LX_STAGE_EVENT)) }
+        catch {
+            if status == Ok.rawValue, case .invalidFrame(let detail) = error { throw .invalidDeliveryBatch(detail) }
+            throw error
+        }
     }
 
     public func aiSnapshot() throws(IOSHostError) -> IOSAIBatch {
@@ -271,14 +295,16 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
     }
 
     /// Republish the real native baseline after native AI invalidation, never reindex L2 as L1.
-    public func restoreL1View(generation: UInt64) throws(IOSHostError) -> IOSFrame {
+    public func restoreL1View(generation: UInt64, nowMs: UInt64) throws(IOSHostError) -> IOSFrame {
         let handle = try liveHandle()
-        var request = LxViewRequest(size: UInt32(MemoryLayout<LxViewRequest>.size), version: UInt32(LX_ABI_VERSION),
-            expected_generation: generation, start: 0, highlight: 0, flags: 0, reserved0: 0)
-        var frame: UnsafePointer<LxFrame>?
-        let status = lx_host_set_view(handle, &request, &frame)
+        var current: UnsafePointer<LxFrame>?
+        let status = lx_host_current_frame(handle, &current)
         try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_FRAME))
-        return try snapshot(frame, handle: handle)
+        guard current?.pointee.generation == generation else {
+            throw .ffi(IOSFrameError(stage: UInt32(LX_STAGE_FRAME), code: StaleResult.rawValue,
+                recoverable: true, userVisible: true, detail: ""))
+        }
+        return try process(.moveSelection(delta: 0, nowMs: nowMs), selectionIntent: .passive)
     }
 
     public func promotionReadiness(generation: UInt64) throws(IOSHostError) -> L2PromotionReadiness {
@@ -304,7 +330,8 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         var frame: UnsafePointer<LxFrame>?
         let status = lx_host_apply_l2_promotion(handle, generation, displayRevision, stableID, &frame)
         try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_FRAME))
-        return try snapshot(frame, handle: handle)
+        do { return try snapshot(frame, handle: handle) }
+        catch { throw .promotionFrameCopyFailed(error) }
     }
 
     public func selectPromotionTarget(generation: UInt64, displayRevision: UInt64, stableID: UInt64,

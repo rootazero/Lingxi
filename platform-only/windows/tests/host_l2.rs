@@ -181,6 +181,130 @@ fn enable_l2(host: &mut WindowsHost, slots: u8) {
     .unwrap();
 }
 
+fn verified_control_chord(host: &mut WindowsHost, key: &str) {
+    use InputPhase::{KeyDown, KeyUp};
+    for (phase, logical, ctrl) in [
+        (KeyDown, "ControlLeft", true),
+        (KeyDown, key, true),
+        (KeyUp, key, true),
+        (KeyUp, "ControlLeft", false),
+    ] {
+        let mut input = window_input(phase, logical, "");
+        input.ctrl = ctrl;
+        host.process_verified_workbench_input(input);
+    }
+}
+
+#[test]
+fn verified_lookup_dispatches_during_debounce_and_keeps_overlay() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 1);
+    let frame = host.process_verified_workbench_input(window_input(InputPhase::Text, "", "ni"));
+    host.set_l2_first_row_count(frame.generation, 2).unwrap();
+    verified_control_chord(&mut host, "Slash");
+    assert_eq!(host.manual_l2().unwrap(), 1);
+    let result = valid_result(&host, "你妮", "ni");
+    host.deliver_l2_result(&result, host.ai_now_ms()).unwrap();
+    let token = host.l2_overlay().unwrap().token_ids[0];
+    verified_control_chord(&mut host, "Slash");
+    assert_eq!(host.manual_l2().unwrap(), 3);
+    assert_eq!(host.l2_overlay().unwrap().token_ids, vec![token]);
+}
+
+#[test]
+fn verified_lookup_other_control_chord_and_shift_toggle_invalidate() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 1);
+    host.process_key(key("ni"));
+    verified_control_chord(&mut host, "KeyV");
+    assert_eq!(host.manual_l2().unwrap(), 0);
+    host.process_key(key("h"));
+    assert!(host.pending_l2_wake().is_some());
+    host.process_verified_workbench_input(window_input(InputPhase::KeyDown, "ShiftLeft", ""));
+    assert!(host.pending_l2_wake().is_some());
+    host.process_verified_workbench_input(window_input(InputPhase::KeyUp, "ShiftLeft", ""));
+    assert_eq!(host.input_state().mode, lingxi_windows::input::InputMode::English);
+    assert_eq!(host.manual_l2().unwrap(), 0);
+}
+
+#[test]
+fn manual_l2_uses_current_wake_without_moving_selection_or_dispatching_twice() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 1);
+    assert_eq!(host.manual_l2().unwrap(), 0);
+    let frame = host.process_key(key("ni"));
+    host.set_l2_first_row_count(frame.generation, 2).unwrap();
+    let (_, deadline, _) = host.pending_l2_wake().unwrap();
+    assert_eq!(host.manual_l2().unwrap(), 1);
+    let request = host.pending_l2_request().unwrap();
+    assert_eq!(host.manual_l2().unwrap(), 2);
+    assert!(host.fire_l2_wake(deadline).is_err());
+    assert_eq!(host.pending_l2_request(), Some(request.clone()));
+    assert_eq!(host.snapshot(), frame);
+    let result = valid_result(&host, "你妮", "ni");
+    host.deliver_l2_result(&result, request.deadline_ms - 1).unwrap();
+    assert_eq!(host.manual_l2().unwrap(), 3);
+    assert!(host.pending_l2_request().is_none());
+    let overlay = host.l2_overlay().unwrap();
+    assert_eq!(overlay.token_ids.len(), 1);
+    assert_eq!(host.snapshot(), frame);
+    host.process_key(key("h"));
+    assert!(host.l2_overlay().is_none());
+    assert!(host.fail_l2_request(&request, deadline).is_err());
+}
+
+#[test]
+fn manual_l2_keeps_a_browsed_page_and_a_partially_selected_prefix() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 1);
+    host.process_key(key("nihao"));
+    let mut frame = host.move_page(1);
+    assert!(frame.window_start > 0);
+    assert_eq!(host.manual_l2().unwrap(), 0);
+    assert_eq!(host.snapshot(), frame);
+    frame = host.move_page(-1);
+    loop {
+        if let Some(index) = frame.candidates.iter().position(|c| c.text == "你" && c.key_span == 2) {
+            frame = host.select(frame.window_start + index as u32);
+            break;
+        }
+        assert!(frame.has_more);
+        frame = host.move_page(1);
+    }
+    assert!(frame.commit.is_empty());
+    assert!(frame.preedit.iter().any(|segment| segment.text == "你"));
+    let before = host.output_snapshot();
+    let _ = host.manual_l2().unwrap();
+    assert_eq!(host.snapshot(), frame);
+    assert_eq!(host.output_snapshot(), before);
+}
+
+#[test]
+fn manual_l2_reuses_automatic_request_and_allows_retry_after_failure() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 1);
+    host.process_key(key("ni"));
+    let (_, deadline, _) = host.pending_l2_wake().unwrap();
+    // Manual entry samples the live monotonic clock, so don't advance Rust into the future.
+    std::thread::sleep(std::time::Duration::from_millis(deadline.saturating_sub(host.ai_now_ms())));
+    host.fire_l2_wake(host.ai_now_ms()).unwrap();
+    let request = host.pending_l2_request().unwrap();
+    assert_eq!(host.manual_l2().unwrap(), 2);
+    host.fail_l2_request(&request, host.ai_now_ms()).unwrap();
+    assert_eq!(host.manual_l2().unwrap(), 1);
+    assert_ne!(host.pending_l2_request(), Some(request));
+}
+
 #[test]
 fn persisted_provider_is_applied_on_create_and_reload_without_fallback() {
     let _guard = TEST_LOCK.lock().unwrap();
@@ -723,6 +847,7 @@ fn native_inputs_keep_scope_until_focus_loss_then_reactivate_once() {
     let (second_generation, _, _) = host.pending_l2_wake().unwrap();
     assert_eq!(second_generation, first_generation + 1);
     host.process_input(native_input(InputPhase::FocusLost, ""));
+    assert_eq!(host.manual_l2().unwrap(), 0);
     assert!(host.pending_l2_wake().is_none());
     assert!(host.pending_l2_request().is_none());
     host.process_input(native_input(InputPhase::Text, "a"));
@@ -748,6 +873,7 @@ fn focus_loss_rejects_retained_versioned_request_result_and_old_wake() {
     let request = host.pending_l2_request().unwrap();
     let payload = valid_result(&host, "你妮", "ni");
     host.process_input(native_input(InputPhase::FocusLost, ""));
+    assert_eq!(host.manual_l2().unwrap(), 0);
     assert!(host.pending_l2_wake().is_none());
     assert!(host.pending_l2_request().is_none());
     assert!(host
@@ -761,4 +887,54 @@ fn focus_loss_rejects_retained_versioned_request_result_and_old_wake() {
         .deliver_l2_result(&payload, request.deadline_ms - 1)
         .is_err());
     assert!(host.l2_overlay().is_none());
+}
+
+#[test]
+fn provider_failure_releases_only_the_current_l2_request() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let dir = TestDir::new();
+    let mut host = host(&dir);
+    enable_l2(&mut host, 2);
+    host.process_key(key("ni"));
+    let (_, now, _) = host.pending_l2_wake().unwrap();
+    host.fire_l2_wake(now).unwrap();
+    let first = host.pending_l2_request().unwrap();
+    let before = host.output_snapshot();
+    let mut stale = first.clone();
+    stale.request_id += 1;
+    stale.stamp.request_id = stale.request_id;
+    assert!(host.fail_l2_request(&stale, now).is_err());
+    assert_eq!(host.pending_l2_request().as_ref(), Some(&first));
+    host.fail_l2_request(&first, now).unwrap();
+    assert!(host.pending_l2_request().is_none());
+    assert_eq!(host.output_snapshot(), before);
+    assert!(host.fail_l2_request(&first, now).is_err());
+}
+
+#[test]
+fn reported_local_failure_prevents_follow_up_replay() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    for report_failure in [false, true] {
+        let dir = TestDir::new();
+        let mut host = host(&dir);
+        enable_l2(&mut host, 2);
+        host.process_key(key("ni"));
+        let (_, now, _) = host.pending_l2_wake().unwrap();
+        host.fire_l2_wake(now).unwrap();
+        let first = host.pending_l2_request().unwrap();
+        assert!(!first.payload.timing_eligible);
+        let (_, follow, _) = host.pending_l2_wake().unwrap();
+        assert_eq!(follow - now, 400);
+        if report_failure {
+            host.fail_l2_request(&first, now).unwrap();
+        }
+        host.fire_l2_wake(follow).unwrap();
+        if report_failure {
+            assert!(host.pending_l2_request().is_none());
+        } else {
+            let second = host.pending_l2_request().unwrap();
+            assert_ne!(second.request_id, first.request_id);
+            assert!(second.payload.timing_eligible);
+        }
+    }
 }

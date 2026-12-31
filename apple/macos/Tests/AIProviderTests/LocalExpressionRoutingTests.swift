@@ -59,7 +59,7 @@ private final class ExpressionPublisher: TrackBPublishing {
     func currentV2Publication() -> V2Publication? { nil }
     func initialV2PageCount() -> UInt32? { 1 }
     func measureV2Preview(_ preview: OwnedDisplayPreviewV2) -> UInt32? { 1 }
-    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> Bool { overlays.append(overlay); return true }
+    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> L2PublicationResult { overlays.append(overlay); return overlay.tokenIDs.isEmpty ? .unchanged : .displayed }
     func clearL2Overlay() {}
 }
 
@@ -106,7 +106,7 @@ private final class ExpressionHarness {
             clock: { clock.now }, deliver: { [weak self] delivery in
                 self?.deliveries.append(delivery)
                 self?.coordinator.deliverL2(delivery)
-            }, failed: { [weak self] in self?.coordinator.rejectL2($0) })
+            }, failed: { [weak self] owner, _ in self?.coordinator.rejectL2(owner) })
         // Activate the real Rust lifecycle without loading personal history/config files.
         coordinator.host = (session: 1, activation: 4, client: 3)
         coordinator.generation = 1

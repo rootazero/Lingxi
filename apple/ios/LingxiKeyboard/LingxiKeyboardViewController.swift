@@ -118,7 +118,7 @@ class LingxiKeyboardViewController: UIInputViewController {
             session = KeyboardSession(
                 proxy: TextDocumentProxyAdapter { [unowned self] in self.textDocumentProxy },
                 makeEngine: engineFactory,
-                configurationRevisionReader: { [weak self] in self?.configurationSignal?.currentRevision() }
+                configurationRevisionReader: { [weak self] in self?.configurationSignal?.currentCloudRevision() }
             )
             session?.onPresentationChange = { [weak self] in self?.refreshKeyboard() }
         }
@@ -203,6 +203,18 @@ class LingxiKeyboardViewController: UIInputViewController {
             self.schemeChoiceMenu = nil
             self.rootView?.schemeMenu = nil
             UIAccessibility.post(notification: .layoutChanged, argument: self.rootView)
+            return true
+        }
+        menu.lookupEnabled = session?.aiCoordinator?.canLookup == true
+        menu.onLookup = { [weak self, weak menu] in
+            guard let self, let menu, self.schemeChoiceMenu === menu else { return false }
+            self.session?.ai?.refreshPlatformContext()
+            guard let owner = self.session?.aiCoordinator, owner.canLookup else {
+                menu.lookupEnabled = false
+                return false
+            }
+            guard menu.choose(nil) else { return false }
+            owner.manualLookup()
             return true
         }
         menu.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -331,6 +343,8 @@ class LingxiKeyboardViewController: UIInputViewController {
             processOnly: configurationSaveDiagnostic, noRetry: maintenanceDiagnostic,
             error: sessionError ?? router.lastError, inactive: session.isActive ? nil : activationDiagnostic,
             auxiliary: auxiliaryDiagnostic)
+        schemeChoiceMenu?.lookupEnabled = session.aiCoordinator?.canLookup == true
+        root.lookupMessage = session.aiCoordinator?.lookupMessage
         root.statusMessage = status?.explanation
         root.statusSummary = status?.visibleText
         // Measure canonical L1 at rest, never the scrolled/expanded/AI-modified row.

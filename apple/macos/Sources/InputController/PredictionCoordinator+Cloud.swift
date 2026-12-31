@@ -14,6 +14,7 @@ public struct CloudPolicy: Equatable, Sendable {
     public var origin: String
     public var fieldScope: String
     public var consentGranted: Bool
+    public var consentTarget: String?
     public var configuration: CloudL2Configuration?
     public var provider: ProviderPolicy? = nil
     /// L3 自动句界纠错的产品开关 **且** 独立 consent 有效（`LingxiConfiguration.l3AutoCorrectionEffective`）。
@@ -123,12 +124,6 @@ extension TrackBCoordinator {
         return provider.admit(stamp(id), config, deadline)
     }
 
-    /// 仅在官方 endpoint 发生切换时保留已有的真实上屏 ownership proof；密钥轮换等同源配置变更仍须重新核实。
-    func preserveCloudOwnershipAfterEndpointSwitch() {
-        guard host != nil, !cloudSecure else { return }
-        cloudOwnCommitVerified = true
-    }
-
     /// 只认与当前宿主生命周期逐字段一致的可信 request effect；其余（旧/外来）一律忽略。
     private func mirrorTrustedRevisions(from id: AIIdentity) {
         guard let host, id.session_id == host.session, id.activation_token == host.activation,
@@ -164,7 +159,7 @@ extension TrackBCoordinator {
         facts.targetConfigured = complete && (policy?.targetConfigured ?? false)
         facts.configRevision = configRevision
         if let policy {
-            facts.l2Consent = L2Consent(origin: policy.origin, policyRevision: policy.consentRevision,
+            facts.l2Consent = L2Consent(origin: policy.origin, target: policy.consentTarget, policyRevision: policy.consentRevision,
                                        fieldScope: policy.fieldScope, granted: policy.consentGranted)
         }
         return facts

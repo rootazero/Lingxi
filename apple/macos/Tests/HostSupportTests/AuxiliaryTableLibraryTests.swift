@@ -263,6 +263,7 @@ final class AuxiliaryTableLibraryTests: XCTestCase {
         let migrated = try store.load(migratingAuxiliaryTablesWith: library())
         XCTAssertNil(migrated.auxiliary.tablePath)
         XCTAssertEqual(migrated.auxiliary.selectedTable, first.reference)
+        XCTAssertEqual(try store.load(), migrated)
         let loadedAgain = try store.load(migratingAuxiliaryTablesWith: library())
         XCTAssertEqual(loadedAgain.auxiliary.selectedTable, first.reference)
         XCTAssertNil(store.auxiliaryMigrationDiagnostic)

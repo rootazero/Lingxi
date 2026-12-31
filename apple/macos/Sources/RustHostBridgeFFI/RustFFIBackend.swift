@@ -1099,6 +1099,15 @@ private enum AIABILimit {
 }
 
 extension RustFFIBackend {
+    public func aiManualL2(_ identity: AITransportIdentity, nowMs: UInt64) throws -> (action: UInt32, batch: AITransportBatch) {
+        guard let handle else { throw Self.destroyed() }
+        var id = Self.native(identity)
+        var action = UInt32.max
+        var out: UnsafePointer<LxAiBatch>?
+        let status = lx_host_ai_manual_l2(handle, &id, nowMs, &action, &out)
+        return (action, try Self.copyBatch(status: UInt32(status), out, stage: BridgeStage.event))
+    }
+
     /// 处理一条 AI 事件；`nowMs` 写入 native `event.now_ms`。返回前 owned-copy 全部借用。
     public func aiProcess(_ event: AITransportEvent, nowMs: UInt64) throws -> AITransportBatch {
         guard event.flags == 0, event.payload.count <= AIABILimit.eventPayloadBytes else {
@@ -1147,7 +1156,14 @@ extension RustFFIBackend {
             )
             return UInt32(lx_host_ai_deliver(handle, &raw, nowMs, &out))
         }
-        return try Self.copyBatch(status: status, out, stage: BridgeStage.event)
+        return try Self.copyDeliveryBatch(status: status, out)
+    }
+
+    public struct DeliveryCopyError: Error { public let underlying: any Error }
+
+    static func copyDeliveryBatch(status: UInt32, _ out: UnsafePointer<LxAiBatch>?) throws -> AITransportBatch {
+        do { return try copyBatch(status: status, out, stage: BridgeStage.event) }
+        catch where status == LXStatusCode.ok { throw DeliveryCopyError(underlying: error) }
     }
 
     /// 取当前 batch 快照；不推进时间，恒无 effect。

@@ -94,11 +94,9 @@ final class MixedInputUILatencyTests: XCTestCase {
                     let candidates = Array((panel.currentFrame?.candidates ?? []).prefix(5).map(\.text))
                     XCTAssertFalse(candidates.isEmpty)
                     let frameCandidates = panel.currentFrame?.candidates ?? []
-                    // Exact Chinese words precede English under either scheme. Xiaohe `ok`
-                    // decodes to ou-ke and the full dictionary contains several exact words.
+                    // Xiaohe wall has an exact Chinese match. Xiaohe ou-ke requires ouke, not ok.
                     let chineseWall = word == "wall" && !quanpin
-                    let chineseOK = word == "ok" && !quanpin
-                    if ["app", "net", "application", "wall", "ok"].contains(word), !chineseWall, !chineseOK {
+                    if ["app", "net", "application", "wall", "ok"].contains(word), !chineseWall {
                         XCTAssertEqual(candidates.first?.lowercased(), word)
                         XCTAssertTrue(frameCandidates.first?.isEnglish == true)
                     }
@@ -107,17 +105,16 @@ final class MixedInputUILatencyTests: XCTestCase {
                         XCTAssertFalse(frameCandidates.first?.isEnglish ?? true)
                         XCTAssertTrue(frameCandidates.contains { $0.isEnglish && $0.text.lowercased() == "wall" })
                     }
-                    if chineseOK {
-                        XCTAssertEqual(Array(candidates.prefix(2)), ["欧克", "欧凯"])
-                        XCTAssertFalse(frameCandidates.first?.isEnglish ?? true)
-                    }
-                    // English uses the lowercase resource key. Emoji follows its visible source;
-                    // Xiaohe `ok` has Chinese words ahead of that source, so it is not a leading pair.
-                    let emojiSource = ["ok": ("ok", "👌"), "haha": ("哈哈", "😄"), "shuiguo": ("水果", "🍉"),
+                    // The official English table supplies display spelling. With two or more
+                    // ordinary candidates, the full-span leader's emoji occupies slot three.
+                    let emojiSource = ["ok": ("OK", "👌"), "haha": ("哈哈", "😄"), "shuiguo": ("水果", "🍉"),
                         "uvgo": ("水果", "🍉")][word]
-                    if let (source, glyph) = emojiSource, !chineseOK {
-                        XCTAssertEqual(Array(candidates.prefix(2)), [source, glyph])
-                        XCTAssertEqual(frameCandidates.dropFirst().first?.kind, .emoji)
+                    if let (source, glyph) = emojiSource {
+                        XCTAssertEqual(candidates.first, source)
+                        XCTAssertFalse(frameCandidates.prefix(2).contains { $0.kind == .emoji })
+                        let suggestion = try XCTUnwrap(frameCandidates.dropFirst(2).first)
+                        XCTAssertEqual(suggestion.text, glyph)
+                        XCTAssertEqual(suggestion.kind, .emoji)
                     }
                     if scheme == HostConfig.schemeQuanpin, word == "can" || word == "an" {
                         XCTAssertFalse(panel.currentFrame?.candidates.first?.isEnglish ?? true)

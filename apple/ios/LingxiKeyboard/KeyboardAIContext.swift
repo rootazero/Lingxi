@@ -127,6 +127,7 @@ import LingxiIOSShared
         isUpdating = true
         defer { isUpdating = wasUpdating }
         do {
+            session?.willRevokePromotion()
             try coordinator.invalidate(.context, frame: frame)
             baselineFrame = session?.frame
             let facts = platform()

@@ -27,37 +27,22 @@ import Testing
         }
     }
 
-    @Test func allowsUserinfoAndQueryAndFragment() {
-        // 简化后允许这些，只要是 HTTPS
-        #expect(throws: Never.self) {
-            _ = try CloudL2Configuration(endpoint: "https://user:pass@api.deepseek.com/v1", model: "m", epoch: 1)
+    @Test func rejectsUserinfoAndFragmentButPreservesQuery() throws {
+        for endpoint in ["https://user:pass@api.deepseek.com/v1", "https://api.deepseek.com/v1#frag",
+                         "http://api.deepseek.com/v1", "https://user@api.deepseek.com/v1"] {
+            #expect(throws: CloudL2ConfigurationError.invalidEndpoint) {
+                try CloudL2Configuration(endpoint: endpoint, model: "m", epoch: 1)
+            }
+            #expect(CloudL2Configuration.canonicalOrigin(forEndpoint: endpoint) == nil)
         }
-        #expect(throws: Never.self) {
-            _ = try CloudL2Configuration(endpoint: "https://api.deepseek.com/v1?q=1", model: "m", epoch: 1)
-        }
-        #expect(throws: Never.self) {
-            _ = try CloudL2Configuration(endpoint: "https://api.deepseek.com/v1#frag", model: "m", epoch: 1)
-        }
-    }
-
-    /// 供应商白名单的强制点在 `canonicalOrigin`：非 init（init 只校验 https 形状）。
-    /// 近似域名 / 自定义端口 / 明文 / userinfo / query 都必须 canonical 化为 nil（fail-closed）。
-    @Test func rejectsWrongHostAndNonDefaultPort() {
-        for endpoint in ["https://api.deepseek.com.evil.example/v1",
-                         "https://api.deepseek.com:8443/v1",
-                         "https://api.minimaxi.com:8443/v1",
-                         "http://api.deepseek.com/v1",
-                         "https://user@api.deepseek.com/v1",
-                         "https://api.deepseek.com/v1?x=1"] {
-            #expect(CloudL2Configuration.canonicalOrigin(forEndpoint: endpoint) == nil, "\(endpoint)")
-            #expect(!CloudL2Configuration.isAllowedOrigin(endpoint), "\(endpoint)")
+        for endpoint in ["https://api.deepseek.com.evil.example/v1", "https://api.deepseek.com:8443/v1",
+                         "https://api.minimaxi.com:8443/v1", "https://api.deepseek.com/v1?x=1"] {
+            #expect(CloudL2Configuration.canonicalOrigin(forEndpoint: endpoint) != nil)
         }
     }
 
     /// 官方供应商保留 DeepSeek，并接受 MiniMax；大小写与显式 443 规范化到同一 origin。
     @Test func acceptsBothOfficialProvidersAndKeepsDeepSeekDefault() {
-        #expect(CloudL2Configuration.allowedHosts == ["api.deepseek.com", "api.minimaxi.com"])
-        #expect(CloudL2Configuration.defaultHost == "api.deepseek.com")
         #expect(CloudL2Configuration.defaultOrigin == "https://api.deepseek.com")
         #expect(CloudL2Configuration.canonicalOrigin(forEndpoint: "https://api.deepseek.com/v1")
                 == "https://api.deepseek.com")
@@ -65,8 +50,6 @@ import Testing
                 == "https://api.minimaxi.com")
         #expect(CloudL2Configuration.canonicalOrigin(forEndpoint: "https://API.MINIMAXI.COM:443/v1")
                 == "https://api.minimaxi.com")
-        #expect(CloudL2Configuration.isAllowedHost("API.MINIMAXI.COM"))
-        #expect(!CloudL2Configuration.isAllowedHost("api.deepseek.com.evil.example"))
     }
 
     /// 单 endpoint 配置模型不变：MiniMax configuration 只产生 MiniMax 请求 URL 与 origin。
@@ -100,11 +83,11 @@ import Testing
     private static let configuration = try! CloudL2Configuration(
         endpoint: "https://api.deepseek.com/v1", model: "m", epoch: 1)
 
-    private static func request(normalizedPinyin: String = "ni",
-                                context: AIL2ContextRecord? = nil,
-                                selectedPrefix: String = "",
-                                timingEligible: Bool = false,
-                                l1: [String] = []) -> AIL2Request {
+    static func request(normalizedPinyin: String = "ni",
+                        context: AIL2ContextRecord? = nil,
+                        selectedPrefix: String = "",
+                        timingEligible: Bool = false,
+                        l1: [String] = []) -> AIL2Request {
         let digest = [UInt8](repeating: 1, count: 32)
         let stamp = AIL2RequestStamp(
             schema_version: 1, request_id: 9, session_id: 1, activation_id: 4,
@@ -212,6 +195,39 @@ import Testing
         #expect(try eligible(Array(repeating: "yi", count: 64).joined(separator: " ")) == true)
         // 已选前缀的音节不计入资格。
         #expect(try eligible("ming yue", selectedPrefix: "床前") == false)
+    }
+
+    @Test func fenceLineBreaksAreLimitedToLFAndCRLF() {
+        for separator in ["\n", "\r\n", "\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}", "\r\r\n"] {
+            for tag in ["```json", "```"] {
+                let text = tag + separator + "{}" + separator + "```"
+                #expect(CloudEndpoint.unwrapJSONFence(text) == (["\n", "\r\n"].contains(separator) ? "{}" : text))
+            }
+        }
+    }
+
+    @Test func cloudFencesAndLocalCompatibility() throws {
+        let json = #"{"schema_version":1,"words":[{"text":"你","pinyin":"ni","type":"exact"}]}"#
+        let request = Self.request()
+        let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com/v1", model: "local", epoch: 1)
+        let local = try CloudL2Codec.encodeL2(request, configuration: config)
+        let outer = try #require(JSONSerialization.jsonObject(with: local) as? [String: Any])
+        #expect(Set(outer.keys) == ["model", "messages", "stream", "max_tokens", "temperature", "response_format"])
+        #expect(outer["temperature"] as? Double == 0.3)
+        #expect(outer["max_tokens"] as? Int == 512)
+        let reference = try CloudL2Codec.encodeL2(request, configuration: CloudL2Configuration(endpoint: "https://gateway.example", model: "m", epoch: 1))
+        #expect(try Self.systemPrompt(from: local) == Self.systemPrompt(from: reference))
+        for fence in ["```json", "```"] {
+            let data = try Self.response(fence + "\n" + json + "\n```")
+            _ = try CloudL2Codec.decodeL2(data, request: request)
+            if fence == "```" {
+                #expect(throws: (any Error).self) { try CloudL2Codec.decodeL2(data, request: request, local: true) }
+            } else { _ = try CloudL2Codec.decodeL2(data, request: request, local: true) }
+        }
+        for text in ["说明\n```json\n" + json + "\n```", "```json\n" + json + "\n```\n说明",
+                     "```json\n```json\n" + json + "\n```\n```", "```json\n" + json] {
+            #expect(throws: (any Error).self) { try CloudL2Codec.decodeL2(Self.response(text), request: request) }
+        }
     }
 
     @Test func acceptsContextFreeCompleteExactPromotionWithoutQuote() throws {
@@ -921,6 +937,55 @@ import Testing
         for incidental in ["qingaide", "zhishi", "shengzimanmiao", "yuranhaiziping",
                            "zidao", "cifan", "sihou", "renwu", "shuidiaogetou"] {
             #expect(!prompt.contains(incidental), "prompt 不应依赖单一个案 \(incidental)")
+        }
+    }
+
+    @Test func testCustomServiceUsesMinimalBody() throws {
+        let witness = KeyboardWitness(originalKeys: "nihap", scheme: .quanpin, selectedPrefix: "")
+        for model in ["deepseek-chat", "minimax-text-01", "o3", "reasoning"] {
+            let config = try CloudL2Configuration(endpoint: "https://api.deepseek.com.example/v1", model: model, epoch: 1)
+            let data = try CloudL2Codec.encodeRank(Self.makeRequest(witness: witness), configuration: config)
+            let body = try Self.outerJSONObject(from: data)
+            #expect(Set(body.keys) == ["model", "messages", "stream"])
+            #expect(body["stream"] as? Bool == false)
+            #expect(body["model"] as? String == model)
+        }
+    }
+
+    @Test func presetParametersUseHostAcrossPortsAndModelNames() throws {
+        let witness = KeyboardWitness(originalKeys: "nihap", scheme: .quanpin, selectedPrefix: "")
+        for (host, model) in [("api.deepseek.com:8443", "deepseek-flash"), ("api.deepseek.com", "MiniMax-Text-01"),
+                              ("api.minimaxi.com", "deepseek-chat")] {
+            let config = try CloudL2Configuration(endpoint: "https://" + host, model: model, epoch: 1)
+            let data = try CloudL2Codec.encodeRank(Self.makeRequest(witness: witness), configuration: config)
+            let body = try Self.outerJSONObject(from: data)
+            #expect(body["max_tokens"] as? Int == 512)
+            #expect(body["response_format"] as? [String: String] == ["type": "json_object"])
+            #expect(body["enable_thinking"] == nil)
+            #expect(body["reasoning_effort"] as? String == (host.contains(":8443") ? "none" : nil))
+        }
+    }
+
+    @Test func presetParametersRemainUnchanged() throws {
+        let witness = KeyboardWitness(originalKeys: "nihap", scheme: .quanpin, selectedPrefix: "")
+        for (host, model) in [("api.deepseek.com", "deepseek-chat"), ("api.minimaxi.com", "MiniMax-Text-01")] {
+            let config = try CloudL2Configuration(endpoint: "https://" + host, model: model, epoch: 1)
+            let data = try CloudL2Codec.encodeRank(Self.makeRequest(witness: witness), configuration: config)
+            let body = try Self.outerJSONObject(from: data)
+            #expect(body["model"] as? String == model)
+            #expect(body["stream"] as? Bool == false)
+            #expect(body["temperature"] as? Double == 0.3)
+            #expect(body["max_tokens"] as? Int == 512)
+            #expect((body["messages"] as? [Any])?.count == 2)
+            if host == "api.minimaxi.com" {
+                #expect(body.count == 6)
+                #expect(body["enable_thinking"] as? Bool == false)
+                #expect(body["response_format"] == nil)
+            } else {
+                #expect(body.count == 7)
+                #expect(body["reasoning_effort"] as? String == "none")
+                #expect(body["response_format"] as? [String: String] == ["type": "json_object"])
+            }
         }
     }
 

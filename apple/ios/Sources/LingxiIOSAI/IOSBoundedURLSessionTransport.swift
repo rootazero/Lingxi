@@ -1,4 +1,5 @@
 import Foundation
+import LingxiAIShared
 import Synchronization
 
 @MainActor public struct IOSBoundedURLSessionTransport: IOSAICloudTransport {
@@ -8,7 +9,11 @@ import Synchronization
     public init(protocolClasses: [AnyClass] = []) { self.protocolClasses = protocolClasses }
 
     public func makeOperation() async throws(IOSAIProviderError) -> any IOSAICloudOperation {
-        IOSURLSessionOperation(protocolClasses: protocolClasses)
+        IOSURLSessionOperation(protocolClasses: protocolClasses, responseLimit: IOSL2Codec.maximumResponseBytes)
+    }
+
+    public func makeOperation(for check: CloudServiceCheck) -> any IOSAICloudOperation {
+        IOSURLSessionOperation(protocolClasses: protocolClasses, responseLimit: check.maximumBytes)
     }
 }
 
@@ -25,9 +30,12 @@ private final class IOSURLSessionOperation: NSObject, IOSAICloudOperation, URLSe
     }
     private let state = Mutex(State())
     private let protocolClasses: [AnyClass]
-    private static let responseLimit = IOSL2Codec.maximumResponseBytes
+    private let responseLimit: Int
 
-    @MainActor init(protocolClasses: [AnyClass]) { self.protocolClasses = protocolClasses }
+    @MainActor init(protocolClasses: [AnyClass], responseLimit: Int) {
+        self.protocolClasses = protocolClasses
+        self.responseLimit = responseLimit
+    }
 
     @MainActor func start(_ request: URLRequest, timeout: TimeInterval) throws(IOSAIProviderError) {
         guard request.httpBodyStream == nil else { throw .invalidRequest }
@@ -111,7 +119,7 @@ private final class IOSURLSessionOperation: NSObject, IOSAICloudOperation, URLSe
         let error: IOSAIProviderError?
         if (300..<400).contains(http.statusCode) { error = .redirectRefused }
         else if !(200..<300).contains(http.statusCode) { error = .httpStatus(http.statusCode) }
-        else if response.expectedContentLength > Int64(Self.responseLimit) { error = .responseTooLarge }
+        else if response.expectedContentLength > Int64(responseLimit) { error = .responseTooLarge }
         else { error = nil }
         if let error {
             completionHandler(.cancel)
@@ -122,7 +130,7 @@ private final class IOSURLSessionOperation: NSObject, IOSAICloudOperation, URLSe
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         let oversized = state.withLock { s in
             guard s.result == nil else { return false }
-            guard data.count <= Self.responseLimit - s.bytes.count else { return true }
+            guard data.count <= responseLimit - s.bytes.count else { return true }
             s.bytes.append(data)
             return false
         }

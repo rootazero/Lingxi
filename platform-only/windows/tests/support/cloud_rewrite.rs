@@ -49,6 +49,7 @@ fn rewrite_real_preview_requires_explicit_confirmation_and_single_undo() {
         Err(RewriteError::AlreadyStarted)
     ));
     let (headers, body) = server.received();
+    assert_eq!(body, json!({"model":"synthetic-l3-model","stream":false,"messages":body["messages"]}));
     assert!(headers.contains(&format!("Authorization: Bearer {}", super::CANARY)));
     assert!(!body.to_string().contains(super::CANARY));
     assert!(!body.to_string().contains(&server.endpoint));
@@ -111,10 +112,18 @@ fn bind(host: &mut WindowsHost, endpoint: &str) {
     settings.l3_auto_consent = false;
     settings.l2_enabled = false;
     settings.provider = crate::ai::ProviderPreference::Cloud;
+    if settings.cloud_endpoint == endpoint {
+        settings.cloud_consent = None;
+    }
     settings.cloud_endpoint = endpoint.into();
     settings.cloud_model = "synthetic-rewrite-model".into();
     settings.cloud_key = crate::ai::SecretUpdate::Replace(super::CANARY.into());
+    let saved = host.configure_ai(settings).unwrap();
+    assert!(saved.cloud_consent.is_none());
+    assert!(saved.has_cloud_key);
+    let mut settings = update(host);
     settings.cloud_consent = Some(crate::ai::CloudConsentRecord {
+        target: Some(endpoint.to_owned()),
         origin: endpoint
             .strip_suffix("/v1/chat/completions")
             .unwrap()

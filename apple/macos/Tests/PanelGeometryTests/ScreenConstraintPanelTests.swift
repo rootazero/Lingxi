@@ -47,6 +47,104 @@ final class ScreenConstraintPanelTests: XCTestCase {
     }
 
     private let longText = "这是一个特别特别长的候选文本用来撑爆面板宽度"
+    func testLookupAnnouncesWithoutPanelOrAnchorOnce() {
+        let panel = CandidatePanelController(presentation: .offscreen)
+        var messages: [String] = []
+        panel.postCandidateAnnouncement = { _, message in messages.append(message) }
+        panel.showLookupFeedback("当前无法补查")
+        panel.showLookupFeedback(nil)
+        XCTAssertEqual(messages, ["当前无法补查"])
+        XCTAssertNil(panel.listView.window)
+    }
+
+    func testLookupBackgroundResolvesInPanelAppearanceAfterSwitch() throws {
+        let saved = NSApp.appearance
+        defer { NSApp.appearance = saved }
+        let light = try XCTUnwrap(NSAppearance(named: .aqua))
+        NSApp.appearance = light
+        let panel = panel()
+        defer { panel.hide() }
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        panel.show(frame: frame(texts: ["你", "拟"]), cursorRect: .zero, targetScreen: nil, visible: visible(2))
+        let window = try XCTUnwrap(panel.listView.window)
+        let content = try XCTUnwrap(window.contentView)
+        let visible = window.frame.insetBy(dx: -180, dy: -80)
+        light.performAsCurrentDrawingAppearance {
+            panel.showLookupFeedback("正在补查", visible: visible, cursor: .zero)
+        }
+        let label = try XCTUnwrap(content.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "正在补查" })
+        let background = try XCTUnwrap(label.layer?.backgroundColor)
+        let color = try XCTUnwrap(NSColor(cgColor: background)?.usingColorSpace(.sRGB))
+        XCTAssertLessThan(color.brightnessComponent, 0.5)
+    }
+
+    func testLookupFeedbackPreservesEveryScreenCoordinate() throws {
+        let saved = NSApp.appearance
+        defer { NSApp.appearance = saved }
+        if ProcessInfo.processInfo.environment["LINGXI_LOOKUP_DARK"] == "1" {
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+        for orientation in [CandidateOrientation.horizontal, .vertical] {
+            for expanded in [false, true] where !expanded || orientation == .horizontal {
+                for pinyin in [false, true] {
+                    let prefs = CandidateLayoutPreferences(orientation: orientation, horizontalWidth: 280, showPinyinInPanel: pinyin)
+                    let panel = CandidatePanelController(preferences: prefs, readPreferences: { prefs }, presentation: .offscreen)
+                    defer { panel.hide() }
+                    if expanded { XCTAssertTrue(panel.expandCandidates()) }
+                    panel.show(frame: frame(texts: ["你", "拟", "尼", "泥"]), cursorRect: .zero,
+                        targetScreen: nil, visible: visible(4))
+                    let view = panel.listView
+                    let window = try XCTUnwrap(view.window)
+                    let base = window.frame
+                    let generation = panel.currentFrame?.generation
+                    let first = panel.firstRowAbsoluteIndices
+                    func positions() throws -> [CGRect] {
+                        try XCTUnwrap(view.currentLayout()).cells.map { window.convertToScreen(view.convert($0.frame, to: nil)) }
+                    }
+                    let original = try positions()
+                    XCTAssertFalse(original.isEmpty)
+                    var announcements: [String] = []
+                    panel.postCandidateAnnouncement = { _, message in announcements.append(message) }
+                    panel.onLayoutApplied = { _ in XCTFail("补查提示不得重新上报首行") }
+                    for above in [false, true] {
+                        let cursor = CGRect(x: base.midX, y: above ? base.minY - 24 : base.maxY + 2, width: 1, height: 22)
+                        for edge in ["top", "bottom", "left", "right", "leading", "none"] {
+                            var available = base.insetBy(dx: -120, dy: -40)
+                            if edge == "top" { available.size.height -= 40 }
+                            if edge == "bottom" { available.origin.y += 40; available.size.height -= 40 }
+                            if edge == "left" { available.origin.x += 120; available.size.width -= 120 }
+                            if edge == "right" { available.size.width -= 120 }
+                            if edge == "leading" { available = base.union(base.offsetBy(dx: -120, dy: 0)) }
+                            if edge == "none" { available = base }
+                            let messages = ["正在补查", "没有新增", "当前无法补查", "补查失败"]
+                            for (index, text) in messages.enumerated() {
+                                panel.showLookupFeedback(text, visible: available, cursor: cursor)
+                                XCTAssertEqual(window.frame == base, edge == "none")
+                                XCTAssertEqual(try positions(), original)
+                                XCTAssertEqual(panel.firstRowAbsoluteIndices, first)
+                                XCTAssertEqual(panel.currentFrame?.generation, generation)
+                                XCTAssertFalse(window.frame.intersects(cursor))
+                                if edge == "leading" { XCTAssertLessThan(window.frame.minX, base.minX) }
+                                if edge == "left", !expanded, !pinyin, let directory = ProcessInfo.processInfo.environment["LINGXI_LOOKUP_SCREENSHOTS"] {
+                                    let content = try XCTUnwrap(window.contentView)
+                                    let rep = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+                                    content.cacheDisplay(in: content.bounds, to: rep)
+                                    try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to:
+                                        URL(fileURLWithPath: directory).appendingPathComponent("\(orientation)-\(above)-\(index).png"))
+                                }
+                            }
+                            XCTAssertEqual(announcements, messages)
+                            announcements.removeAll()
+                            panel.showLookupFeedback(nil)
+                            XCTAssertEqual(window.frame, base)
+                            XCTAssertEqual(try positions(), original)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private let longMessage = "消息行也非常非常长，长到足以超过屏幕可用宽度很多很多倍"
 
     // MARK: - 1. 横排：窄屏真实几何

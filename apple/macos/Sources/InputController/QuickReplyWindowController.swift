@@ -250,6 +250,7 @@ final class QuickReplyWindowController: NSWindowController, NSWindowDelegate {
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byWordWrapping
         statusLabel.maximumNumberOfLines = 2
+        statusLabel.isSelectable = true
         root.addArrangedSubview(statusLabel)
 
         generateButton.target = self
@@ -332,7 +333,7 @@ final class QuickReplyWindowController: NSWindowController, NSWindowDelegate {
 
     /// 展示剪贴板（只读），尚未发送任何内容。
     /// 每次打开都是全新会话：联系人回到「不使用记忆」，发送授权回到关闭。
-    func showClipboard(_ clipboard: String) {
+    func showClipboard(_ clipboard: String, destination: String) {
         clipboardView.string = clipboard
         previewView.string = ""
         previewView.isEditable = false
@@ -343,7 +344,8 @@ final class QuickReplyWindowController: NSWindowController, NSWindowDelegate {
         reloadMemoryFromDisk()
         applyIdleState()
         statusLabel.textColor = .secondaryLabelColor
-        statusLabel.stringValue = "点击「生成回复」后才会把上面的内容发送到云端。"
+        statusLabel.stringValue = "点击「生成回复」将发送至 \(destination)"
+        statusLabel.toolTip = destination
         // 只让本面板成为 key，绝不激活整个 App：否则会抢走 IMK 宿主焦点，
         // 触发宿主的 deactivate -> cancelQuickReply / session inactive。
         QuickReplyWindowConfiguration.present(window)

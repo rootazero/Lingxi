@@ -622,12 +622,16 @@ def test_missing_double_pinyin_encoding_blocks_acceptance(missing):
     encodings = tables().copy()
     if missing == "scheme":
         del encodings["abc"]
+        reason = "missing syllable table"
     else:
         encodings["abc"] = encodings["abc"].copy()
         del encodings["abc"]["guo"]
+        reason = "missing syllable encoding"
     result = accuracy_matrix.assess(*gate_fixture(), encodings)
     assert not result["eligible"]
-    assert "abc/base/acceptance: missing or invalid paired results" in result["reasons"]
+    for dictionary in accuracy_matrix.DICTIONARIES:
+        path = f"abc/{dictionary}/acceptance: "
+        assert [r for r in result["reasons"] if r.startswith(path)] == [path + reason]
 
 
 @pytest.mark.parametrize("script", ["exit 1", "exit 0", "echo broken", "printf 'yi\\ty\\n'", "printf 'yi\\tyi\\nyi\\tyi\\n'"])

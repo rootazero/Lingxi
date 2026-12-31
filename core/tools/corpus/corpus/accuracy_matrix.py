@@ -306,7 +306,12 @@ def _assess_cell(left, right, scheme, dictionary, mapping, protected, seed, reas
     path = f"{scheme}/{dictionary}"
     counts = Counter(row["bucket"] for row in mapping.values())
     cell = dict(scheme=scheme, dictionary=dictionary, buckets={}, holdouts={}, protection=None)
-    if mapping:
+    needs_table = mapping and scheme != "quanpin"
+    if needs_table and (not isinstance(table, dict) or not table):
+        reasons.append(f"{path}/acceptance: missing syllable table")
+    elif needs_table and any(s not in table for row in mapping.values() for s in row["syllables"]):
+        reasons.append(f"{path}/acceptance: missing syllable encoding")
+    elif mapping:
         try:
             cell["buckets"] = _acceptance(left["acceptance"], right["acceptance"], mapping, seed, path, reasons, identities, table)
         except (KeyError, IndexError, TypeError, ValueError, AttributeError):

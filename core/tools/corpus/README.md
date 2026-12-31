@@ -10,6 +10,13 @@ uv run --directory tools/corpus python -m corpus.cli download --sources sources.
 
 `sources.toml` 是唯一的版本来源；改它就是换数据。
 
+## 准确性评测与冻结（2026-12-31 修订）
+
+`corpus.accuracy_matrix` 的冻结清单记录样本和评分脚本的摘要。修改 `accuracy_matrix.py` 或
+`candidate_quality.py` 后，保留旧清单及其原始证据。新一轮评测须在调参前用已审核的来源分组、
+独立验收样本和预定种子执行 `python -m corpus.accuracy_matrix rows.json --seed SEED`，将输出另存为新版清单。
+两侧均按该版本生成证据并用 `--assess` 配对，禁止回填旧清单、替换摘要或将开发样本转入验收。
+
 ## 词表转换（lexicon）
 
 把下载好的原始词表转成「去重 + 分类」的 TSV：两列 `text<TAB>categories`，UTF-8 / LF / 无表头，按 `text` 的 UTF-8 字节序排序。一个词只出现一次，并携带它命中的全部类别。

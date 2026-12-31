@@ -2,7 +2,7 @@ import Foundation
 import LingxiAIShared
 import LingxiIOSAI
 import LingxiIOSLayout
-import LingxiIOSRustBridge
+@testable import LingxiIOSRustBridge
 import LingxiIOSShared
 import Testing
 import Synchronization
@@ -80,6 +80,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
 @MainActor private final class RecordingEngine: IOSRustPromotionEngine {
     let native: RustFFIEngine
     var events: [IOSInputEvent] = []
+    var sentTimes: [UInt64] = []
     var restores = 0
     var spaceIntent: IOSSelectionIntent?
     var restored: IOSFrame?
@@ -91,7 +92,9 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
     func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
         events.append(event)
         if case .space = event { spaceIntent = selectionIntent }
-        return try native.process(event, selectionIntent: selectionIntent)
+        let frame = try native.process(event, selectionIntent: selectionIntent)
+        sentTimes.append(native.lastEventMs)
+        return frame
     }
     func setScheme(_ scheme: IOSInputScheme) throws(IOSHostError) -> IOSFrame { try native.setScheme(scheme) }
     func maintain(nowMs: UInt64) throws(IOSHostError) -> IOSFrame? { try native.maintain(nowMs: nowMs) }
@@ -120,6 +123,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         restores += 1
         if failRestoration { throw .invalidFrame("injected restoration failure") }
         let frame = try native.restoreL1View(generation: generation, nowMs: nowMs)
+        sentTimes.append(native.lastEventMs)
         restored = frame
         return frame
     }
@@ -141,6 +145,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
     let cloud = NeverCloud()
     let timer = ManualRepeatScheduler()
     var now: UInt64 = 100
+    var clockStep: UInt64 = 0
     var credentials = 0
     var creations = 0
     var native: RustFFIEngine?
@@ -179,7 +184,10 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
             }
             return engine
         }
-        controller.monotonicMilliseconds = { [unowned self] in self.now }
+        controller.monotonicMilliseconds = { [unowned self] in
+            self.now += self.clockStep
+            return self.now
+        }
         controller.aiScheduler = { [unowned self] delay, action in self.timer.schedule(delay, action) }
         controller.aiRuntimeFactory = { [unowned self] clock, live in
             IOSAIProviderRuntime(clock: clock, transport: self.cloud, localBackend: self.local, liveContext: live,
@@ -454,6 +462,34 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         if mode == "localNoFull" || mode == "cloudAIoff" {
             #expect(rig.credentials == 0 && rig.cloud.prepares == 0 && rig.cloud.starts == 0)
         } else { #expect(rig.cloud.starts == 1) }
+    }
+
+    @Test(arguments: ["space", "enter"])
+    func acceptanceAfterRevocationKeepsNativeTimeMonotonic(_ action: String) async throws {
+        let rig = try AIRig(record: true)
+        defer { rig.close() }
+        rig.local.response = reviewedPromotionResponse
+        rig.controller.access = true
+        rig.type()
+        try await rig.publish()
+        try #require(rig.session.aiCoordinator?.promotion != nil)
+        let engine = try #require(rig.restorationEngine)
+        engine.sentTimes.removeAll()
+        rig.clockStep = 1
+        let before = rig.now
+        rig.controller.host.isSecureTextEntry = true
+        if action == "space" { #expect(rig.router.activate(.key(.space))) }
+        else { #expect(rig.router.activate(.key(.returnAction(.return)))) }
+        #expect(engine.restores == 1)
+        #expect(engine.sentTimes.count == 2)
+        #expect(try #require(engine.sentTimes.first) > before + 1)
+        #expect(engine.sentTimes == engine.sentTimes.sorted())
+        let next = rig.now + 20
+        _ = try engine.process(.reset(nowMs: next), selectionIntent: .passive)
+        #expect(engine.sentTimes.last == next)
+        _ = try engine.maintain(nowMs: next + 1)
+        _ = try engine.process(.reset(nowMs: next), selectionIntent: .passive)
+        #expect(engine.sentTimes.last == next + 1)
     }
 
     @Test(arguments: ["secure", "sensitive", "cloud", "localNoFull"],

@@ -12,6 +12,7 @@ import LingxiIOSShared
 @MainActor
 public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost {
     private var handle: OpaquePointer?
+    private(set) var lastEventMs: UInt64 = 0
     private var learningLease: IOSLearningStorageLease?
     private let statisticsDayProvider: (@MainActor () -> UInt32)?
     private var statisticsDay: UInt32?
@@ -131,9 +132,16 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         try refreshAuxiliaryConfiguration(configuration)
     }
 
+    // 处理按键前同步撤销投影时，恢复事件可能晚于原按键取时。维护也推进同一表达记忆时钟。
+    private func advanceEventTime(_ nowMs: UInt64) -> UInt64 {
+        lastEventMs = max(lastEventMs, nowMs)
+        return lastEventMs
+    }
+
     public func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
         let handle = try liveHandle()
         var raw = try EventEncoder.encode(event)
+        raw.now_ms = advanceEventTime(raw.now_ms)
         var frame: UnsafePointer<LxFrame>?
         let status = lx_host_process_with_selection_intent(handle, &raw, selectionIntent.rawValue, &frame)
         try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_EVENT))
@@ -153,7 +161,7 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
     public func maintain(nowMs: UInt64) throws(IOSHostError) -> IOSFrame? {
         let handle = try liveHandle()
         var frame: UnsafePointer<LxFrame>?
-        let status = lx_host_maintain(handle, nowMs, &frame)
+        let status = lx_host_maintain(handle, advanceEventTime(nowMs), &frame)
         try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_MAINTAIN))
         return try snapshot(frame, handle: handle)
     }

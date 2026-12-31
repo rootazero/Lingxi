@@ -8,7 +8,7 @@ use crate::candidates::evidence::{
 use crate::candidates::prefix::Ranked;
 use crate::candidates::sentence::Bound;
 use crate::commit::LastWord;
-use crate::constants::{EXPRESSION_MAX_CHARS, EXPRESSION_RESULTS_PER_KEY};
+use crate::constants::EXPRESSION_MAX_CHARS;
 use crate::dag::paths_from;
 use crate::learner::{CommittedSegment, PersonalExpression, SegmentSource};
 use crate::lexicon::{is_domain, is_user};
@@ -21,6 +21,7 @@ pub(super) struct Registry {
     epoch: u32,
     next: u64,
     entries: Vec<Entry>,
+    identities: std::collections::HashMap<(String, Vec<u16>, u16), u64>,
 }
 #[derive(Clone)]
 struct Entry {
@@ -32,6 +33,7 @@ struct Recalled {
     expression: PersonalExpression,
     span: u16,
     exact: bool,
+    admission: u64,
 }
 
 /// The canonical owner's own evidence for this input. The owner may sit in the lattice under a
@@ -83,6 +85,50 @@ impl Engine {
             return candidates;
         };
         let lexicon = self.lexicon();
+        // The standard segmentation of the input is the one a real dictionary word realizes.
+        // A confirmed expression keeps the split it was confirmed with, which may be another
+        // split of the same keys; such an expression must not outrank the standard reading.
+        let standard_syllables = candidates
+            .iter()
+            .filter_map(|entry| match entry.candidate.text {
+                TextRef::Static { word_id } if !is_user(word_id) => Some((word_id, entry)),
+                _ => None,
+            })
+            .filter(|(_, entry)| {
+                usize::from(entry.candidate.key_span) == self.composition.keys.len()
+                    && entry.coverage.exact_reading
+            })
+            .filter_map(|(word_id, _)| lexicon.key_of(word_id).map(|key| key.len()))
+            .min();
+        let mut recalled = self.short_aliases(learner, ranked);
+        // Exact recall is independent of the bounded short-word view.
+        for key in self.exact_selection_readings(self.keys()) {
+            recalled.retain(|row| row.expression.syllables != key);
+            for (admission, expression) in learner
+                .ordered_personal_expressions(&key)
+                .into_iter()
+                .chain(
+                    self.expression_memory
+                        .matching(&key)
+                        .into_iter()
+                        .map(|row| (u64::MAX, row)),
+                )
+            {
+                recalled.push(Recalled {
+                    expression,
+                    span: self.keys().len() as u16,
+                    exact: true,
+                    admission,
+                });
+            }
+        }
+        self.restore_alias_owners(&mut recalled, ranked, &mut candidates);
+        self.append_personal(recalled, standard_syllables, &mut candidates);
+        candidates
+    }
+
+    fn short_aliases(&self, learner: &dyn crate::Learner, ranked: &[Ranked]) -> Vec<Recalled> {
+        let lexicon = self.lexicon();
         let mut recalled = Vec::<Recalled>::new();
         // The derived short-expression view also supports full-span abbreviations.
         // Never let a shorter alias participate in a longer input's base sequence.
@@ -109,61 +155,20 @@ impl Engine {
                     expression,
                     span: span as u16,
                     exact,
+                    admission: u64::MAX,
                 });
             }
         }
-        // Exact paths only for long expressions. Every lookup addresses a capped canonical bucket.
-        let paths = paths_from(
-            self.config.scheme.clone(),
-            &EdgeOptions {
-                abbrev: false,
-                ..EdgeOptions::PLAIN
-            },
-            &self.composition.keys,
-            0,
-            EXPRESSION_MAX_CHARS,
-            self.config.max_paths_per_start,
-        );
-        // The standard segmentation of the input is the one a real dictionary word realizes.
-        // A confirmed expression keeps the split it was confirmed with, which may be another
-        // split of the same keys; such an expression must not outrank the standard reading.
-        let standard_syllables = candidates
-            .iter()
-            .filter_map(|entry| match entry.candidate.text {
-                TextRef::Static { word_id } if !is_user(word_id) => Some((word_id, entry)),
-                _ => None,
-            })
-            .filter(|(_, entry)| {
-                usize::from(entry.candidate.key_span) == self.composition.keys.len()
-                    && entry.coverage.exact_reading
-            })
-            .filter_map(|(word_id, _)| lexicon.key_of(word_id).map(|key| key.len()))
-            .min();
-        for path in paths {
-            if path.key_end() != self.composition.keys.len() || !path.spelling.is_exact() {
-                continue;
-            }
-            let key = path.specs.iter().map(|spec| spec.lo).collect::<Vec<_>>();
-            for expression in learner
-                .personal_expressions(&key)
-                .into_iter()
-                .chain(self.expression_memory.matching(&key))
-            {
-                if let Some(existing) = recalled.iter_mut().find(|row| {
-                    row.expression.text == expression.text
-                        && row.expression.syllables == expression.syllables
-                        && usize::from(row.span) == path.key_end()
-                }) {
-                    existing.exact = true;
-                    continue;
-                }
-                recalled.push(Recalled {
-                    expression,
-                    span: path.key_end() as u16,
-                    exact: true,
-                });
-            }
-        }
+        recalled
+    }
+
+    fn restore_alias_owners(
+        &self,
+        recalled: &mut Vec<Recalled>,
+        ranked: &[Ranked],
+        candidates: &mut Vec<CandidateEvidence>,
+    ) {
+        let lexicon = self.lexicon();
         // A derived alias may outrank and hide its real dictionary twin during assembly.
         // Restore that owner only when its canonical reading also matches this input.
         recalled.sort_by_key(|row| !row.exact);
@@ -200,44 +205,31 @@ impl Engine {
             candidates.push(evidence);
             false
         });
-        if recalled.is_empty() {
-            return candidates;
-        }
-        let preferred = learner.selection_preferences(&self.exact_selection_readings(self.keys()));
-        let is_preferred = |row: &Recalled| {
-            preferred.iter().any(|p| {
-                p.target.text == row.expression.text
-                    && p.target.syllables == row.expression.syllables
-            })
-        };
+    }
+
+    fn append_personal(
+        &self,
+        mut recalled: Vec<Recalled>,
+        standard_syllables: Option<usize>,
+        candidates: &mut Vec<CandidateEvidence>,
+    ) {
         recalled.sort_by(|a, b| {
             b.exact
                 .cmp(&a.exact)
-                .then(is_preferred(b).cmp(&is_preferred(a)))
-                .then(a.expression.text.cmp(&b.expression.text))
+                .then(a.admission.cmp(&b.admission))
                 .then(a.expression.syllables.cmp(&b.expression.syllables))
+                .then(a.expression.text.cmp(&b.expression.text))
         });
-        // This deterministic pre-sort is only the bounded recall budget. Final candidate order
-        // is decided by `compare_evidence` after each row becomes CandidateEvidence.
-        let recall_budget = EXPRESSION_RESULTS_PER_KEY;
         let mut seen = std::collections::HashSet::new();
-        let mut counts = std::collections::HashMap::<Vec<u16>, usize>::new();
-        recalled.retain(|row| {
-            let count = counts.entry(row.expression.syllables.clone()).or_default();
-            if *count >= recall_budget
-                || !seen.insert((
-                    row.expression.text.clone(),
-                    row.expression.syllables.clone(),
-                    row.span,
-                ))
-            {
-                return false;
+        let base_len = candidates.len();
+        for (order, row) in recalled.into_iter().enumerate() {
+            if !seen.insert((
+                row.expression.text.clone(),
+                row.expression.syllables.clone(),
+            )) {
+                continue;
             }
-            *count += 1;
-            true
-        });
-        for row in recalled {
-            if candidates.iter().any(|entry| {
+            if candidates.iter().take(base_len).any(|entry| {
                 entry.coverage.full
                     && entry.coverage.exact_reading
                     && entry.stable.text == row.expression.text
@@ -245,34 +237,42 @@ impl Engine {
             }) {
                 continue;
             }
-            let text = row.expression.text.clone();
-            let standard_reading = !row.exact
-                || standard_syllables.is_none_or(|count| row.expression.syllables.len() <= count);
-            let reading = row.expression.syllables.clone();
-            let Some(token_id) = self.register_expression(row.expression, row.span) else {
-                continue;
-            };
-            let candidate = Candidate {
-                text: TextRef::Owned(text.clone()),
-                key_span: row.span,
-                kind: CandidateKind::PersonalExpression { token_id },
-            };
-            let evidence = CandidateEvidence::new(
-                candidate,
-                CoverageEvidence::new(row.span, true, row.exact, false, false, true)
-                    .with_standard_reading(standard_reading),
-                SourceEvidence::new(
-                    CandidateKind::PersonalExpression { token_id },
-                    SourceTier::Personal,
-                    true,
-                ),
-                ScoreEvidence::new(self.config.user_unigram_floor, 0.0, 0.0, 0),
-                StableEvidence::new(None, text, token_id as usize),
-            )
-            .with_reading(reading);
-            candidates.push(evidence);
+            if let Some(evidence) = self.personal_evidence(row, order, standard_syllables) {
+                candidates.push(evidence);
+            }
         }
-        candidates
+    }
+
+    fn personal_evidence(
+        &self,
+        row: Recalled,
+        order: usize,
+        standard_syllables: Option<usize>,
+    ) -> Option<CandidateEvidence> {
+        let text = row.expression.text.clone();
+        let standard_reading = !row.exact
+            || standard_syllables.is_none_or(|count| row.expression.syllables.len() <= count);
+        let reading = row.expression.syllables.clone();
+        let token_id = self.register_expression(row.expression, row.span)?;
+        let candidate = Candidate {
+            text: TextRef::Owned(text.clone()),
+            key_span: row.span,
+            kind: CandidateKind::PersonalExpression { token_id },
+        };
+        let evidence = CandidateEvidence::new(
+            candidate,
+            CoverageEvidence::new(row.span, true, row.exact, false, false, true)
+                .with_standard_reading(standard_reading),
+            SourceEvidence::new(
+                CandidateKind::PersonalExpression { token_id },
+                SourceTier::Personal,
+                true,
+            ),
+            ScoreEvidence::new(self.config.user_unigram_floor, 0.0, 0.0, 0),
+            StableEvidence::new(None, text, order),
+        )
+        .with_reading(reading);
+        Some(evidence)
     }
 
     fn register_expression(&self, expression: PersonalExpression, span: u16) -> Option<u64> {
@@ -280,18 +280,17 @@ impl Engine {
         let epoch = self.learner.as_ref()?.user_words_epoch();
         if registry.revision != self.revision || registry.epoch != epoch {
             registry.entries.clear();
+            registry.identities.clear();
             registry.revision = self.revision;
             registry.epoch = epoch;
         }
-        if let Some(entry) = registry
-            .entries
-            .iter()
-            .find(|entry| entry.expression == expression && entry.span == span)
-        {
-            return Some(entry.id);
+        let identity = (expression.text.clone(), expression.syllables.clone(), span);
+        if let Some(&id) = registry.identities.get(&identity) {
+            return Some(id);
         }
         registry.next = registry.next.checked_add(1)?;
         let id = registry.next;
+        registry.identities.insert(identity, id);
         registry.entries.push(Entry {
             id,
             expression,
@@ -373,14 +372,13 @@ impl Engine {
     ) -> Option<String> {
         let entry = self.expression_entry(token_id)?;
         let (parts, last) = self.personal_expression_parts(token_id)?;
-        let active = self.prepare_active_selection(intent, &parts, usize::from(entry.span), false);
         self.advance_revision();
         if usize::from(entry.span) < self.composition.keys.len() {
             self.composition.commit_partial(
                 parts.into_iter().next()?,
                 last.map(|word| word.id),
                 usize::from(entry.span),
-                active,
+                self.learning.then_some(intent),
             );
             self.relattice();
             return None;
@@ -388,7 +386,7 @@ impl Engine {
         let commit = self.composition.committed_text() + &entry.expression.text;
         let mut segments = self.composition.committed_segments();
         segments.extend(parts);
-        self.finish_commit(segments, last, active);
+        self.finish_commit(segments, last, intent);
         Some(commit)
     }
 }
@@ -412,6 +410,7 @@ mod tests {
             },
             span: 2,
             exact: false,
+            admission: 0,
         };
         let evidence = canonical_owner_evidence(&row, 7, 5, None, -9.0);
 
@@ -442,6 +441,7 @@ mod tests {
             },
             span: 2,
             exact: false,
+            admission: 0,
         };
         let owner = Ranked {
             correction: 0,

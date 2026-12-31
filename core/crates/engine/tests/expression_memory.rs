@@ -132,7 +132,7 @@ fn personal_expression_matching_static_text_is_emitted_once() {
 }
 
 #[test]
-fn equal_personal_evidence_uses_a_deterministic_text_tie() {
+fn equal_personal_evidence_preserves_admission_order() {
     let mut engine = Engine::new(
         Base::from_dictionary(user_dictionary(&[("我", "wo"), ("艾", "ai")])),
         EngineConfig::new(InputScheme::QuanPin),
@@ -161,7 +161,7 @@ fn equal_personal_evidence_uses_a_deterministic_text_tie() {
         .filter(|candidate| matches!(candidate.kind, CandidateKind::PersonalExpression { .. }))
         .map(|candidate| engine.resolve(&candidate.text).to_owned())
         .collect::<Vec<_>>();
-    assert_eq!(personal, ["我爱", "我隘"]);
+    assert_eq!(personal, ["我隘", "我爱"]);
 }
 
 #[test]

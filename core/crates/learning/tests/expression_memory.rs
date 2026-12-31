@@ -137,7 +137,7 @@ fn successful_statistics_clear_drops_confirmed_chain_and_pending_output() {
 }
 
 #[test]
-fn durable_and_ephemeral_canonical_bucket_is_deduplicated_and_capped() {
+fn durable_and_ephemeral_canonical_bucket_is_deduplicated_across_pages() {
     let dir = tempfile::tempdir().unwrap();
     let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
     let key = vec![syllable_id("wo").unwrap(), syllable_id("ai").unwrap()];
@@ -185,9 +185,7 @@ fn durable_and_ephemeral_canonical_bucket_is_deduplicated_and_capped() {
         .filter(|c| matches!(c.kind, CandidateKind::PersonalExpression { .. }))
         .map(|c| e.resolve(&c.text).to_string())
         .collect::<Vec<_>>();
-    assert_eq!(texts.len(), 4);
-    // Equal readings use text order, independent of usage and recency.
-    assert_eq!(texts, ["我哎", "我爱", "窝哎", "窝爱"]);
+    assert_eq!(texts, ["我爱", "我哎", "窝爱", "窝哎", "窝矮"]);
     let mut unique = texts.clone();
     unique.sort();
     unique.dedup();

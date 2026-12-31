@@ -319,7 +319,7 @@ fn a_base_word_selected_at_sentence_start_takes_first_place() {
 }
 
 #[test]
-fn component_selections_save_expression_without_establishing_a_whole_habit() {
+fn component_selections_save_expression_and_establish_a_whole_habit() {
     let root = tempfile::tempdir().unwrap();
     let mut engine = engine_on(root.path(), LearnerConfig::default());
     assert_ne!(lead_at_start(&mut engine, "haode"), "豪的");
@@ -330,13 +330,12 @@ fn component_selections_save_expression_without_establishing_a_whole_habit() {
             lead_at_start(&mut engine, "haode")
         })
         .collect();
-    assert_eq!(lead_at_start(&mut engine, "haode"), "好的", "{leads:?}");
+    assert!(leads.iter().all(|text| text == "豪的"), "{leads:?}");
     let frame = type_keys(&mut engine, "haode");
     assert!(offers_user_haode(&engine, &frame));
     assert_eq!(
-        engine.current_selection_preference(),
-        None,
-        "the component votes do not create a whole-expression vote"
+        engine.current_selection_preference().unwrap().target.text,
+        "豪的"
     );
 }
 

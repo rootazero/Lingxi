@@ -104,7 +104,7 @@ mod tests {
             keys: b"wo".to_vec(),
             syllables: Vec::new(),
             source: SegmentSource::Static(1),
-            active_selection: None,
+            intent: None,
         });
         let s = sentence(vec![bound(1, true), bound(3, false)]);
         assert_eq!(

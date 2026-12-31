@@ -167,6 +167,13 @@ impl Learner for FileLearner {
         self.tables.personal_expressions(syllables)
     }
 
+    fn ordered_personal_expressions(
+        &self,
+        syllables: &[u16],
+    ) -> Vec<(u64, engine::PersonalExpression)> {
+        self.tables.ordered_personal_expressions(syllables)
+    }
+
     fn clear_personal_expressions(&mut self) -> Result<bool, LearnError> {
         self.refuse_when_load_blocked()?;
         let mut rows = self.tables.to_dated_rows();
@@ -211,9 +218,18 @@ impl Learner for FileLearner {
         self.mark_commit();
     }
 
-    fn on_ordinary_commit(&mut self, commit: &Commit) {
+    fn on_expression_commit(
+        &mut self,
+        commit: &Commit,
+        has_base: &dyn Fn(&engine::PersonalExpression) -> bool,
+    ) {
         self.tables
-            .apply_with_admission(commit, &self.config, false);
+            .apply_with_admission(commit, &self.config, Some(has_base));
+        self.mark_commit();
+    }
+
+    fn on_ordinary_commit(&mut self, commit: &Commit) {
+        self.tables.apply_with_admission(commit, &self.config, None);
         self.mark_commit();
     }
 

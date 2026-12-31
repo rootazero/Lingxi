@@ -124,8 +124,15 @@ fn partial_explicit_then_passive_tail_does_not_vote_for_the_part() {
         rows(&mut e, dir.path()).is_empty(),
         "partial choice is not committed yet"
     );
-    assert!(e.handle(KeyEvent::Space).commit.is_some());
-    assert!(rows(&mut e, dir.path()).is_empty());
+    assert_eq!(e.handle(KeyEvent::Space).commit.as_deref(), Some("你好"));
+    let saved = rows(&mut e, dir.path());
+    assert_eq!(saved.len(), 1);
+    assert_vote(
+        &saved[0],
+        "你好",
+        &["ni", "hao"],
+        PreferenceRole::Established,
+    );
 }
 
 #[test]
@@ -433,17 +440,20 @@ fn correction_votes_for_normalized_reading_and_consumes_once() {
 }
 
 fn target_for_preview(e: &mut Engine) {
+    set_document(e, b"doc");
+}
+fn set_document(e: &mut Engine, name: &[u8]) {
     use format::ai_contract::digest;
     use format::commit_contract::{CursorAnchor, DocumentAnchor};
     e.set_commit_target(
         DocumentAnchor {
-            document_id: digest(b"doc"),
+            document_id: digest(name),
             document_revision: 1,
             target_prefix_utf8_digest: digest(b""),
             target_suffix_utf8_digest: digest(b""),
         },
         CursorAnchor {
-            document_id: digest(b"doc"),
+            document_id: digest(name),
             utf16_offset: 0,
             selection_empty: true,
             surrounding_utf8_digest: digest(b""),
@@ -543,6 +553,20 @@ fn non_chinese_and_overlength_choices_never_create_preference_rows() {
             .is_some()
     );
     assert!(rows(&mut e, dir.path()).is_empty());
+    type_keys(&mut e, &"ni".repeat(17));
+    assert!(
+        select(&mut e, "你", 2, SelectionIntent::Explicit)
+            .commit
+            .is_none()
+    );
+    assert_eq!(e.handle(KeyEvent::Space).commit, Some("你".repeat(17)));
+    assert!(rows(&mut e, dir.path()).is_empty());
+    assert!(
+        learning::tsv::read::load(dir.path())
+            .0
+            .expressions
+            .is_empty()
+    );
 }
 
 #[test]
@@ -614,4 +638,110 @@ fn malformed_multiple_selections_leave_the_single_vote_intact_after_reload() {
     );
     reopened.on_active_selections(&[selection("豪")]);
     assert_eq!(reopened.selection_preferences(&[key])[0].target.text, "豪");
+}
+
+#[test]
+fn prefix_from_another_document_cannot_create_a_whole_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path(), "quanpin");
+    target_for_preview(&mut e);
+    type_keys(&mut e, "haohao");
+    assert!(
+        select(&mut e, "豪", 3, SelectionIntent::Explicit)
+            .commit
+            .is_none()
+    );
+    set_document(&mut e, b"another document");
+    e.handle(KeyEvent::Space);
+    assert!(rows(&mut e, dir.path()).is_empty());
+    assert!(
+        learning::tsv::read::load(dir.path())
+            .0
+            .expressions
+            .is_empty()
+    );
+}
+
+fn prepare_ai_tail(e: &mut Engine) -> engine::PreparedCommit {
+    use format::ai_contract::{CandidateSource, L2CandidateClaim, ProofKind};
+    let stamp = e.l2_registration_stamp();
+    let mut claim = L2CandidateClaim {
+        text: "浩耗".into(),
+        typed_syllables: vec!["hao".into(); 2],
+        normalized_syllables: vec!["hao".into(); 2],
+        continuation_syllables: vec![],
+        key_span: stamp.remaining_key_span,
+        proof_digest: [0; 32],
+        proof_kind: ProofKind::Exact,
+        source: CandidateSource::L2Candidate,
+    };
+    claim.proof_digest = claim.digest_for(&stamp);
+    let proof = e.prove_l2_candidate(&claim, &stamp).unwrap();
+    let candidate = format::ValidatedL2Candidate::from_local_proof(claim, &stamp, &proof).unwrap();
+    let ids = e.register_l2_candidates(&[candidate], &stamp).unwrap();
+    e.publish_l2_candidates(&stamp, &ids).unwrap();
+    e.preview_l2_candidate(ids[0]).unwrap()
+}
+
+fn ai_tail_engine(dir: &Path) -> Engine {
+    Engine::new(
+        Base::from_tsv("好\thao\t100000\n号\thao\t500\n浩\thao\t10\n豪\thao\t5\n耗\thao\t1\n")
+            .unwrap(),
+        EngineConfig::default(),
+    )
+    .with_learner(Box::new(FileLearner::open(dir, LearnerConfig::default())))
+}
+
+#[test]
+fn locked_prefix_with_ai_tail_requires_one_successful_receipt_for_only_the_whole() {
+    for threshold in [0, 4] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = ai_tail_engine(dir.path());
+        target_for_preview(&mut e);
+        e.set_selection_threshold(SelectionThreshold::try_from(threshold).unwrap());
+        type_keys(&mut e, "haohaohao");
+        assert!(
+            select(&mut e, "豪", 3, SelectionIntent::Explicit)
+                .commit
+                .is_none()
+        );
+        let prepared = prepare_ai_tail(&mut e);
+        assert_eq!(prepared.selected_text(), "豪浩耗");
+        let confirm = |e: &mut Engine, success| {
+            e.confirm_commit_with_intent(
+                prepared.clone(),
+                receipt(&prepared, success),
+                SelectionIntent::Explicit,
+            )
+        };
+        assert!(confirm(&mut e, false).is_err());
+        assert!(rows(&mut e, dir.path()).is_empty());
+        assert!(
+            learning::tsv::read::load(dir.path())
+                .0
+                .expressions
+                .is_empty()
+        );
+        confirm(&mut e, true).unwrap();
+        assert!(confirm(&mut e, true).is_err());
+        let saved = rows(&mut e, dir.path());
+        assert_eq!(saved.len(), usize::from(threshold != 0));
+        if threshold != 0 {
+            assert_vote(
+                &saved[0],
+                "豪浩耗",
+                &["hao"; 3],
+                PreferenceRole::Established,
+            );
+        }
+        let stored = learning::tsv::read::load(dir.path()).0.expressions;
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].text, "豪浩耗");
+        let mut reopened = ai_tail_engine(dir.path());
+        type_keys(&mut reopened, "haohaohao");
+        assert_eq!(
+            reopened.resolve(&reopened.candidates(0, 2)[usize::from(threshold == 0)].text),
+            "豪浩耗"
+        );
+    }
 }

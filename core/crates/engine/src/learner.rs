@@ -26,6 +26,15 @@ pub trait Learner {
     fn personal_expressions(&self, _syllables: &[u16]) -> Vec<PersonalExpression> {
         Vec::new()
     }
+    /// Global first-admission sequence for merging alternate canonical readings.
+    fn ordered_personal_expressions(&self, syllables: &[u16]) -> Vec<(u64, PersonalExpression)> {
+        self.personal_expressions(syllables)
+            .into_iter()
+            .enumerate()
+            .map(|(i, row)| (i as u64, row))
+            .collect()
+    }
+
     /// 仅清空新增个人表达及派生索引；旧用户词所有权不变。
     fn clear_personal_expressions(&mut self) -> Result<bool, LearnError> {
         Ok(false)
@@ -51,6 +60,14 @@ pub trait Learner {
     fn personal_log_prob(&self, context: &[&str], word: &str) -> Option<(f32, f32)>;
     /// 一次正向上屏；只在学习开启时由引擎调用，逻辑 tick 在实现里加一。
     fn on_commit(&mut self, commit: &Commit);
+    /// The engine can verify alternate dictionary sources when a personal row is evicted.
+    fn on_expression_commit(
+        &mut self,
+        commit: &Commit,
+        _has_base: &dyn Fn(&PersonalExpression) -> bool,
+    ) {
+        self.on_commit(commit);
+    }
     /// A base candidate still carries its reading proof and statistics, but must not
     /// create an expression alias. Learners with expression storage override this.
     fn on_ordinary_commit(&mut self, commit: &Commit) {

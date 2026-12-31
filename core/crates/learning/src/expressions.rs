@@ -1,5 +1,4 @@
-//! Canonical source and bounded exact-key indexes. Saturated confirmation replaces one coldest slot.
-use std::cmp::Reverse;
+//! Canonical storage in first-admission order. Reused slots never inherit their former position.
 use std::collections::BTreeSet;
 
 use engine::{PersonalExpression, SyllableSpec, syllable};
@@ -10,7 +9,7 @@ use crate::constants::{MAX_PERSONAL_EXPRESSIONS, PERSONAL_EXPRESSION_RESULTS};
 
 // A separate range within local delta user IDs; legacy delta slots remain untouched.
 const DERIVED_TAG: u32 = 0x6000_0000;
-type Rank = (Reverse<u32>, Reverse<u32>, String, Vec<u16>, u32);
+type Admission = (u64, u32); // sequence, slot
 
 #[derive(Default)]
 pub struct Expressions {
@@ -18,14 +17,12 @@ pub struct Expressions {
     masses: Vec<Option<DatedMass>>,
     free: Vec<u32>,
     identities: HashMap<(Vec<u16>, String), u32>,
-    buckets: HashMap<Vec<u16>, BTreeSet<Rank>>,
+    buckets: HashMap<Vec<u16>, BTreeSet<Admission>>,
     // Derived short-word ranges visit only indexed keys of the requested length/first syllable.
     short_keys: HashMap<(usize, u16), BTreeSet<Vec<u16>>>,
-    ranked: BTreeSet<Rank>,
-    full: bool,
+    admissions: BTreeSet<Admission>,
     epoch: u32,
     day: Option<u32>,
-    tick: u32,
 }
 
 pub fn valid(text: &str, syllables: &[u16]) -> bool {
@@ -36,45 +33,8 @@ pub fn valid(text: &str, syllables: &[u16]) -> bool {
         && syllables.iter().all(|&id| syllable(id).is_some())
 }
 
-fn rank(row: &PersonalExpression, slot: u32) -> Rank {
-    (
-        Reverse(row.uses),
-        Reverse(row.last_tick),
-        row.text.clone(),
-        row.syllables.clone(),
-        slot,
-    )
-}
-
 impl Expressions {
-    fn ordered_slots(&self, slots: impl Iterator<Item = u32>) -> Vec<u32> {
-        let mut slots: Vec<_> = slots.collect();
-        slots.sort_unstable_by(|&a, &b| {
-            let ma = self.masses[a as usize].map_or(0.0, |m| m.value(self.day));
-            let mb = self.masses[b as usize].map_or(0.0, |m| m.value(self.day));
-            mb.total_cmp(&ma).then_with(|| {
-                let Some(ra) = self.slots[a as usize].as_ref() else {
-                    return a.cmp(&b);
-                };
-                let Some(rb) = self.slots[b as usize].as_ref() else {
-                    return a.cmp(&b);
-                };
-                if self.day.is_some() {
-                    Reverse(ra.last_tick)
-                        .cmp(&Reverse(rb.last_tick))
-                        .then(Reverse(ra.uses).cmp(&Reverse(rb.uses)))
-                        .then(ra.text.cmp(&rb.text))
-                        .then(ra.syllables.cmp(&rb.syllables))
-                        .then(a.cmp(&b))
-                } else {
-                    rank(ra, a).cmp(&rank(rb, b))
-                }
-            })
-        });
-        slots
-    }
-
-    pub fn set_day(&mut self, day: u32, tick: u32) {
+    pub fn set_day(&mut self, day: u32, _tick: u32) {
         let next = self.day.map_or(day, |old| old.max(day));
         if self.day.is_none() {
             for (slot, row) in self.slots.iter().enumerate() {
@@ -86,7 +46,6 @@ impl Expressions {
             }
         }
         self.day = Some(next);
-        self.tick = tick;
     }
 
     pub fn len(&self) -> usize {
@@ -99,7 +58,9 @@ impl Expressions {
         self.epoch
     }
     pub(crate) fn dated_rows(&self) -> impl Iterator<Item = crate::tsv::DatedExpressionRow> + '_ {
-        self.slots.iter().enumerate().filter_map(|(slot, row)| {
+        self.admissions.iter().filter_map(|&(_, id)| {
+            let slot = id as usize;
+            let row = &self.slots[slot];
             Some(crate::tsv::DatedExpressionRow {
                 expression: row.as_ref()?.clone(),
                 mass: self.masses[slot]?.value(self.day),
@@ -126,7 +87,9 @@ impl Expressions {
     }
 
     pub fn rows(&self) -> impl Iterator<Item = &PersonalExpression> {
-        self.slots.iter().flatten()
+        self.admissions
+            .iter()
+            .filter_map(|&(_, slot)| self.slots[slot as usize].as_ref())
     }
     pub fn has_statistics(&self) -> bool {
         self.rows().any(|r| r.uses != 0 || r.last_tick != 0)
@@ -139,59 +102,57 @@ impl Expressions {
         self.slots.get(*slot as usize)?.clone()
     }
 
-    pub fn query(&self, syllables: &[u16]) -> Vec<PersonalExpression> {
-        let Some(bucket) = self.buckets.get(syllables) else {
-            return Vec::new();
-        };
-        self.ordered_slots(bucket.iter().map(|entry| entry.4))
+    pub(crate) fn ordered(
+        &self,
+        syllables: &[u16],
+    ) -> impl Iterator<Item = (u64, PersonalExpression)> + '_ {
+        self.buckets
+            .get(syllables)
             .into_iter()
+            .flatten()
+            .filter_map(|&(order, slot)| Some((order, self.slots[slot as usize].clone()?)))
+    }
+
+    pub fn query(&self, syllables: &[u16]) -> Vec<PersonalExpression> {
+        self.ordered(syllables)
             .take(PERSONAL_EXPRESSION_RESULTS)
-            .filter_map(|slot| self.slots[slot as usize].clone())
+            .map(|(_, row)| row)
             .collect()
     }
 
-    pub fn confirm(&mut self, text: &str, syllables: &[u16], tick: u32, day: Option<u32>) {
+    pub(crate) fn confirm(
+        &mut self,
+        text: &str,
+        syllables: &[u16],
+        tick: u32,
+        day: Option<u32>,
+        preferences: &crate::preferences::SelectionPreferences,
+    ) -> Option<PersonalExpression> {
         if !valid(text, syllables) {
-            return;
+            return None;
         }
         let identity = (syllables.to_vec(), text.to_string());
         if let Some(&slot) = self.identities.get(&identity) {
-            let Some(row) = self.slots[slot as usize].as_mut() else {
-                return;
-            };
-            let Some(bucket) = self.buckets.get_mut(syllables) else {
-                return;
-            };
-            let old = rank(row, slot);
-            let Some(old_mass) = self.masses[slot as usize] else {
-                return;
-            };
-            let mut new_mass = old_mass;
-            if !new_mass.add(1.0, day) {
-                return;
+            let row = self.slots[slot as usize].as_mut()?;
+            if self.masses[slot as usize].as_mut()?.add(1.0, day) {
+                row.uses = row.uses.saturating_add(1);
+                row.last_tick = tick;
+                self.epoch = self.epoch.wrapping_add(1);
             }
-            self.ranked.remove(&old);
-            bucket.remove(&old);
-            row.uses = row.uses.saturating_add(1);
-            row.last_tick = tick;
-            self.masses[slot as usize] = Some(new_mass);
-            let new = rank(row, slot);
-            bucket.insert(new.clone());
-            self.ranked.insert(new);
-            self.epoch = self.epoch.wrapping_add(1);
-            return;
+            return None;
         }
-        if self.len() >= MAX_PERSONAL_EXPRESSIONS {
-            // Eligibility was checked before touching the source; the rank index avoids a scan.
-            self.evict_coldest();
-            self.full = true;
-        }
+        let evicted = if self.len() >= MAX_PERSONAL_EXPRESSIONS {
+            self.evict_oldest(preferences)
+        } else {
+            None
+        };
         self.insert(PersonalExpression {
             text: text.into(),
             syllables: syllables.into(),
             uses: 1,
             last_tick: tick,
         });
+        evicted
     }
 
     pub fn insert(&mut self, row: PersonalExpression) -> bool {
@@ -211,7 +172,12 @@ impl Expressions {
             self.masses.push(None);
             slot
         });
-        let order = rank(&row, slot);
+        let order = (
+            self.admissions
+                .last()
+                .map_or(0, |entry| entry.0.saturating_add(1)),
+            slot,
+        );
         if row.syllables.len() <= engine::MAX_SYLLABLES {
             self.short_keys
                 .entry((row.syllables.len(), row.syllables[0]))
@@ -221,8 +187,8 @@ impl Expressions {
         self.buckets
             .entry(row.syllables.clone())
             .or_default()
-            .insert(order.clone());
-        self.ranked.insert(order);
+            .insert(order);
+        self.admissions.insert(order);
         self.identities.insert(identity, slot);
         let uses = row.uses;
         self.slots[slot as usize] = Some(row);
@@ -231,43 +197,23 @@ impl Expressions {
         true
     }
 
-    /// Leave bounded headroom after saturated admission, at an explicit maintenance boundary.
-    pub fn maintain(&mut self) -> bool {
-        if !self.full {
-            return false;
-        }
-        for _ in 0..(MAX_PERSONAL_EXPRESSIONS / 100).max(1) {
-            self.evict_coldest();
-        }
-        self.full = false;
-        self.epoch = self.epoch.wrapping_add(1);
-        true
-    }
-
-    fn evict_coldest(&mut self) {
-        let Some(order) = (if self.day.is_some() {
-            self.ranked.iter().cloned().min_by(|a, b| {
-                let ma = self.masses[a.4 as usize].map_or(0.0, |m| m.value(self.day));
-                let mb = self.masses[b.4 as usize].map_or(0.0, |m| m.value(self.day));
-                ma.total_cmp(&mb).then_with(|| {
-                    let ra = self.slots[a.4 as usize].as_ref();
-                    let rb = self.slots[b.4 as usize].as_ref();
-                    match (ra, rb) {
-                        (Some(ra), Some(rb)) => ra.last_tick.cmp(&rb.last_tick).then(a.4.cmp(&b.4)),
-                        _ => a.4.cmp(&b.4),
-                    }
-                })
+    fn evict_oldest(
+        &mut self,
+        preferences: &crate::preferences::SelectionPreferences,
+    ) -> Option<PersonalExpression> {
+        let &order = self
+            .admissions
+            .iter()
+            .find(|&&(_, slot)| {
+                self.slots[slot as usize]
+                    .as_ref()
+                    .is_some_and(|row| !preferences.promoted(row))
             })
-        } else {
-            self.ranked.iter().next_back().cloned()
-        }) else {
-            return;
-        };
-        self.ranked.remove(&order);
-        let Some(row) = self.slots[order.4 as usize].take() else {
-            return;
-        };
-        self.identities.remove(&(row.syllables.clone(), row.text));
+            .or_else(|| self.admissions.first())?;
+        self.admissions.remove(&order);
+        let row = self.slots[order.1 as usize].take()?;
+        self.identities
+            .remove(&(row.syllables.clone(), row.text.clone()));
         if let Some(bucket) = self.buckets.get_mut(&row.syllables) {
             bucket.remove(&order);
             if bucket.is_empty() {
@@ -281,8 +227,9 @@ impl Expressions {
                 }
             }
         }
-        self.masses[order.4 as usize] = None;
-        self.free.push(order.4);
+        self.masses[order.1 as usize] = None;
+        self.free.push(order.1);
+        Some(row)
     }
 
     pub fn clear(&mut self) {
@@ -297,8 +244,6 @@ impl Expressions {
         if self.is_empty() {
             return;
         }
-        self.ranked.clear();
-        self.buckets.clear();
         for (slot, row) in self.slots.iter_mut().enumerate() {
             let Some(row) = row else {
                 continue;
@@ -306,12 +251,6 @@ impl Expressions {
             row.uses = 0;
             row.last_tick = 0;
             self.masses[slot] = DatedMass::new(0.0, self.day);
-            let order = rank(row, slot as u32);
-            self.buckets
-                .entry(row.syllables.clone())
-                .or_default()
-                .insert(order.clone());
-            self.ranked.insert(order);
         }
         self.epoch = self.epoch.wrapping_add(1);
     }
@@ -335,8 +274,9 @@ impl Expressions {
                     }
                     if let Some(bucket) = self.buckets.get(key) {
                         result.extend(
-                            self.ordered_slots(bucket.iter().map(|entry| entry.4))
-                                .into_iter()
+                            bucket
+                                .iter()
+                                .map(|entry| entry.1)
                                 .take(PERSONAL_EXPRESSION_RESULTS)
                                 .map(|slot| DERIVED_TAG | slot),
                         );
@@ -347,8 +287,9 @@ impl Expressions {
         }
         let key: Vec<_> = specs.iter().map(|s| s.lo).collect();
         self.buckets.get(&key).map_or_else(Vec::new, |bucket| {
-            self.ordered_slots(bucket.iter().map(|entry| entry.4))
-                .into_iter()
+            bucket
+                .iter()
+                .map(|entry| entry.1)
                 .take(PERSONAL_EXPRESSION_RESULTS)
                 .map(|slot| DERIVED_TAG | slot)
                 .collect()

@@ -17,6 +17,15 @@ use std::sync::{
 impl Engine {
     /// Host preflight adapter, not a platform call. Changing target invalidates prior previews.
     pub fn set_commit_target(&mut self, document: DocumentAnchor, cursor: CursorAnchor) {
+        if self
+            .ai_commits
+            .target
+            .as_ref()
+            .is_some_and(|(old, _)| old.document_id != document.document_id)
+        {
+            self.composition.invalidate_segment_learning();
+            self.clear_expression_memory();
+        }
         let next = Some((document, cursor));
         if self.ai_commits.target != next {
             self.advance_revision();
@@ -290,17 +299,20 @@ impl Engine {
                 .map_err(|_| CommitError::Stale)?;
         }
         let source = prepared.source;
-        let learner_event =
-            if source == CommitSource::Association || !self.learning || self.learner.is_none() {
-                None
-            } else {
-                Some(Commit {
-                    segments: prepared.segments.clone(),
-                    context: self.last_commit.as_ref().map(|w| w.text.clone()),
-                    joined: joined_word(&prepared.segments, &self.lexicon()),
-                    confirmed: confirmed_expression(&prepared.segments),
-                })
-            };
+        let learner_event = if source == CommitSource::Association
+            || !self.learning
+            || !self.composition.can_learn_segments()
+            || self.learner.is_none()
+        {
+            None
+        } else {
+            Some(Commit {
+                segments: prepared.segments.clone(),
+                context: self.last_commit.as_ref().map(|w| w.text.clone()),
+                joined: joined_word(&prepared.segments, &self.lexicon()),
+                confirmed: confirmed_expression(&prepared.segments),
+            })
+        };
         let normalized_only = prepared.token.is_some_and(|id| {
             self.ai_commits
                 .entries
@@ -314,12 +326,6 @@ impl Engine {
                     )
                 })
         });
-        let active = prepared
-            .segments
-            .get(self.composition.segments.len()..)
-            .and_then(|segments| {
-                self.prepare_active_selection(intent, segments, self.keys().len(), normalized_only)
-            });
         // The only irreversible Engine-side boundary: all fallible validation is above.
         // Cloned previews share this right; failed host writes/receipts do not consume it.
         prepared
@@ -337,7 +343,13 @@ impl Engine {
             self.last_commit = prepared.last;
             self.settle();
         } else {
-            self.finish_commit_gated(prepared.segments, prepared.last, true, active);
+            self.finish_commit_gated(
+                prepared.segments,
+                prepared.last,
+                true,
+                intent,
+                normalized_only,
+            );
         }
         self.ai_commits.entries.clear();
         self.ai_commits.associations.clear();

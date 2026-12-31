@@ -212,6 +212,45 @@ pub struct SelectionPreferences {
 }
 
 impl SelectionPreferences {
+    pub(crate) fn promoted(&self, row: &engine::PersonalExpression) -> bool {
+        self.buckets.get(&row.syllables).is_some_and(|bucket| {
+            bucket
+                .preferred
+                .iter()
+                .chain(&bucket.history)
+                .any(|p| p.target.text == row.text)
+        })
+    }
+
+    pub(crate) fn references(&self, row: &engine::PersonalExpression) -> bool {
+        self.promoted(row)
+            || [&self.buckets, &self.overflow].iter().any(|table| {
+                table
+                    .get(&row.syllables)
+                    .is_some_and(|b| b.pending.contains_key(&row.text))
+            })
+    }
+
+    pub(crate) fn forget(&mut self, row: &engine::PersonalExpression) {
+        for table in [&mut self.buckets, &mut self.overflow] {
+            let Some(bucket) = table.get_mut(&row.syllables) else {
+                continue;
+            };
+            bucket.pending.remove(&row.text);
+            bucket.history.retain(|p| p.target.text != row.text);
+            if bucket
+                .preferred
+                .as_ref()
+                .is_some_and(|p| p.target.text == row.text)
+            {
+                bucket.preferred = (!bucket.history.is_empty()).then(|| bucket.history.remove(0));
+            }
+            if bucket.preferred.is_none() && bucket.pending.is_empty() {
+                table.remove(&row.syllables);
+            }
+        }
+    }
+
     pub fn query(&self, readings: &[Vec<u16>]) -> Vec<SelectionPreference> {
         let mut rows: Vec<_> = readings
             .iter()

@@ -104,6 +104,21 @@ impl Learner for MeasuredLearner {
         self.inner.personal_expressions(syllables)
     }
 
+    fn ordered_personal_expressions(
+        &self,
+        syllables: &[u16],
+    ) -> Vec<(u64, engine::PersonalExpression)> {
+        self.inner.ordered_personal_expressions(syllables)
+    }
+
+    fn on_expression_commit(
+        &mut self,
+        commit: &Commit,
+        has_base: &dyn Fn(&engine::PersonalExpression) -> bool,
+    ) {
+        self.inner.on_expression_commit(commit, has_base);
+    }
+
     fn user_words(&self) -> Option<&dyn UserLexicon> {
         if self.capture_sizes.get() {
             self.sizes.set(self.inner.table_sizes());
@@ -331,7 +346,8 @@ fn prepare_join(
     type_keys(engine, &a.keys);
     type_keys(engine, &b.keys);
     let first = selection(engine, &a.text)?;
-    let frame = engine.handle(KeyEvent::Select(first));
+    let frame = engine
+        .handle_with_selection_intent(KeyEvent::Select(first), engine::SelectionIntent::Explicit);
     if frame.commit.is_some() {
         return Err("first segment committed the whole composition".into());
     }
@@ -344,7 +360,8 @@ fn finish_join(
     expected: &str,
 ) -> Result<Duration, Box<dyn std::error::Error>> {
     let start = Instant::now();
-    let frame = engine.handle(KeyEvent::Select(index));
+    let frame = engine
+        .handle_with_selection_intent(KeyEvent::Select(index), engine::SelectionIntent::Explicit);
     let elapsed = start.elapsed();
     if frame.commit.as_deref() != Some(expected) {
         return Err(format!("joined commit was {:?}, expected {expected}", frame.commit).into());
@@ -554,13 +571,21 @@ fn churn(
     }
     for part in &parts[..parts.len() - 1] {
         let index = selection(engine, &part.text)?;
-        if engine.handle(KeyEvent::Select(index)).commit.is_some() {
+        if engine
+            .handle_with_selection_intent(
+                KeyEvent::Select(index),
+                engine::SelectionIntent::Explicit,
+            )
+            .commit
+            .is_some()
+        {
             return Err("churn committed early".into());
         }
     }
     let last = parts.last().ok_or("churn word has no parts")?;
     let index = selection(engine, &last.text)?;
-    let frame = engine.handle(KeyEvent::Select(index));
+    let frame = engine
+        .handle_with_selection_intent(KeyEvent::Select(index), engine::SelectionIntent::Explicit);
     if frame.commit.as_deref() != Some(&expected) {
         return Err(format!("churn committed {:?}, expected {expected}", frame.commit).into());
     }

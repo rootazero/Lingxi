@@ -449,6 +449,8 @@ fn insert_personal_expressions(
     personal: Vec<CandidateEvidence>,
 ) {
     let mut additions = sort_and_dedupe(personal);
+    // Identity merging may reorder rows. Restore first admission before replaying promotions.
+    additions.sort_by_key(|entry| entry.stable.generation);
     additions.retain(|entry| {
         let Some(index) = output.iter().position(|base| base.text() == entry.text()) else {
             return true;

@@ -137,3 +137,136 @@ fn projection_selection_carries_intent_for_l1_and_l2_targets() {
         }
     }
 }
+
+const DICTIONARY: &str = "好\thao\t100000\n号\thao\t500\n浩\thao\t10\n豪\thao\t5\n耗\thao\t1\n";
+
+fn publish_new_word(host: &Host) -> u64 {
+    let mut request = host.envelope();
+    request.payload.normalized_pinyin = "hao hao".into();
+    let stamp = host.dispatch(request).stamp;
+    let generation = host.inner().generation;
+    host.inner().set_first_row_count(generation, 2).unwrap();
+    let raw = L2ProviderResponse {
+        words: vec![L2ProviderWord {
+            text: "浩耗".into(),
+            pinyin: "hao hao".into(),
+            model_confidence_bps: 0,
+            evidence: None,
+        }],
+        associations: vec![],
+        sentence_candidate: None,
+        decision: None,
+    };
+    let result = raw
+        .validate_locally(&stamp, &stamp, None, &[], |c, s| {
+            host.inner().engine.prove_l2_candidate(c, s).ok()
+        })
+        .unwrap();
+    assert_eq!(host.deliver(result.as_result()).0, LxStatus::Ok);
+    host.inner().l2_overlay.as_ref().unwrap().token_ids[0]
+}
+
+fn reopen_without_ai(dir: &std::path::Path, threshold: u32) -> (engine::Engine, Option<usize>) {
+    let learner =
+        learning::FileLearner::open(&dir.join("learning"), learning::LearnerConfig::default());
+    let mut e = engine::Engine::new(
+        engine::Base::from_tsv(DICTIONARY).unwrap(),
+        engine::EngineConfig::default(),
+    )
+    .with_learner(Box::new(learner));
+    e.set_selection_threshold(engine::SelectionThreshold::try_from(threshold).unwrap());
+    for b in b"haohao" {
+        e.handle(engine::KeyEvent::Char(*b));
+    }
+    let at = e
+        .candidates(0, usize::MAX)
+        .iter()
+        .position(|c| e.resolve(&c.text) == "浩耗");
+    (e, at)
+}
+
+#[test]
+fn new_ai_entry_needs_later_votes() {
+    let (host, dir) = Host::with_dictionary_inner("haohao", DICTIONARY, true);
+    let token = publish_new_word(&host);
+    let generation = host.inner().generation;
+    let mut out = ptr::null();
+    assert_eq!(
+        unsafe {
+            crate::ai_abi::lx_host_select_l2_candidate_with_intent(
+                host.0, token, generation, 1, &mut out,
+            )
+        },
+        LxStatus::Ok
+    );
+    host.inner().engine.persist().unwrap();
+    drop(host);
+    let mut ranks = Vec::new();
+    for _ in 0..3 {
+        let (mut e, at) = reopen_without_ai(dir.path(), 2);
+        let at = at.unwrap();
+        ranks.push(at);
+        if ranks.len() < 3 {
+            assert_eq!(
+                e.handle_with_selection_intent(
+                    engine::KeyEvent::Select(at as u32),
+                    engine::SelectionIntent::Explicit
+                )
+                .commit
+                .as_deref(),
+                Some("浩耗")
+            );
+            e.persist().unwrap();
+        }
+    }
+    assert_eq!(ranks, [1, 1, 0]);
+}
+
+#[test]
+fn new_ai_entry_requires_explicit_learning_even_when_promotion_is_paused() {
+    for (intent, enabled, threshold) in [(0, true, 2), (1, false, 2), (1, true, 0), (1, true, 1)] {
+        let (host, dir) = Host::with_dictionary_inner("haohao", DICTIONARY, true);
+        let e = &mut host.inner().engine;
+        e.reset();
+        e.set_selection_threshold(engine::SelectionThreshold::try_from(threshold).unwrap());
+        e.set_learning(enabled);
+        for b in b"haohao" {
+            e.handle(engine::KeyEvent::Char(*b));
+        }
+        let token = publish_new_word(&host);
+        let generation = host.inner().generation;
+        let mut out = ptr::null();
+        assert_eq!(
+            unsafe {
+                crate::ai_abi::lx_host_select_l2_candidate_with_intent(
+                    host.0, token, generation, intent, &mut out,
+                )
+            },
+            LxStatus::Ok
+        );
+        assert!(saved_preferences(&host, dir.path()).is_empty());
+        let rows = learning::tsv::read::load(&dir.path().join("learning")).0;
+        let admitted = enabled && intent == 1;
+        assert_eq!(rows.expressions.len(), usize::from(admitted));
+        drop(host);
+        let (mut reopened, at) = reopen_without_ai(dir.path(), threshold);
+        assert_eq!(at, admitted.then_some(1));
+        if let Some(at) = at {
+            assert_eq!(
+                reopened
+                    .handle_with_selection_intent(
+                        engine::KeyEvent::Select(at as u32),
+                        engine::SelectionIntent::Explicit
+                    )
+                    .commit
+                    .as_deref(),
+                Some("浩耗")
+            );
+            reopened.persist().unwrap();
+            assert_eq!(
+                reopen_without_ai(dir.path(), 2).1,
+                Some(usize::from(threshold == 0))
+            );
+        }
+    }
+}

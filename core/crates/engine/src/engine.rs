@@ -1361,7 +1361,6 @@ impl Engine {
         let text = self.resolve(&candidate.text).to_string();
         let (segments, last) = candidate_segments(&candidate, sentences, &self.lexicon());
         let span = usize::from(candidate.key_span);
-        let active = self.prepare_active_selection(intent, &segments, span, false);
         self.advance_revision();
         if span < self.composition.keys.len() {
             let last_word = last.map(|w| w.id);
@@ -1376,15 +1375,19 @@ impl Engine {
                 .into_iter()
                 .next()
                 .unwrap_or_else(|| raw_segment(&text));
-            self.composition
-                .commit_partial(segment, last_word, span, active);
+            self.composition.commit_partial(
+                segment,
+                last_word,
+                span,
+                self.learning.then_some(intent),
+            );
             self.relattice();
             return None;
         }
         let commit = self.composition.committed_text() + &text;
         let mut all = self.composition.committed_segments();
         all.extend(segments);
-        self.finish_commit(all, last, active);
+        self.finish_commit(all, last, intent);
         Some(commit)
     }
 

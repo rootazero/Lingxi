@@ -38,7 +38,10 @@ fn select_text(engine: &mut Engine, text: &str) -> Frame {
         .iter()
         .position(|candidate| engine.resolve(&candidate.text) == text)
         .expect("the real candidate pipeline offers the fixture word");
-    engine.handle(KeyEvent::Select(u32::try_from(index).unwrap()))
+    engine.handle_with_selection_intent(
+        KeyEvent::Select(u32::try_from(index).unwrap()),
+        engine::SelectionIntent::Explicit,
+    )
 }
 
 #[test]
@@ -222,9 +225,18 @@ fn partial_then_complete_learns_once_with_canonical_reading_and_sequence() {
     assert!(learner.personal_log_prob(&["你好"], "吗").is_some());
     assert_eq!(learner.weight("nihap"), 0.0);
     let reading = ["ni", "hao", "ma"].map(|syllable| syllable_id(syllable).unwrap());
-    let words = learner.user_words().unwrap();
-    let id = words
-        .find(&reading, "你好吗")
-        .expect("learned normalized phrase");
-    assert_eq!(words.key_of(id).as_deref(), Some(reading.as_slice()));
+    assert!(learner.personal_expressions(&reading).is_empty());
+    let mut reopened = engine_on(dir.path());
+    type_keys(&mut reopened, b"nihaoma");
+    let first = &reopened.candidates(0, 1)[0];
+    assert_eq!(first.kind, engine::CandidateKind::Sentence);
+    assert_eq!(reopened.resolve(&first.text), "你好吗");
+    assert_eq!(
+        reopened
+            .current_selection_preference()
+            .unwrap()
+            .target
+            .syllables,
+        reading
+    );
 }

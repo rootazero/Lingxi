@@ -224,7 +224,13 @@ impl Engine {
         }
         self.advance_revision();
         self.wubi86.candidates.clear();
-        self.finish_commit_gated(Vec::new(), None, false, None);
+        self.finish_commit_gated(
+            Vec::new(),
+            None,
+            false,
+            crate::SelectionIntent::Passive,
+            false,
+        );
         commit.text
     }
 }

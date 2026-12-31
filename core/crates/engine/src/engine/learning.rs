@@ -72,6 +72,7 @@ impl Engine {
     /// 输入场景关闭，离开后恢复（spec §7.5 宿主契约）。
     pub fn set_learning(&mut self, enabled: bool) {
         if !enabled {
+            self.composition.invalidate_segment_learning();
             self.clear_expression_memory();
         }
         let changed = self.learning != enabled;
@@ -210,7 +211,7 @@ impl Engine {
         &mut self,
         segments: Vec<CommittedSegment>,
         last: Option<LastWord>,
-        active_selection: Option<crate::ActiveSelection>,
+        intent: crate::SelectionIntent,
     ) {
         if self.draft_destination {
             self.composition.clear();
@@ -219,7 +220,7 @@ impl Engine {
         }
         self.pending_usage = Some(usage_delta(&segments, EnglishCommitKind::Candidate));
         self.pending_confirmed_expression =
-            self.finish_commit_gated(segments, last, true, active_selection);
+            self.finish_commit_gated(segments, last, true, intent, false);
     }
 
     /// 同 [`Self::finish_commit`]，但 `allow_learning == false` 时跳过学习回调
@@ -230,14 +231,17 @@ impl Engine {
         segments: Vec<CommittedSegment>,
         last: Option<LastWord>,
         allow_learning: bool,
-        active_selection: Option<crate::ActiveSelection>,
+        intent: crate::SelectionIntent,
+        normalized_only: bool,
     ) -> Option<crate::ConfirmedExpression> {
         if self.draft_destination {
             self.composition.clear();
             self.relattice();
             return None;
         }
-        let confirmed = (allow_learning && self.learning)
+        let allow_learning =
+            allow_learning && self.learning && self.composition.can_learn_segments();
+        let confirmed = allow_learning
             .then(|| confirmed_expression(&segments))
             .flatten();
         if confirmed.is_none() {
@@ -245,15 +249,13 @@ impl Engine {
         }
         self.expression_memory.pending = confirmed.clone();
         let context = self.last_commit.as_ref().map(|w| w.text.clone());
-        // 分段提交时，前段和末段的选择都只代表局部，不能给单段计票。
-        let active_selection = active_selection.filter(|_| self.composition.segments.is_empty());
-        // 只有分段、L2 和私有表达可收录。普通整句拆出的 Sentence 段没有 selected 标记。
-        let record_expression = !self.composition.segments.is_empty()
-            || matches!(segments.as_slice(), [segment] if segment.source == SegmentSource::L2Candidate
-                || (segment.source == SegmentSource::Sentence && segment.selected));
+        let (record_expression, active_selection) =
+            confirmed.as_ref().map_or((false, None), |fact| {
+                self.commit_selection(fact, &segments, intent, normalized_only)
+            });
         self.composition.clear();
         self.last_commit = last;
-        if allow_learning && self.learning && self.learner.is_some() {
+        if allow_learning && self.learner.is_some() {
             let joined = joined_word(&segments, &self.lexicon());
             let commit = Commit {
                 segments,
@@ -263,7 +265,9 @@ impl Engine {
             };
             if let Some(learner) = self.learner.as_mut() {
                 if record_expression {
-                    learner.on_commit(&commit);
+                    learner.on_expression_commit(&commit, &|row| {
+                        super::selection::has_static_source(&self.base, &self.config, row)
+                    });
                 } else {
                     learner.on_ordinary_commit(&commit);
                 }

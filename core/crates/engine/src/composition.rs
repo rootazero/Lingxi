@@ -16,7 +16,8 @@ pub struct Segment {
     /// 规范音节（`Lexicon::key_of`），供上屏记录（spec §7.4、§8.1）。
     pub syllables: Vec<u16>,
     pub source: SegmentSource,
-    pub active_selection: Option<crate::ActiveSelection>,
+    /// None when the original selection no longer belongs to a learnable field.
+    pub intent: Option<crate::SelectionIntent>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -60,6 +61,37 @@ impl Composition {
 
     pub fn committed_text(&self) -> String {
         self.segments.iter().map(|s| s.text.as_str()).collect()
+    }
+
+    pub(crate) fn invalidate_segment_learning(&mut self) {
+        for segment in &mut self.segments {
+            segment.intent = None;
+        }
+    }
+
+    pub(crate) fn can_learn_segments(&self) -> bool {
+        self.segments.iter().all(|segment| segment.intent.is_some())
+    }
+
+    pub(crate) fn has_explicit_prefix(&self) -> bool {
+        !self.keys.is_empty()
+            && self
+                .segments
+                .iter()
+                .any(|s| s.intent == Some(crate::SelectionIntent::Explicit))
+    }
+
+    pub(crate) fn full_keys(&self) -> Cow<'_, [u8]> {
+        if self.segments.is_empty() {
+            return Cow::Borrowed(&self.keys);
+        }
+        self.segments
+            .iter()
+            .flat_map(|s| s.keys.iter())
+            .chain(&self.keys)
+            .copied()
+            .collect::<Vec<_>>()
+            .into()
     }
 
     pub fn last_word(&self) -> Option<WordId> {
@@ -164,7 +196,7 @@ impl Composition {
         segment: CommittedSegment,
         last_word: Option<WordId>,
         span: usize,
-        active_selection: Option<crate::ActiveSelection>,
+        intent: Option<crate::SelectionIntent>,
     ) {
         let span = span.min(self.keys.len());
         let rest = self.keys.split_off(span);
@@ -175,7 +207,7 @@ impl Composition {
             keys,
             syllables: segment.syllables,
             source: segment.source,
-            active_selection,
+            intent,
         });
     }
 
@@ -252,14 +284,24 @@ mod tests {
     #[test]
     fn partial_commit_moves_keys_into_a_segment() {
         let mut c = typed(b"nihao");
-        c.commit_partial(seg("你", &[221]), Some(3), 2, None);
+        c.commit_partial(
+            seg("你", &[221]),
+            Some(3),
+            2,
+            Some(crate::SelectionIntent::Explicit),
+        );
         assert_eq!(c.keys, b"hao");
         assert_eq!(c.segments[0].keys, b"ni");
         assert_eq!(c.segments[0].syllables, [221]);
         assert_eq!(c.committed_text(), "你");
         assert_eq!(c.last_word(), Some(3));
         assert_eq!(c.total_keys(), 5);
-        c.commit_partial(seg("好", &[119]), None, 99, None);
+        c.commit_partial(
+            seg("好", &[119]),
+            None,
+            99,
+            Some(crate::SelectionIntent::Explicit),
+        );
         assert!(c.keys.is_empty() && c.segments.len() == 2 && c.last_word().is_none());
         assert_eq!(c.last_segment().map(|s| s.text.as_str()), Some("好"));
     }
@@ -267,8 +309,18 @@ mod tests {
     #[test]
     fn committed_segments_are_all_explicit_selections() {
         let mut c = typed(b"nihao");
-        c.commit_partial(seg("你", &[221]), Some(3), 2, None);
-        c.commit_partial(seg("好", &[119]), Some(4), 3, None);
+        c.commit_partial(
+            seg("你", &[221]),
+            Some(3),
+            2,
+            Some(crate::SelectionIntent::Explicit),
+        );
+        c.commit_partial(
+            seg("好", &[119]),
+            Some(4),
+            3,
+            Some(crate::SelectionIntent::Explicit),
+        );
         let segments = c.committed_segments();
         assert_eq!(segments, [seg("你", &[221]), seg("好", &[119])]);
         assert!(segments.iter().all(|s| s.selected));
@@ -277,7 +329,12 @@ mod tests {
     #[test]
     fn restore_only_when_no_keys_remain() {
         let mut c = typed(b"nihao");
-        c.commit_partial(seg("你", &[221]), Some(3), 2, None);
+        c.commit_partial(
+            seg("你", &[221]),
+            Some(3),
+            2,
+            Some(crate::SelectionIntent::Explicit),
+        );
         assert!(!c.restore_segment());
         while c.pop_key() {}
         assert!(c.restore_segment());
@@ -289,7 +346,12 @@ mod tests {
     #[test]
     fn limit_counts_segment_keys_too() {
         let mut c = typed(b"ab");
-        c.commit_partial(seg("x", &[]), None, 2, None);
+        c.commit_partial(
+            seg("x", &[]),
+            None,
+            2,
+            Some(crate::SelectionIntent::Explicit),
+        );
         assert_eq!(c.push_key(b'c', 2), Push::Truncated);
         c.clear();
         assert!(c.is_empty() && !c.truncated);

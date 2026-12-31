@@ -38,6 +38,8 @@ impl TryFrom<u32> for SelectionThreshold {
 }
 
 impl SelectionThreshold {
+    pub(crate) const ONCE: Self = Self(Some(NonZeroU8::MIN));
+
     /// Votes needed to establish a preference, or `None` when promotion is off.
     pub fn required_votes(self) -> Option<NonZeroU8> {
         self.0

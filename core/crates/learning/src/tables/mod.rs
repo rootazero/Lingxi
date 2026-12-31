@@ -46,15 +46,14 @@ fn saturate(n: usize) -> u32 {
 
 impl Tables {
     pub fn personal_expressions(&self, syllables: &[u16]) -> Vec<engine::PersonalExpression> {
-        let mut rows = self.expressions.query(syllables);
-        if let Some(preferred) = self.preferences.query(&[syllables.to_vec()]).first()
-            && let Some(row) = self.expressions.find(syllables, &preferred.target.text)
-        {
-            rows.retain(|r| r.text != row.text);
-            rows.insert(0, row);
-            rows.truncate(crate::constants::PERSONAL_EXPRESSION_RESULTS);
-        }
-        rows
+        self.expressions.query(syllables)
+    }
+
+    pub(crate) fn ordered_personal_expressions(
+        &self,
+        syllables: &[u16],
+    ) -> Vec<(u64, engine::PersonalExpression)> {
+        self.expressions.ordered(syllables).collect()
     }
 
     pub fn has_statistics(&self) -> bool {
@@ -179,14 +178,14 @@ impl Tables {
 
     /// 一次正向上屏（spec §8.1–§8.3）：tick 加一、计数、n-gram、建词、容量上限、应用待可见性变更。
     pub fn apply(&mut self, commit: &Commit, config: &LearnerConfig) {
-        self.apply_with_admission(commit, config, true);
+        self.apply_with_admission(commit, config, Some(&|_| false));
     }
 
     pub(crate) fn apply_with_admission(
         &mut self,
         commit: &Commit,
         config: &LearnerConfig,
-        admit_expression: bool,
+        has_base: Option<&dyn Fn(&engine::PersonalExpression) -> bool>,
     ) {
         self.tick = self.tick.saturating_add(1);
         self.commit_tick_available = true;
@@ -208,9 +207,19 @@ impl Tables {
         for segment in &commit.segments {
             self.learn_segment(segment, &mut chain, config);
         }
-        if admit_expression && let Some(expression) = &commit.confirmed {
-            self.expressions
-                .confirm(&expression.text, &expression.syllables, self.tick, self.day);
+        if let (Some(has_base), Some(expression)) = (has_base, &commit.confirmed)
+            && let Some(evicted) = self.expressions.confirm(
+                &expression.text,
+                &expression.syllables,
+                self.tick,
+                self.day,
+                &self.preferences,
+            )
+            && self.preferences.references(&evicted)
+            && self.find(&evicted.syllables, &evicted.text).is_none()
+            && !has_base(&evicted)
+        {
+            self.preferences.forget(&evicted);
         }
         if commit.confirmed.is_none() {
             self.learn_joined(commit, config);
@@ -381,12 +390,11 @@ impl Tables {
             |id| self.counts.heat_now(id, self.tick, config.heat_half_life),
             config.user_word_hide_heat,
         )?;
-        let expressions_changed = self.expressions.maintain();
         self.interner.reclaim();
-        Ok(merged || expressions_changed)
+        Ok(merged)
     }
 
-    /// 全部表按文本排序成 TSV 行（落盘内容确定，便于比对）。
+    /// 个人表达按首次收录行序落盘，其余表按稳定键排序。
     pub fn to_rows(&self) -> Rows {
         let text = |id: u32| self.interner.text(id).map(str::to_string);
         let mut words: Vec<WordRow> = self
@@ -415,8 +423,7 @@ impl Tables {
         counts.sort_by(|a, b| a.text.cmp(&b.text));
         let mut ngrams = self.ngram_rows();
         ngrams.sort_by(|a, b| a.context.cmp(&b.context).then(a.word.cmp(&b.word)));
-        let mut expressions: Vec<_> = self.expressions.rows().cloned().collect();
-        expressions.sort_by(|a, b| a.text.cmp(&b.text).then(a.syllables.cmp(&b.syllables)));
+        let expressions: Vec<_> = self.expressions.rows().cloned().collect();
         Rows {
             preferences: self.preferences.rows(),
             expressions,
@@ -464,12 +471,6 @@ impl Tables {
         rows.dated_ngrams
             .sort_by(|a, b| a.context.cmp(&b.context).then(a.word.cmp(&b.word)));
         rows.dated_expressions = self.expressions.dated_rows().collect();
-        rows.dated_expressions.sort_by(|a, b| {
-            a.expression
-                .text
-                .cmp(&b.expression.text)
-                .then(a.expression.syllables.cmp(&b.expression.syllables))
-        });
         rows
     }
 

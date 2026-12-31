@@ -793,12 +793,22 @@ fn explicit_same_reading_segments_never_promote_parts_before_or_after_reload() {
         (head(&reopened), reopened.current_selection_preference())
     );
     assert_eq!(before, ("好".into(), None));
+    type_keys(&mut reopened, "hao");
+    assert_eq!(head(&reopened), "好豪");
     let (rows, report) = learning::tsv::read::load(dir.path());
     assert_eq!(report.skipped_lines, 0);
     assert!(
         rows.preferences
             .iter()
             .all(|row| row.syllables != reading("hao"))
+    );
+    assert_eq!(rows.preferences.len(), 1);
+    let whole = &rows.preferences[0];
+    assert_eq!(whole.text, "好豪");
+    assert_eq!(whole.syllables, reading("hao hao"));
+    assert_eq!(
+        whole.role,
+        learning::preferences::PreferenceRole::Established
     );
 }
 

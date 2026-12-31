@@ -1,6 +1,5 @@
 //! Capture active choice facts at the proven selection boundary, not from segment.selected.
 use super::Engine;
-use crate::commit::confirmed_expression;
 use crate::constants::EXPRESSION_MAX_CHARS;
 use crate::selection::selection_context;
 use crate::{
@@ -113,9 +112,11 @@ impl Engine {
             .filter(|p| {
                 lexicon.find(&p.target.syllables, &p.target.text).is_some()
                     || self.learner.as_ref().is_some_and(|l| {
-                        l.personal_expressions(&p.target.syllables)
+                        l.ordered_personal_expressions(&p.target.syllables)
                             .iter()
-                            .any(|e| e.text == p.target.text && e.syllables == p.target.syllables)
+                            .any(|(_, e)| {
+                                e.text == p.target.text && e.syllables == p.target.syllables
+                            })
                     })
             })
             .map(|p| p.target.clone())
@@ -124,48 +125,166 @@ impl Engine {
         selection_context(readings, &stored, &eligible)
     }
 
-    pub(super) fn prepare_active_selection(
+    /// Resolve the final selection once, while the original keys and surviving locks still exist.
+    pub(super) fn commit_selection(
         &self,
-        intent: SelectionIntent,
+        fact: &crate::ConfirmedExpression,
         segments: &[CommittedSegment],
-        span: usize,
+        intent: SelectionIntent,
         normalized_only: bool,
-    ) -> Option<ActiveSelection> {
-        if intent == SelectionIntent::Passive || !self.learning {
-            return None;
-        }
-        self.learner.as_ref()?;
-        // Reuse the canonical Chinese confirmation boundary (1..=16, Han, valid reading).
-        let confirmed = confirmed_expression(segments)?;
-        let target = SelectionTarget {
-            text: confirmed.text,
-            syllables: confirmed.syllables,
+    ) -> (bool, Option<ActiveSelection>) {
+        let Some(learner) = &self.learner else {
+            return (false, None);
         };
-        if self.draft_destination {
+        let segmented = !self.composition.segments.is_empty();
+        let personal =
+            matches!(segments, [s] if s.source == crate::SegmentSource::Sentence && s.selected);
+        if segmented {
+            if !self.composition.has_explicit_prefix()
+                || segments.len() <= self.composition.segments.len()
+            {
+                return (false, None);
+            }
+        } else if intent == SelectionIntent::Passive {
+            return (personal, None);
+        }
+        let keys = self.composition.full_keys();
+        let ai = matches!(segments, [s] if s.source == crate::SegmentSource::L2Candidate);
+        let admit = if segmented || ai {
+            let existing = self.base_contains(fact, &keys);
+            let admit = !existing && fact.syllables.len() >= crate::constants::EXPRESSION_MIN_CHARS;
+            // A new AI item consumes its first explicit confirmation on admission alone.
+            if ai
+                && !existing
+                && !learner
+                    .ordered_personal_expressions(&fact.syllables)
+                    .iter()
+                    .any(|(_, row)| row.text == fact.text)
+            {
+                return (admit, None);
+            }
+            admit
+        } else {
+            personal
+        };
+        let active = self.whole_selection(fact, &keys, normalized_only, segmented);
+        (admit, active)
+    }
+
+    fn whole_selection(
+        &self,
+        fact: &crate::ConfirmedExpression,
+        keys: &[u8],
+        normalized_only: bool,
+        segmented: bool,
+    ) -> Option<ActiveSelection> {
+        let threshold = self
+            .composition
+            .selection_threshold
+            .unwrap_or(self.selection_threshold);
+        if threshold.is_off() {
             return None;
         }
+        let threshold = if segmented {
+            SelectionThreshold::ONCE
+        } else {
+            threshold
+        };
+        let target = SelectionTarget {
+            text: fact.text.clone(),
+            syllables: fact.syllables.clone(),
+        };
         let mut readings = if normalized_only {
             Vec::new()
         } else {
-            self.exact_selection_readings(self.keys().get(..span)?)
+            self.exact_selection_readings(keys)
         };
-        // Completion/correction chooses the normalized final word, not the raw prefix/misspelling.
         let exact = readings.contains(&target.syllables);
         if !exact {
             readings = vec![target.syllables.clone()];
         }
-        let context = self.selection_context_for_readings(
-            readings,
-            &target,
-            exact && span == self.keys().len(),
-        );
-        ActiveSelection::for_intent(
-            intent,
-            target,
-            context,
-            self.composition
-                .selection_threshold
-                .unwrap_or(self.selection_threshold),
+        let context = self.selection_context_for_readings(readings, &target, exact && !segmented);
+        ActiveSelection::for_intent(SelectionIntent::Explicit, target, context, threshold)
+    }
+
+    fn base_contains(&self, fact: &crate::ConfirmedExpression, keys: &[u8]) -> bool {
+        let scorer = super::engine_scorer(&self.base, &self.learner, &self.config);
+        let lattice = self
+            .composition
+            .segments
+            .is_empty()
+            .then_some(&self.lattice);
+        has_source(
+            &scorer,
+            &self.config,
+            lattice,
+            keys,
+            &fact.syllables,
+            &fact.text,
         )
     }
+}
+
+pub(super) fn has_static_source(
+    base: &crate::Base,
+    config: &crate::EngineConfig,
+    row: &crate::PersonalExpression,
+) -> bool {
+    let mut config = config.clone();
+    config.scheme = crate::InputScheme::QuanPin;
+    let keys = row
+        .syllables
+        .iter()
+        .filter_map(|&s| pinyin::syllable(s))
+        .collect::<Vec<_>>()
+        .join("'");
+    let scorer = super::Scorer::for_search(base, None, &config);
+    has_source(
+        &scorer,
+        &config,
+        None,
+        keys.as_bytes(),
+        &row.syllables,
+        &row.text,
+    )
+}
+
+fn has_source(
+    scorer: &super::Scorer<'_>,
+    config: &crate::EngineConfig,
+    lattice: Option<&super::Lattice>,
+    keys: &[u8],
+    syllables: &[u16],
+    text: &str,
+) -> bool {
+    let lexicon = scorer.lexicon();
+    if lexicon
+        .find(syllables, text)
+        .is_some_and(|id| !lexicon.is_personal_expression(id))
+    {
+        return true;
+    }
+    // The remaining lattice cannot identify a sentence covering a locked prefix.
+    let mut full;
+    let lattice = if let Some(lattice) = lattice {
+        lattice
+    } else {
+        full = super::Lattice::new(super::Context::Start);
+        full.rebuild(scorer, config, keys, super::Context::Start);
+        &full
+    };
+    super::sentences(lattice, &lexicon, keys, super::SENTENCE_ALTERNATIVES)
+        .iter()
+        .any(|sentence| {
+            sentence.text == text
+                && sentence
+                    .parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        crate::candidates::sentence::Part::Word(id) => lexicon.key_of(*id),
+                        _ => None,
+                    })
+                    .flatten()
+                    .eq(syllables.iter().copied())
+        })
 }

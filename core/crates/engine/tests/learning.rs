@@ -752,3 +752,29 @@ fn local_user_word_heat_preserves_the_static_transition() {
     assert_eq!(cold[0], warm[0]);
     assert_eq!(warm[1], cold[1]);
 }
+
+#[test]
+fn explicit_prefix_and_default_tail_emit_only_a_complete_canonical_choice() {
+    let learner = ChoiceRecorder::default();
+    let active = learner.active.clone();
+    let mut engine = Engine::new(Base::from_dictionary(sample_dictionary()), quanpin())
+        .with_learner(Box::new(learner));
+    engine.set_selection_threshold(engine::SelectionThreshold::try_from(4).unwrap());
+    let frame = type_keys(&mut engine, "nihao");
+    let at = frame
+        .candidates
+        .iter()
+        .position(|c| engine.resolve(&c.text) == "你")
+        .unwrap();
+    engine.handle_with_selection_intent(KeyEvent::Select(at as u32), SelectionIntent::Explicit);
+    assert!(active.borrow().is_empty());
+    assert_eq!(
+        engine.handle(KeyEvent::Space).commit.as_deref(),
+        Some("你好")
+    );
+    let votes = active.borrow();
+    assert_eq!(votes.len(), 1);
+    assert_eq!(votes[0].target.text, "你好");
+    assert_eq!(votes[0].target.syllables, syl("ni hao"));
+    assert_eq!(votes[0].threshold.get(), 1);
+}

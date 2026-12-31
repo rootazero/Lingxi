@@ -616,19 +616,18 @@ impl Engine {
             candidate.proof_kind,
             ProofKind::Exact | ProofKind::DeterministicNormalized
         );
-        let active = self.prepare_active_selection(
-            intent,
-            std::slice::from_ref(&selected),
-            self.keys().len(),
-            normalized_only,
-        );
         segments.push(selected);
         self.pending_usage = Some(crate::engine::learning::usage_delta(
             &segments,
             statistics::EnglishCommitKind::Candidate,
         ));
-        let confirmed_expression =
-            self.finish_commit_gated(segments, last, learn && self.learning, active);
+        let confirmed_expression = self.finish_commit_gated(
+            segments,
+            last,
+            learn && self.learning,
+            intent,
+            normalized_only,
+        );
         // token 消费一次性：提交成功后整批注册表失效（重复选择即 Unknown）。
         self.ai_commits.entries.clear();
         let mut frame = self.frame();

@@ -337,6 +337,57 @@ test("resource errors lock real keyboard and candidate selection", async () => {
   expect(app.texts()).toContain("已提交：—");
 });
 
+test("settings shows the application menus and runs their actions inside the window", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", locale: "zh-CN", width: 820, height: 600,
+    host: { params: { appRoot: true, reloadError: "菜单重载" } },
+  });
+  const settings = app.window("main");
+  expect(settings.state()?.contentBounds.size).toEqual({ width: 820, height: 600 });
+  expect(app.texts()).toContain("灵犀偏好设置");
+  expect(app.accessibility("role:toolbar[应用菜单]")?.name).toBe("应用菜单");
+  expect(app.accessibility("灵犀")?.name).toBe("灵犀");
+  await app.press("编辑");
+  expect(app.shows("复制")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.press("灵犀");
+  expect(app.accessibility("role:menuitem[重新读取配置 Ctrl+R]")?.disabled).toBe(false);
+  await app.press("重新读取配置");
+  expect(app.texts()).toContain("配置加载失败：菜单重载");
+  await app.press("窗口");
+  await app.press("输入预览");
+  expect(app.window("input-preview").state()?.focused).toBe(true);
+  expect(app.count("灵犀")).toBe(2);
+  await app.press("应用菜单 >> nth=1 >> 灵犀");
+  await app.press("role:menu >> 设置");
+  expect(settings.state()?.focused).toBe(true);
+});
+
+test("settings menus support the keyboard and retain all shortcuts at minimum size", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 780, height: 540,
+    host: { params: { appRoot: true, reloadError: "快捷键重载" } },
+  });
+  await app.keyboard.press("tab");
+  await app.keyboard.press("right");
+  await app.keyboard.press("right");
+  await app.keyboard.press("enter");
+  expect(app.shows("输入预览")).toBe(true);
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  expect(app.window("input-preview").state()?.focused).toBe(true);
+  await app.window("input-preview").pressClose();
+  await app.keyboard.press("ctrl+shift+p");
+  expect(app.window("input-preview").state()?.focused).toBe(true);
+  await app.keyboard.press("ctrl+,");
+  expect(app.window("main").state()?.focused).toBe(true);
+  await app.keyboard.press("ctrl+r");
+  expect(app.texts()).toContain("配置加载失败：快捷键重载");
+  expect(app.window("main").state()?.contentBounds.size).toEqual({ width: 780, height: 540 });
+  expect(app.layout("id:preferences-page-scroll")?.clipped).toBe(false);
+  expect(app.layout("设置分类：关于")?.clipped).toBe(false);
+});
+
 test("the app opens its settings window, which owns the preview and saves when closed", async () => {
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 820,

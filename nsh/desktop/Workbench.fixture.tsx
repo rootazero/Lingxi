@@ -624,7 +624,7 @@ if (host.params.firstInstall === true) Object.assign(fakeHost, firstInstallBindi
 // `appRoot` mounts what App.tsx does. The other tests add Workbench later, inside the window NSH opens for a root
 // without a `<Window>`, so they cannot tell whether the app opens a window itself.
 mount(() => host.params.appRoot === true ? (
-  <SettingsWindow host={fakeHost} settings={actualSettings} resizeSettingsForMenu={false} capture={captureComponent} libraryDialog={dialogComponent} />
+  <SettingsWindow host={fakeHost} settings={actualSettings} capture={captureComponent} libraryDialog={dialogComponent} />
 ) : (
   <View>
     <CandidateTextMeasurement />
@@ -636,7 +636,7 @@ mount(() => host.params.appRoot === true ? (
     <If when={host.params.observeKeys === true}><Text>processKey calls: {processKeyCount()}</Text></If>
     <If when={host.params.observeKeys === true}><Text>capture session: {observedCaptureSession()} active: {observedCaptureActive() ? "true" : "false"}</Text></If>
     <If when={host.params.observeKeys === true}><Text>capture window: {observedCaptureWindowId()}</Text></If>
-    <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} initialPreviewOpen={host.params.startPreviewClosed !== true} resizeSettingsForMenu={false} capture={captureComponent} libraryDialog={dialogComponent} /></If>
+    <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} initialPreviewOpen={host.params.startPreviewClosed !== true} capture={captureComponent} libraryDialog={dialogComponent} /></If>
   </View>
 ));
 setTimeout(() => ready.set(true), 0);

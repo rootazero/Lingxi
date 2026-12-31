@@ -10,7 +10,7 @@ use std::{ops::Range, rc::Rc};
 use windows::Win32::Foundation::{
     COLORREF, E_FAIL, E_INVALIDARG, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM,
 };
-use windows::Win32::Graphics::Dwm::DwmGetColorizationColor;
+use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -73,7 +73,6 @@ struct WindowState {
     publishing: Cell<bool>,
     painting: Cell<bool>,
     painted: Cell<bool>,
-    shape: Cell<(i32, i32, i32)>,
     palette: Cell<Palette>,
     frame: RefCell<Option<Rc<RefCell<Frame>>>>,
     view: RefCell<Option<Rc<CandidateView>>>,
@@ -125,7 +124,6 @@ impl CandidatePopup {
             publishing: Cell::new(false),
             painting: Cell::new(false),
             painted: Cell::new(false),
-            shape: Cell::new((0, 0, 0)),
             palette: Cell::new(Palette::system()),
             frame: RefCell::new(None),
             view: RefCell::new(None),
@@ -147,6 +145,11 @@ impl CandidatePopup {
             }
             return Err(E_FAIL.into());
         }
+        // Clear any inherited clipping once. DWM owns corners and shadows.
+        unsafe {
+            SetWindowRgn(hwnd, None, false);
+        }
+        state.palette.get().apply(hwnd);
         Ok(Self { state })
     }
 
@@ -403,10 +406,6 @@ impl CandidatePopup {
                 cached = Some(measure);
                 continue;
             }
-            state.update_shape(hwnd, panel_width, height, dpi)?;
-            if !current() {
-                return Err(E_INVALIDARG.into());
-            }
             let name = frame.accessible_name();
             state.frame.replace(Some(Rc::new(RefCell::new(frame))));
             unsafe {
@@ -575,23 +574,6 @@ impl WindowState {
         self.kill_timer(id);
         self.view.borrow().as_ref()?.validate_hit(hit)?;
         Some(PopupCommand::Hit(hit))
-    }
-
-    fn update_shape(&self, hwnd: HWND, width: i32, height: i32, dpi: u32) -> Result<()> {
-        let diameter = scale(12, dpi)?.min(width).min(height);
-        let shape = (width, height, diameter);
-        if self.shape.get() == shape {
-            return Ok(());
-        }
-        let region = unsafe { CreateRoundRectRgn(0, 0, width, height, diameter, diameter) };
-        let region_handle = GdiObject::new(region.into())?;
-        if unsafe { SetWindowRgn(hwnd, Some(region), false) } == 0 {
-            return Err(E_FAIL.into());
-        }
-        // Win32 owns the region after successful SetWindowRgn.
-        std::mem::forget(region_handle);
-        self.shape.set(shape);
-        Ok(())
     }
 
     fn measure_native(
@@ -766,12 +748,14 @@ unsafe extern "system" fn window_proc(
             }
             if message == WM_SETTINGCHANGE {
                 state.palette.set(Palette::system());
+                state.palette.get().apply(hwnd);
             }
             state.hide();
             state.queue_reflow();
         }
-        WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+        WM_THEMECHANGED | WM_SYSCOLORCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
             state.palette.set(Palette::system());
+            state.palette.get().apply(hwnd);
             unsafe {
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
@@ -1717,28 +1701,30 @@ impl Palette {
         .is_ok()
             && contrast.dwFlags.contains(HCF_HIGHCONTRASTON);
         if high_contrast {
-            let system = |index| COLORREF(unsafe { GetSysColor(index) });
-            return Self {
-                background: system(COLOR_WINDOW),
-                outline: system(COLOR_WINDOWTEXT),
-                divider: system(COLOR_WINDOWTEXT),
-                foreground: system(COLOR_WINDOWTEXT),
-                ordinal: system(COLOR_WINDOWTEXT),
-                accent: system(COLOR_HIGHLIGHT),
-                selection: system(COLOR_HIGHLIGHT),
-                selected: system(COLOR_HIGHLIGHT),
-                selected_text: system(COLOR_HIGHLIGHTTEXT),
-                high_contrast: true,
-            };
+            return Self::system_pairs();
         }
-        let rgb = |v: u32| COLORREF(((v & 0xff) << 16) | (v & 0xff00) | ((v >> 16) & 0xff));
-        let dark = light_theme_disabled(w!("AppsUseLightTheme"));
+        let (dark, accent) = match ui_colors() {
+            Ok((background, foreground, accent)) => {
+                if brightness(background).abs_diff(brightness(foreground)) < 64 {
+                    return Self::system_pairs();
+                }
+                (brightness(background) < brightness(foreground), accent)
+            }
+            Err(_) => (
+                light_theme_disabled(w!("AppsUseLightTheme")),
+                system_accent(),
+            ),
+        };
         let (background, outline, divider, foreground, ordinal) = if dark {
             (0x242424u32, 0x686868, 0x3f3f3f, 0xf2f2f2, 0xbdbdbd)
         } else {
             (0xfcfcfc, 0xc7c7c7, 0xe0e0e0, 0x202020, 0x606060)
         };
-        let accent = system_accent();
+        let accent = if brightness(accent).abs_diff(brightness(rgb(background))) < 48 {
+            rgb(foreground)
+        } else {
+            accent
+        };
         Self {
             background: rgb(background),
             outline: rgb(outline),
@@ -1752,6 +1738,23 @@ impl Palette {
             high_contrast: false,
         }
     }
+
+    fn system_pairs() -> Self {
+        let system = |index| COLORREF(unsafe { GetSysColor(index) });
+        Self {
+            background: system(COLOR_WINDOW),
+            outline: system(COLOR_WINDOWTEXT),
+            divider: system(COLOR_WINDOWTEXT),
+            foreground: system(COLOR_WINDOWTEXT),
+            ordinal: system(COLOR_WINDOWTEXT),
+            accent: system(COLOR_HIGHLIGHT),
+            selection: system(COLOR_HIGHLIGHT),
+            selected: system(COLOR_HIGHLIGHT),
+            selected_text: system(COLOR_HIGHLIGHTTEXT),
+            high_contrast: true,
+        }
+    }
+
     fn item_colors(self, selected: bool) -> (COLORREF, COLORREF) {
         if selected {
             let text = if self.high_contrast {
@@ -1764,6 +1767,57 @@ impl Palette {
             (self.ordinal, self.foreground)
         }
     }
+
+    fn apply(self, hwnd: HWND) {
+        self.apply_attributes(|attribute, value| unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                attribute,
+                std::ptr::from_ref(&value).cast(),
+                std::mem::size_of_val(&value) as u32,
+            )
+        });
+    }
+
+    fn apply_attributes(self, mut set: impl FnMut(DWMWINDOWATTRIBUTE, u32) -> Result<()>) {
+        // A rejected attribute leaves the opaque, bordered client area intact.
+        let dark = brightness(self.background) < brightness(self.foreground);
+        for (attribute, value) in [
+            (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0 as u32),
+            (DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(dark)),
+            (DWMWA_BORDER_COLOR, self.outline.0),
+        ] {
+            let _ = set(attribute, value);
+        }
+    }
+}
+
+fn brightness(color: COLORREF) -> u32 {
+    (299 * (color.0 & 255) + 587 * ((color.0 >> 8) & 255) + 114 * ((color.0 >> 16) & 255)) / 1000
+}
+
+fn rgb(value: u32) -> COLORREF {
+    COLORREF(((value & 0xff) << 16) | (value & 0xff00) | ((value >> 16) & 0xff))
+}
+
+fn ui_colors() -> Result<(COLORREF, COLORREF, COLORREF)> {
+    use windows::Win32::System::WinRT::RoActivateInstance;
+    use windows::UI::ViewManagement::{UIColorType, UISettings};
+    use windows_core::{Interface, HSTRING};
+    // Activate directly so an uninitialized host never acquires an implicit MTA.
+    let settings: UISettings =
+        unsafe { RoActivateInstance(&HSTRING::from("Windows.UI.ViewManagement.UISettings")) }?
+            .cast()?;
+    let get = |kind| {
+        settings
+            .GetColorValue(kind)
+            .map(|color| COLORREF(u32::from_le_bytes([color.R, color.G, color.B, 0])))
+    };
+    Ok((
+        get(UIColorType::Background)?,
+        get(UIColorType::Foreground)?,
+        get(UIColorType::Accent)?,
+    ))
 }
 
 /// The system accent color, with the classic highlight color as the fallback.
@@ -1771,7 +1825,7 @@ fn system_accent() -> COLORREF {
     let mut color = 0u32;
     let mut opaque = windows_core::BOOL(0);
     if unsafe { DwmGetColorizationColor(&mut color, &mut opaque) }.is_ok() && color != 0 {
-        return COLORREF(color);
+        return rgb(color);
     }
     COLORREF(unsafe { GetSysColor(COLOR_HIGHLIGHT) })
 }
@@ -1783,7 +1837,7 @@ fn mix(accent: COLORREF, background: COLORREF, weight: u32) -> COLORREF {
         let background = (background.0 >> shift) & 0xff;
         (accent * weight + background * (100 - weight)) / 100
     };
-    COLORREF(channel(16) | (channel(8) << 8) | (channel(0) << 16))
+    COLORREF(channel(0) | (channel(8) << 8) | (channel(16) << 16))
 }
 
 #[cfg(test)]
@@ -2315,4 +2369,13 @@ fn rejected_owner_dpi_switch_discards_timer_without_dispatch() {
     };
     assert_eq!(popup.state.reflow_timer.get(), 0);
     assert_eq!(calls.get(), 0);
+}
+
+#[cfg(test)]
+#[test]
+fn candidate_popup_converts_argb_and_blends_in_colorref_order() {
+    let accent = rgb(0xff1234ab);
+    assert_eq!(accent, COLORREF(0xab3412));
+    assert_eq!(mix(accent, COLORREF(0), 100), accent);
+    assert_eq!(mix(accent, COLORREF(0), 50), COLORREF(0x551a09));
 }

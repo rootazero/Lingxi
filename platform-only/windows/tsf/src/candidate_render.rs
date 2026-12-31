@@ -656,6 +656,22 @@ mod tests {
                 high_contrast: true,
                 ..colors
             };
+            let mut requests = Vec::new();
+            contrast.apply_attributes(|attribute, _| {
+                requests.push(attribute);
+                Err(E_FAIL.into())
+            });
+            use windows::Win32::Graphics::Dwm::{
+                DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+            };
+            assert_eq!(
+                requests,
+                [
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE,
+                    DWMWA_BORDER_COLOR
+                ]
+            );
             let pixels = offscreen_pixels(hwnd, &long, contrast);
             assert!(pixels.contains(&black.0) && pixels.iter().any(|&pixel| pixel != black.0));
         }

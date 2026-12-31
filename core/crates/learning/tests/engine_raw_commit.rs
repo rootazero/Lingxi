@@ -116,10 +116,8 @@ fn each_edit_family_commits_and_learns_the_canonical_word() {
         let dir = tempfile::tempdir().unwrap();
         let mut engine = engine_on(dir.path());
         type_keys(&mut engine, raw);
-        assert_eq!(
-            select_text(&mut engine, "中国").commit.as_deref(),
-            Some("中国")
-        );
+        let frame = select_text(&mut engine, "中国");
+        assert_eq!(frame.commit.as_deref(), Some("中国"));
         assert!(engine.keys().is_empty());
         engine.persist().unwrap();
         let learner = FileLearner::open(dir.path(), LearnerConfig::default());
@@ -131,12 +129,12 @@ fn each_edit_family_commits_and_learns_the_canonical_word() {
             learner.table_sizes()
         );
         let reading = ["zhong", "guo"].map(|s| syllable_id(s).unwrap());
+        assert_eq!(frame.confirmed_expression.unwrap().syllables, reading);
+        assert!(learner.personal_expressions(&reading).is_empty());
         assert!(
             learner
                 .user_words()
-                .unwrap()
-                .find(&reading, "中国")
-                .is_some()
+                .is_none_or(|words| words.find(&reading, "中国").is_none())
         );
     }
 }

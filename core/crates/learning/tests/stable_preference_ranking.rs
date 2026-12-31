@@ -558,3 +558,82 @@ fn unpreferred_personal_expression_cannot_displace_a_rare_exact_word() {
         CandidateKind::PersonalExpression { .. }
     ));
 }
+
+#[test]
+fn new_expression_preserves_the_static_emoji_and_word_order() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("expressions-v1.tsv"),
+        "# learning v1 tick=1\nhao hao\t浩浩\t1\t1\n",
+    )
+    .unwrap();
+    let build = || {
+        let emoji = engine::emoji::EmojiIndex::parse(&format!(
+            "{}\n好好\t👌\n",
+            engine::emoji::EMOJI_RESOURCE_HEADER
+        ))
+        .unwrap();
+        Engine::new(
+            Base::from_tsv("好好\thao hao\t100\n豪豪\thao hao\t10\n")
+                .unwrap()
+                .with_emoji(emoji),
+            EngineConfig::new(InputScheme::QuanPin),
+        )
+    };
+    let mut cold = build();
+    type_keys(&mut cold, "haohao");
+    let mut e = build().with_learner(Box::new(FileLearner::open(
+        dir.path(),
+        LearnerConfig::default(),
+    )));
+    type_keys(&mut e, "haohao");
+    let mut after = e.candidates(0, usize::MAX);
+    assert_eq!(
+        after.iter().map(|c| e.resolve(&c.text)).collect::<Vec<_>>(),
+        ["好好", "浩浩", "豪豪", "👌"]
+    );
+    assert!(matches!(
+        after.remove(1).kind,
+        CandidateKind::PersonalExpression { .. }
+    ));
+    assert_eq!(after, cold.candidates(0, usize::MAX));
+}
+
+#[test]
+fn ordinary_passive_and_pending_selections_do_not_create_expression_aliases() {
+    for (tsv, kind) in [
+        ("我\two\t100\n爱\tai\t100\n", CandidateKind::Sentence),
+        ("我爱\two ai\t100\n", CandidateKind::Word),
+    ] {
+        for intent in [SelectionIntent::Passive, SelectionIntent::Explicit] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut e = Engine::new(
+                Base::from_tsv(tsv).unwrap(),
+                EngineConfig::new(InputScheme::QuanPin),
+            )
+            .with_learner(Box::new(FileLearner::open(
+                dir.path(),
+                LearnerConfig::default(),
+            )));
+            e.set_selection_threshold(SelectionThreshold::try_from(2).unwrap());
+            type_keys(&mut e, "woai");
+            assert_eq!(e.frame().candidates[0].kind, kind);
+            let frame = e.handle_with_selection_intent(KeyEvent::Select(0), intent);
+            assert_eq!(frame.commit.as_deref(), Some("我爱"));
+            assert_eq!(
+                frame.confirmed_expression.unwrap().syllables,
+                reading("wo ai")
+            );
+            e.persist().unwrap();
+            let (rows, report) = learning::tsv::read::load(dir.path());
+            assert_eq!(report, learning::LoadReport::default());
+            assert_eq!(rows.tick, 1);
+            assert!(!rows.counts.is_empty() && !rows.ngrams.is_empty());
+            assert_eq!(
+                rows.preferences.len(),
+                usize::from(intent == SelectionIntent::Explicit)
+            );
+            assert!(rows.expressions.is_empty(), "{kind:?} {intent:?}");
+        }
+    }
+}

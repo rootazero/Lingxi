@@ -421,3 +421,29 @@ fn selection_preserves_committed_prefix_and_paused_learning() {
     assert_eq!(frame.commit.as_deref(), Some("我好好"));
     assert_eq!(engine.learning_statistics().tick, 1);
 }
+
+#[test]
+fn an_unpreferred_expression_follows_an_abbreviated_base_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    confirm(&mut learner, "西安", "xi an");
+    let build = || {
+        let config = EngineConfig::new(InputScheme::QuanPin);
+        Engine::new(Base::from_tsv("西阿南\txi a nan\t100\n").unwrap(), config)
+    };
+    let mut cold = build();
+    type_keys(&mut cold, "xian");
+    let base = cold.candidates(0, usize::MAX);
+    assert_eq!(base[0].kind, CandidateKind::Word);
+    assert_eq!(cold.resolve(&base[0].text), "西阿南");
+    let mut e = build().with_learner(Box::new(learner));
+    type_keys(&mut e, "xian");
+    let mut after = e.candidates(0, usize::MAX);
+    assert_eq!(after[0], base[0]);
+    assert_eq!(e.resolve(&after[1].text), "西安");
+    assert!(matches!(
+        after.remove(1).kind,
+        CandidateKind::PersonalExpression { .. }
+    ));
+    assert_eq!(after, base);
+}

@@ -392,24 +392,7 @@ fn stable_archive_order() {
         assert_same_order(&pages, &replay_pages(&archive, &reopened, PHRASE), "reopen");
         let name = "fu ni qi shou gao";
         let cold = join_pages(&archive, "", "", name);
-        let dir = tempfile::tempdir().unwrap();
-        let seed = archive.open(Some(dir.path()));
-        explicit_pick(&seed, &archive.keys("qi shou"), "起手");
-        save_learning(&seed);
-        let rows = learning_rows(dir.path());
-        assert_eq!(rows.dated_expressions.len(), 1);
-        let isolated = learning::tsv::Rows {
-            tick: rows.tick,
-            day: rows.day,
-            dated_expressions: rows.dated_expressions,
-            ..Default::default()
-        };
-        let local = tempfile::tempdir().unwrap();
-        assert_eq!(
-            learning::tsv::generation::persist(local.path(), &isolated).unwrap(),
-            0
-        );
-        assert_eq!(learning_rows(local.path()).expressions.len(), 1);
+        let local = restored_qishou();
         let host = archive.open(Some(local.path()));
         assert_same_order(&cold, &replay_pages(&archive, &host, name), "expression");
     }
@@ -662,28 +645,46 @@ fn archived_local_learning_replay() {
     }
 }
 
+// Restore the historical control explicitly. A single ordinary pick no longer creates it.
+fn restored_qishou() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("expressions-v1.tsv"),
+        "# learning v1 tick=1\nqi shou\t起手\t1\t1\n",
+    )
+    .unwrap();
+    let rows = learning_rows(dir.path());
+    assert_eq!(rows.expressions.len(), 1);
+    assert_eq!(rows.expressions[0].syllables, reading_ids("qi shou"));
+    assert!(rows.counts.is_empty() && rows.ngrams.is_empty() && rows.preferences.is_empty());
+    dir
+}
+
 fn isolate_local_learning(rows: &learning::tsv::Rows, archive: &Archive, cold: &[ReplayPage]) {
     use learning::tsv::{Rows, generation::persist};
     assert_eq!(rows.counts.len(), 1);
     assert_eq!(rows.ngrams.len(), 1);
-    assert_eq!(rows.expressions.len(), 1);
+    assert!(rows.expressions.is_empty());
     assert!(rows.words.is_empty());
     // Keep each table's timestamps and the original commit tick. No votes are copied.
     for mode in ["counts", "ngram", "expression"] {
-        let mut isolated = Rows {
-            tick: rows.tick,
-            day: rows.day,
-            ..Rows::default()
+        let dir = if mode == "expression" {
+            restored_qishou()
+        } else {
+            let mut isolated = Rows {
+                tick: rows.tick,
+                day: rows.day,
+                ..Rows::default()
+            };
+            if mode == "counts" {
+                isolated.dated_counts.clone_from(&rows.dated_counts);
+            } else {
+                isolated.dated_ngrams.clone_from(&rows.dated_ngrams);
+            }
+            let dir = tempfile::tempdir().unwrap();
+            assert_eq!(persist(dir.path(), &isolated).unwrap(), 0);
+            dir
         };
-        match mode {
-            "counts" => isolated.dated_counts.clone_from(&rows.dated_counts),
-            "ngram" => isolated.dated_ngrams.clone_from(&rows.dated_ngrams),
-            _ => isolated
-                .dated_expressions
-                .clone_from(&rows.dated_expressions),
-        }
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(persist(dir.path(), &isolated).unwrap(), 0);
         let loaded = learning_rows(dir.path());
         assert_eq!(
             loaded.counts.len() + loaded.ngrams.len() + loaded.expressions.len(),
@@ -764,6 +765,31 @@ fn archived_segmented_choices_commit_the_whole_input() {
                     .iter()
                     .any(|e| e.text == page.commit && e.syllables == reading_ids(reading))
             );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires explicit LINGXI_ACCURACY_DICT with base.lx and domain.lx"]
+fn passive_sentence_preserves_every_partial_and_complete_page() {
+    let root = archive_path();
+    for domain in [false, true] {
+        let archive = Archive {
+            root: &root,
+            domain,
+            scheme: 0,
+        };
+        for reading in ["daoshiwotongzhin", "daoshiwotongzhini"] {
+            let cold = join_pages(&archive, "", "", reading);
+            let dir = tempfile::tempdir().unwrap();
+            let host = archive.open(Some(dir.path()));
+            learn_once(&host, &archive.keys(PHRASE), "倒是我通知你");
+            let current = replay_pages(&archive, &host, reading);
+            assert_same_order(&cold, &current, "same_reading_learn_context");
+            drop(host);
+            let reopened = archive.open(Some(dir.path()));
+            let saved = replay_pages(&archive, &reopened, reading);
+            assert_same_order(&cold, &saved, "same_reading_reopen");
         }
     }
 }

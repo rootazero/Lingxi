@@ -71,22 +71,22 @@ fn explicit_select_votes_once() {
 }
 
 #[test]
-fn passive_space_still_learns_expression_without_vote() {
+fn passive_space_preserves_the_reading_and_stats_without_an_alias_or_vote() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = engine(dir.path(), "quanpin");
     type_keys(&mut e, "nihao");
-    let committed = e.handle(KeyEvent::Space).commit.unwrap();
+    let frame = e.handle(KeyEvent::Space);
+    assert_eq!(frame.commit.as_deref(), Some("你好"));
     assert!(rows(&mut e, dir.path()).is_empty());
     let l = FileLearner::open(dir.path(), LearnerConfig::default());
     assert_eq!(l.tick(), 1);
-    assert_eq!(
-        l.personal_expressions(&[
-            engine::syllable_id("ni").unwrap(),
-            engine::syllable_id("hao").unwrap()
-        ])[0]
-            .text,
-        committed
-    );
+    let reading = [
+        engine::syllable_id("ni").unwrap(),
+        engine::syllable_id("hao").unwrap(),
+    ];
+    assert_eq!(frame.confirmed_expression.unwrap().syllables, reading);
+    assert!(l.weight("你好") > 0.0);
+    assert!(l.personal_expressions(&reading).is_empty());
 }
 
 #[test]

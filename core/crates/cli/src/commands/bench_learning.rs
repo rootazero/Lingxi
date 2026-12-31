@@ -127,6 +127,10 @@ impl Learner for MeasuredLearner {
         self.inner.on_commit(commit);
     }
 
+    fn on_ordinary_commit(&mut self, commit: &Commit) {
+        self.inner.on_ordinary_commit(commit);
+    }
+
     fn persist_hint(&self) -> bool {
         self.inner.persist_hint()
     }

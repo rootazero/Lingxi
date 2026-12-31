@@ -175,6 +175,15 @@ impl Tables {
 
     /// 一次正向上屏（spec §8.1–§8.3）：tick 加一、计数、n-gram、建词、容量上限、应用待可见性变更。
     pub fn apply(&mut self, commit: &Commit, config: &LearnerConfig) {
+        self.apply_with_admission(commit, config, true);
+    }
+
+    pub(crate) fn apply_with_admission(
+        &mut self,
+        commit: &Commit,
+        config: &LearnerConfig,
+        admit_expression: bool,
+    ) {
         self.tick = self.tick.saturating_add(1);
         if let Some(day) = self.day {
             self.counts.set_day(day, self.tick, config.heat_half_life);
@@ -201,8 +210,14 @@ impl Tables {
         if let Some(expression) = &commit.confirmed {
             self.preferences
                 .refresh_passive(&expression.syllables, &expression.text, self.tick);
-            self.expressions
-                .confirm(&expression.text, &expression.syllables, self.tick, self.day);
+            if admit_expression {
+                self.expressions.confirm(
+                    &expression.text,
+                    &expression.syllables,
+                    self.tick,
+                    self.day,
+                );
+            }
         }
         if commit.confirmed.is_none() {
             self.learn_joined(commit, config);

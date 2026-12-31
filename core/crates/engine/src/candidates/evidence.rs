@@ -330,23 +330,8 @@ pub(crate) fn sort_and_dedupe(entries: Vec<CandidateEvidence>) -> Vec<CandidateE
         .filter_map(|(index, entry)| keep[index].then_some(entry))
         .collect::<Vec<_>>();
     sort_evidence(&mut entries);
-    let personal: Vec<_> = entries
-        .extract_if(.., |entry| {
-            matches!(
-                entry.candidate.kind,
-                CandidateKind::PersonalExpression { .. }
-            ) && entry.coverage.full
-                && entry.coverage.exact_reading
-        })
-        .collect();
     prefer_reliable_phrase(&mut entries);
     expose_leading_prefix(&mut entries);
-    if !personal.is_empty() {
-        let at = usize::from(entries.first().is_some_and(|entry| {
-            entry.coverage.full && entry.coverage.exact_reading && entry.coverage.complete
-        }));
-        entries.splice(at..at, personal);
-    }
     entries
 }
 
@@ -392,11 +377,17 @@ pub(crate) fn sort_and_place_resources(
     let mut english = Vec::new();
     let mut emoji = Vec::new();
     let mut core = Vec::new();
+    let mut personal = Vec::new();
     for entry in entries {
         match entry.candidate.kind {
             CandidateKind::Raw => raw.push(entry),
             CandidateKind::English => english.push(entry),
             CandidateKind::Emoji => emoji.push(entry),
+            CandidateKind::PersonalExpression { .. }
+                if entry.coverage.full && entry.coverage.exact_reading =>
+            {
+                personal.push(entry)
+            }
             _ => core.push(entry),
         }
     }
@@ -434,6 +425,14 @@ pub(crate) fn sort_and_place_resources(
             continue;
         };
         output.insert(usize::min(2, output.len()), entry);
+    }
+    // Resolve static anchors before adding new expressions. A matching base row already
+    // owns its slot, including the identity used for selection.
+    if !personal.is_empty() {
+        let at = usize::from(!output.is_empty());
+        let mut additions = sort_and_dedupe(personal);
+        additions.retain(|entry| !output.iter().any(|base| base.text() == entry.text()));
+        output.splice(at..at, additions);
     }
     // An explicit win moves only its own identity, after all static placement rules.
     if let Some(index) = output

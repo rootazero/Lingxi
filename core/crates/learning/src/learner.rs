@@ -129,6 +129,11 @@ impl FileLearner {
         Ok(had_statistics)
     }
 
+    fn mark_commit(&mut self) {
+        self.needs_persist = true;
+        self.since_persist = self.since_persist.saturating_add(1);
+    }
+
     /// 加载没完成时不允许覆盖磁盘数据（与 `persist` 同一道闸）。
     fn refuse_when_load_blocked(&self) -> Result<(), LearnError> {
         if self.report.blocked_files.is_empty() {
@@ -202,9 +207,14 @@ impl Learner for FileLearner {
     }
 
     fn on_commit(&mut self, commit: &Commit) {
-        self.needs_persist = true;
         self.tables.apply(commit, &self.config);
-        self.since_persist = self.since_persist.saturating_add(1);
+        self.mark_commit();
+    }
+
+    fn on_ordinary_commit(&mut self, commit: &Commit) {
+        self.tables
+            .apply_with_admission(commit, &self.config, false);
+        self.mark_commit();
     }
 
     fn persist_hint(&self) -> bool {

@@ -222,7 +222,7 @@ impl Engine {
             self.finish_commit_gated(segments, last, true, active_selection);
     }
 
-    /// 同 [`Self::finish_commit`]，但 `allow_learning == false` 时跳过 `Learner::on_commit`
+    /// 同 [`Self::finish_commit`]，但 `allow_learning == false` 时跳过学习回调
     /// 与脏标记：合成清空、末词、`settle` 等 Track A 收尾照旧。L2 候选默认走这条路径，
     /// 只有宿主显式上报用户学习开关（且引擎学习本身开启）才允许把 AI 词写进学习层。
     pub(super) fn finish_commit_gated(
@@ -252,6 +252,10 @@ impl Engine {
             .filter_map(|segment| segment.active_selection.clone())
             .chain(active_selection)
             .collect();
+        // 只有分段、L2 和私有表达可收录。普通整句拆出的 Sentence 段没有 selected 标记。
+        let record_expression = !self.composition.segments.is_empty()
+            || matches!(segments.as_slice(), [segment] if segment.source == SegmentSource::L2Candidate
+                || (segment.source == SegmentSource::Sentence && segment.selected));
         self.composition.clear();
         self.last_commit = last;
         if allow_learning && self.learning && self.learner.is_some() {
@@ -263,7 +267,11 @@ impl Engine {
                 confirmed: confirmed.clone(),
             };
             if let Some(learner) = self.learner.as_mut() {
-                learner.on_commit(&commit);
+                if record_expression {
+                    learner.on_commit(&commit);
+                } else {
+                    learner.on_ordinary_commit(&commit);
+                }
                 learner.on_active_selections(&active_selections);
             }
             self.dirty = true;

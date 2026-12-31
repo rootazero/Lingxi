@@ -51,6 +51,11 @@ pub trait Learner {
     fn personal_log_prob(&self, context: &[&str], word: &str) -> Option<(f32, f32)>;
     /// 一次正向上屏；只在学习开启时由引擎调用，逻辑 tick 在实现里加一。
     fn on_commit(&mut self, commit: &Commit);
+    /// A base candidate still carries its reading proof and statistics, but must not
+    /// create an expression alias. Learners with expression storage override this.
+    fn on_ordinary_commit(&mut self, commit: &Commit) {
+        self.on_commit(commit);
+    }
     /// 自上次 `persist` 起累计上屏数达到阈值。
     fn persist_hint(&self) -> bool;
     /// 学习统计的只读快照（settings UI Task 6）。默认实现返回 `None`：不认识统计的

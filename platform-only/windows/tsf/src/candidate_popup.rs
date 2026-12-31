@@ -663,7 +663,7 @@ unsafe extern "system" fn window_proc(
         }
         WM_PAINT => {
             if state.painting.replace(true) {
-                let reflow = !state.publishing.get() && state.view.borrow().is_some();
+                let reflow = !state.publishing.get() && state.frame.borrow().is_some();
                 state.clear_frame();
                 if reflow {
                     state.queue_reflow();
@@ -680,7 +680,7 @@ unsafe extern "system" fn window_proc(
             state.painting.set(false);
             if !painted || !ended || state.retry_gdi.get() || state.frame.borrow().is_none() {
                 let reflow = !state.publishing.get()
-                    && (state.retry_gdi.get() || state.view.borrow().is_some());
+                    && (state.retry_gdi.get() || state.frame.borrow().is_some());
                 state.clear_frame();
                 if reflow {
                     state.queue_reflow();
@@ -1392,6 +1392,8 @@ impl PreparedL1Popup {
 struct Frame {
     native: Option<Rc<RenderedText>>,
     layout: PopupLayout,
+    // Supplements appended later may occupy the space under the expand control.
+    l1_cells: usize,
     items: Vec<PopupItem>,
     word_ellipses: Vec<Option<RECT>>,
     pinyin: Vec<u16>,
@@ -1410,6 +1412,7 @@ impl Frame {
         dpi: u32,
     ) -> Result<Self> {
         Ok(Self {
+            l1_cells: layout.cells.len(),
             layout,
             items,
             word_ellipses: Vec::new(),
@@ -1458,7 +1461,10 @@ impl Frame {
     }
 
     fn divider(&self) -> Option<RECT> {
-        chevron_divider(self.chevron.map(|(rect, _)| rect), &self.layout.cells)
+        chevron_divider(
+            self.chevron.map(|(rect, _)| rect),
+            &self.layout.cells[..self.l1_cells],
+        )
     }
 
     fn chevron_points(&self) -> Option<[windows::Win32::Foundation::POINT; 3]> {

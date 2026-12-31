@@ -357,10 +357,30 @@ test("settings shows the application menus and runs their actions inside the win
   await app.press("窗口");
   await app.press("输入预览");
   expect(app.window("input-preview").state()?.focused).toBe(true);
-  expect(app.count("灵犀")).toBe(2);
-  await app.press("应用菜单 >> nth=1 >> 灵犀");
-  await app.press("role:menu >> 设置");
+  expect(app.texts()).toContain("灵犀输入预览");
+  expect(app.count("role:toolbar[应用菜单]")).toBe(1);
+  expect(app.count("id:灵犀输入预览")).toBe(1);
+  expect(app.count("id:灵犀输入预览 >> role:toolbar[应用菜单]")).toBe(0);
+  expect(app.count("id:灵犀偏好设置 >> role:toolbar[应用菜单]")).toBe(1);
+  expect(app.count("灵犀")).toBe(1);
+  await app.press("输入预览内容 >> 设置");
   expect(settings.state()?.focused).toBe(true);
+});
+
+test("preview reload shortcut preserves the pending composition during controlled capture", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 820, height: 600,
+    host: { params: { controlledCapture: true, observeKeys: true }, handlers: { reloadConfig: null } },
+  });
+  expect(app.window("input-preview").state()?.focused).toBe(true);
+  expect(app.texts()).toContain("capture session: 1 active: true");
+  expect(app.texts()).toContain("编码：nihao");
+  await app.keyboard.press("ctrl+r");
+  expect(app.host.posts().filter((post) => post.name === "reloadConfig").length).toBe(1);
+  expect(app.window("input-preview").state()?.focused).toBe(true);
+  expect(app.texts()).toContain("processKey calls: 0");
+  expect(app.texts()).toContain("编码：nihao");
+  expect(app.texts()).toContain("已提交：—");
 });
 
 test("settings menus support the keyboard and retain all shortcuts at minimum size", async () => {

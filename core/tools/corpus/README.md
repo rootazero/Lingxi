@@ -17,6 +17,16 @@ uv run --directory tools/corpus python -m corpus.cli download --sources sources.
 独立验收样本和预定种子执行 `python -m corpus.accuracy_matrix rows.json --seed SEED`，将输出另存为新版清单。
 两侧均按该版本生成证据并用 `--assess` 配对，禁止回填旧清单、替换摘要或将开发样本转入验收。
 
+在仓库根目录通过 `lingxi_guarded_cargo build -p lx-build` 构建本机工具。语料测试默认读取
+`target/debug/lx-build`，可用 `LXB` 指定其他已构建的绝对路径。进入 `core/tools/corpus` 后执行
+`python -m corpus.accuracy_matrix --assess baseline.json candidate.json manifest.json --lx-build ../../../target/debug/lx-build`。
+程序逐方案调用 `lx-build syllable-table --scheme 方案名`，命令失败、空表或格式错误均停止。
+直接调用 `assess(baseline, candidate, manifest, tables)` 时，用 `syllable_tables(lx_build)` 从独立工具取表，禁止从两侧报告取表。
+
+验收行按冻结音节拼接全拼并核对全拼规范键。全拼实际按键须等于全拼，七种双拼实际按键须逐键匹配各自的编码，
+小鹤还须核对小鹤规范键。缺表、缺音节、跳过的验收行均拒绝。留出集没有相应的冻结音节，沿用配对和分数检查。
+评测报告不含加载时的词库摘要，评测后同时替换文件和声明无法发现。`focus` 回放行不含词库文件身份。
+
 ## 词表转换（lexicon）
 
 把下载好的原始词表转成「去重 + 分类」的 TSV：两列 `text<TAB>categories`，UTF-8 / LF / 无表头，按 `text` 的 UTF-8 字节序排序。一个词只出现一次，并携带它命中的全部类别。

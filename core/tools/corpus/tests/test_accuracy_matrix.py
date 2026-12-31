@@ -1,7 +1,10 @@
+from functools import cache
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 
 import pytest
 
@@ -160,6 +163,14 @@ def test_ablation_rejects_misplaced_group_report(tmp_path, key):
         accuracy_matrix._eval_report(tmp_path, "name", "both", "hand", "quanpin", None, None)
 
 
+LX_BUILD = Path(os.environ.get("LXB", Path(__file__).resolve().parents[4] / "target/debug/lx-build"))
+
+
+@cache
+def tables():
+    return accuracy_matrix.syllable_tables(LX_BUILD)
+
+
 def dictionary_file(path):
     return dict(path=str(path), sha256=sha256(path.read_bytes()).hexdigest())
 
@@ -247,7 +258,7 @@ def gate_fixture(buckets=accuracy_matrix.BUCKETS):
 
 def test_missing_bucket_cannot_pass():
     baseline, candidate, manifest = gate_fixture(("name", "homophone"))
-    report = accuracy_matrix.assess(baseline, candidate, manifest)
+    report = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not report["eligible"]
     assert any("phrase" in reason for reason in report["reasons"])
 
@@ -257,13 +268,13 @@ def test_one_scheme_regression_blocks_default():
     candidate["reports"]["abc"]["base"]["wiki"] = evaluation(
         "abc", "base", candidate["rows"][:1], [False], "heldout-wiki.tsv"
     )
-    report = accuracy_matrix.assess(baseline, candidate, manifest)
+    report = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not report["eligible"]
     assert any("abc/base/wiki" in reason for reason in report["reasons"])
 
 
 def test_all_buckets_paired_and_significant_can_pass():
-    report = accuracy_matrix.assess(*gate_fixture())
+    report = accuracy_matrix.assess(*gate_fixture(), tables())
     assert report["eligible"] and not report["reasons"]
     assert len(report["matrix"]) == 16
     for cell in report["matrix"]:
@@ -333,7 +344,7 @@ def test_incomplete_or_unsafe_evidence_blocks_default(fault):
         cell["wiki"]["domain"] = "domain.lx"
     elif fault == "wrong_set":
         cell["lccc"] = cell["wiki"]
-    report = accuracy_matrix.assess(baseline, candidate, manifest)
+    report = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not report["eligible"] and report["reasons"]
     if fault == "protection":
         item = next(row for row in report["matrix"] if row["scheme"] == "abc" and row["dictionary"] == "base")
@@ -342,7 +353,7 @@ def test_incomplete_or_unsafe_evidence_blocks_default(fault):
 
 def test_averages_without_rows_cannot_pass():
     baseline, _, manifest = gate_fixture()
-    assert not accuracy_matrix.assess(baseline, {"top1": 1.0}, manifest)["eligible"]
+    assert not accuracy_matrix.assess(baseline, {"top1": 1.0}, manifest, tables())["eligible"]
 
 
 def test_frozen_script_must_still_match_the_current_scorer():
@@ -351,13 +362,11 @@ def test_frozen_script_must_still_match_the_current_scorer():
     manifest.pop("sha256")
     manifest["sha256"] = accuracy_matrix._digest(manifest)
     baseline["manifest_sha256"] = candidate["manifest_sha256"] = manifest["sha256"]
-    report = accuracy_matrix.assess(baseline, candidate, manifest)
+    report = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not report["eligible"] and any("scripts" in reason for reason in report["reasons"])
 
 
 def test_cli_assessment_keeps_regression_lines_private(tmp_path):
-    import sys
-
     baseline, candidate, manifest = gate_fixture()
     candidate["reports"]["abc"]["base"]["wiki"] = evaluation(
         "abc", "base", candidate["rows"][:1], [False], "heldout-wiki.tsv"
@@ -367,7 +376,10 @@ def test_cli_assessment_keeps_regression_lines_private(tmp_path):
         path = tmp_path / f"{name}.json"
         path.write_text(json.dumps(data))
         paths.append(path)
-    output = subprocess.check_output([sys.executable, "-m", "corpus.accuracy_matrix", "--assess", *paths])
+    command = [sys.executable, "-m", "corpus.accuracy_matrix", "--assess", *paths]
+    missing = subprocess.run(command, capture_output=True)
+    assert missing.returncode and b"--lx-build" in missing.stderr
+    output = subprocess.check_output([*command, "--lx-build", LX_BUILD])
     report = json.loads(output)
     assert not report["eligible"]
     assert not any(text in json.dumps(report, ensure_ascii=False) for text in ("一", "乙", "yi"))
@@ -383,7 +395,7 @@ def test_character_only_holdout_loss_blocks_default():
             hypothesis=hypothesis, reference="星云", matched=matched, ref_chars=2, exact=False, typed_keys="xkyy"
         )
         result["totals"].update(ref_chars=2, matched=matched, exact=0)
-    report = accuracy_matrix.assess(baseline, candidate, manifest)
+    report = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not report["eligible"]
     assert report["reasons"] == ["ziguang/base+domain/lccc: delta_chars regression"]
 
@@ -400,7 +412,7 @@ def test_reported_homophone_losing_first_after_prefix_blocks_default():
                     row["data_row"] += 1  # development row sorts first, never goes into acceptance
                 cell["focus"].extend([dict(row, case="contrast") for row in cell["focus"][:4]])
     baseline["reports"]["abc"]["base"]["focus"][-3].update(initial_rank=1, retyped_rank=1, selected_rank=1)
-    report = accuracy_matrix.assess(baseline, candidate, manifest)
+    report = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not report["eligible"]
     assert report["reasons"] == ["abc/base/focus: protection regression"]
     item = next(row for row in report["matrix"] if row["scheme"] == "abc" and row["dictionary"] == "base")
@@ -414,7 +426,7 @@ def test_dictionary_report_must_match_declaration(dataset, field):
     baseline, candidate, manifest = gate_fixture()
     report = candidate["reports"]["abc"]["base+domain"][dataset]
     report[field] = 1 if field == "domain_bytes" else "other.lx"
-    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    result = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not result["eligible"]
     assert f"abc/base+domain/{dataset}: missing or invalid paired results" in result["reasons"]
 
@@ -429,7 +441,7 @@ def test_dictionary_files_must_match_declaration(tmp_path, key, fault):
         baseline["dictionaries"][key]["sha256"] = "0" * 64
     else:
         del baseline["dictionaries"][key]
-    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    result = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not result["eligible"]
     assert "baseline: invalid dictionary identity" in result["reasons"]
 
@@ -446,9 +458,9 @@ def test_different_declared_dictionary_files_can_pass(tmp_path):
                 cell[dataset]["dict"] = str(base)
                 if dictionary == "base+domain":
                     cell[dataset].update(domain=str(domain), domain_bytes=domain.stat().st_size)
-    assert accuracy_matrix.assess(baseline, candidate, manifest)["eligible"]
+    assert accuracy_matrix.assess(baseline, candidate, manifest, tables())["eligible"]
     domain.write_bytes(b"broken.lx")  # Same length as domain.lx.
-    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    result = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not result["eligible"]
     assert "candidate: invalid dictionary identity" in result["reasons"]
 
@@ -456,6 +468,8 @@ def test_different_declared_dictionary_files_can_pass(tmp_path):
 @pytest.mark.parametrize("scheme, fault", [
     ("quanpin", "both"), ("quanpin", "candidate"), ("quanpin", "typed"), ("xiaohe", "typed"),
     ("xiaohe", "missing"), ("xiaohe", "same_length"), ("abc", "both"), ("abc", "missing"),
+    ("xiaohe", "forged"), ("xiaohe", "canonical"),
+    *((scheme, "same_length") for scheme in accuracy_matrix.SCHEMES[2:]),
     *((scheme, "length") for scheme in accuracy_matrix.SCHEMES[2:]),
 ])
 def test_acceptance_uses_frozen_readings_and_scheme_keys(scheme, fault):
@@ -466,13 +480,17 @@ def test_acceptance_uses_frozen_readings_and_scheme_keys(scheme, fault):
             del row["canonical_keys"]
         elif fault == "length":
             row["typed_keys"] = "yiyi"
+        elif fault in ("forged", "canonical"):
+            row["canonical_keys"]["xiaohe"] = "er"
+            if fault == "forged":
+                row["typed_keys"] = "er"
         elif fault == "same_length":
             row["typed_keys"] = "er"
         elif fault == "typed":
             row["typed_keys"] = "go" if scheme == "quanpin" else "guo"
         else:
             row.update(typed_keys="er", canonical_keys={"quanpin": "er", "xiaohe": "er"})
-    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    result = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not result["eligible"]
     assert f"{scheme}/base/acceptance: missing or invalid paired results" in result["reasons"]
 
@@ -482,7 +500,7 @@ def test_wrong_output_cannot_keep_five_wins():
     cases = candidate["reports"]["xiaohe"]["base"]["acceptance"]["passes"][0]["cases"]
     for row in cases[5:10]:
         row["hypothesis"] = "丙"
-    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    result = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not result["eligible"]
     assert "xiaohe/base/acceptance: missing or invalid paired results" in result["reasons"]
 
@@ -504,7 +522,7 @@ def test_holdout_scores_must_match_output(dataset, fault):
             row["hypothesis"] = None
         elif side is candidate:
             row.update(hypothesis="丙", exact=float("inf" if fault == "infinite" else "nan"))
-    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    result = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not result["eligible"]
     assert f"quanpin/base/{dataset}: missing or invalid paired results" in result["reasons"]
 
@@ -515,7 +533,7 @@ def test_holdout_counts_unicode_scalars_and_matches_by_position():
         evaluation = side["reports"]["quanpin"]["base"]["wiki"]["passes"][0]
         evaluation["cases"][0].update(reference="𠀀月星", hypothesis="𠀀星", exact=False, matched=1, ref_chars=3)
         evaluation["totals"].update(exact=0, matched=1, ref_chars=3)
-    assert accuracy_matrix.assess(baseline, candidate, manifest)["eligible"]
+    assert accuracy_matrix.assess(baseline, candidate, manifest, tables())["eligible"]
 
 
 @pytest.mark.parametrize("value", [None, [], 0])
@@ -531,7 +549,7 @@ def test_bad_report_containers_are_rejected(level, value):
         reports["abc"]["base"] = value
     else:
         reports["abc"]["base"]["wiki"] = value
-    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    result = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not result["eligible"]
     assert "abc/base/wiki: missing or invalid paired results" in result["reasons"]
 
@@ -542,7 +560,7 @@ def test_boolean_rank_cannot_stand_for_first_place(field):
     row = candidate["reports"]["abc"]["base"]["focus"][0]
     row.update(initial_rank=1, retyped_rank=1, selected_rank=1)
     row[field] = True
-    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    result = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not result["eligible"]
     assert result["reasons"] == ["abc/base/focus: missing or invalid protection results"]
 
@@ -552,7 +570,7 @@ def test_boolean_total_cannot_stand_for_zero_or_one(key):
     baseline, candidate, manifest = gate_fixture()
     totals = candidate["reports"]["abc"]["base"]["wiki"]["passes"][0]["totals"]
     totals[key] = bool(totals[key])
-    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    result = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not result["eligible"]
     assert result["reasons"] == ["abc/base/wiki: missing or invalid paired results"]
 
@@ -562,7 +580,7 @@ def test_mean_and_totals_cannot_replace_only_missing_cases():
     evaluation = candidate["reports"]["abc"]["base"]["wiki"]["passes"][0]
     evaluation["top1"] = 1.0
     del evaluation["cases"]
-    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    result = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not result["eligible"]
     assert result["reasons"] == ["abc/base/wiki: missing or invalid paired results"]
 
@@ -570,7 +588,7 @@ def test_mean_and_totals_cannot_replace_only_missing_cases():
 def test_three_against_four_performance_rounds_cannot_pass():
     baseline, candidate, manifest = gate_fixture()
     candidate["performance"].append(candidate["performance"][0].copy())
-    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    result = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not result["eligible"]
     assert result["reasons"] == ["unpaired performance rounds"]
 
@@ -578,7 +596,7 @@ def test_three_against_four_performance_rounds_cannot_pass():
 @pytest.mark.parametrize("value", [None, []])
 def test_invalid_side_returns_a_reason(value):
     baseline, _, manifest = gate_fixture()
-    result = accuracy_matrix.assess(baseline, value, manifest)
+    result = accuracy_matrix.assess(baseline, value, manifest, tables())
     assert not result["eligible"] and result["reasons"]
 
 
@@ -586,6 +604,53 @@ def test_mean_cannot_replace_one_missing_percentile():
     baseline, candidate, manifest = gate_fixture()
     run = candidate["performance"][1]
     run["mean"] = run.pop("key_p95_ms")
-    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    result = accuracy_matrix.assess(baseline, candidate, manifest, tables())
     assert not result["eligible"]
     assert result["reasons"] == ["candidate/2/key_p95_ms: missing measurement"]
+
+
+@pytest.mark.parametrize("missing", ["scheme", "syllable"])
+def test_missing_double_pinyin_encoding_blocks_acceptance(missing):
+    encodings = tables().copy()
+    if missing == "scheme":
+        del encodings["abc"]
+    else:
+        encodings["abc"] = encodings["abc"].copy()
+        del encodings["abc"]["guo"]
+    result = accuracy_matrix.assess(*gate_fixture(), encodings)
+    assert not result["eligible"]
+    assert "abc/base/acceptance: missing or invalid paired results" in result["reasons"]
+
+
+@pytest.mark.parametrize("script", ["exit 1", "exit 0", "echo broken", "printf 'yi\\ty\\n'", "printf 'yi\\tyi\\nyi\\tyi\\n'"])
+def test_cli_rejects_failed_empty_or_malformed_syllable_table(tmp_path, script):
+    binary = tmp_path / "lx-build"
+    binary.write_text(f"#!/bin/sh\n{script}\n")
+    binary.chmod(0o755)
+    source = tmp_path / "empty.json"
+    source.write_text("{}")
+    result = subprocess.run(
+        [sys.executable, "-m", "corpus.accuracy_matrix", "--assess", source, source, source, "--lx-build", binary],
+        capture_output=True,
+    )
+    assert result.returncode and b"syllable table" in result.stderr
+    assert not result.stdout
+
+
+def test_acceptance_joins_syllables_in_each_layout():
+    baseline, candidate, _ = gate_fixture()
+    for side in (baseline, candidate):
+        side["rows"][0].update(text="星果", syllables=["xing", "guo"])
+        manifest = freeze(side["rows"], 42)
+        side["manifest_sha256"] = manifest["sha256"]
+        for scheme, cells in side["reports"].items():
+            keys = "xingguo" if scheme == "quanpin" else tables()[scheme]["xing"] + tables()[scheme]["guo"]
+            for cell in cells.values():
+                evaluation = cell["acceptance"]["passes"][0]
+                evaluation["cases"][0].update(
+                    reference="星果", hypothesis="星果", typed_keys=keys, matched=2, ref_chars=2,
+                    canonical_keys=dict(quanpin="xingguo", xiaohe=tables()["xiaohe"]["xing"] + tables()["xiaohe"]["guo"]),
+                )
+                evaluation["totals"]["matched"] += 1
+                evaluation["totals"]["ref_chars"] += 1
+    assert accuracy_matrix.assess(baseline, candidate, manifest, tables())["eligible"]

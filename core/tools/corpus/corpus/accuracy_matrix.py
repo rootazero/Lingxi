@@ -179,7 +179,26 @@ def _dictionary_identities(declarations):
     }
 
 
-def _check_pair(before, after, scheme, identities, dataset, mapping):
+def syllable_tables(lx_build: Path) -> dict[str, dict[str, str]]:
+    """Read the independent double-pinyin encodings from the local Rust tool."""
+    lx_build = lx_build.resolve()
+    tables = {}
+    for scheme in SCHEMES[1:]:
+        output = subprocess.check_output([lx_build, "syllable-table", "--scheme", scheme], text=True)
+        table = {}
+        for line in output.splitlines():
+            syllable, _, keys = line.partition("\t")
+            if (not re.fullmatch("[a-z]+", syllable) or not re.fullmatch("[a-z;]{2}", keys)
+                    or syllable in table):
+                raise ValueError(f"invalid syllable table for {scheme}")
+            table[syllable] = keys
+        if not table:
+            raise ValueError(f"empty syllable table for {scheme}")
+        tables[scheme] = table
+    return tables
+
+
+def _check_pair(before, after, scheme, identities, dataset, mapping, table=None):
     for report, expected in zip((before, after), identities, strict=True):
         if (report["scheme"] != scheme or report["engine_config"]["scheme"] != scheme
                 or (report["dict"], report["domain"], report["domain_bytes"]) != expected
@@ -205,17 +224,18 @@ def _check_pair(before, after, scheme, identities, dataset, mapping):
                 sample = mapping[row["data_row"]]
                 keys = row["canonical_keys"]
                 syllables = sample["syllables"]
-                if (reference != sample["text"] or keys["quanpin"] != "".join(syllables)
-                        or not isinstance(row["typed_keys"], str)
-                        or (scheme in SCHEMES[:2] and row["typed_keys"] != keys[scheme])
-                        or (scheme != "quanpin" and len(row["typed_keys"]) != 2 * len(syllables))):
+                quanpin = "".join(syllables)
+                expected_keys = quanpin if scheme == "quanpin" else "".join(table[s] for s in syllables)
+                if (reference != sample["text"] or keys["quanpin"] != quanpin
+                        or row["typed_keys"] != expected_keys
+                        or (scheme == "xiaohe" and keys["xiaohe"] != expected_keys)):
                     raise ValueError("wrong frozen sample or reading")
     return candidate_quality.ablation_delta(before, after)
 
 
-def _acceptance(before, after, mapping, seed, path, reasons, identities):
+def _acceptance(before, after, mapping, seed, path, reasons, identities, table):
     scheme = path.split("/")[0]
-    delta = _check_pair(before, after, scheme, identities, "acceptance", mapping)
+    delta = _check_pair(before, after, scheme, identities, "acceptance", mapping, table)
     paired = candidate_quality.compare(before, after, mapping, seed=seed)
     buckets = paired["buckets"]
     for name, bucket in buckets.items():
@@ -282,13 +302,13 @@ def _performance(baseline, candidate, reasons):
     return result
 
 
-def _assess_cell(left, right, scheme, dictionary, mapping, protected, seed, reasons, identities):
+def _assess_cell(left, right, scheme, dictionary, mapping, protected, seed, reasons, identities, table):
     path = f"{scheme}/{dictionary}"
     counts = Counter(row["bucket"] for row in mapping.values())
     cell = dict(scheme=scheme, dictionary=dictionary, buckets={}, holdouts={}, protection=None)
     if mapping:
         try:
-            cell["buckets"] = _acceptance(left["acceptance"], right["acceptance"], mapping, seed, path, reasons, identities)
+            cell["buckets"] = _acceptance(left["acceptance"], right["acceptance"], mapping, seed, path, reasons, identities, table)
         except (KeyError, IndexError, TypeError, ValueError, AttributeError):
             reasons.append(f"{path}/acceptance: missing or invalid paired results")
     for name in BUCKETS:
@@ -320,15 +340,20 @@ def _assess_cell(left, right, scheme, dictionary, mapping, protected, seed, reas
     return cell
 
 
-def assess(baseline: dict, candidate: dict, manifest: dict) -> dict:
+def assess(baseline: dict, candidate: dict, manifest: dict, tables: dict[str, dict[str, str]]) -> dict:
     """Compare frozen acceptance rows and two cold holdouts per scheme and dictionary.
 
     Both sides carry the original freeze rows, manifest_sha256, scripts, performance
     rounds, dictionaries[base|domain] with path and sha256, and reports keyed by
     [scheme][dictionary][acceptance|wiki|lccc|focus]. Acceptance cases
     retain the manifest's global data_row numbers, omitting all development rows.
+    Supply tables from syllable_tables(lx_build), independently of both reports.
+    Frozen syllables determine typed keys for all schemes, canonical quanpin for
+    all rows and canonical xiaohe for Xiaohe. Holdouts lack frozen readings.
+    Reports lack load-time dictionary hashes, so replacing files and declarations
+    together after evaluation is undetectable. Focus rows lack dictionary identity.
     """
-    if not all(isinstance(value, dict) for value in (baseline, candidate, manifest)):
+    if not all(isinstance(value, dict) for value in (baseline, candidate, manifest, tables)):
         return dict(eligible=False, reasons=["invalid assessment inputs"], matrix=[], performance={})
     reasons = []
     dictionaries = []
@@ -362,7 +387,8 @@ def assess(baseline: dict, candidate: dict, manifest: dict) -> dict:
         except (KeyError, TypeError):
             left = right = {}
         identities = [side.get(dictionary) for side in dictionaries]
-        results.append(_assess_cell(left, right, scheme, dictionary, mapping, protected, manifest["seed"], reasons, identities))
+        results.append(_assess_cell(left, right, scheme, dictionary, mapping, protected, manifest["seed"],
+                                    reasons, identities, tables.get(scheme)))
     performance = _performance(baseline, candidate, reasons)
     return dict(eligible=not reasons, reasons=reasons, matrix=results, performance=performance)
 
@@ -373,15 +399,22 @@ if __name__ == "__main__":
     inputs.add_argument("rows", nargs="?", type=Path, help="JSON array of source-labelled samples")
     inputs.add_argument("--ablation", type=Path, help="compare control/name/work/both eval directories")
     inputs.add_argument("--assess", type=Path, nargs=3, metavar=("BASELINE", "CANDIDATE", "MANIFEST"))
+    parser.add_argument("--lx-build", type=Path, help="export built-in syllable tables for --assess")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--lingxi", type=Path, help="run a local eval binary before comparison")
     parser.add_argument("--corpus", type=Path, help="directory with heldout-wiki.tsv and heldout-lccc.tsv")
     args = parser.parse_args()
+    if (args.assess is None) != (args.lx_build is None):
+        parser.error("--assess and --lx-build must be used together")
     if args.assess is not None:
         if args.seed is not None or args.lingxi is not None or args.corpus is not None:
-            parser.error("assessment requires only the three frozen inputs")
+            parser.error("assessment requires only the three frozen inputs and --lx-build")
         try:
-            result = assess(*(json.loads(path.read_bytes()) for path in args.assess))
+            tables = syllable_tables(args.lx_build)
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            parser.error(f"cannot load syllable tables: {exc}")
+        try:
+            result = assess(*(json.loads(path.read_bytes()) for path in args.assess), tables)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
             parser.error("invalid assessment inputs")
     elif args.ablation is not None:

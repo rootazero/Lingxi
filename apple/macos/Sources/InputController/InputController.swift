@@ -100,6 +100,33 @@ private struct MixedASCIICompositionState: Equatable {
     var hasContinuation: Bool { text.count > baseText.count + separator.count }
 }
 
+struct PageSizeRequest: Sendable {
+    enum Outcome: Equatable { case applied, deferred, failed }
+
+    let size: UInt32
+    let report: @MainActor @Sendable (Outcome) -> Void
+
+    @MainActor
+    func attempt(supported: Bool, idle: @autoclosure () -> Bool,
+                 apply: (UInt32) throws -> Void) -> Outcome {
+        let outcome: Outcome
+        if !supported {
+            outcome = .failed
+        } else if !idle() {
+            outcome = .deferred
+        } else {
+            do {
+                try apply(size)
+                outcome = .applied
+            } catch {
+                outcome = .failed
+            }
+        }
+        report(outcome)
+        return outcome
+    }
+}
+
 @objc(LingxiInputController)
 public final class InputController: IMKInputController {
     /// 词库不可用提示（spec §9.4）。
@@ -661,19 +688,25 @@ public final class InputController: IMKInputController {
         }
     }
 
-    private var pendingPageSize: UInt32?
+    // A failed request retries on activation or explicit retry, never on every key.
+    private var pendingPageSize: (request: PageSizeRequest, deferred: Bool)?
 
     @MainActor
-    func applyPageSizeWhenIdle(_ size: UInt32) throws -> Bool {
-        pendingPageSize = size
-        guard dictionaryCompositionIsIdle, let bridge, bridge.runtimeCapabilities.pageSize else { return false }
-        _ = try bridge.setPageSize(size)
-        pendingPageSize = nil
-        return true
+    func applyPageSizeWhenIdle(_ request: PageSizeRequest, knownIdle: Bool = false) {
+        let bridge = self.bridge
+        let outcome = request.attempt(supported: bridge?.runtimeCapabilities.pageSize == true,
+                                      idle: knownIdle || dictionaryCompositionIsIdle) { size in
+            _ = try bridge?.setPageSize(size)
+        }
+        pendingPageSize = outcome == .applied ? nil : (request, outcome == .deferred)
     }
 
+    @MainActor
     private func syncPersistedInputSettingsToBridge() -> Bool {
-        guard let bridge else { return false }
+        guard let bridge else {
+            if let pendingPageSize { applyPageSizeWhenIdle(pendingPageSize.request, knownIdle: true) }
+            return false
+        }
         // 文件缺失或损坏时的临时全拼不能覆盖待重试的成功记录。
         let loaded = try? configStore.loadWithSource(migratingAuxiliaryTablesWith: auxiliaryTableLibrary())
         var stored = loaded?.configuration ?? .default
@@ -690,9 +723,12 @@ public final class InputController: IMKInputController {
             _ = try bridge.setJianpin(stored.jianpinEnabled)
             try bridge.setSelectionThreshold(UInt32(stored.selectionThreshold))
             applyAuxiliarySettings(stored.auxiliary)
-            if bridge.runtimeCapabilities.pageSize {
-                _ = try bridge.setPageSize(UInt32(stored.pageSize))
+            let size = UInt32(stored.pageSize)
+            if let request = pendingPageSize?.request, request.size == size {
+                applyPageSizeWhenIdle(request, knownIdle: true)
+            } else {
                 pendingPageSize = nil
+                if bridge.runtimeCapabilities.pageSize { _ = try bridge.setPageSize(size) }
             }
         } catch {
             os_log(.error, log: .default,
@@ -2117,7 +2153,7 @@ public final class InputController: IMKInputController {
         // Inject learning day before first engine process
         updateLearningDayIfNeeded()
         // 先同步持久化方案/简拼：必须在 `resetEngineOnHostQueue` 之前，让新引擎以新设置建状态。
-        let settingsLoaded = syncPersistedInputSettingsToBridge()
+        let settingsLoaded = MainActor.assumeIsolated { controller.syncPersistedInputSettingsToBridge() }
         hostContext.sync {
             // 新会话开始前复位 Rust 侧状态；用 Reset 返回帧的 generation 建基线（I1）。
             resetEngineOnHostQueue(nowMs: nowMs)
@@ -2457,10 +2493,12 @@ public final class InputController: IMKInputController {
 
     public override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event else { return false }
-        if let size = pendingPageSize, event.type == .keyDown {
+        if let pending = pendingPageSize, pending.deferred, event.type == .keyDown {
             nonisolated(unsafe) let controller = self
             MainActor.assumeIsolated {
-                _ = try? controller.applyPageSizeWhenIdle(size)
+                if controller.dictionaryCompositionIsIdle {
+                    controller.applyPageSizeWhenIdle(pending.request, knownIdle: true)
+                }
             }
         }
         let probe = Self.inputRouteProbeEnabled && event.type == .keyDown

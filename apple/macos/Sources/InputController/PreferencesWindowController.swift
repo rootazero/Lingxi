@@ -342,8 +342,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     // MARK: - Task 7：九页控制器（通用 / 候选窗口 / 模糊音 / 词库 / 统计 / 高级 / 关于）
 
     private func refreshCandidateControls() {
-        let stored = (try? configStore.load()) ?? .default
-        pageSizePopup.selectItem(withTitle: String(stored.pageSize))
+        if let stored = try? configStore.load() {
+            savedPageSize = stored.pageSize
+        }
+        pageSizePopup.selectItem(withTitle: String(savedPageSize))
         let defaults = UserDefaults.standard
         let orientation = defaults.string(forKey: CandidateLayoutPreferences.orientationKey)
             .flatMap(CandidateOrientation.init(rawValue:)) ?? .horizontal
@@ -376,30 +378,43 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     @objc private func pageSizeChanged(_ sender: NSPopUpButton) {
         let index = sender.indexOfSelectedItem
         guard LingxiConfiguration.pageSizeOptions.indices.contains(index) else {
-            refreshCandidateControls()
+            sender.selectItem(withTitle: String(savedPageSize))
             return
         }
         let size = LingxiConfiguration.pageSizeOptions[index]
         do {
-            _ = try configStore.saveCandidateCount(.local(size))
+            savedPageSize = try configStore.saveCandidateCount(.local(size)).pageSize
         } catch {
-            refreshCandidateControls()
+            sender.selectItem(withTitle: String(savedPageSize))
             countStatus.stringValue = "保存失败：\(error.localizedDescription)"
             return
         }
         applySavedPageSize()
     }
 
-    @objc private func applySavedPageSize() {
-        retryPageSize.isHidden = true
-        do {
-            let saved = try configStore.load()
-            let applied = try activeController()?.applyPageSizeWhenIdle(UInt32(saved.pageSize)) ?? false
-            countStatus.stringValue = applied ? "本地候选数已生效。" : "本地候选数已保存，下次组合或激活时生效。"
-        } catch {
-            countStatus.stringValue = "本地候选数已保存，当前宿主未应用。下次激活时重试。"
-            retryPageSize.isHidden = false
+    func savedPageSizeRequest() -> PageSizeRequest {
+        let size = savedPageSize
+        return PageSizeRequest(size: UInt32(size)) { [weak self] outcome in
+            guard let self, self.savedPageSize == size else { return }
+            self.retryPageSize.isHidden = outcome != .failed
+            switch outcome {
+            case .applied:
+                self.countStatus.stringValue = "本地候选数已生效。"
+            case .deferred:
+                self.countStatus.stringValue = "本地候选数已保存，当前组合结束后生效。"
+            case .failed:
+                self.countStatus.stringValue = "本地候选数已保存，当前宿主未应用。可立即重试，下次激活时也会重试。"
+            }
         }
+    }
+
+    @objc private func applySavedPageSize() {
+        guard let controller = activeController() else {
+            retryPageSize.isHidden = true
+            countStatus.stringValue = "本地候选数已保存，下次激活输入法时生效。"
+            return
+        }
+        controller.applyPageSizeWhenIdle(savedPageSizeRequest())
     }
 
     private func refreshFuzzyControls() {
@@ -963,9 +978,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     // MARK: - Task 7：九页导航新增控件
 
     /// 每页候选数（5...8，写入 `config.json` 的 `page_size`，建宿主时生效）。
-    private let pageSizePopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let countStatus = PreferencesRowFactory.statusLabel()
-    private let retryPageSize = NSButton(title: "重试应用本地候选数", target: nil, action: nil)
+    private var savedPageSize = LingxiConfiguration.defaultPageSize
+    let pageSizePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let countStatus = PreferencesRowFactory.statusLabel()
+    let retryPageSize = NSButton(title: "重试应用本地候选数", target: nil, action: nil)
     private let orientationPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let widthField = NSTextField()
 

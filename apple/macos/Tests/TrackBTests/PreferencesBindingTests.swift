@@ -484,3 +484,84 @@ extension PreferencesBindingTests {
         XCTAssertEqual(try Data(contentsOf: url), Data("{".utf8))
     }
 }
+
+extension PreferencesBindingTests {
+    @MainActor
+    func testPageSizeWriteFailureRestoresLastReadAndLastSavedSelection() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("config.json")
+        let store = LingxiConfigurationStore(fileURL: url)
+        _ = try store.saveCandidateCount(.local(5))
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false,
+                                                       activeController: { nil })
+        let popup = preferences.pageSizePopup
+        XCTAssertEqual(popup.titleOfSelectedItem, "5")
+        let original = try Data(contentsOf: url)
+        try Data("{".utf8).write(to: url)
+        popup.selectItem(withTitle: "6")
+        XCTAssertTrue(popup.sendAction(popup.action, to: popup.target))
+        XCTAssertEqual(popup.titleOfSelectedItem, "5")
+        XCTAssertTrue(preferences.countStatus.stringValue.contains("保存失败"))
+        try original.write(to: url)
+        popup.selectItem(withTitle: "7")
+        XCTAssertTrue(popup.sendAction(popup.action, to: popup.target))
+        XCTAssertEqual(try store.load().pageSize, 7)
+        XCTAssertTrue(preferences.retryPageSize.isHidden)
+        try Data("{".utf8).write(to: url)
+        popup.selectItem(withTitle: "6")
+        XCTAssertTrue(popup.sendAction(popup.action, to: popup.target))
+        XCTAssertEqual(popup.titleOfSelectedItem, "7")
+        XCTAssertEqual(try Data(contentsOf: url), Data("{".utf8))
+    }
+
+    @MainActor
+    func testPageSizeUnavailableAndDeferredFailureOfferRetryWithoutRewriting() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("config.json")
+        let store = LingxiConfigurationStore(fileURL: url)
+        _ = try store.saveCandidateCount(.local(6))
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false,
+                                                       activeController: { nil })
+        let bytes = try Data(contentsOf: url)
+        let request = preferences.savedPageSizeRequest()
+        for idle in [false, true] {
+            XCTAssertEqual(request.attempt(supported: false, idle: idle) { _ in XCTFail() }, .failed)
+            XCTAssertFalse(preferences.retryPageSize.isHidden)
+        }
+        XCTAssertEqual(request.attempt(supported: true, idle: false) { _ in XCTFail() }, .deferred)
+        XCTAssertTrue(preferences.retryPageSize.isHidden)
+        XCTAssertEqual(request.attempt(supported: true, idle: true) { _ in throw CocoaError(.fileReadUnknown) }, .failed)
+        XCTAssertFalse(preferences.retryPageSize.isHidden)
+        XCTAssertTrue(preferences.countStatus.stringValue.contains("下次激活"))
+        XCTAssertEqual(preferences.pageSizePopup.titleOfSelectedItem, "6")
+        XCTAssertEqual(request.attempt(supported: true, idle: true) { XCTAssertEqual($0, 6) }, .applied)
+        XCTAssertTrue(preferences.retryPageSize.isHidden)
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+    }
+
+    @MainActor
+    func testActiveHostWithoutBridgeRetainsSavedPageSizeAndRetries() throws {
+        let harness = try CloudL2HostHarness(test: self, settings: .defaults, consent: nil, seed: false)
+        let controller = harness.controller
+        let store = controller.configStore
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false,
+                                                       activeController: { controller })
+        controller.bridge = nil
+        let popup = preferences.pageSizePopup
+        popup.selectItem(withTitle: "5")
+        XCTAssertTrue(popup.sendAction(popup.action, to: popup.target))
+        XCTAssertEqual(try store.load().pageSize, 5)
+        XCTAssertEqual(popup.titleOfSelectedItem, "5")
+        XCTAssertFalse(preferences.retryPageSize.isHidden)
+        XCTAssertTrue(preferences.countStatus.stringValue.contains("下次激活"))
+        let bytes = try Data(contentsOf: store.configurationFileURL)
+        controller.bridge = harness.host
+        let retry = preferences.retryPageSize
+        XCTAssertTrue(retry.sendAction(retry.action, to: retry.target))
+        XCTAssertTrue(retry.isHidden)
+        XCTAssertEqual(preferences.countStatus.stringValue, "本地候选数已生效。")
+        XCTAssertEqual(try Data(contentsOf: store.configurationFileURL), bytes)
+    }
+}

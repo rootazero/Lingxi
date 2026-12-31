@@ -650,6 +650,7 @@ def test_cli_rejects_failed_empty_or_malformed_syllable_table(tmp_path, script):
 
 
 def test_acceptance_joins_syllables_in_each_layout():
+    assert tables()["xiaohe"]["xing"] != tables()["microsoft"]["xing"]
     baseline, candidate, _ = gate_fixture()
     for side in (baseline, candidate):
         side["rows"][0].update(text="星果", syllables=["xing", "guo"])

@@ -354,7 +354,9 @@ def assess(baseline: dict, candidate: dict, manifest: dict, tables: dict[str, di
     retain the manifest's global data_row numbers, omitting all development rows.
     Supply tables from syllable_tables(lx_build), independently of both reports.
     Frozen syllables determine typed keys for all schemes, canonical quanpin for
-    all rows and canonical xiaohe for Xiaohe. Holdouts lack frozen readings.
+    all rows and canonical xiaohe for Xiaohe. Acceptance checks only forward
+    encodings without decoding shared keys (e.g. Xiaohe lo and luo), so it
+    cannot verify the reported evaluated status. Holdouts lack frozen readings.
     Reports lack load-time dictionary hashes, so replacing files and declarations
     together after evaluation is undetectable. Focus rows lack dictionary identity.
     """

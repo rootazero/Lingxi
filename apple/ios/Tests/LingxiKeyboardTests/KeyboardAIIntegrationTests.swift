@@ -267,25 +267,47 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
 @MainActor struct KeyboardAIIntegrationTests {
     @Test(arguments: [320, 390])
     func schemeMenuShowsFullNames(_ width: Int) throws {
+        let (menu, elements) = try renderSchemeMenu(width, category: .large, name: "scheme")
+        let label = IOSInputScheme.abc.displayName
+        let abc = try #require(elements.first { $0.accessibilityLabel == label })
+        let available = abc.accessibilityFrameInContainerSpace.width - 4
+        let font = menu.optionFont(for: label, width: available, height: abc.accessibilityFrameInContainerSpace.height)
+        #expect((label as NSString).size(withAttributes: [.font: font]).width <= available)
+        if width == 390 { #expect(font.pointSize == 15) }
+    }
+
+    @Test(arguments: [320, 390])
+    func schemeMenuFitsLargestAccessibilitySize(_ width: Int) throws {
+        let (menu, elements) = try renderSchemeMenu(width, category: .accessibilityExtraExtraExtraLarge, name: "scheme-ax")
+        for element in elements {
+            let label = try #require(element.accessibilityLabel)
+            let frame = element.accessibilityFrameInContainerSpace
+            let available = frame.width - 4
+            let font = menu.optionFont(for: label, width: available, height: frame.height)
+            let size = (label as NSString).size(withAttributes: [.font: font])
+            #expect(size.width <= available, "\(label)")
+            #expect(size.height <= frame.height, "\(label)")
+            #expect(font.lineHeight <= frame.height, "\(label)")
+        }
+    }
+
+    private func renderSchemeMenu(_ width: Int, category: UIContentSizeCategory, name: String) throws
+        -> (KeyboardSchemeMenu, [UIAccessibilityElement]) {
         let menu = KeyboardSchemeMenu(frame: CGRect(x: 0, y: 0, width: width, height: 300)) { _ in true }
         menu.traitOverrides.userInterfaceStyle = .light
-        menu.traitOverrides.preferredContentSizeCategory = .large
+        menu.traitOverrides.preferredContentSizeCategory = category
         menu.updateTraitsIfNeeded()
+        #expect(menu.traitCollection.preferredContentSizeCategory == category)
         menu.setNeedsLayout()
         menu.layoutIfNeeded()
         let image = UIGraphicsImageRenderer(size: menu.bounds.size).image { context in
             menu.layer.displayIfNeeded()
             menu.layer.render(in: context.cgContext)
         }
-        Attachment.record(try #require(image.pngData()), named: "scheme-\(width).png")
+        Attachment.record(try #require(image.pngData()), named: "\(name)-\(width).png")
         let elements = try #require(menu.accessibilityElements as? [UIAccessibilityElement])
         #expect(elements.map(\.accessibilityLabel) == menu.labels)
-        let label = IOSInputScheme.abc.displayName
-        let abc = try #require(elements.first { $0.accessibilityLabel == label })
-        let available = abc.accessibilityFrameInContainerSpace.width - 4
-        let font = menu.optionFont(for: label, width: available)
-        #expect((label as NSString).size(withAttributes: [.font: font]).width <= available)
-        if width == 390 { #expect(font.pointSize == 15) }
+        return (menu, elements)
     }
 
     @Test func lookupFitsNarrowKeyboard() throws {

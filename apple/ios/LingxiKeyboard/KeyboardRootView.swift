@@ -815,11 +815,16 @@ final class KeyboardSchemeMenu: UIView {
         setNeedsDisplay()
     }
 
-    func optionFont(for label: String, width: CGFloat) -> UIFont {
-        let font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15), compatibleWith: traitCollection)
-        let measured = (label as NSString).size(withAttributes: [.font: font]).width
-        guard measured > width, width > 0 else { return font }
-        return font.withSize(floor(font.pointSize * width / measured))
+    func optionFont(for label: String, width: CGFloat, height: CGFloat) -> UIFont {
+        var font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15), compatibleWith: traitCollection)
+        // 系统字体缩放后的字宽并非严格等比，按实际绘制尺寸复核。
+        while font.pointSize > 1 {
+            let size = (label as NSString).size(withAttributes: [.font: font])
+            let scale = min(width / size.width, height / max(size.height, font.lineHeight))
+            guard scale < 1 else { break }
+            font = font.withSize(max(1, floor(font.pointSize * scale)))
+        }
+        return font
     }
 
     override func draw(_ rect: CGRect) {
@@ -834,7 +839,7 @@ final class KeyboardSchemeMenu: UIView {
         for (index, frame) in optionFrames.enumerated() {
             UIColor.secondarySystemBackground.setFill()
             UIBezierPath(roundedRect: frame, cornerRadius: 8).fill()
-            let font = optionFont(for: labels[index], width: frame.width - 4)
+            let font = optionFont(for: labels[index], width: frame.width - 4, height: frame.height)
             (labels[index] as NSString).draw(in: frame.insetBy(dx: 2, dy: max(0, (frame.height - font.lineHeight) / 2)),
                 withAttributes: [.font: font, .foregroundColor: index == 9 && !lookupEnabled ? UIColor.tertiaryLabel : UIColor.label, .paragraphStyle: paragraph])
         }

@@ -507,6 +507,29 @@ import Testing
         #expect(restored?.candidates == original.candidates)
     }
 
+    @Test func manualLookupSnapshotFailurePublishesConsistentProjection() async throws {
+        let rig = try CoordinatorRig(failSnapshot: true)
+        defer { try? rig.close() }
+        let original = try preparePromotion(rig)
+        var restored: IOSFrame?
+        rig.coordinator.projectionDidChange = { restored = $0 }
+        try rig.wake()
+        let work = try #require(rig.coordinator.task)
+        var sawFailure = false
+        rig.coordinator.publicationDidChange = { [weak coordinator = rig.coordinator] in
+            guard let coordinator else { return }
+            #expect((coordinator.promotionFrame == nil) == (coordinator.promotion == nil))
+            if coordinator.lookupMessage == "补查失败" { sawFailure = true }
+        }
+        rig.coordinator.manualLookup()
+        #expect(rig.coordinator.lookupMessage == "正在补查")
+        await work.value
+        #expect(sawFailure)
+        #expect(rig.coordinator.lookupMessage == "补查失败")
+        #expect(rig.coordinator.lastError == .bridge(.invalidFrame("promotionSnapshot")))
+        #expect(restored?.candidates == original.candidates)
+    }
+
     @Test func failedPromotionSnapshotRestoresL1() async throws {
         let rig = try CoordinatorRig(failSnapshot: true)
         defer { try? rig.close() }

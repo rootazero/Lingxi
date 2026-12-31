@@ -433,12 +433,13 @@ public enum IOSAIKeyboardInvalidation: Sendable {
 
     private func failAndCancel(_ error: IOSAICoordinatorError, restoreView: Bool = false, token: UUID? = nil,
                                requestIdentity: IOSAIIdentity? = nil) {
-        if let lookupToken, lookupToken == (token ?? work?.token) {
-            self.lookupToken = nil
-            lookupMessage = error == .provider(.missingCredential) ? "当前无法补查" : "补查失败"
-        }
+        let lookupFailed = lookupToken != nil && lookupToken == (token ?? work?.token)
         let requestIdentity = requestIdentity ?? work?.effect.identity
         fail(error)
+        if lookupFailed {
+            lookupToken = nil
+            lookupMessage = error == .provider(.missingCredential) ? "当前无法补查" : "补查失败"
+        }
         // 保留投递或发布失败的原始诊断。
         defer { if token != nil { lastError = error } }
         guard active, let frame else { return }

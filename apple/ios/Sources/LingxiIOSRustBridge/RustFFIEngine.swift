@@ -279,7 +279,7 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
     }
 
     /// Republish the real native baseline after native AI invalidation, never reindex L2 as L1.
-    public func restoreL1View(generation: UInt64) throws(IOSHostError) -> IOSFrame {
+    public func restoreL1View(generation: UInt64, nowMs: UInt64) throws(IOSHostError) -> IOSFrame {
         let handle = try liveHandle()
         var current: UnsafePointer<LxFrame>?
         let status = lx_host_current_frame(handle, &current)
@@ -288,7 +288,7 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
             throw .ffi(IOSFrameError(stage: UInt32(LX_STAGE_FRAME), code: StaleResult.rawValue,
                 recoverable: true, userVisible: true, detail: ""))
         }
-        return try process(.moveSelection(delta: 0, nowMs: 0), selectionIntent: .passive)
+        return try process(.moveSelection(delta: 0, nowMs: nowMs), selectionIntent: .passive)
     }
 
     public func promotionReadiness(generation: UInt64) throws(IOSHostError) -> L2PromotionReadiness {

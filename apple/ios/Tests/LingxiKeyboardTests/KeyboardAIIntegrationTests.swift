@@ -116,10 +116,10 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
                                selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
         try native.selectPromotionTarget(generation: generation, displayRevision: displayRevision, stableID: stableID, selectionIntent: selectionIntent)
     }
-    func restoreL1View(generation: UInt64) throws(IOSHostError) -> IOSFrame {
+    func restoreL1View(generation: UInt64, nowMs: UInt64) throws(IOSHostError) -> IOSFrame {
         restores += 1
         if failRestoration { throw .invalidFrame("injected restoration failure") }
-        let frame = try native.restoreL1View(generation: generation)
+        let frame = try native.restoreL1View(generation: generation, nowMs: nowMs)
         restored = frame
         return frame
     }

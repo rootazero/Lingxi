@@ -77,8 +77,10 @@ import Testing
 
 @MainActor private final class PromotionEngine: RecordedAIEngine, IOSRustPromotionEngine {
     var failSnapshot = false
-    func restoreL1View(generation: UInt64) throws(IOSHostError) -> IOSFrame {
-        try host.restoreL1View(generation: generation)
+    var restorationTimes: [UInt64] = []
+    func restoreL1View(generation: UInt64, nowMs: UInt64) throws(IOSHostError) -> IOSFrame {
+        restorationTimes.append(nowMs)
+        return try host.restoreL1View(generation: generation, nowMs: nowMs)
     }
     func promotionReadiness(generation: UInt64) throws(IOSHostError) -> L2PromotionReadiness {
         try host.promotionReadiness(generation: generation)
@@ -401,14 +403,47 @@ import Testing
         #expect(try rig.engine.host.manualL2(identity, nowMs: rig.facts.now).action == 1) // DISPATCHED
     }
 
-    @Test func failedPromotionSnapshotRestoresL1() async throws {
-        let rig = try CoordinatorRig(failSnapshot: true)
-        defer { try? rig.close() }
+    private func preparePromotion(_ rig: CoordinatorRig) throws -> IOSFrame {
         rig.local.response = #"{"schema_version":1,"words":[{"text":"浩浩浩浩","pinyin":"hao hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"浩浩浩浩","pinyin":"hao hao hao hao","context_quote":"","model_confidence":0.01}}"#
         rig.local.suspended = false
         for _ in 0..<4 { try rig.typeHao() }
         let original = rig.frame
         try rig.coordinator.setFirstRowCount(1, generation: original.generation)
+        return original
+    }
+
+    @Test func revokingPromotionRestoresL1AtCurrentMonotonicTime() async throws {
+        let rig = try CoordinatorRig(promote: true)
+        defer { try? rig.close() }
+        let engine = try #require(rig.engine as? PromotionEngine)
+        let original = try preparePromotion(rig)
+        let lastInputMs = rig.facts.now
+        try #require(lastInputMs > 0)
+        try rig.wake()
+        let work = try #require(rig.coordinator.task)
+        await work.value
+        try #require(rig.coordinator.promotion != nil)
+        try #require(rig.coordinator.promotionFrame?.candidates.first?.text == "浩浩浩浩")
+
+        var restored: IOSFrame?
+        rig.coordinator.projectionDidChange = { restored = $0 }
+        rig.facts.now += 17
+        try rig.invalidate("context")
+        #expect(engine.restorationTimes == [rig.facts.now])
+        let restoredMs = try #require(engine.restorationTimes.first)
+        #expect(restoredMs >= lastInputMs)
+        #expect(rig.coordinator.promotion == nil)
+        let view = try #require(restored)
+        #expect(view.generation == original.generation)
+        #expect(view.candidates == original.candidates)
+        #expect(view.highlight == original.highlight)
+        #expect(view.commit == nil)
+    }
+
+    @Test func failedPromotionSnapshotRestoresL1() async throws {
+        let rig = try CoordinatorRig(failSnapshot: true)
+        defer { try? rig.close() }
+        let original = try preparePromotion(rig)
         var restored: IOSFrame?
         rig.coordinator.projectionDidChange = { restored = $0 }
         let identity = try #require(rig.coordinator.pendingWakes.first?.identity)

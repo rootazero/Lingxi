@@ -203,7 +203,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
 
     private func restoreL1(_ frame: IOSFrame) throws(IOSHostError) {
         guard let native = engine as? any IOSRustPromotionEngine else { return }
-        let restored = try native.restoreL1View(generation: frame.generation)
+        let restored = try native.restoreL1View(generation: frame.generation, nowMs: clock())
         self.frame = restored
         projectionDidChange?(restored)
     }

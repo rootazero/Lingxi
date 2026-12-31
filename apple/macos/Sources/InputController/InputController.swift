@@ -664,13 +664,14 @@ public final class InputController: IMKInputController {
     private func syncPersistedInputSettingsToBridge() -> Bool {
         guard let bridge else { return false }
         // 文件缺失或损坏时的临时全拼不能覆盖待重试的成功记录。
-        let loaded = try? configStore.loadIfPresent(migratingAuxiliaryTablesWith: auxiliaryTableLibrary())
-        var stored = loaded ?? .default
+        let loaded = try? configStore.loadWithSource(migratingAuxiliaryTablesWith: auxiliaryTableLibrary())
+        var stored = loaded?.configuration ?? .default
+        let filePresent = loaded?.filePresent ?? false
         let schemeCode = Self.initialSchemeCode(for: stored)
         do {
             if !isWubiActive {
                 try setEffectivePhoneticScheme(schemeCode, bridge: bridge)
-                if loaded != nil, stored.inputMethod != .wubi {
+                if filePresent, stored.inputMethod != .wubi {
                     recordSuccessfulPhoneticScheme(stored.inputScheme, in: &stored)
                 }
             }
@@ -683,7 +684,7 @@ public final class InputController: IMKInputController {
                    "[Config] Failed to push persisted input settings on activation: %{public}@",
                    String(describing: error))
         }
-        return loaded != nil
+        return filePresent
     }
 
     /// 加载配置（启动时调用）

@@ -6,6 +6,7 @@
 import AIHostBridge
 import AppKit
 import os
+import LingxiDictionaryStorage
 import LingxiVoiceHost
 import RustHostBridge
 import TranslationContracts
@@ -418,8 +419,38 @@ final class CloudL2SettingsTests: XCTestCase {
         }
     }
 
+    private func installLegacyAuxiliarySelection(_ store: LingxiConfigurationStore) throws -> AuxiliaryTableReference {
+        let library = AuxiliaryTableLibrary.configured(directory: store.directoryURL)
+        let draft = try library.stageImport(data: Data("星\tab\n".utf8), sourceName: "legacy.tsv", rule: .none)
+        let item = try library.commitImport(draft, stats: .init(read: 1, usable: 1))
+        let state = store.directoryURL.appendingPathComponent("dict/auxiliary/imported/state.json")
+        try JSONEncoder().encode(["activeTableID": item.reference.id]).write(to: state)
+        XCTAssertEqual(try library.resolve(stored: .never).item?.reference, item.reference)
+        return item.reference
+    }
+
+    func testLegacyAuxiliarySelectionStaysInMemoryUntilFirstSaveAndActivation() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("legacy-auxiliary")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigTestSupport.makeStore(in: directory)
+        let reference = try installLegacyAuxiliarySelection(store)
+        let host = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: nil,
+                                          seed: false, existingStore: store)
+        XCTAssertEqual(host.controller.config.auxiliary.selectedTable, reference)
+        XCTAssertNil(try store.loadIfPresent())
+        host.controller.activateServer(host.client)
+        XCTAssertEqual(host.controller.config.auxiliary.selectedTable, reference)
+        XCTAssertNil(try store.loadIfPresent())
+        try host.controller.applySettings(scheme: nil, jianpin: false)
+        XCTAssertNotNil(try store.loadIfPresent())
+        host.controller.activateServer(host.client)
+        XCTAssertEqual(try store.load().auxiliary.selectedTable, reference)
+        XCTAssertFalse(try store.load().jianpinEnabled)
+    }
+
     func testWubiTemporaryQuanpinPreservesAnotherControllersPendingScheme() throws {
-        for missing in [false, true] {
+        for (missing, legacy, reload) in [(false, false, false), (true, false, false),
+                                          (true, true, false), (true, true, true)] {
             var attempts = 0
             let store = try wubiFallbackStore { config in
                 guard config.lastSuccessfulNonWubiScheme == "ziranma" else { return }
@@ -437,7 +468,18 @@ final class CloudL2SettingsTests: XCTestCase {
             if missing { try FileManager.default.removeItem(at: file) }
             else { try Data("{".utf8).write(to: file) }
             XCTAssertTrue(first.controller.isWubiActive)
+            let selection = legacy ? try installLegacyAuxiliarySelection(store) : nil
+            if reload {
+                let base = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                    .appendingPathComponent("../Fixtures/candidate-reload.lx")
+                try FileManager.default.copyItem(at: base, to: store.directoryURL.appendingPathComponent("dict/base.lx"))
+                try first.controller.reloadDictionaries()
+                XCTAssertFalse(first.controller.isWubiActive)
+                XCTAssertEqual(first.controller.config.auxiliary.selectedTable, selection)
+                XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+            }
             first.controller.activateServer(first.client)
+            XCTAssertEqual(first.controller.config.auxiliary.selectedTable, selection)
             XCTAssertFalse(first.controller.isWubiActive)
             first.type("ni")
             XCTAssertFalse(first.client.markedText.isEmpty)

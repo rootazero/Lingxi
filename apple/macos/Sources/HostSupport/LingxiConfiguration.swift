@@ -736,23 +736,26 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
     /// 把旧版码表选择迁移为带来源的引用。迁移失败时保留旧字段，供 UI 通过诊断属性提示用户；
     /// 不会让 L1 或配置读取失败。
     public func load(migratingAuxiliaryTablesWith library: AuxiliaryTableLibrary) throws -> LingxiConfiguration {
-        try loadIfPresent(migratingAuxiliaryTablesWith: library) ?? .default
+        try loadWithSource(migratingAuxiliaryTablesWith: library).configuration
     }
 
-    public func loadIfPresent(migratingAuxiliaryTablesWith library: AuxiliaryTableLibrary) throws -> LingxiConfiguration? {
+    /// 缺少主配置时只在内存中采用旧码表，默认输入方案不代表用户已保存的选择。
+    public func loadWithSource(migratingAuxiliaryTablesWith library: AuxiliaryTableLibrary) throws
+        -> (configuration: LingxiConfiguration, filePresent: Bool) {
         let saved = try loadIfPresent()
         auxiliaryMigrationDiagnostic = nil
         var config = saved ?? .default
-        guard config.auxiliary.selectedTable == nil else { return saved }
         do {
-            guard let reference = try library.migrate(config.auxiliary.storedSelection) else { return saved }
-            config.auxiliary.select(reference)
-            try save(config)
-            return config
+            if config.auxiliary.selectedTable == nil,
+               let reference = try library.migrate(config.auxiliary.storedSelection) {
+                config.auxiliary.select(reference)
+                if saved != nil { try save(config) }
+            }
         } catch {
             auxiliaryMigrationDiagnostic = "旧辅助码表迁移失败：\(error.localizedDescription)"
+            return (saved ?? .default, saved != nil)
         }
-        return saved
+        return (config, saved != nil)
     }
 
     public private(set) var auxiliaryMigrationDiagnostic: String?

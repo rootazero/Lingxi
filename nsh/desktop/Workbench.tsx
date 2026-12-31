@@ -55,21 +55,23 @@ const keys = [
   "ctrl+a", "alt+a",
 ];
 
-function WindowTitle(props: { title: string }) {
+function WindowTitle(props: { title: string; showMenu?: boolean }) {
   const theme = computed(activeTheme);
   const menuItem = () => `text-[13px] text-[${theme().settingsText}] px-3 py-1 rounded border border-transparent
     hover:bg-[${theme().navigationSelectedBackground}] focus:border-[${theme().focusRing}]`;
   return (
-    <TitleBar style={{ backgroundColor: theme().settingsBackground }}>
+    <TitleBar testID={props.title} style={{ backgroundColor: theme().settingsBackground }}>
       <Text style={{ marginHorizontal: 16, fontSize: 13, fontWeight: "bold", color: theme().settingsText }}>{props.title}</Text>
-      <MenuBar
-        accessibilityLabel="应用菜单"
-        titleClass={`${menuItem()} aria-expanded:bg-[${theme().navigationSelectedBackground}]`}
-        popupClass={`w-56 p-1 rounded border border-[${theme().controlBorder}] bg-[${theme().settingsBackground}]`}
-        itemClass={`${menuItem()} disabled:opacity-50`}
-        shortcutClass={`text-[12px] text-[${theme().settingsSecondaryText}]`}
-        separatorClass={`h-px my-1 bg-[${theme().divider}]`}
-      />
+      <If when={props.showMenu}>
+        <MenuBar
+          accessibilityLabel="应用菜单"
+          titleClass={`${menuItem()} aria-expanded:bg-[${theme().navigationSelectedBackground}]`}
+          popupClass={`w-56 p-1 rounded border border-[${theme().controlBorder}] bg-[${theme().settingsBackground}]`}
+          itemClass={`${menuItem()} disabled:opacity-50`}
+          shortcutClass={`text-[12px] text-[${theme().settingsSecondaryText}]`}
+          separatorClass={`h-px my-1 bg-[${theme().divider}]`}
+        />
+      </If>
     </TitleBar>
   );
 }
@@ -608,7 +610,7 @@ export function Workbench(props: {
   const Dialog = props.libraryDialog ?? LibraryDialog;
   return (
     <View style={{ flex: 1, backgroundColor: theme().panelBackground }}>
-      <WindowTitle title="灵犀偏好设置" />
+      <WindowTitle title="灵犀偏好设置" showMenu />
       <CandidateTextMeasurement />
       <If when={snapshot().error || controller.state.startupError || persistenceError() || settingsError() || maintenanceError() || offlinePublication() === "failed"}>
         <View style={{ paddingHorizontal: 16, paddingTop: 8 }}>

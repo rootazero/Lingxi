@@ -140,9 +140,15 @@ impl AiPreferences {
                     .map_err(|_| AiConfigError::InvalidConsent)
             })
             .transpose()?
-            // Discard before a key update can rewrite the original endpoint spelling.
-            .filter(|consent| {
-                consent.target.is_some() || consent.matches_endpoint(&result.cloud_endpoint)
+            // Prove the legacy path once, before any edit can change its spelling.
+            .and_then(|mut consent| {
+                if consent.target.is_none() {
+                    if !consent.matches_endpoint(&result.cloud_endpoint) {
+                        return None;
+                    }
+                    consent.target = cloud_completion_endpoint(&result.cloud_endpoint);
+                }
+                Some(consent)
             });
         result.validate()?;
         Ok(result)
@@ -1291,6 +1297,42 @@ mod tests {
                 "origin": origin, "target": target, "policyRevision": 2,
                 "fieldScope": CLOUD_L2_FIELD_SCOPE, "granted": true
             });
+            assert!(AiPreferences::from_json(&saved).unwrap().cloud_send_ready());
+        }
+    }
+
+    #[test]
+    fn equivalent_legacy_consent_survives_rewriting_the_endpoint() {
+        let origin = "https://example.org";
+        let target = format!("{origin}/v1/chat/completions");
+        for cloud_key in [SecretUpdate::Keep, SecretUpdate::Replace("new".into())] {
+            let mut saved = serde_json::json!({
+                "ai_master_enabled": true, "l2_enabled": true, "provider": "cloud",
+                "cloudEndpoint": format!("{origin}/v1"), "cloudApiKey": "synthetic",
+                "l2Consent": {"origin": origin, "policyRevision": 1,
+                    "fieldScope": CLOUD_L2_FIELD_SCOPE, "granted": true}
+            });
+            let mut settings = AiPreferences::from_json(&saved).unwrap();
+            assert!(settings.cloud_send_ready());
+            AiSettingsUpdate {
+                master_enabled: true,
+                l2_enabled: true,
+                l3_auto_consent: false,
+                provider: ProviderPreference::Cloud,
+                replacement_slots: settings.replacement_slots,
+                local_endpoint: settings.local_endpoint.clone(),
+                local_model: settings.local_model.clone(),
+                cloud_endpoint: format!("{target}/"),
+                cloud_model: settings.cloud_model.clone(),
+                response_speed: settings.response_speed,
+                cloud_consent: settings.cloud_consent.clone(),
+                cloud_key,
+            }
+            .apply(&mut settings)
+            .unwrap();
+            assert!(settings.cloud_send_ready());
+            settings.merge_into_json(saved.as_object_mut().unwrap());
+            assert_eq!(saved["l2Consent"]["target"], target);
             assert!(AiPreferences::from_json(&saved).unwrap().cloud_send_ready());
         }
     }

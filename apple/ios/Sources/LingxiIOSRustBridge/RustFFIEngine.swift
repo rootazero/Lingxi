@@ -330,7 +330,8 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
         var frame: UnsafePointer<LxFrame>?
         let status = lx_host_apply_l2_promotion(handle, generation, displayRevision, stableID, &frame)
         try FFIStatus.requireSuccess(status, stage: UInt32(LX_STAGE_FRAME))
-        return try snapshot(frame, handle: handle)
+        do { return try snapshot(frame, handle: handle) }
+        catch { throw .promotionFrameCopyFailed(error) }
     }
 
     public func selectPromotionTarget(generation: UInt64, displayRevision: UInt64, stableID: UInt64,

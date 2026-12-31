@@ -30,6 +30,7 @@ import Testing
     var deliveries: [IOSAIResult] = []
     var failDelivery = false
     var failDeliveryCopy = false
+    var corruptOverlay = false
     var failFollowUp = false
     var corruptRequest = false
     private func received(_ batch: IOSAIBatch) -> IOSAIBatch {
@@ -64,6 +65,12 @@ import Testing
         if failDelivery { throw .invalidFrame("deliverAI") }
         let batch = try host.deliverAI(result, nowMs: nowMs)
         if failDeliveryCopy { return try RustFFIEngine.copyDeliveryBatch(status: 0, nil) }
+        if corruptOverlay {
+            return .init(identity: batch.identity, effects: batch.effects.map { effect in
+                guard effect.kind == 28 else { return effect }
+                return .init(identity: effect.identity, kind: effect.kind, arg0: effect.arg0, arg1: effect.arg1, payload: Data())
+            })
+        }
         batches.append(batch)
         return batch
     }
@@ -79,16 +86,21 @@ import Testing
 
 @MainActor private final class PromotionEngine: RecordedAIEngine, IOSRustPromotionEngine {
     var failSnapshot = false
+    var failAppliedFrameCopy = false
+    var failRestoration = false
     var restorationTimes: [UInt64] = []
     func restoreL1View(generation: UInt64, nowMs: UInt64) throws(IOSHostError) -> IOSFrame {
         restorationTimes.append(nowMs)
+        if failRestoration { throw .invalidFrame("restore") }
         return try host.restoreL1View(generation: generation, nowMs: nowMs)
     }
     func promotionReadiness(generation: UInt64) throws(IOSHostError) -> L2PromotionReadiness {
         try host.promotionReadiness(generation: generation)
     }
     func applyPromotion(generation: UInt64, displayRevision: UInt64, stableID: UInt64) throws(IOSHostError) -> IOSFrame {
-        try host.applyPromotion(generation: generation, displayRevision: displayRevision, stableID: stableID)
+        let frame = try host.applyPromotion(generation: generation, displayRevision: displayRevision, stableID: stableID)
+        if failAppliedFrameCopy { throw .promotionFrameCopyFailed(.invalidFrame("applied")) }
+        return frame
     }
     func promotionSnapshot(generation: UInt64) throws(IOSHostError) -> L2PromotionSnapshot {
         let snapshot = try host.promotionSnapshot(generation: generation)
@@ -457,6 +469,42 @@ import Testing
         #expect(view.candidates == original.candidates)
         #expect(view.highlight == original.highlight)
         #expect(view.commit == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func failedOverlayDecodeDoesNotRestoreAnUnappliedProjection(_ failRestoration: Bool) async throws {
+        let rig = try CoordinatorRig(promote: true)
+        defer { try? rig.close() }
+        let engine = try #require(rig.engine as? PromotionEngine)
+        engine.corruptOverlay = true
+        engine.failRestoration = failRestoration
+        let original = try preparePromotion(rig)
+        var changes = 0
+        rig.coordinator.projectionDidChange = { _ in changes += 1 }
+        try rig.wake()
+        let work = try #require(rig.coordinator.task)
+        await work.value
+        #expect(rig.coordinator.lastError == .wire)
+        #expect(engine.events.last?.kind == 19 && engine.events.last?.identity.requestID == 0)
+        #expect(engine.restorationTimes.isEmpty)
+        #expect(changes == 0)
+        #expect(try engine.process(.space(nowMs: rig.facts.now + 1)).commit == original.candidates.first?.text)
+    }
+
+    @Test func failedAppliedFrameCopyStillRestoresL1() async throws {
+        let rig = try CoordinatorRig(promote: true)
+        defer { try? rig.close() }
+        let engine = try #require(rig.engine as? PromotionEngine)
+        engine.failAppliedFrameCopy = true
+        let original = try preparePromotion(rig)
+        var restored: IOSFrame?
+        rig.coordinator.projectionDidChange = { restored = $0 }
+        try rig.wake()
+        let work = try #require(rig.coordinator.task)
+        await work.value
+        #expect(rig.coordinator.lastError == .bridge(.invalidFrame("applied")))
+        #expect(engine.restorationTimes.count == 1)
+        #expect(restored?.candidates == original.candidates)
     }
 
     @Test func failedPromotionSnapshotRestoresL1() async throws {

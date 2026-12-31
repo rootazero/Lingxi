@@ -348,8 +348,8 @@ public enum IOSAIKeyboardInvalidation: Sendable {
                             let applied = try native.applyPromotion(generation: ready.frameGeneration,
                                 displayRevision: ready.displayRevision, stableID: ready.stableID)
                             frame = applied
-                            promotion = try native.promotionSnapshot(generation: applied.generation)
                             promotionFrame = applied
+                            promotion = try native.promotionSnapshot(generation: applied.generation)
                             publication = overlay.rebindingFrameGeneration(applied.generation)
                             projectionDidChange?(applied)
                         }
@@ -407,8 +407,14 @@ public enum IOSAIKeyboardInvalidation: Sendable {
             if case .invalidDeliveryBatch = error { self.work = nil }
             failAndCancel(.bridge(error), token: token)
             return
-        } catch let error as IOSAICoordinatorError { failAndCancel(error, restoreView: true, token: token); return }
-        catch { failAndCancel(.wire); return }
+        } catch let error as IOSAICoordinatorError {
+            if case .bridge(.promotionFrameCopyFailed(let cause)) = error {
+                failAndCancel(.bridge(cause), restoreView: true, token: token)
+            } else {
+                failAndCancel(error, restoreView: promotionFrame != nil, token: token)
+            }
+            return
+        } catch { failAndCancel(.wire); return }
 
         if let wake = work.followUp, self.work == nil, rankWake == wake.identity, admitted() {
             do { try send(kind: wake.eventKind, id: wake.identity, payload: wake.payload) }
@@ -433,6 +439,8 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         }
         let requestIdentity = requestIdentity ?? work?.effect.identity
         fail(error)
+        // 保留投递或发布失败的原始诊断。
+        defer { if token != nil { lastError = error } }
         guard active, let frame else { return }
         do {
             try send(kind: 19, id: requestIdentity ?? lifecycleIdentity(frame), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(8)))

@@ -455,7 +455,7 @@ def test_different_declared_dictionary_files_can_pass(tmp_path):
 
 @pytest.mark.parametrize("scheme, fault", [
     ("quanpin", "both"), ("quanpin", "candidate"), ("quanpin", "typed"), ("xiaohe", "typed"),
-    ("xiaohe", "missing"), ("abc", "both"), ("abc", "missing"),
+    ("xiaohe", "missing"), ("xiaohe", "same_length"), ("abc", "both"), ("abc", "missing"),
     *((scheme, "length") for scheme in accuracy_matrix.SCHEMES[2:]),
 ])
 def test_acceptance_uses_frozen_readings_and_scheme_keys(scheme, fault):
@@ -466,6 +466,8 @@ def test_acceptance_uses_frozen_readings_and_scheme_keys(scheme, fault):
             del row["canonical_keys"]
         elif fault == "length":
             row["typed_keys"] = "yiyi"
+        elif fault == "same_length":
+            row["typed_keys"] = "er"
         elif fault == "typed":
             row["typed_keys"] = "go" if scheme == "quanpin" else "guo"
         else:

@@ -615,6 +615,9 @@ unsafe extern "system" fn window_proc(
                 return LRESULT(0);
             }
         }
+        // STATIC paints a new title straight onto the window, over the candidates.
+        // Only store it, for accessibility.
+        WM_SETTEXT => return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
         WM_ERASEBKGND => return LRESULT(1),
         WM_SHOWWINDOW if wparam.0 == 0 => state.retire(),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
@@ -1810,6 +1813,70 @@ fn candidate_popup_revocation_hides_native_panel_and_clears_name_before_reflow()
     assert!(unsafe { IsWindowVisible(hwnd) }.as_bool());
     assert_eq!(name(), "1 再发布");
     assert_eq!(popup.view().unwrap().view_id, 13);
+}
+
+#[cfg(test)]
+#[test]
+fn candidate_popup_title_never_paints_over_the_candidates() {
+    use crate::keys_tests::candidate_draft;
+
+    let popup = CandidatePopup::new(unsafe { GetForegroundWindow() }, |_| {}).unwrap();
+    let hwnd = popup.state.hwnd.get();
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    assert!(unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool());
+    let work = info.rcWork;
+    let anchor = RECT {
+        left: work.left + 40,
+        top: work.top + 20,
+        right: work.left + 41,
+        bottom: work.top + 40,
+    };
+    popup
+        .present(
+            &Rc::new(candidate_draft()),
+            &[],
+            Selection::default(),
+            anchor,
+            work,
+            96,
+            || 1,
+            || true,
+        )
+        .unwrap();
+    assert!(unsafe { GetWindowTextLengthW(hwnd) } > 0);
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) }.unwrap();
+    let (width, height) = (client.right, client.bottom);
+    let window = MeasureDc::new(hwnd).unwrap();
+    let pixels = || unsafe {
+        let copy = CreateCompatibleDC(Some(window.1));
+        let bitmap =
+            GdiObject::new(CreateCompatibleBitmap(window.1, width, height).into()).unwrap();
+        let selected = SelectedObject::new(copy, &bitmap).unwrap();
+        BitBlt(copy, 0, 0, width, height, Some(window.1), 0, 0, SRCCOPY).unwrap();
+        let read = (0..height)
+            .flat_map(|y| (0..width).map(move |x| GetPixel(copy, x, y).0))
+            .collect::<Vec<_>>();
+        drop(selected);
+        let _ = DeleteDC(copy);
+        read
+    };
+    let shown = pixels();
+    assert!(
+        unsafe { RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW) }.as_bool()
+    );
+    let candidates = pixels();
+    assert!(candidates.iter().any(|&pixel| pixel != candidates[0]));
+    let covered = shown
+        .iter()
+        .zip(&candidates)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(covered, 0, "the title painted over {covered} pixels");
 }
 
 #[cfg(test)]

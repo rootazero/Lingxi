@@ -39,10 +39,10 @@ final class PreferencesBindingTests: XCTestCase {
         let preferences = PreferencesWindowController(configStore: store, presentsWindows: false,
                                                       activeController: { nil })
         preferences.showWindow()
-        preferences.grantL3Auto(origin: OfficialCloudProvider.defaultOrigin)
+        preferences.grantL3Auto(origin: "https://api.deepseek.com")
         let saved = try store.load()
         XCTAssertTrue(saved.l3AutoSentenceCorrection)
-        XCTAssertEqual(saved.l3AutoConsent?.origin, OfficialCloudProvider.defaultOrigin)
+        XCTAssertEqual(saved.l3AutoConsent?.origin, "https://api.deepseek.com")
         XCTAssertTrue(preferences.l3AutoStatusText.contains("未证实当前宿主"))
         XCTAssertTrue(preferences.l3AutoStatusText.hasSuffix("当前生效：否"))
         XCTAssertFalse(preferences.l3AutoStatusText.contains("已启用"))
@@ -218,7 +218,7 @@ final class PreferencesBindingTests: XCTestCase {
         XCTAssertFalse(configuration.l3AutoCorrectionEffective)
 
         // 有效 consent：生效，且与配置层同一判定。
-        let origin = OfficialCloudProvider.defaultOrigin
+        let origin = "https://api.deepseek.com"
         let consent = L3AutoConsentPolicy.grantedConsent(previous: nil, origin: origin)
         configuration.l3AutoConsent = consent
         XCTAssertTrue(effective(configuration))
@@ -236,7 +236,7 @@ final class PreferencesBindingTests: XCTestCase {
         configuration.l3AutoSentenceCorrection = true
         configuration.provider = .cloud
         configuration.l3AutoConsent = L3AutoConsentPolicy.grantedConsent(
-            previous: nil, origin: OfficialCloudProvider.defaultOrigin)
+            previous: nil, origin: "https://api.deepseek.com")
         XCTAssertTrue(effective(configuration))
 
         configuration.cloudEndpoint = "https://api.minimaxi.com/v1/chat/completions"
@@ -254,14 +254,15 @@ final class PreferencesBindingTests: XCTestCase {
                                   policyRevision: 1,
                                   fieldScope: L3AutoConsent.defaultScopeCloud,
                                   granted: true)
-        let officialOrigin = OfficialCloudProvider.defaultOrigin
+        let officialOrigin = "https://api.deepseek.com"
         XCTAssertFalse(PreferencesFieldSnapshot.l3AutoCorrectionEffective(
             enabled: true, consent: bogus, origin: officialOrigin))
         XCTAssertFalse(PreferencesFieldSnapshot.l3AutoCorrectionEffective(
             enabled: false, consent: bogus, origin: officialOrigin))
-        // 非官方 origin（近似域名 / 自定义端口不会 canonical 化）恒不授权。
-        XCTAssertFalse(PreferencesFieldSnapshot.l3AutoCorrectionEffective(
+        XCTAssertTrue(PreferencesFieldSnapshot.l3AutoCorrectionEffective(
             enabled: true, consent: bogus, origin: "https://evil.example"))
+        XCTAssertFalse(PreferencesFieldSnapshot.l3AutoCorrectionEffective(
+            enabled: true, consent: bogus, origin: "https://evil.example/team"))
         XCTAssertFalse(PreferencesFieldSnapshot.l3AutoCorrectionEffective(
             enabled: true, consent: bogus, origin: ""))
     }
@@ -318,11 +319,12 @@ final class PreferencesBindingTests: XCTestCase {
         configuration.l2ReplacementSlots = 1
         configuration.l3AutoSentenceCorrection = true
         configuration.l3AutoConsent = L3AutoConsentPolicy.grantedConsent(
-            previous: nil, origin: OfficialCloudProvider.defaultOrigin)
+            previous: nil, origin: "https://api.deepseek.com")
         configuration.cloudEndpoint = "https://example.com/v1/chat/completions"
         configuration.cloudModel = "custom-model"
         configuration.cloudApiKey = "sk-test-key"
         configuration.l2Consent = L2ConsentRecord(origin: "https://api.deepseek.com",
+                                                 target: "https://api.deepseek.com/v1/chat/completions",
                                                  policyRevision: 1,
                                                  fieldScope: "cloud-l2",
                                                  granted: true)

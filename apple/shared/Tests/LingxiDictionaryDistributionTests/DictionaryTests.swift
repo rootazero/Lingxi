@@ -19,6 +19,21 @@ func temporaryRoot() throws -> URL {
 
 @Suite("Dictionary catalog and installation")
 struct DictionaryInstallationTests {
+    /// Unlike the temporary directory, such a root (and the application support directory) yields URLs
+    /// without a trailing slash until the release directory exists.
+    @Test func newReleaseActivatesBelowARootMadeFromAPath() throws {
+        let root = URL(fileURLWithPath: try temporaryRoot().path, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let stage = root.appendingPathComponent("staging/first")
+        try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fixture.appendingPathComponent("release"), to: stage)
+        let release = try manifest()
+        let installation = DictionaryInstallation(root: root)
+        try installation.activate(installation.prepare(stage: stage, release: release,
+            resourceIDs: Set(release.resources.map(\.id)), capabilities: capabilities))
+        #expect(try installation.activeReleaseID() == release.releaseID)
+    }
+
     @Test(arguments: ["staging", "base", "base/imported"])
     func legacyImportRejectsLinkedParent(linkPath: String) throws {
         let files = FileManager.default
@@ -68,6 +83,27 @@ struct DictionaryInstallationTests {
         #expect(try catalog.compatibleRelease(capabilities: ["lx": 1]) == nil)
         catalog.schemaVersion = 2
         #expect(throws: (any Error).self) { try catalog.compatibleRelease(capabilities: capabilities) }
+    }
+
+    @Test func releaseIDsMatchTheSharedCases() throws {
+        let file = fixture.deletingLastPathComponent().appendingPathComponent("release-id/cases.json")
+        let cases = try JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: file))
+        for id in try #require(cases["valid"]) { #expect(DictionaryRelease.validReleaseID(id), "\(id)") }
+        for id in try #require(cases["invalid"]) { #expect(!DictionaryRelease.validReleaseID(id), "\(id)") }
+        var catalog = try JSONDecoder().decode(DictionaryCatalog.self, from: Data(contentsOf: fixture.appendingPathComponent("channel.json")))
+        let template = try #require(catalog.releases.first)
+        let ascending = try #require(cases["ascending"])
+        for (older, newer) in zip(ascending, ascending.dropFirst()) {
+            for ids in [[older, newer], [newer, older]] {
+                catalog.releases = ids.enumerated().map { index, id in
+                    var entry = template
+                    entry.series = "s\(index)"
+                    entry.releaseID = id
+                    return entry
+                }
+                #expect(try catalog.compatibleRelease(capabilities: capabilities)?.releaseID == newer)
+            }
+        }
     }
 
     @Test func lexicalCompanionsStayBesideEnglishAndSelectByCapability() throws {

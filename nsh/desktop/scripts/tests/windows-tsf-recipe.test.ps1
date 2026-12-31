@@ -20,6 +20,9 @@ try {
         if ([regex]::Matches($text, 'function PrepareToInstall\(').Count -ne 1 -or $text -notmatch 'LingxiClassifyInstall' -or $text -notmatch 'DestName: "lingxi-install-state.ps1"; Flags: dontcopy noencryption') {
             throw 'Both scopes require the same install ownership preflight.'
         }
+        if ($text -notmatch '(?s)22: begin.*?does not include the Lingxi system keyboard') {
+            throw 'Setup must say when it lacks the keyboard that is already installed.'
+        }
     }
     if ($output -notmatch '(?s)function PrepareToInstall\(.*?LingxiPrepareTsf\(.*?procedure CurStepChanged') {
         throw 'TSF payload trust must be checked before installation writes application files.'
@@ -36,6 +39,12 @@ try {
     if ($output -notmatch '(?s)function InitializeUninstall\(\).*?LingxiLockMaintenance\(\).*?DirExists\(Recovery\).*?RegKeyExists\(HKLM64, LingxiClsid\)') {
         throw 'TSF uninstall must refuse a pending recovery under the maintenance lock.'
     }
+    if ($output -notmatch '(?s)RegWriteStringValue\(HKLM64, LingxiUninstallKey, ''LingxiTsfGeneration''.*?RegQueryStringValue\(HKLM64, LingxiUninstallKey, ''LingxiTsfGeneration''.*?Stored <> LingxiTsfGeneration' -or
+        $output -notmatch '(?s)procedure CurStepChanged.*?ssPostInstall.*?LingxiRecordTsfGeneration\(\);.*?activate-tsf.*?else LingxiInstallTsf\(\)' -or
+        $output -notmatch '(?s)procedure LingxiRemoveKeyboard.*?not RegKeyExists\(HKLM64, LingxiClsid\).*?not RegKeyExists\(HKLM64, LingxiTip\).*?-Unregistered' -or
+        $output -notmatch '(?s)usPostUninstall.*?LingxiUnregisteredCleanup.*?RemoveDir\(ExpandConstant\(''\{app\}\\tsf''\)\).*?if CurUninstallStep <> usUninstall' -or
+        $output -notmatch 'HRESULT 0x%.8x') { throw 'Missing TSF generation, cleanup or registration diagnostics.' }
+    'PASS installer records and reads generation before registration and dispatches unregistered cleanup'
     foreach ($expected in @('Check: IsAdminInstallMode', 'lingxi-tsf-register.exe', 'InitializeUninstall', 'ExecAsOriginalUser', 'CloseApplications=no', '  LingxiRemoveKeyboard();')) {
         if (!$output.Contains($expected)) { throw "Missing TSF installer guard: $expected" }
     }

@@ -268,6 +268,7 @@ fn cloud_l3_real_job_applies_once_preserves_commit_learning_and_single_undo() {
         Err(CloudL3Error::AlreadyStarted)
     ));
     let (headers, body) = server.received();
+    assert_eq!(body, json!({"model":"synthetic-l3-model","stream":false,"messages":body["messages"]}));
     assert!(headers.contains(&format!("Authorization: Bearer {CANARY}")));
     let encoded = body.to_string();
     assert!(!encoded.contains(CANARY));
@@ -420,6 +421,7 @@ fn cloud_l3_refuses_unknown_privacy_default_off_missing_consent_scope_and_identi
         settings.l3_auto_consent = true;
         settings.provider = ProviderPreference::Cloud;
         settings.cloud_consent = Some(CloudConsentRecord {
+            target: None,
             origin: origin.clone(),
             policy_revision: 7,
             field_scope: CLOUD_L3_AUTO_SCOPE.into(),
@@ -702,8 +704,7 @@ fn cloud_l2_real_loopback_job_still_publishes_shared_candidates_once() {
     let (headers, body) = server.received();
     assert!(headers.contains(&format!("Authorization: Bearer {CANARY}")));
     assert!(!body.to_string().contains(CANARY));
-    assert_eq!(body["max_tokens"], 2048);
-    assert_eq!(body["reasoning_effort"], "medium");
+    assert_eq!(body, json!({"model":"deepseek-chat","messages":body["messages"],"stream":false}));
     server.release();
     let completion = thread::spawn(move || job.wait()).join().unwrap();
     let replay = completion.clone();

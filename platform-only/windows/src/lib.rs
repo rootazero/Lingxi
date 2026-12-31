@@ -1,9 +1,10 @@
 pub mod ai;
+#[cfg(any(windows, test))]
+pub mod cloud_check;
 pub mod config;
 pub mod desktop;
 pub mod dictionary_library;
-pub mod dictionary_updates;
-pub mod distribution;
+mod endpoint;
 mod ffi_host;
 pub mod host;
 pub mod input;
@@ -12,8 +13,9 @@ mod output;
 pub mod offline_settings;
 #[cfg(windows)]
 pub mod provider;
-mod resource_scope;
 pub mod resources;
+#[cfg(any(windows, test))]
+mod response_read;
 #[cfg(windows)]
 pub mod rewrite;
 #[cfg(test)]
@@ -25,6 +27,7 @@ pub mod types;
 pub mod voice;
 mod workbench_history;
 
+pub use lingxi_dictionaries::{distribution, updates as dictionary_updates};
 pub use workbench_history::{WorkbenchHistorySettings, WorkbenchHistoryStatus};
 pub use config::{ConfigError, ConfigStore};
 pub use dictionary_library::{

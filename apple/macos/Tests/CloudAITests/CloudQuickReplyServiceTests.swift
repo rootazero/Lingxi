@@ -8,20 +8,22 @@
 // - transport 注入 fake，不触网。
 
 import Foundation
-import HostSupport
+@testable import HostSupport
+import os
+import TranslationContracts
 import XCTest
 @testable import CloudAI
 
-final class QuickReplyTransportStub: CloudQuickReplyTransporting, @unchecked Sendable {
+final class QuickReplyTransportStub: CloudQuickReplyTransporting, CloudTranslationTransporting, @unchecked Sendable {
     struct Call {
         let url: URL
         let body: Data
         let apiKey: String
-        let rejectRedirects: Bool
         let timeoutInterval: TimeInterval?
     }
 
     private let lock = NSLock()
+    var onSend: (@Sendable () throws -> Void)?
     private var callsStorage: [Call] = []
     private var responseStorage: Result<Data, Error> = .failure(CloudQuickReplyError.invalidResponse)
 
@@ -37,13 +39,13 @@ final class QuickReplyTransportStub: CloudQuickReplyTransporting, @unchecked Sen
     }
 
     func send(url: URL, body: Data, apiKey: String,
-              rejectRedirects: Bool, timeoutInterval: TimeInterval?) async throws -> Data {
+              timeoutInterval: TimeInterval?) async throws -> Data {
         let response = lock.withLock { () -> Result<Data, Error> in
             callsStorage.append(Call(url: url, body: body, apiKey: apiKey,
-                                     rejectRedirects: rejectRedirects,
                                      timeoutInterval: timeoutInterval))
             return responseStorage
         }
+        try onSend?()
         return try response.get()
     }
 }
@@ -76,6 +78,40 @@ final class CloudQuickReplyServiceTests: XCTestCase {
         super.tearDown()
     }
 
+    func testQuickReplyRejectsExternalModelChangeAfterSend() async throws {
+        let writer = CloudAISettingsStore(configStore: .init(fileURL: tempDir.appendingPathComponent("config.json")))
+        transport.stub(response: Self.openAIResponse("好"))
+        transport.onSend = { try writer.save(.init(model: "other", apiKey: "test-quick-reply-key")) }
+        do {
+            _ = try await service.generate(input: .init(clipboardMessage: "下午见？", userAuthorizedMemory: nil),
+                                           confirmedTarget: XCTUnwrap(service.destination))
+            XCTFail("stale reply returned")
+        } catch { XCTAssertEqual(error as? CloudQuickReplyError, .settingsChangedAfterSend) }
+        XCTAssertEqual(transport.callCount, 1)
+        XCTAssertEqual(settingsStore.load().model, "other")
+    }
+
+    func testQuickReplyUsesOneSnapshotForBodyAndFinalComparison() async throws {
+        let file = tempDir.appendingPathComponent("config.json")
+        let writer = CloudAISettingsStore(configStore: .init(fileURL: file))
+        let initial = writer.load()
+        let reads = OSAllocatedUnfairLock(initialState: 0)
+        let store = LingxiConfigurationStore(fileURL: file, beforeRead: {
+            let index = reads.withLock { $0 += 1; return $0 }
+            if index == 2 { try! writer.save(.init(model: "intermediate", apiKey: "different")) }
+            if index == 3 { try! writer.save(initial) }
+        }, beforeWrite: nil)
+        let checked = CloudQuickReplyService(transport: transport, settingsStore: .init(configStore: store))
+        transport.stub(response: Self.openAIResponse("好"))
+        do {
+            _ = try await checked.generate(input: .init(clipboardMessage: "下午见？", userAuthorizedMemory: nil),
+                                            confirmedTarget: XCTUnwrap(service.destination))
+            XCTFail("an intermediate configuration reached transport")
+        } catch { XCTAssertEqual(error as? CloudQuickReplyError, .invalidConfiguration) }
+        XCTAssertEqual(transport.callCount, 0)
+        XCTAssertEqual(reads.withLock { $0 }, 2)
+    }
+
     // MARK: - 本地拒绝
 
     func testValidationRejectsEmptyOversizedAndSensitiveClipboard() {
@@ -105,7 +141,7 @@ final class CloudQuickReplyServiceTests: XCTestCase {
     func testSensitiveClipboardNeverReachesTransport() async {
         let input = CloudQuickReplyInput(clipboardMessage: "验证码 123456", userAuthorizedMemory: nil)
         do {
-            _ = try await service.generate(input: input)
+            _ = try await service.generate(input: input, confirmedTarget: "https://api.deepseek.com/v1/chat/completions")
             XCTFail("敏感内容必须被拒绝")
         } catch {
             XCTAssertEqual(error as? CloudQuickReplyError, .sensitiveClipboard)
@@ -117,7 +153,7 @@ final class CloudQuickReplyServiceTests: XCTestCase {
         try settingsStore.save(CloudAISettings(apiKey: ""))
         let input = CloudQuickReplyInput(clipboardMessage: "在吗", userAuthorizedMemory: nil)
         do {
-            _ = try await service.generate(input: input)
+            _ = try await service.generate(input: input, confirmedTarget: "https://api.deepseek.com/v1/chat/completions")
             XCTFail("缺少 key 必须被拒绝")
         } catch {
             XCTAssertEqual(error as? CloudQuickReplyError, .missingAPIKey)
@@ -159,20 +195,71 @@ final class CloudQuickReplyServiceTests: XCTestCase {
         XCTAssertEqual(payload["user_authorized_memory"] as? String, "项目背景：周五发布")
     }
 
+    func testLegacyCustomKeyRequiresFullTranslationOrReplyDestination() async throws {
+        let endpoint = "https://custom.example/team?region=east"
+        let target = "https://custom.example/team/chat/completions?region=east"
+        let json = ["cloudEndpoint": endpoint, "cloudApiKey": "fixture", "cloudModel": "test"]
+        try JSONEncoder().encode(json).write(to: tempDir.appendingPathComponent("config.json"))
+        let legacy = settingsStore.load()
+        XCTAssertFalse(legacy.apiKey.isEmpty)
+        let translation = CloudTranslationService(transport: transport)
+        let request = TranslationRequest(requestID: 3, generation: 4, source: "hello", sourceRevision: 1,
+                                         targetToken: 7, targetLanguage: .zh, providerRevision: 2, providerKind: .cloud)
+        let input = CloudQuickReplyInput(clipboardMessage: "下午开会？", userAuthorizedMemory: nil)
+        for stale in ["", "https://custom.example", target + "2"] {
+            do {
+                _ = try await service.generate(input: input, confirmedTarget: stale)
+                XCTFail("未确认快捷回复目的地址")
+            } catch { XCTAssertEqual(error as? CloudQuickReplyError, .invalidConfiguration) }
+            do {
+                _ = try await translation.translate(request, endpoint: legacy.endpoint,
+                    approval: stale.isEmpty ? nil : .init(endpoint: stale), model: legacy.model, apiKey: legacy.apiKey,
+                    enabled: true, secure: false)
+                XCTFail("未确认翻译目的地址")
+            } catch { XCTAssertEqual(error as? CloudTranslationError, .endpointNotApproved) }
+            XCTAssertEqual(transport.callCount, 0)
+        }
+        transport.stub(response: Self.openAIResponse("你好"))
+        _ = try await translation.translate(request, endpoint: legacy.endpoint, approval: .init(endpoint: target),
+                                            model: legacy.model, apiKey: legacy.apiKey, enabled: true, secure: false)
+        XCTAssertEqual(transport.calls.map { $0.url.absoluteString }, [target])
+        for data in [try XCTUnwrap(transport.calls.first?.body), try service.makeRequest(input: input).body] {
+            let body = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertEqual(Set(body.keys), ["model", "messages", "stream"])
+            XCTAssertEqual(body["stream"] as? Bool, false)
+        }
+    }
+
+    func testMismatchedConfirmedTargetNeverReachesTransport() async {
+        let input = CloudQuickReplyInput(clipboardMessage: "下午三点开会？", userAuthorizedMemory: nil)
+        do {
+            _ = try await service.generate(input: input, confirmedTarget: "https://api.deepseek.com/other/chat/completions")
+            XCTFail("目的地址已更改")
+        } catch { XCTAssertEqual(error as? CloudQuickReplyError, .invalidConfiguration) }
+        XCTAssertEqual(transport.callCount, 0)
+    }
+
     func testGenerateSendsOnceWithInjectedTransport() async throws {
         transport.stub(response: Self.openAIResponse("好的，我下午到。"))
         let input = CloudQuickReplyInput(clipboardMessage: "下午三点开会？", userAuthorizedMemory: nil)
-        let reply = try await service.generate(input: input)
+        let reply = try await service.generate(input: input, confirmedTarget: "https://api.deepseek.com/v1/chat/completions")
         XCTAssertEqual(reply, "好的，我下午到。")
         XCTAssertEqual(transport.callCount, 1)
         let call = try XCTUnwrap(transport.calls.first)
         XCTAssertEqual(call.apiKey, "test-quick-reply-key")
         XCTAssertEqual(call.url.absoluteString, "https://api.deepseek.com/v1/chat/completions")
-        XCTAssertTrue(call.rejectRedirects)
         XCTAssertEqual(call.timeoutInterval, CloudQuickReplyService.timeoutInterval)
     }
 
     // MARK: - 解析
+
+    func testQuickReplyStripsOnlyOneCompleteFence() throws {
+        let inner = "```\n收到\n```"
+        for (raw, expected) in [("```json\n" + inner + "\n```", inner), ("```\n收到", "```\n收到"),
+                                ("```\r收到\r```", "```\r收到\r```"), (" 收到 ", "收到")] {
+            XCTAssertEqual(try CloudQuickReplyService.decodeReply(from: Self.openAIResponse(raw)), expected)
+        }
+    }
 
     func testDecodesJSONEnvelopeAndTrimsFence() throws {
         let envelope = #"{"reply":"```\n收到，我马上处理。\n```"}"#

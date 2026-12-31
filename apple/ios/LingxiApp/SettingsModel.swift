@@ -11,7 +11,7 @@ private enum SettingsMutationError: Error, LocalizedError {
     var errorDescription: String? {
         switch self {
         case .l2Unavailable: "云端 L2 授权需要先启用 AI 总开关、L2 与云端提供方。"
-        case .invalidCloudSettings: "云端地址无效；未保存云端 L2 授权。"
+        case .invalidCloudSettings: "云端地址无效，请将密钥填入 Key 栏。"
         }
     }
 }
@@ -20,6 +20,7 @@ private enum SettingsMutationError: Error, LocalizedError {
 protocol SettingsConfigurationOwner: AnyObject {
     var configuration: IOSConfiguration { get }
     var diagnostic: String { get }
+    func cloudDidResume(_ confirmed: IOSConfiguration)
     func persist(_ mutation: (IOSConfiguration) throws -> IOSConfiguration) -> Bool
 }
 
@@ -345,22 +346,68 @@ final class SettingsModel {
     @discardableResult
     func updateCloudEndpoint(_ endpoint: String) -> Bool {
         saveCloudSettings { current in
-            try current.withCloudSettings(endpoint: endpoint, model: current.cloudModel, apiKey: current.cloudApiKey)
+            try current.withCloudSettings(endpoint: endpoint, model: current.cloudModel, key: .keep)
         }
     }
 
     @discardableResult
-    func updateCloudModel(_ model: String) -> Bool {
+    func updateCloudModel(_ model: String, expected: IOSConfiguration? = nil) -> Bool {
         saveCloudSettings { current in
-            try current.withCloudSettings(endpoint: current.cloudEndpoint, model: model, apiKey: current.cloudApiKey)
+            if let expected, current != expected { throw SettingsMutationError.invalidCloudSettings }
+            return try current.withCloudSettings(endpoint: current.cloudEndpoint, model: model, key: .keep)
         }
     }
 
-    @discardableResult
-    func updateCloudAPIKey(_ apiKey: String?) -> Bool {
+    func repairCloudSettings(endpoint: String, model: String) -> Bool {
         saveCloudSettings { current in
-            try current.withCloudSettings(endpoint: current.cloudEndpoint, model: current.cloudModel, apiKey: apiKey)
+            guard current.cloudEndpoint == configuration.cloudEndpoint, current.cloudModel == configuration.cloudModel else {
+                throw IOSCloudSettingsError.invalidEndpoint
+            }
+            return try current.withCloudSettings(endpoint: endpoint, model: model, key: .keep)
         }
+    }
+
+    var cloudChangePending: Bool { store.cloudChangePending }
+
+    func cloudSettingsAreCurrent(_ displayed: IOSConfiguration) -> Bool {
+        !store.cloudChangePending && (try? store.load()) == displayed && !store.cloudChangePending
+    }
+
+    func resumeCloud(confirmed: IOSConfiguration) -> Bool {
+        do {
+            guard try store.resumeCloud(confirmed: confirmed) else {
+                reload(successMessage: "配置已变化，请重新核对后确认。")
+                return false
+            }
+            runtimeOwner?.cloudDidResume(confirmed)
+            configuration = confirmed
+            configurationDiagnostic = "云端暂停已解除，各用途仍须有效授权。"
+            rebuildDiagnostic()
+            return true
+        } catch {
+            reload(successMessage: "无法恢复云端。请先修复配置修订号或变更标记文件。")
+            return false
+        }
+    }
+
+    var displayedCloudTarget: String? {
+        try? IOSCloudSettings(endpoint: configuration.cloudEndpoint, model: configuration.cloudModel).consentTarget
+    }
+
+    @discardableResult
+    func updateCloudAPIKey(_ apiKey: String?, displayedTarget: String?) -> Bool {
+        var stale = false
+        let saved = saveCloudSettings { current in
+            guard let displayedTarget,
+                  let settings = try? IOSCloudSettings(endpoint: current.cloudEndpoint, model: current.cloudModel),
+                  settings.consentTarget == displayedTarget else {
+                stale = true
+                throw SettingsMutationError.invalidCloudSettings
+            }
+            return try current.withCloudSettings(endpoint: current.cloudEndpoint, model: current.cloudModel, apiKey: apiKey)
+        }
+        if stale { reload(successMessage: "目的地址已变化，已丢弃密钥草稿，请核对地址后重新填写。") }
+        return saved
     }
 
     private func saveCloudSettings(
@@ -378,18 +425,20 @@ final class SettingsModel {
 
     @discardableResult
     func grantL2Consent() -> Bool {
-        save({ current in
+        let displayed = try? IOSCloudSettings(endpoint: configuration.cloudEndpoint, model: configuration.cloudModel)
+        return save({ current in
             guard current.provider == .cloud, current.aiMasterEnabled, current.l2Enabled else {
                 throw SettingsMutationError.l2Unavailable
             }
-            guard let settings = try? IOSCloudSettings(endpoint: current.cloudEndpoint, model: current.cloudModel) else {
+            guard let settings = try? IOSCloudSettings(endpoint: current.cloudEndpoint, model: current.cloudModel),
+                  settings.consentTarget == displayed?.consentTarget else {
                 throw SettingsMutationError.invalidCloudSettings
             }
             let revision = current.behaviorRevision == UInt64.max
                 ? UInt64.max
                 : max(current.behaviorRevision + 1, 1)
             return current.withL2Consent(IOSL2Consent(
-                origin: settings.origin, policyRevision: revision,
+                origin: settings.origin, target: settings.consentTarget, policyRevision: revision,
                 fieldScope: IOSL2Consent.requiredFieldScope, granted: true
             ))
         }, successMessage: "云端 L2 已授权")
@@ -555,7 +604,15 @@ final class SettingsModel {
     }
 
     private func rebuildDiagnostic() {
-        diagnostic = [configurationDiagnostic, resourceDiagnostic, learningDiagnostic, dictionaryDiagnostic,
+        var cloudStatus = ""
+        if store.cloudChangePending {
+            cloudStatus = "云端发送已暂停。请到云端设置核对并选择「恢复云端」。"
+            var invalid: [String] = []
+            if (try? IOSCloudSettings(endpoint: configuration.cloudEndpoint)) == nil { invalid.append("目的地址") }
+            if (try? IOSCloudSettings(model: configuration.cloudModel)) == nil { invalid.append("模型名称") }
+            if !invalid.isEmpty { cloudStatus += "请先修复" + invalid.joined(separator: "和") + "，两项有效后一起保存。" }
+        }
+        diagnostic = [cloudStatus, configurationDiagnostic, resourceDiagnostic, learningDiagnostic, dictionaryDiagnostic,
                       advancedDiagnostic, auxiliarySelectionDiagnostic, noticeDiagnostic]
             .filter { !$0.isEmpty }
             .joined(separator: "\n")

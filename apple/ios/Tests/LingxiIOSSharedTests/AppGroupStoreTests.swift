@@ -18,6 +18,80 @@ struct AppGroupStoreTests {
 
     init() throws { try files.createDirectory(at: directory, withIntermediateDirectories: true) }
 
+    @Test func cloudRevisionRejectsReplacementBetweenChecks() throws {
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration())
+        let signal = try #require(store.loadForActivation().liveSignal)
+        let revision = try signal.currentCloudRevision {
+            _ = try store.mutate { try $0.withCloudSettings(endpoint: "https://example.org/team", model: "new", apiKey: nil) }
+        }
+        #expect(!store.cloudChangePending)
+        #expect(signal.currentRevision() == nil)
+        #expect(revision == nil)
+    }
+
+    @Test func modelChangePreservesEarlierCloudMarker() throws {
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration())
+        try Data().write(to: directory.appendingPathComponent(".lingxi-cloud-changing"))
+        _ = try store.mutate { try $0.withCloudSettings(endpoint: "https://example.org/team", model: "new", apiKey: nil) }
+        #expect(store.cloudChangePending)
+        #expect(store.loadForActivation().liveSignal?.currentCloudRevision() == nil)
+    }
+
+    @Test(arguments: ["directory", "exhausted"])
+    func cloudRecoveryRequiresRepair(_ reason: String) throws {
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let marker = directory.appendingPathComponent(".lingxi-cloud-changing")
+        if reason == "directory" {
+            try store.save(IOSConfiguration())
+            try files.createDirectory(at: marker, withIntermediateDirectories: false)
+        } else {
+            try JSONEncoder().encode(IOSConfiguration().withBehaviorRevision(.max))
+                .write(to: directory.appendingPathComponent("config.json"))
+            try Data().write(to: marker)
+        }
+        let config = try store.load()
+        #expect(throws: reason == "directory" ? IOSConfigurationStoreError.writeFailed : .revisionExhausted) {
+            _ = try store.resumeCloud(confirmed: config)
+        }
+        #expect(store.cloudChangePending)
+    }
+
+    @Test func failedCloudMutationLeavesMarkerAndUnchangedConfig() throws {
+        defer { try? files.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("config.json")
+        let original = try JSONEncoder().encode(IOSConfiguration().withBehaviorRevision(.max))
+        try original.write(to: url)
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        let signal = try #require(store.loadForActivation().liveSignal)
+        #expect(throws: IOSConfigurationStoreError.revisionExhausted) {
+            _ = try store.mutate { try $0.withCloudSettings(endpoint: "https://example.org/team", model: "test", apiKey: "fixture") }
+        }
+        #expect(try Data(contentsOf: url) == original)
+        #expect(signal.currentRevision() == UInt64.max)
+        #expect(signal.currentCloudRevision() == nil)
+        #expect(files.fileExists(atPath: directory.appendingPathComponent(".lingxi-cloud-changing").path))
+    }
+
+    @Test func markerWriteFailureRefusesCloudChangeAndSchemeRemainsUsable() throws {
+        defer { try? files.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration())
+        let marker = directory.appendingPathComponent(".lingxi-cloud-changing")
+        try files.createDirectory(at: marker, withIntermediateDirectories: false)
+        #expect(throws: IOSConfigurationStoreError.writeFailed) {
+            _ = try store.mutate { try $0.withCloudSettings(endpoint: "https://example.org/team", model: "test", apiKey: "fixture") }
+        }
+        #expect(try store.load().cloudApiKey == nil)
+        _ = try store.mutate { $0.withScheme(.xiaohe) }
+        #expect(try store.load().scheme == .xiaohe)
+        #expect(files.fileExists(atPath: marker.path))
+    }
+
     @Test(arguments: ["replace", "corrupt", "missing", "inplace", "unreadable", "directory"])
     func liveSignalRejectsChangedFilesWithoutReadingTheirBodies(_ change: String) throws {
         defer { try? files.removeItem(at: directory) }
@@ -186,7 +260,7 @@ struct AppGroupStoreTests {
     @Test func pinyinSaveRetainsPortableSchemeUnknownValuesAndClearsAPIKey() throws {
         defer { try? files.removeItem(at: directory) }
         let url = directory.appendingPathComponent("config.json")
-        let original = #"{"version":1,"inputScheme":"ziranma","cloudApiKey":"reserved","page_size":6,"future":{"items":[1,null,"value"]},"futureNull":null}"#
+        let original = #"{"version":1,"inputScheme":"ziranma","cloudApiKey":"reserved","page_size":6,"manualL2Hotkey":{"keyCode":44,"modifiers":262144},"future":{"items":[1,null,"value"]},"futureNull":null}"#
         try Data(original.utf8).write(to: url)
         let store = AppGroupStore(sharedDirectoryURL: directory)
         let loaded = try store.load()
@@ -204,6 +278,7 @@ struct AppGroupStoreTests {
         #expect(object["page_size"] as? Int == 6)
         #expect(object["cloudApiKey"] == nil)
         #expect(object["futureNull"] is NSNull)
+        #expect(object["manualL2Hotkey"] as? [String: Int] == ["keyCode": 44, "modifiers": 262144])
         #expect(((object["future"] as? [String: Any])?["items"] as? [Any])?.count == 3)
         #expect((object["future"] as? NSDictionary) == (["items": [1, NSNull(), "value"]] as NSDictionary))
     }

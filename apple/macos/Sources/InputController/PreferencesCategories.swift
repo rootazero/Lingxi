@@ -83,7 +83,7 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
             return [
                 "aiEnabled",
                 "cloudResponseSpeed",
-                "l2Enabled",
+                "l2Enabled", "manualL2Hotkey",
                 "correctionTailSlots",
                 "provider",
                 "l3AutoSentenceCorrection",

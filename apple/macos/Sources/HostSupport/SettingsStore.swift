@@ -56,9 +56,7 @@ public struct L2Settings: Equatable, Sendable {
                   l2ReplacementSlots: tailSlots)
     }
 
-    /// 自动替换的唯一判定：用户开关 **且** 有效独立 consent，且 consent 绑定到传入的
-    /// canonical origin（即当前选中供应商）。`L2Settings` 不持有 endpoint，因此必须由调用方
-    /// 传入 `LingxiConfiguration.canonicalCloudOrigin` 同源的值。
+    /// 调用方须传入完整目的地址，包含端口、路径和查询参数。
     public func l3AutoCorrectionEffective(forOrigin origin: String) -> Bool {
         l3AutoSentenceCorrection && L3AutoConsentPolicy.authorizes(l3AutoConsent, origin: origin)
     }
@@ -102,15 +100,41 @@ public struct L2Settings: Equatable, Sendable {
 
 public struct L2Consent: Equatable, Sendable {
     public var origin: String
+    public var target: String?
     public var policyRevision: UInt64
     public var fieldScope: String
     public var granted: Bool
 
-    public init(origin: String, policyRevision: UInt64, fieldScope: String, granted: Bool) {
+    public init(origin: String, target: String? = nil, policyRevision: UInt64, fieldScope: String, granted: Bool) {
         self.origin = origin
+        self.target = target
         self.policyRevision = policyRevision
         self.fieldScope = fieldScope
         self.granted = granted
+    }
+}
+
+extension LingxiConfiguration {
+    public var l2Settings: L2Settings {
+        let slots = L2Settings.normalizedReplacementSlots(l2ReplacementSlots)
+        return L2Settings(
+            schemaVersion: L2Settings.currentSchemaVersion,
+            aiMasterEnabled: aiEnabled,
+            l2Enabled: l2Enabled,
+            provider: provider,
+            // 联想入口已下线：旧配置里的 true 不得回流。
+            l2AssociationEnabled: false,
+            l2ReplacementSlots: slots,
+            l3AutoSentenceCorrection: l3AutoSentenceCorrection,
+            l3AutoConsent: l3AutoConsent,
+            behaviorRevision: behaviorRevision,
+            aiResponseSpeed: aiResponseSpeed
+        )
+    }
+
+    public var candidateConsent: L2Consent? {
+        l2Consent.map { L2Consent(origin: $0.origin, target: $0.target, policyRevision: $0.policyRevision,
+                                  fieldScope: $0.fieldScope, granted: $0.granted) }
     }
 }
 
@@ -122,23 +146,13 @@ public final class L2SettingsStore: @unchecked Sendable {
         self.configStore = configStore
     }
 
+    public func savedConfiguration() -> LingxiConfiguration? {
+        try? configStore.loadIfPresent()
+    }
+
     public func load(defaults: UserDefaults = .standard) -> L2Settings {
         do {
-            let config = try configStore.load()
-            let slots = L2Settings.normalizedReplacementSlots(config.l2ReplacementSlots)
-            return L2Settings(
-                schemaVersion: L2Settings.currentSchemaVersion,
-                aiMasterEnabled: config.aiEnabled,
-                l2Enabled: config.l2Enabled,
-                provider: config.provider,
-                // 联想入口已下线：旧配置里的 true 不得回流。
-                l2AssociationEnabled: false,
-                l2ReplacementSlots: slots,
-                l3AutoSentenceCorrection: config.l3AutoSentenceCorrection,
-                l3AutoConsent: config.l3AutoConsent,
-                behaviorRevision: config.behaviorRevision,
-                aiResponseSpeed: config.aiResponseSpeed
-            )
+            return try configStore.load().l2Settings
         } catch {
             logger.error("Failed to load config: \(error.localizedDescription) — using defaults")
             return .defaults
@@ -152,7 +166,7 @@ public final class L2SettingsStore: @unchecked Sendable {
     /// Nil L2 consent preserves the existing record; nil L3 consent revokes it.
     public func save(_ value: L2Settings, consent: L2Consent?) throws {
         try value.validate()
-        var config = (try? configStore.load()) ?? .default
+        var config = try configStore.load()
         config.aiEnabled = value.aiMasterEnabled
         config.l2Enabled = value.l2Enabled
         config.provider = value.provider
@@ -164,7 +178,7 @@ public final class L2SettingsStore: @unchecked Sendable {
         config.behaviorRevision = value.behaviorRevision
         config.aiResponseSpeed = value.aiResponseSpeed
         if let consent {
-            config.l2Consent = L2ConsentRecord(origin: consent.origin,
+            config.l2Consent = L2ConsentRecord(origin: consent.origin, target: consent.target,
                                                policyRevision: consent.policyRevision,
                                                fieldScope: consent.fieldScope,
                                                granted: consent.granted)
@@ -173,14 +187,12 @@ public final class L2SettingsStore: @unchecked Sendable {
     }
 
     public func loadConsent() -> L2Consent? {
-        guard let record = try? configStore.load(), let value = record.l2Consent else { return nil }
-        return L2Consent(origin: value.origin, policyRevision: value.policyRevision,
-                         fieldScope: value.fieldScope, granted: value.granted)
+        try? configStore.load().candidateConsent
     }
 
     public func saveConsent(_ consent: L2Consent) throws {
-        var config = (try? configStore.load()) ?? .default
-        config.l2Consent = L2ConsentRecord(origin: consent.origin,
+        var config = try configStore.load()
+        config.l2Consent = L2ConsentRecord(origin: consent.origin, target: consent.target,
                                            policyRevision: consent.policyRevision,
                                            fieldScope: consent.fieldScope,
                                            granted: consent.granted)
@@ -188,7 +200,7 @@ public final class L2SettingsStore: @unchecked Sendable {
     }
 
     public func deleteConsent() throws {
-        var config = (try? configStore.load()) ?? .default
+        var config = try configStore.load()
         config.l2Consent = nil
         try configStore.save(config)
     }
@@ -198,13 +210,13 @@ public final class L2SettingsStore: @unchecked Sendable {
     }
 
     public func saveL3AutoConsent(_ consent: L3AutoConsent) throws {
-        var config = (try? configStore.load()) ?? .default
+        var config = try configStore.load()
         config.l3AutoConsent = consent
         try configStore.save(config)
     }
 
     public func deleteL3AutoConsent() throws {
-        var config = (try? configStore.load()) ?? .default
+        var config = try configStore.load()
         config.l3AutoConsent = nil
         try configStore.save(config)
     }

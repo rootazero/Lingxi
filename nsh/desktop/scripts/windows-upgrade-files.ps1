@@ -88,10 +88,63 @@ function Verify-InstalledPayload {
     }
 }
 
+# Asks this installation's running app to save and exit, as Windows does when it ends a session. It also reaches an
+# app without a visible window, which its user cannot close. One that stays keeps its file open, which stops the upgrade.
+function Close-RunningApp {
+    $app = Join-Path $root 'lingxi.exe'
+    $running = @(Get-Process -Name lingxi -ErrorAction SilentlyContinue | Where-Object { $_.Path -ieq $app })
+    if (-not $running.Count) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class LingxiRestartManager {
+    [StructLayout(LayoutKind.Sequential)]
+    struct UniqueProcess { public int Id; public System.Runtime.InteropServices.ComTypes.FILETIME Started; }
+    [DllImport("rstrtmgr", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern int RmStartSession(out uint session, uint flags, StringBuilder key);
+    [DllImport("rstrtmgr", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern int RmRegisterResources(uint session, uint files, string[] names, uint count, UniqueProcess[] processes,
+        uint services, string[] serviceNames);
+    [DllImport("rstrtmgr", ExactSpelling=true)]
+    static extern int RmShutdown(uint session, uint flags, IntPtr progress);
+    [DllImport("rstrtmgr", ExactSpelling=true)]
+    static extern int RmEndSession(uint session);
+
+    public static int Close(int id, long started) {
+        uint session;
+        int error = RmStartSession(out session, 0, new StringBuilder(33));
+        if (error != 0) return error;
+        try {
+            var process = new UniqueProcess { Id = id };
+            process.Started.dwLowDateTime = unchecked((int)started);
+            process.Started.dwHighDateTime = (int)(started >> 32);
+            error = RmRegisterResources(session, 0, null, 1, new[] { process }, 0, null);
+            return error != 0 ? error : RmShutdown(session, 0, IntPtr.Zero);
+        } finally { RmEndSession(session); }
+    }
+}
+'@
+    foreach ($process in $running) {
+        $result = [LingxiRestartManager]::Close($process.Id, $process.StartTime.ToFileTimeUtc())
+        $exited = $process.WaitForExit(5000)
+        [Console]::Error.WriteLine("Asked the running Lingxi ($($process.Id)) to exit: result $result, exited $exited")
+    }
+}
+
 function Save-InstalledPackage {
     if ($null -ne (Get-LocalAttributes $backup)) { return 31 }
     $values = @(Read-UninstallRecord)
     $binding = $null
+    $previousGeneration = $null
+    if ($newDll -and !$ExistingTsf) {
+        if ('LingxiTsfGeneration' -in $values.Name) {
+            try {
+                Assert-LingxiUnregistered $registry $Clsid
+                $previousGeneration = Get-LingxiUnregisteredGeneration $registry $root $AppId
+            } catch { [Console]::Error.WriteLine("Keeping unverified previous DLL: $($_.Exception.Message)") }
+        } else { [Console]::Error.WriteLine('Keeping previous DLL: no recorded generation.') }
+    }
     if ($ExistingTsf) { $binding = Get-LingxiTsfBinding $registry $root $Clsid $Profile }
     if ($binding -and $binding.Owner -cne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {
         throw 'The TSF binding belongs to a different account.'
@@ -99,6 +152,7 @@ function Save-InstalledPackage {
     if ($newDll -and $null -ne (Get-LocalAttributes ([IO.Path]::GetDirectoryName($newDll)))) {
         throw 'The new TSF generation already exists.'
     }
+    Close-RunningApp
     $priorFiles = @('lingxi.exe', 'nsh\app.json', 'nsh\bundle.nshc', 'nsh\capabilities.json') + @(Get-UninstallerPaths)
     if ($Scope -eq 'machine' -and $WithTsf) { $priorFiles += $tsfFiles }
     $files = @()
@@ -139,8 +193,11 @@ function Save-InstalledPackage {
             [IO.File]::Copy((Join-Path $root $file.Path), $destination)
             if ((Get-PayloadHash $destination) -cne $file.Hash) { throw "File changed during backup: $($file.Path)" }
         }
-        [pscustomobject]@{ Files = $files; NewDirectories = @($newDirs | Sort-Object -Unique); Uninstall = $values; Binding = $binding; NewDll = $newDll } |
-            Export-Clixml -LiteralPath $journal -Depth 6
+        Write-Journal ([pscustomobject]@{
+            Files = $files; NewDirectories = @($newDirs | Sort-Object -Unique); Uninstall = $values
+            PreviousGeneration = $previousGeneration
+            Binding = $binding; NewDll = $newDll; Categories = @{ Stage = 'idle' }
+        })
     } catch {
         Remove-Item -LiteralPath $backup -Recurse -Force
         throw
@@ -148,16 +205,87 @@ function Save-InstalledPackage {
     return 0
 }
 
+function Write-Journal($Saved) {
+    $temporary = "$journal.$([guid]::NewGuid().ToString('N'))"
+    try {
+        $Saved | Export-Clixml -LiteralPath $temporary -Depth 6
+        if ([IO.File]::Exists($journal)) { [IO.File]::Replace($temporary, $journal, [NullString]::Value) }
+        else { [IO.File]::Move($temporary, $journal) }
+    } finally { [IO.File]::Delete($temporary) }
+}
+
+function Assert-CategoryState($Categories) {
+    if ($Categories -isnot [hashtable] -or $Categories.Stage -isnot [string] -or
+        $Categories.Stage -cnotin 'idle','syncing','synced','restoring') { throw 'Unsafe TSF category state.' }
+    if ($Categories.Stage -ceq 'idle') {
+        if ($Categories.ContainsKey('Previous') -or $Categories.ContainsKey('Added')) { throw 'Unexpected idle category masks.' }
+        return
+    }
+    if ($Categories.Previous -isnot [string] -or $Categories.Previous -cnotmatch '^[0-7]\z') { throw 'Invalid previous category mask.' }
+    if ($Categories.Stage -ceq 'syncing') {
+        if ($Categories.ContainsKey('Added')) { throw 'Unexpected additions during synchronization.' }
+        return
+    }
+    if ($Categories.Added -isnot [string] -or $Categories.Added -cnotmatch '^[0-7]\z' -or
+        [int]$Categories.Added -ne (7 -bxor [int]$Categories.Previous)) { throw 'Unexpected TSF category additions.' }
+}
+
+function Get-CategoryHelper {
+    $relative = 'tsf\lingxi-tsf-register.exe'
+    $helper = Join-Path $root $relative
+    $entry = @($incoming | Where-Object Path -eq $relative)
+    if ($entry.Count -ne 1 -or (Get-PayloadHash $helper) -cne $entry[0].Hash) { throw 'Invalid category helper.' }
+    return $helper
+}
+
+function Invoke-CategoryHelper([string]$Action, [string]$Mask) {
+    $helper = Get-CategoryHelper
+    $arguments = @($Action)
+    if ($Action -in 'sync','restore') {
+        if ($Mask -cnotmatch '^[0-7]\z') { throw 'Invalid TSF category snapshot.' }
+        $arguments += $Mask
+    }
+    $output = & $helper @arguments
+    if ($Action -eq 'sync' -and $LASTEXITCODE -ne 0 -and $output -is [string] -and $output -cin 'clean','blocked') {
+        [Console]::Error.WriteLine("TSF category sync failed ($LASTEXITCODE, $output).")
+        return $output
+    }
+    if ($LASTEXITCODE -ne 0) { throw "TSF category $Action failed ($LASTEXITCODE)." }
+    if ($Action -in 'snapshot','sync') {
+        if ($output -isnot [string] -or $output -cnotmatch '^[0-7]\z') { throw 'Missing TSF category snapshot.' }
+        return $output
+    }
+}
+
 function Restore-InstalledPackage {
     Assert-LocalPath $journal
     $saved = Import-Clixml -LiteralPath $journal
-    if ($ExistingTsf) {
-        if ($saved.NewDll -ine $newDll) { throw 'The TSF generation does not match the recovery journal.' }
-        Update-LingxiTsfPointers $registry $root $newDll $saved.Binding -Restore
-    }
     foreach ($file in $saved.Files | Where-Object Hash) {
         if ((Get-PayloadHash (Join-Path (Join-Path $backup 'files') $file.Path)) -cne $file.Hash) {
             throw "Recovery copy failed verification: $($file.Path)"
+        }
+    }
+    if ($ExistingTsf) {
+        if ($saved.NewDll -ine $newDll) { throw 'The TSF generation does not match the recovery journal.' }
+        $categories = $saved.Categories
+        Assert-CategoryState $categories
+        if ($categories.Stage -ceq 'syncing' -and (Invoke-CategoryHelper snapshot) -cne $categories.Previous) {
+            throw 'Unknown TSF category ownership after interrupted synchronization.'
+        }
+        if ($categories.Stage -ceq 'restoring' -and ([int](Invoke-CategoryHelper snapshot) -band [int]$categories.Added)) {
+            throw 'Unknown TSF category ownership after interrupted restoration.'
+        }
+        # Check before changing pointers and verify again immediately before execution.
+        if ($categories.Stage -ceq 'synced') { $null = Get-CategoryHelper }
+        Update-LingxiTsfPointers $registry $root $newDll $saved.Binding -Restore
+        if ($categories.Stage -ceq 'synced') {
+            $categories.Stage = 'restoring'
+            Write-Journal $saved
+            Invoke-CategoryHelper restore $categories.Added
+        }
+        if ($categories.Stage -cne 'idle') {
+            $saved.Categories = @{ Stage = 'idle' }
+            Write-Journal $saved
         }
     }
     $stagedDllMapped = $false
@@ -177,7 +305,7 @@ function Restore-InstalledPackage {
         } elseif ($newDll -and $target -ieq $newDll -and [IO.File]::Exists($target)) {
             . (Join-Path $PSScriptRoot 'windows-tsf-delete.ps1')
             $stagedDllMapped = -not (Remove-LingxiReleasedDll $target)
-        } else { [IO.File]::Delete($target) }
+        } elseif ([IO.File]::Exists($target)) { [IO.File]::Delete($target) }  # Its folder may not exist yet.
     }
     foreach ($relative in @(Get-UninstallerPaths)) {
         if ($relative -notin $saved.Files.Path) {
@@ -249,6 +377,21 @@ try {
                 Verify-InstalledPayload
                 $saved = Import-Clixml -LiteralPath $journal
                 if ($saved.NewDll -ine $newDll) { throw 'The TSF generation does not match the recovery journal.' }
+                if (-not $ExistingTsf) { throw 'Expected an existing TSF installation.' }
+                Assert-CategoryState $saved.Categories
+                if ($saved.Categories.Stage -cne 'idle') { throw 'TSF activation already attempted.' }
+                $previous = Invoke-CategoryHelper snapshot
+                $saved.Categories = @{ Stage = 'syncing'; Previous = $previous }
+                Write-Journal $saved
+                $added = Invoke-CategoryHelper sync $previous
+                if ($added -cin 'clean','blocked') {
+                    $saved.Categories = if ($added -ceq 'clean') { @{ Stage = 'idle' } } else { @{ Stage = 'blocked' } }
+                    Write-Journal $saved
+                    throw "TSF category synchronization failed ($added)."
+                }
+                $saved.Categories = @{ Stage = 'synced'; Previous = $previous; Added = $added }
+                Assert-CategoryState $saved.Categories
+                Write-Journal $saved
                 Update-LingxiTsfPointers $registry $root $newDll $saved.Binding
             }
             commit {
@@ -256,18 +399,37 @@ try {
                 $previous = $null
                 if ($ExistingTsf) {
                     $saved = Import-Clixml -LiteralPath $journal
+                    Assert-CategoryState $saved.Categories
+                    if ($saved.Categories.Stage -cne 'synced') { throw 'TSF categories were not synchronized.' }
                     $binding = Get-LingxiTsfBinding $registry $root $Clsid $Profile
                     if ($binding.Dll -ine $newDll -or $binding.Icon -ine (Join-Path $root 'lingxi.exe')) { throw 'The published TSF binding changed before commit.' }
+                    Invoke-CategoryHelper verify
                     $previous = $saved.Binding.Dll
+                } elseif ($newDll) {
+                    try {
+                        $saved = Import-Clixml -LiteralPath $journal
+                        $recorded = @($saved.Uninstall | Where-Object Name -eq 'LingxiTsfGeneration')
+                        $old = $saved.PreviousGeneration
+                        if ($old -is [string] -and $old -cmatch '^[0-9a-f]{32}\z' -and $old -cne $TsfGeneration -and
+                            $recorded.Count -eq 1 -and $recorded[0].Kind -ceq 'String' -and $recorded[0].Value -ceq $old) {
+                            $previous = Join-Path $root "tsf\versions\$old\lingxi_windows_tsf.dll"
+                        } elseif ($old) { [Console]::Error.WriteLine('Keeping previous DLL: inconsistent uninstall record.') }
+                    } catch {
+                        [Console]::Error.WriteLine("Keeping previous DLL: $($_.Exception.Message)")
+                    }
                 }
                 $retired = "$backup.committed-$([Guid]::NewGuid().ToString('N'))"
                 [IO.Directory]::Move($backup, $retired)
                 $cleanupFailed = $false
                 if ($previous) {
-                    & (Join-Path $PSScriptRoot 'windows-tsf-retirement.ps1') -Operation retire -AppId $AppId `
-                        -InstallRoot $root -Clsid $Clsid -Profile $Profile -Dll $previous
-                    $cleanupFailed = $LASTEXITCODE -ne 0
-                    if ($cleanupFailed) { [Console]::Error.WriteLine("The previous DLL was retained: $previous") }
+                    try {
+                        & (Join-Path $PSScriptRoot 'windows-tsf-retirement.ps1') -Operation retire -AppId $AppId `
+                            -InstallRoot $root -Clsid $Clsid -Profile $Profile -Dll $previous
+                        if ($LASTEXITCODE -ne 0) { throw "Retirement failed ($LASTEXITCODE)." }
+                    } catch {
+                        [Console]::Error.WriteLine("The previous DLL was retained: $previous. $($_.Exception.Message)")
+                        $cleanupFailed = $ExistingTsf
+                    }
                 }
                 try { Remove-Item -LiteralPath $retired -Recurse -Force }
                 catch { [Console]::Error.WriteLine("Upgrade committed, but its retired backup could not be removed: $retired") }

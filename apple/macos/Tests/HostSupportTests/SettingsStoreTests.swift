@@ -19,6 +19,8 @@ import HostSupport
 import XCTest
 
 final class L2SettingsStoreTests: XCTestCase {
+    private let cloudOrigin = "https://api.deepseek.com"
+    private let cloudTarget = "https://api.deepseek.com/v1/chat/completions"
     private var tempDir: URL!
     private var configStore: LingxiConfigurationStore!
 
@@ -113,7 +115,7 @@ final class L2SettingsStoreTests: XCTestCase {
     func testRoundTripL3AutoConsent() throws {
         let store = makeStore()
         let value = L3AutoConsent(
-            origin: "com.lingxi.inputmethod.preferences",
+            origin: cloudOrigin, target: cloudTarget,
             policyRevision: 7,
             fieldScope: L3AutoConsent.defaultScopeCloud,
             granted: true
@@ -126,7 +128,8 @@ final class L2SettingsStoreTests: XCTestCase {
 
     func testDeleteL3AutoConsentClearsStoredConsent() throws {
         let store = makeStore()
-        try store.saveL3AutoConsent(L3AutoConsent(origin: "x", policyRevision: 1, fieldScope: L3AutoConsent.defaultScopeCloud, granted: true))
+        try store.saveL3AutoConsent(L3AutoConsent(origin: cloudOrigin, target: cloudTarget,
+            policyRevision: 1, fieldScope: L3AutoConsent.defaultScopeCloud, granted: true))
         XCTAssertNotNil(store.loadL3AutoConsent())
         try store.deleteL3AutoConsent()
         XCTAssertNil(store.loadL3AutoConsent())
@@ -137,7 +140,7 @@ final class L2SettingsStoreTests: XCTestCase {
     func testConsentAndSettingsShareOneFile() throws {
         let store = makeStore()
         try store.save(buildL2Settings(aiMaster: true, l2On: true, provider: .cloud, slots: 2))
-        try store.saveConsent(L2Consent(origin: "x", policyRevision: 1, fieldScope: "y", granted: true))
+        try store.saveConsent(L2Consent(origin: cloudOrigin, target: cloudTarget, policyRevision: 1, fieldScope: "y", granted: true))
         // 写 L2 consent 不得覆盖 L2 设置（同一文件的不同字段）。
         XCTAssertTrue(store.load().aiMasterEnabled)
         XCTAssertEqual(store.load().l2ReplacementSlots, 2)
@@ -147,7 +150,8 @@ final class L2SettingsStoreTests: XCTestCase {
     func testL3ConsentAndSettingsShareOneFile() throws {
         let store = makeStore()
         try store.save(buildL2Settings(aiMaster: true, l2On: true, provider: .cloud))
-        try store.saveL3AutoConsent(L3AutoConsent(origin: "x", policyRevision: 1, fieldScope: L3AutoConsent.defaultScopeCloud, granted: true))
+        try store.saveL3AutoConsent(L3AutoConsent(origin: cloudOrigin, target: cloudTarget,
+            policyRevision: 1, fieldScope: L3AutoConsent.defaultScopeCloud, granted: true))
         // 写 L3 consent 不得覆盖 L2/L3 设置。
         XCTAssertTrue(store.load().aiMasterEnabled)
         XCTAssertEqual(store.load().provider, .cloud)
@@ -401,17 +405,17 @@ final class L2SettingsStoreTests: XCTestCase {
         try store.save(buildL2Settings(l3Auto: true, l3AutoConsent: nil))
         let loaded = store.load()
         XCTAssertTrue(loaded.l3AutoSentenceCorrection, "显式 true 保留为意图")
-        XCTAssertFalse(loaded.l3AutoCorrectionEffective(forOrigin: OfficialCloudProvider.defaultOrigin),
+        XCTAssertFalse(loaded.l3AutoCorrectionEffective(forOrigin: "https://api.deepseek.com"),
                        "无 consent 时不得获得自动替换权限")
     }
 
     func testExplicitTrueWithValidConsentIsEffective() throws {
         let store = makeStore()
-        let consent = L3AutoConsent(origin: OfficialCloudProvider.defaultOrigin, policyRevision: 1,
+        let consent = L3AutoConsent(origin: cloudOrigin, target: cloudTarget, policyRevision: 1,
                                     fieldScope: L3AutoConsent.defaultScopeCloud, granted: true)
         try store.save(buildL2Settings(l3Auto: true, l3AutoConsent: consent))
         let loaded = store.load()
-        XCTAssertTrue(loaded.l3AutoCorrectionEffective(forOrigin: OfficialCloudProvider.defaultOrigin))
+        XCTAssertTrue(loaded.l3AutoCorrectionEffective(forOrigin: "https://api.deepseek.com"))
     }
 
     /// `L2Settings` 不持有 endpoint：有效性必须由调用方传入当前供应商 canonical origin。
@@ -419,12 +423,12 @@ final class L2SettingsStoreTests: XCTestCase {
     func testExplicitTrueValidConsentIsScopedToTheCallerOrigin() throws {
         let store = makeStore()
         let miniMax = "https://api.minimaxi.com"
-        let consent = L3AutoConsent(origin: miniMax, policyRevision: 1,
+        let consent = L3AutoConsent(origin: miniMax, target: miniMax + "/v1/chat/completions", policyRevision: 1,
                                     fieldScope: L3AutoConsent.defaultScopeCloud, granted: true)
         try store.save(buildL2Settings(l3Auto: true, l3AutoConsent: consent))
         let loaded = store.load()
         XCTAssertTrue(loaded.l3AutoCorrectionEffective(forOrigin: miniMax))
-        XCTAssertFalse(loaded.l3AutoCorrectionEffective(forOrigin: OfficialCloudProvider.defaultOrigin),
+        XCTAssertFalse(loaded.l3AutoCorrectionEffective(forOrigin: "https://api.deepseek.com"),
                        "授权绑定 MiniMax，不得在 DeepSeek 下生效")
         XCTAssertFalse(loaded.l3AutoCorrectionEffective(forOrigin: "https://evil.example"),
                        "非官方 origin 永不授权")

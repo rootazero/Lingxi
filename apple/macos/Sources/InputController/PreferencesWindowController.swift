@@ -1,3 +1,4 @@
+import LingxiAIShared
 import AppKit
 import AVFAudio
 import LingxiVoiceHost
@@ -39,8 +40,8 @@ final class VoicePreferencesHotkeyRecorder: NSButton {
     }
 
     func cancelRecording() {
-        isRecording = false
         title = hotkey.displayName
+        isRecording = false
     }
 
     override func resignFirstResponder() -> Bool {
@@ -81,9 +82,22 @@ final class VoicePreferencesHotkeyRecorder: NSButton {
             || (flags.contains(.command) && flags.contains(.option) && [36, 53].contains(keyCode))
         guard candidate.isValid, !reserved else { return false }
         hotkey = candidate
-        onChange?(candidate)
         cancelRecording()
+        onChange?(candidate)
         return true
+    }
+}
+
+extension LingxiConfiguration.LookupShortcut {
+    var hotkey: VoiceHotkey { VoiceHotkey(keyCode: keyCode, modifiers: modifiers) }
+    func matches(_ event: NSEvent) -> Bool {
+        event.keyCode == keyCode && UInt64(event.modifierFlags.intersection([.control, .option, .command, .shift, .function]).rawValue) == modifiers && isUsable
+    }
+    var isUsable: Bool {
+        let flags = NSEvent.ModifierFlags(rawValue: UInt(modifiers))
+        return keyCode < 128 && hotkey.isValid && !flags.isDisjoint(with: [.command, .control, .option])
+            && flags.isSubset(of: [.command, .control, .option, .shift])
+            && !(keyCode == 47 && flags == .control)
     }
 }
 
@@ -101,7 +115,7 @@ public enum PreferencesPresentation {
 
 /// 同进程单例偏好窗口；仅保存持久值，不写客户端或提前修改组合快照。
 @MainActor
-public final class PreferencesWindowController: NSWindowController, NSWindowDelegate {
+public final class PreferencesWindowController: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     public static let shared = PreferencesWindowController()
 
     nonisolated static let candidateToggleDefinitions = [
@@ -127,6 +141,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// The process hotkey owner can pause/resume its existing monitor while recording.
     public var onVoiceHotkeyRecordingChange: ((Bool) -> Void)?
     private let voiceEnabledButton = NSButton(checkboxWithTitle: "启用语音输入", target: nil, action: nil)
+    private let lookupRecorder = VoicePreferencesHotkeyRecorder()
+    private let lookupStatus = NSTextField(wrappingLabelWithString: "")
     private let voiceHotkeyRecorder = VoicePreferencesHotkeyRecorder()
     private let voiceHotkeyStatusLabel = NSTextField(wrappingLabelWithString: "")
     private let voiceOverlayDismissDelayPopup = NSPopUpButton()
@@ -153,6 +169,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     /// 英文标点宽度（半角 / 全角）
     private let englishPunctuationPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     
+    private let checkDestination = PreferencesRowFactory.hint("")
+    private let checkedModels = NSPopUpButton(frame: .zero, pullsDown: false)
+    private(set) var cloudCheckTask: Task<Void, Never>?
+    var checkTransport = CloudL2Transport(configuration: CloudRewriteTransport.hardenedConfiguration())
     private let endpointField = NSTextField(string: "")
     private let modelField = NSTextField(string: "")
     private let apiKeyField = NSSecureTextField(string: "")
@@ -312,6 +332,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let saveL2Button = NSButton(title: "保存 AI 设置", target: nil, action: nil)
     /// 当前加载的 L2 设置（仅在主线程读写）。
     private var loadedL2: L2Settings = .defaults
+    private var displayedL2: L2Settings = .defaults
+    private var displayedCloud: CloudAISettings?
     /// 已加载的独立 L3 consent（与 L2 consent 分离，不自动迁移）。
     private var loadedL3Consent: L3AutoConsent?
     /// 测试覆盖点：默认走 `InputController.active?.l2SettingsStore`，测试可注入临时目录 store。
@@ -1028,6 +1050,23 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         explanationLabel.textColor = .secondaryLabelColor
 
         // cloud AI rewrite：字段本身与保存路径不变，只换成统一的 qingjian 风格表单行。
+        NotificationCenter.default.addObserver(self, selector: #selector(cancelCloudCheck),
+            name: InputController.cloudWillChange, object: configStore)
+        endpointField.delegate = self
+        modelField.delegate = self
+        apiKeyField.delegate = self
+        checkedModels.target = self
+        checkedModels.action = #selector(chooseCheckedModel)
+        checkedModels.isHidden = true
+        checkedModels.widthAnchor.constraint(lessThanOrEqualToConstant: PreferencesLayout.controlWidth).isActive = true
+        let list = NSButton(title: "获取模型", target: self, action: #selector(fetchModels))
+        let test = NSButton(title: "测试连接", target: self, action: #selector(testConnection))
+        list.setAccessibilityIdentifier("Preferences.fetchModels")
+        test.setAccessibilityIdentifier("Preferences.testConnection")
+        let checks = NSStackView(views: [list, test])
+        checks.orientation = .horizontal
+        checkDestination.lineBreakMode = .byCharWrapping
+        checkDestination.widthAnchor.constraint(equalToConstant: PreferencesLayout.pageWidth).isActive = true
         endpointField.setAccessibilityIdentifier("Preferences.cloudEndpoint")
         modelField.setAccessibilityIdentifier("Preferences.cloudModel")
         apiKeyField.setAccessibilityIdentifier("Preferences.cloudAPIKey")
@@ -1035,9 +1074,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let endpointRow = Self.formRow(label: "Endpoint", field: endpointField)
         let modelRow = Self.formRow(label: "Model", field: modelField)
         apiKeyField.placeholderString = PreferencesFieldSnapshot.cloudAPIKeyPlaceholder(isSet: false)
-        apiKeyField.setAccessibilityLabel("DeepSeek API key")
+        apiKeyField.setAccessibilityLabel("API key")
         // 不回显：输入框始终为空，只由 placeholder 说明是否已设置。
-        apiKeyField.setAccessibilityHelp("出于安全考虑不回显已保存的 key；留空保持不变。")
+        apiKeyField.setAccessibilityHelp("出于安全考虑不回显已保存的 key。更改目的地址后需重新输入。")
         let keyRow = Self.formRow(label: "API key *", field: apiKeyField)
         responseSpeedPopup.removeAllItems()
         responseSpeedPopup.addItems(withTitles: AIResponseSpeed.allCases.map(\.displayName))
@@ -1184,8 +1223,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         inputSettingsStatusLabel.lineBreakMode = .byWordWrapping
         inputSettingsStatusLabel.maximumNumberOfLines = 3
 
-        // L2 无独立授权：官方供应商白名单就是 endpoint 授权边界，保存白名单 endpoint
-        // + API key 后即可用，不再要求用户二次点击授权。
+        let consentButton = NSButton(title: "授权或撤销云端候选…", target: self, action: #selector(changeCloudConsent))
 
         // AI 页：AI 总开关 / L2 / L3 / 云端 API，组内分区。
         // AI、L2、L3 是三个独立开关：这里只做可见化，不改语义。
@@ -1194,8 +1232,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             responseSpeedRow,
             responseSpeedHint
         ])
+        lookupRecorder.setAccessibilityIdentifier("Preferences.manualL2Hotkey")
+        lookupRecorder.setAccessibilityLabel("录制 AI 补查快捷键")
+        lookupRecorder.onChange = { [weak self] in self?.saveLookupShortcut($0) }
+        lookupRecorder.onRecordingChange = { [weak self] recording in
+            if !recording { self?.refreshLookupShortcut((try? self?.configStore.load())?.manualL2Hotkey) }
+            self?.voicePipeline?.setHotkeyRecording(recording)
+            self?.onVoiceHotkeyRecordingChange?(recording)
+        }
+        let disableLookup = NSButton(title: "关闭快捷键", target: self, action: #selector(disableLookupShortcut))
+        let lookupRow = NSStackView(views: [NSTextField(labelWithString: "AI 补查"), lookupRecorder, disableLookup])
         let l2Section = PreferencesRowFactory.section(title: "候选增强（L2）", rows: [
             l2EnabledCheckbox,
+            lookupRow,
+            lookupStatus,
             modeRow,
             tailRow,
             saveL2Button,
@@ -1210,8 +1260,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             modelRow,
             keyRow,
             apiKeyHint,
+            checkDestination,
+            PreferencesRowFactory.hint("点击将向相应地址发送密钥，测试连接可能少量计费。可直接手填模型 ID。"),
+            checks,
+            checkedModels,
+            cloudStatusLabel,
             saveCloudButton,
-            cloudStatusLabel
+            consentButton,
+            NSButton(title: "恢复云端", target: self, action: #selector(resumeCloud))
         ])
         let aiStack = NSStackView(views: [aiMasterSection, l2Section, l3Section, cloudSection])
         aiStack.orientation = .vertical
@@ -1622,6 +1678,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if category == .voice {
             refreshVoiceControls()
             reloadVoiceModels()
+        } else if category == .cloud {
+            showCloudStatus("", error: cloudPauseReason != nil)
+            updateL2Status(settings: activeStore().load(), cloud: settingsStore.load())
+            refreshL3Status()
         }
     }
 
@@ -1630,6 +1690,26 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     // MARK: - Voice preferences
+
+    @objc private func disableLookupShortcut() { saveLookupShortcut(nil) }
+
+    private func saveLookupShortcut(_ hotkey: VoiceHotkey?) {
+        let shortcut = hotkey.map { LingxiConfiguration.LookupShortcut(keyCode: $0.keyCode, modifiers: $0.modifiers) }
+        defer { refreshLookupShortcut((try? configStore.load())?.manualL2Hotkey) }
+        if let shortcut, !shortcut.isUsable || shortcut.hotkey == ((try? voiceSettingsStore.load()) ?? voiceSettings).hotkey {
+            lookupStatus.stringValue = "请使用带修饰键的组合，避开 ⌃. 和语音快捷键。"
+            return
+        }
+        do {
+            _ = try updateConfiguration { $0.manualL2Hotkey = shortcut }
+            lookupStatus.stringValue = hotkey == nil ? "快捷键已关闭，仍可使用输入法菜单。" : "快捷键已保存。"
+        } catch { lookupStatus.stringValue = "保存失败，原快捷键未更改。" }
+    }
+
+    private func refreshLookupShortcut(_ shortcut: LingxiConfiguration.LookupShortcut?) {
+        if let shortcut, shortcut.isUsable { lookupRecorder.hotkey = shortcut.hotkey }
+        else { lookupRecorder.title = "已关闭，点击录制" }
+    }
 
     private func makeVoiceSection() -> NSStackView {
         voiceEnabledButton.target = self
@@ -1642,6 +1722,11 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         voiceHotkeyRecorder.onChange = { [weak self] hotkey in
             guard let self else { return }
+            if (try? self.configStore.load())?.manualL2Hotkey?.hotkey == hotkey {
+                self.voiceHotkeyRecorder.hotkey = self.voiceSettings.hotkey
+                self.voiceHotkeyStatusLabel.stringValue = "与 AI 补查快捷键冲突，请换一个组合。"
+                return
+            }
             self.voiceSettings.hotkey = hotkey
             self.saveVoiceSettings()
         }
@@ -1672,6 +1757,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         voiceRefinementButton.target = self
         voiceRefinementButton.action = #selector(voiceSettingsChanged(_:))
         voiceRefinementButton.setAccessibilityIdentifier("Preferences.voiceRefinement")
+        let consent = NSButton(title: "授权或撤销云端语音精修…", target: self, action: #selector(changeVoiceConsent))
+        consent.setAccessibilityIdentifier("Preferences.voiceConsent")
         voiceRouteLabel.setAccessibilityIdentifier("Preferences.voiceRoute")
         let privacy = NSTextField(wrappingLabelWithString:
             "语音识别在设备上完成，不保存原始音频。开启云端 AI 精修后，完整转写会发送至上方显示的服务商，按其隐私政策处理；本地模式不上传。AI 关闭或精修失败时保留原始识别结果。")
@@ -1690,7 +1777,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             Self.formRow(label: "完成后胶囊显示时长", field: voiceOverlayDismissDelayPopup),
             Self.formRow(label: "识别语言", field: voiceLocalePopup),
             voiceModelStatusLabel, voiceDownloadButton, voicePermissionsLabel, permissions,
-            voiceRefinementButton, voiceRouteLabel, privacy, cloud
+            voiceRefinementButton, voiceRouteLabel, privacy, consent, cloud
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -1714,7 +1801,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         if let item = voiceLocalePopup.itemArray.first(where: { ($0.representedObject as? String) == voiceSettings.selectedLocaleIdentifier }) {
             voiceLocalePopup.select(item)
         }
-        voiceRouteLabel.stringValue = Self.voiceRouteSummary(configuration: (try? configStore.load()) ?? .default)
+        refreshVoiceRouteSummary()
         switch SystemVoicePermissionSource().permissionStatus() {
         case .authorized: voicePermissionsLabel.stringValue = "麦克风权限：已允许（语音在本机识别）"
         case .notDetermined: voicePermissionsLabel.stringValue = "首次开始语音输入时请求麦克风权限。"
@@ -1755,11 +1842,58 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
+    private var cloudPauseReason: String? {
+        (activeController()?.configStore ?? configStore).cloudPauseReason
+    }
+
+    private func refreshVoiceRouteSummary() {
+        let reason = cloudPauseReason ??
+            (!voiceSettings.refinementEnabled ? "语音精修开关已关闭。" : "")
+        voiceRouteLabel.stringValue = reason + Self.voiceRouteSummary(configuration: (try? configStore.load()) ?? .default)
+    }
+
     static func voiceRouteSummary(configuration: LingxiConfiguration) -> String {
-        let route = configuration.provider == .local
-            ? "本地 · Apple 系统模型（转写不离开设备）"
-            : "云端 · \(URL(string: configuration.cloudEndpoint)?.host ?? "无效目的地") · \(configuration.cloudModel)"
-        return configuration.aiEnabled ? "当前精修路由：\(route)" : "AI 总开关已关闭，使用原始识别结果。已选路由：\(route)"
+        if configuration.provider == .local { return "本地 · Apple 系统模型（转写不离开设备）" }
+        guard let address = try? CloudEndpoint(configuration.cloudEndpoint) else { return "无效目的地址，保留原始转写。" }
+        let route = "云端 · \(address.consentTarget) · \(configuration.cloudModel)"
+        if !configuration.aiEnabled { return "AI 总开关已关闭。" + route }
+        if !configuration.l2Enabled { return "AI 候选开关已关闭，保留原始转写。" + route }
+        if (configuration.cloudApiKey ?? "").isEmpty { return "请先填写密钥。" + route }
+        return (configuration.voiceCloudConsent?.authorizes(configuration.cloudEndpoint) == true
+                ? "已授权语音精修。" : "尚未授权语音精修，保留原始转写。") + route
+    }
+
+    @objc private func changeVoiceConsent() {
+        guard let saved = try? configStore.load(), let address = try? CloudEndpoint(saved.cloudEndpoint) else {
+            voiceRouteLabel.stringValue = "请先保存有效的云端目的地址。"
+            return
+        }
+        let revoke = saved.voiceCloudConsent?.authorizes(saved.cloudEndpoint) == true
+        let alert = NSAlert()
+        alert.messageText = revoke ? "撤销云端语音精修授权" : "确认云端语音精修授权"
+        alert.informativeText = "仅发送完整转写文本用于精修，不发送音频。\n\(address.consentTarget)\n\(VoiceCloudConsent.requiredFieldScope)"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: revoke ? "撤销" : "允许")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        saveVoiceConsent(confirmed: saved)
+    }
+
+    func saveVoiceConsent(confirmed saved: LingxiConfiguration) {
+        do {
+            let address = try CloudEndpoint(saved.cloudEndpoint)
+            let revoke = saved.voiceCloudConsent?.authorizes(saved.cloudEndpoint) == true
+            var current = try configStore.load()
+            guard try CloudEndpoint(current.cloudEndpoint) == address,
+                  current.voiceCloudConsent == saved.voiceCloudConsent else {
+                voiceRouteLabel.stringValue = "目的地址或授权已变化，请重新确认。"
+                return
+            }
+            let revision = (current.voiceCloudConsent?.policyRevision ?? 0) &+ 1
+            current.voiceCloudConsent = .init(origin: address.origin, target: address.consentTarget,
+                                               policyRevision: max(1, revision), granted: !revoke)
+            try InputController.saveCloudChange(store: configStore) { try configStore.save(current) }
+            refreshVoiceRouteSummary()
+        } catch { voiceRouteLabel.stringValue = cloudPauseReason ?? "未能保存语音精修授权，请重试。" }
     }
 
     private func reloadVoiceModels() {
@@ -1811,25 +1945,37 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    private func saveVoiceSettings() {
+    private func saveVoiceSettings(changesRoute: Bool = false) {
         do {
             try voiceSettings.hotkey.validate()
-            try voiceSettingsStore.save(voiceSettings)
-            voicePipeline?.update(settings: voiceSettings)
+            if changesRoute {
+                try InputController.saveCloudChange(store: configStore) { try voiceSettingsStore.save(voiceSettings) }
+            } else {
+                try voiceSettingsStore.save(voiceSettings)
+            }
+            voicePipeline?.applySavedSettings(voiceSettings, refreshRoute: changesRoute)
+            refreshVoiceRouteSummary()
             refreshVoiceHotkeyStatus()
         } catch {
             refreshVoiceControls()
+            refreshVoiceRouteSummary()
             voiceModelStatusLabel.stringValue = "保存语音设置失败：\(error.localizedDescription)"
         }
     }
 
     @objc private func voiceSettingsChanged(_ sender: Any?) {
-        voiceSettings.enabled = voiceEnabledButton.state == .on
-        voiceSettings.refinementEnabled = voiceRefinementButton.state == .on
+        var changesRoute = true
+        if sender as? NSButton === voiceEnabledButton, voiceSettings.enabled != (voiceEnabledButton.state == .on) {
+            voiceSettings.enabled = voiceEnabledButton.state == .on
+        } else if sender as? NSButton === voiceRefinementButton, voiceSettings.refinementEnabled != (voiceRefinementButton.state == .on) {
+            voiceSettings.refinementEnabled = voiceRefinementButton.state == .on
+        } else {
+            changesRoute = false
+        }
         if let dismissDelay = voiceOverlayDismissDelayPopup.selectedItem?.representedObject as? Int {
             voiceSettings.overlayDismissDelaySeconds = VoiceSettings.normalizedOverlayDismissDelaySeconds(dismissDelay)
         }
-        saveVoiceSettings()
+        saveVoiceSettings(changesRoute: changesRoute)
     }
 
     @objc private func voiceLocaleChanged(_ sender: Any?) {
@@ -2330,7 +2476,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .invalidConfiguration: return "应用失败：未知输入方案。"
         case .revisionOverflow: return "应用失败：配置版本已耗尽，请重启输入法。"
         case .preferencesWriteFailed: return "保存失败：偏好未写入。"
-        case .unsupportedEndpoint, .missingAPIKey:
+        case .missingAPIKey:
             return "应用失败：设置无效（\(error)）。"
         }
     }
@@ -2448,6 +2594,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     
     /// 窗口关闭时恢复原始激活策略
     public func windowWillClose(_ notification: Notification) {
+        cancelCloudCheck()
         setStatisticsWindowShown(false)
         voiceHotkeyRecorder.cancelRecording()
         voiceRefreshTask?.cancel()
@@ -2463,30 +2610,226 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         readStoredValue()
     }
 
-    /// Task 3：Cloud 设置只经活动控制器的单入口 `applyCloudSettings` 保存（先关 gate，
-    /// 成功后恰好一次 ConfigChangedV2）；无活动控制器时只落盘，下次激活生效。
-    @objc private func saveCloudSettings(_ sender: NSButton) {
-        let enteredKey = apiKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let existingSettings = settingsStore.load()
-        let key = enteredKey.isEmpty ? existingSettings.apiKey : enteredKey
-        guard !key.isEmpty else {
-            showCloudStatus("保存失败：API key 不能为空。", error: true)
+    public func controlTextDidChange(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField,
+              field === endpointField || field === apiKeyField || field === modelField else { return }
+        cancelCloudCheck()
+        if field === endpointField {
+            apiKeyField.stringValue = ""
+            updateCheckDestination()
+        }
+    }
+
+    private func updateCheckDestination() {
+        guard let endpoint = try? CloudEndpoint(endpointField.stringValue) else {
+            checkDestination.stringValue = CloudServiceCheck.Failure.address.message
             return
         }
+        checkDestination.stringValue = "获取模型：\(endpoint.modelsURL?.absoluteString ?? "请手填模型 ID")\n测试连接：\(endpoint.consentTarget)"
+        responseSpeedHint.stringValue = Self.responseSpeedHint(for: CloudAISettings(
+            endpoint: endpointField.stringValue, model: modelField.stringValue, responseSpeed: selectedResponseSpeed()))
+    }
+
+    @objc private func cancelCloudCheck() {
+        cloudCheckTask?.cancel()
+        cloudCheckTask = nil
+        checkedModels.removeAllItems()
+        checkedModels.isHidden = true
+        showCloudStatus("", error: cloudPauseReason != nil)
+    }
+
+    @objc private func chooseCheckedModel() {
+        guard checkedModels.indexOfSelectedItem > 0, let id = checkedModels.titleOfSelectedItem else { return }
+        modelField.stringValue = id
+    }
+
+    @objc private func fetchModels() { checkCloud(.models) }
+    @objc private func testConnection() { checkCloud(.connection) }
+
+    private func checkCloud(_ action: CloudServiceCheck) {
+        cancelCloudCheck()
+        guard cloudPauseReason == nil else { return }
+        guard let endpoint = try? CloudEndpoint(endpointField.stringValue) else {
+            showCloudStatus(CloudServiceCheck.Failure.address.message, error: true)
+            return
+        }
+        let saved = settingsStore.load()
+        let draft = apiKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let same = saved == displayedCloud && (try? CloudEndpoint(saved.endpoint)) == endpoint
+        let key = draft.isEmpty && same ? saved.apiKey : draft
+        let model = modelField.stringValue
+        let request: URLRequest
+        do { request = try action.request(endpoint: endpoint, model: model, key: key) }
+        catch {
+            showCloudStatus(((error as? CloudServiceCheck.Failure) ?? .network).message, error: true)
+            return
+        }
+        showCloudStatus("正在请求…", error: false)
+        cloudCheckTask = Task { [weak self, checkTransport] in
+            @MainActor func current() -> Bool {
+                guard let self, !Task.isCancelled else { return false }
+                guard self.cloudPauseReason == nil, (try? CloudEndpoint(self.endpointField.stringValue)) == endpoint,
+                      self.modelField.stringValue == model, self.settingsStore.load() == saved else {
+                    self.cloudCheckTask = nil
+                    self.showCloudStatus("设置已变化，请重新核对。", error: true)
+                    return false
+                }
+                return true
+            }
+            guard current() else { return }
+            let result: Result<CloudServiceCheck.Response, CloudServiceCheck.Failure>
+            do { result = .success(try await checkTransport.check(action, request: request)) }
+            catch { result = .failure((error as? CloudServiceCheck.Failure) ?? .network) }
+            guard let self, current() else { return }
+            cloudCheckTask = nil
+            switch result {
+            case .failure(let failure): showCloudStatus(failure.message, error: true)
+            case .success(let (ids, autoFill)):
+                if action == .connection { showCloudStatus(CloudServiceCheck.success, error: false) }
+                else if autoFill {
+                    modelField.stringValue = ids[0]
+                    showCloudStatus("已填入模型 ID，请核对后保存。", error: false)
+                } else {
+                    checkedModels.addItem(withTitle: "请选择模型 ID")
+                    checkedModels.addItems(withTitles: ids)
+                    checkedModels.isHidden = false
+                    showCloudStatus("请选择或手填模型 ID。", error: false)
+                }
+            }
+        }
+    }
+
+    @objc private func changeCloudConsent() {
+        let saved = settingsStore.load()
+        guard let address = try? CloudEndpoint(saved.endpoint),
+              (try? CloudEndpoint(endpointField.stringValue)) == address else {
+            showCloudStatus("请先保存有效地址，密钥请填入 Key 栏。", error: true)
+            return
+        }
+        let store = activeStore()
+        let previous = store.loadConsent()
+        let revoke = CloudL2ConsentPolicy.authorizes(previous, endpoint: saved.endpoint)
+        let alert = NSAlert()
+        alert.messageText = revoke ? "撤销云端候选授权" : "确认云端候选授权"
+        alert.informativeText = CloudL2ConsentPolicy.disclosure(forEndpoint: saved.endpoint)
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: revoke ? "撤销" : "允许")
+        guard alert.runModal() == .alertSecondButtonReturn, settingsStore.load() == saved,
+              var record = CloudL2ConsentPolicy.grantedConsent(previous: previous, endpoint: saved.endpoint) else { return }
+        record.granted = !revoke
+        do {
+            if let controller = activeController() {
+                try controller.applyL2Settings(store.load(), consent: record)
+            } else {
+                try InputController.saveCloudChange(store: configStore) { try store.saveConsent(record) }
+            }
+            updateL2Status(settings: store.load(), cloud: saved)
+            let status = revoke ? "已撤销云端候选授权。" : "已授权云端候选。"
+            showCloudStatus(status + (saved.apiKey.isEmpty ? "请先填写密钥。" : ""), error: false)
+        } catch { showCloudStatus("未能保存授权。", error: true) }
+    }
+
+    @objc private func resumeCloud() {
+        confirmCloudRecovery { message in
+            let alert = NSAlert()
+            alert.messageText = "按已保存的设置恢复云端？"
+            alert.informativeText = message
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: "恢复云端")
+            return alert.runModal() == .alertSecondButtonReturn
+        }
+    }
+
+    func confirmCloudRecovery(_ confirm: (String) -> Bool) {
+        let store = activeController()?.configStore ?? configStore
+        guard store.cloudSuspended else { showCloudStatus("云端未暂停。", error: false); return }
+        let missing = "请先在偏好设置中成功保存一次设置，再恢复云端。"
+        do {
+            guard let saved = try store.loadIfPresent() else {
+                showCloudStatus(missing, error: true)
+                return
+            }
+            let voice = try voiceSettingsStore.load()
+            let endpoint = saved.cloudEndpoint
+            let address = try CloudEndpoint(endpoint)
+            func state(_ enabled: Bool) -> String { enabled ? "开" : "关" }
+            func grant(_ valid: Bool) -> String { valid ? "已授权" : "未授权" }
+            guard confirm("""
+            目的地址：\(address.consentTarget)
+            模型：\(saved.cloudModel)　密钥：\((saved.cloudApiKey ?? "").isEmpty ? "未设置" : "已设置")
+            AI：\(state(saved.aiEnabled))　提供方：\(saved.provider == .cloud ? "云端" : "本地")　隐私模式：\(state(saved.privacyMode))
+            候选：\(state(saved.l2Enabled))，\(grant(CloudGatekeeper.authorizesCandidate(saved.candidateConsent, address: address)))
+            L3：\(state(saved.l3AutoSentenceCorrection))，\(grant(saved.l3AutoConsentIsValid))
+            翻译：随 AI 总开关（\(state(saved.aiEnabled))），\(grant(TranslationSettingsController.isApproved(saved)))
+            语音：\(state(voice.enabled))，精修：\(state(voice.refinementEnabled))，\(grant(saved.voiceCloudConsent?.authorizes(endpoint) == true))
+            """) else { return }
+            if try store.load() == saved && voiceSettingsStore.load() == voice {
+                InputController.refreshCloudMirrors(store: store, saved: saved)
+                guard let latest = try store.loadIfPresent() else {
+                    showCloudStatus(missing, error: true)
+                    return
+                }
+                let confirmed: Bool
+                do {
+                    confirmed = try latest == saved && voiceSettingsStore.load() == voice
+                } catch {
+                    InputController.refreshCloudMirrors(store: store, saved: latest)
+                    throw error
+                }
+                if confirmed {
+                    guard store.resumeConfirmedCloud() else { showCloudStatus("请等待保存完成。", error: true); return }
+                    InputController.reopenCloud(store: store)
+                    readStoredValue()
+                    refreshVoiceControls()
+                    showCloudStatus("云端暂停已解除，各用途仍须有效授权。", error: false)
+                    return
+                }
+                InputController.refreshCloudMirrors(store: store, saved: latest)
+            }
+            readStoredValue()
+            refreshVoiceControls()
+            showCloudStatus("设置已变化，请重新核对后确认。", error: true)
+        } catch {
+            readStoredValue()
+            refreshVoiceControls()
+            showCloudStatus("无法核对已保存的云端或语音设置，请修复后重试。", error: true)
+        }
+    }
+
+    @objc private func saveCloudSettings(_ sender: NSButton) {
+        guard displayedCloud == settingsStore.load() else {
+            readStoredValue()
+            showCloudStatus("云端设置已变化，已刷新，请重新确认。", error: true)
+            return
+        }
+        let enteredKey = apiKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key: CloudKeyUpdate = enteredKey.isEmpty ? .keep : .set(enteredKey)
         let settings = CloudAISettings(endpoint: endpointField.stringValue,
                                       model: modelField.stringValue,
-                                      apiKey: key,
+                                      apiKey: enteredKey,
                                       responseSpeed: selectedResponseSpeed())
         do {
             if let controller = activeController() {
-                try controller.applyCloudSettings(settings)
+                try controller.applyCloudSettings(settings, key: key)
             } else {
-                try Self.persistWithoutRuntime(settings)
+                try InputController.validateCloudSettings(settings)
+                try InputController.saveCloudChange(store: configStore) { try settingsStore.save(settings, key: key) }
             }
+            let saved = settingsStore.load()
+            displayedCloud = saved
+            modelField.stringValue = saved.model
+            updateCheckDestination()
             apiKeyField.stringValue = ""
-            updateL2Status(settings: loadedL2, endpoint: settings.endpoint)
+            apiKeyField.placeholderString = PreferencesFieldSnapshot.cloudAPIKeyPlaceholder(isSet: !saved.apiKey.isEmpty)
+            refreshVoiceRouteSummary()
+            loadedL3Consent = activeStore().loadL3AutoConsent()
+            loadedL2.l3AutoConsent = loadedL3Consent
+            updateL2Status(settings: loadedL2, cloud: saved)
             refreshL3Status()
-            showCloudStatus("云端 AI 设置已保存。API key 已安全保存。", error: false)
+            let reason = saved.apiKey.isEmpty ? "请填写密钥。" :
+                (CloudL2ConsentPolicy.authorizes(activeStore().loadConsent(), endpoint: saved.endpoint)
+                    ? "云端候选已授权。" : "请先授权当前地址用于云端候选。")
+            showCloudStatus("云端设置已保存。" + reason, error: false)
         } catch let error as CloudSettingsApplyError {
             showCloudStatus(Self.applyErrorMessage(error), error: true)
         } catch {
@@ -2494,21 +2837,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    /// 无活动控制器时的落盘路径（不涉及运行时 gate/配置）。
-    private static func persistWithoutRuntime(_ settings: CloudAISettings) throws {
-        try InputController.validateCloudSettings(settings)
-        let persistence = SystemCloudSettingsPersistence()
-        do { try persistence.saveSettings(settings) } catch { throw CloudSettingsApplyError.preferencesWriteFailed }
-    }
-
     /// 只展示失败类别。
     static func applyErrorMessage(_ error: CloudSettingsApplyError) -> String {
         switch error {
-        case .invalidConfiguration: return "保存失败：Endpoint 必须是 https URL，Model 不能为空。"
-        case .unsupportedEndpoint:
-            let allowed = CloudL2Configuration.allowedHosts.sorted().joined(separator: " / ")
-            return "保存失败：当前只支持官方供应商的 https 主机（\(allowed)，默认端口）。"
-                + "未写入任何设置，原配置保持不变。"
+        case .invalidConfiguration: return "保存失败，请检查 HTTPS 或回环地址及模型，密钥请填入 Key 栏。"
         case .missingAPIKey: return "保存失败：API key 不能为空。"
         case .preferencesWriteFailed:
             return "保存失败：偏好未写入。云端已暂停，本地输入不受影响。"
@@ -2517,15 +2849,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func readStoredValue() {
+        cancelCloudCheck()
         let settings = settingsStore.load()
+        displayedCloud = settings
         endpointField.stringValue = settings.endpoint
         modelField.stringValue = settings.model
         responseSpeedPopup.selectItem(at: AIResponseSpeed.allCases.firstIndex(of: settings.responseSpeed) ?? 0)
-        responseSpeedHint.stringValue = Self.responseSpeedHint(for: settings)
+        updateCheckDestination()
         apiKeyField.stringValue = ""
         // 单向绑定：字段值全部来自同一快照，控件不各自推导规则。
         let config = (try? configStore.load()) ?? .default
         let fieldValues = PreferencesFieldSnapshot(configuration: config)
+        refreshLookupShortcut(config.manualL2Hotkey)
         apiKeyField.placeholderString = fieldValues.cloudAPIKeyPlaceholder
         pinyinCheckbox.state = fieldValues.showPinyinInCandidates ? .on : .off
         refreshInputSettingsControls()
@@ -2533,6 +2868,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let store = activeStore()
         let loaded = store.load()
         loadedL2 = loaded
+        displayedL2 = loaded
         aiEnabledCheckbox.state = loaded.aiMasterEnabled ? .on : .off
         l2EnabledCheckbox.state = loaded.l2Enabled ? .on : .off
         modePopup.selectItem(at: loaded.provider == .local ? 0 : 1)
@@ -2542,7 +2878,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         l3AutoCheckbox.state = loaded.l3AutoSentenceCorrection ? .on : .off
         loadedL3Consent = store.loadL3AutoConsent()
         refreshL3Status()
-        updateL2Status(settings: loaded, endpoint: settings.endpoint)
+        updateL2Status(settings: loaded, cloud: settings)
+        showCloudStatus("", error: cloudPauseReason != nil)
+        refreshVoiceRouteSummary()
         refreshPrivacyControls()
         refreshHistoryControls()
         refreshGeneralControls()
@@ -2847,19 +3185,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     /// 根据当前加载的 L2 设置 + endpoint 推导「当前不可用原因」。
     /// 映射与 `InputController.cloudPolicy(for:consent:endpoint:)` 一致：仅在主线程读写控件。
-    private func updateL2Status(settings: L2Settings, endpoint: String) {
-        if activeController()?.l2SettingsFault == true {
-            showAIStatus("AI 运行已暂停：请重新保存 AI 设置。", error: true)
+    private func updateL2Status(settings: L2Settings, cloud: CloudAISettings) {
+        if cloudPauseReason != nil {
+            showAIStatus("", error: true)
             return
         }
-        let reason = Self.l2UnavailableReason(settings: settings, endpoint: endpoint)
+        let reason = Self.l2UnavailableReason(settings: settings, cloud: cloud, consent: activeStore().loadConsent())
         showAIStatus(reason, error: false)
     }
 
     /// 计算当前 L2 状态的可见原因。契约：`InputController.cloudPolicy(for:consent:endpoint:)`
     /// 是同一映射的权威来源；本函数只把 enum 翻译为中文 UI 文案。
-    /// `endpoint` 是当前选中的云端 Endpoint：只要它落在官方供应商白名单即可用。
-    internal static func l2UnavailableReason(settings: L2Settings, endpoint: String) -> String {
+    internal static func l2UnavailableReason(settings: L2Settings, cloud: CloudAISettings, consent: L2Consent? = nil) -> String {
         if !settings.aiMasterEnabled {
             return "当前不可用原因：AI 未启用（基础输入仍可用）。"
         }
@@ -2870,14 +3207,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         case .local:
             return "当前不可用原因：本地模式（不上云）。"
         case .cloud:
-            if CloudL2Configuration.canonicalOrigin(forEndpoint: endpoint) != nil {
-                return "当前可用：已配置官方供应商 Endpoint。"
-            }
-            return "当前不可用原因：Endpoint 不在官方供应商白名单内。"
+            guard (try? CloudEndpoint(cloud.endpoint)) != nil else { return "当前不可用原因：地址无效。" }
+            guard !cloud.apiKey.isEmpty else { return "请先填写云端密钥。" }
+            return CloudL2ConsentPolicy.authorizes(consent, endpoint: cloud.endpoint)
+                ? "已授权当前地址用于云端候选。" : "请先授权当前地址用于云端候选。"
         }
     }
 
     private static func responseSpeedHint(for settings: CloudAISettings) -> String {
+        guard (try? CloudEndpoint(settings.endpoint))?.preset != nil else { return "自定义服务使用通用参数，响应速度选项不生效。" }
         guard settings.responseSpeed == .fast else {
             return "当前为\(settings.responseSpeed.displayName)：允许模型使用更多输出预算，响应可能更慢。"
         }
@@ -2895,7 +3233,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func showCloudStatus(_ text: String, error: Bool) {
-        cloudStatusLabel.stringValue = text
+        cloudStatusLabel.stringValue = text + (cloudPauseReason ?? "")
         cloudStatusLabel.textColor = error ? .systemRed : .secondaryLabelColor
     }
 
@@ -2957,12 +3295,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             showL3StatusText("不支持：本地模式没有自动纠错能力，也不会改用云端。", error: true)
             return
         }
-        // 授权必须绑定当前选中供应商的 canonical origin；Endpoint 无效时不授予任何权限。
-        guard let origin = currentCloudOrigin else {
+        // 授权只绑定弹窗展示的完整请求地址。
+        guard let origin = currentCloudTarget else {
             loadedL2.l3AutoSentenceCorrection = false
             sender.state = .off
             refreshL3Status()
-            showL3StatusText("启用失败：当前 Endpoint 不是受支持的官方 HTTPS 主机，无法绑定授权主机。", error: true)
+            showL3StatusText("启用失败：当前云端地址无效。", error: true)
             return
         }
         let alert = NSAlert()
@@ -2970,8 +3308,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         alert.informativeText = L3AutoConsentPolicy.disclosure(forOrigin: origin)
         alert.addButton(withTitle: "同意并启用")
         alert.addButton(withTitle: "取消")
-        guard alert.runModal() == .alertFirstButtonReturn else {
-            // 取消：不启用、不写 consent。
+        guard alert.runModal() == .alertFirstButtonReturn, currentCloudTarget == origin else {
+            // 取消或目标已变更时不写授权。
             loadedL2.l3AutoSentenceCorrection = false
             sender.state = .off
             refreshL3Status()
@@ -2994,9 +3332,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         persistL3Auto(enable: false, origin: nil)
     }
 
-    /// 当前选中 Endpoint 的 canonical origin；无效（未知 host / 非 https / 非默认端口）返回 nil。
-    private var currentCloudOrigin: String? {
-        CloudL2Configuration.canonicalOrigin(forEndpoint: settingsStore.load().endpoint)
+    private var currentCloudTarget: String? {
+        try? CloudEndpoint(settingsStore.load().endpoint).consentTarget
     }
 
     /// 设置与授权在同一事务内保存；nil L3 授权明确撤销。
@@ -3015,15 +3352,18 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         } else {
             consent = nil
         }
-        loadedL2.l3AutoSentenceCorrection = enable
-        loadedL2.l3AutoConsent = consent
+        var updated = activeStore().load()
+        updated.l3AutoSentenceCorrection = enable
+        updated.l3AutoConsent = consent
         let controller = activeController()
         do {
             if let controller {
-                try controller.applyL2Settings(loadedL2, consent: nil)
+                try controller.applyL2Settings(updated, consent: nil)
             } else {
-                try activeStore().save(loadedL2)
+                try InputController.saveCloudChange(store: configStore) { try activeStore().save(updated) }
             }
+            loadedL2.l3AutoSentenceCorrection = enable
+            loadedL2.l3AutoConsent = consent
             loadedL3Consent = consent
             l3AutoCheckbox.state = enable ? .on : .off
             refreshL3Status()
@@ -3042,8 +3382,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     /// 状态标签：默认关闭 / 本地不支持 / 缺授权受限 / 能力未证实受限 / 已启用。
     private func refreshL3Status() {
-        // consent 只对当前选中供应商 origin 有效；Endpoint 无效时为空串（恒不授权）。
-        let origin = currentCloudOrigin ?? ""
+        // consent 只对已确认的完整目的地址有效；Endpoint 无效时为空串（恒不授权）。
+        let origin = currentCloudTarget ?? ""
         let hostAvailability = L3AutoConsentPolicy.currentHostAvailability()
         let status = L3AutoConsentPolicy.status(
             aiMasterEnabled: loadedL2.aiMasterEnabled,
@@ -3053,19 +3393,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             origin: origin,
             hostAvailability: hostAvailability)
         // 展示态使用与运行时相同的完整门槛；未证实宿主和关闭总开关都不能显示已生效。
-        let effective = activeController()?.l2SettingsFault != true && L3AutoConsentPolicy.isEffective(
+        let effective = cloudPauseReason == nil && L3AutoConsentPolicy.isEffective(
             aiMasterEnabled: loadedL2.aiMasterEnabled,
             enabled: loadedL2.l3AutoSentenceCorrection,
             provider: loadedL2.provider,
             consent: loadedL3Consent,
             origin: origin,
             hostAvailability: hostAvailability)
-        l3AutoStatusLabel.stringValue = status + "\n当前生效：" + (effective ? "是" : "否")
+        l3AutoStatusLabel.stringValue = status + "\n当前生效：" + (effective ? "是" : "否") + (cloudPauseReason ?? "")
         l3AutoStatusLabel.textColor = .secondaryLabelColor
     }
 
     private func showL3StatusText(_ text: String, error: Bool) {
-        l3AutoStatusLabel.stringValue = text
+        l3AutoStatusLabel.stringValue = text + (cloudPauseReason ?? "")
         l3AutoStatusLabel.textColor = error ? .systemRed : .secondaryLabelColor
     }
 
@@ -3077,14 +3417,28 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             showAIStatus("保存失败：尾槽数量只允许 1 或 2。未写入任何设置。", error: true)
             return
         }
+        var updated = activeStore().load()
+        if loadedL2.aiMasterEnabled != displayedL2.aiMasterEnabled { updated.aiMasterEnabled = loadedL2.aiMasterEnabled }
+        if loadedL2.l2Enabled != displayedL2.l2Enabled { updated.l2Enabled = loadedL2.l2Enabled }
+        if loadedL2.provider != displayedL2.provider { updated.provider = loadedL2.provider }
+        if loadedL2.l2ReplacementSlots != displayedL2.l2ReplacementSlots { updated.l2ReplacementSlots = loadedL2.l2ReplacementSlots }
         do {
             if let controller = activeController() {
-                try controller.applyL2Settings(loadedL2, consent: nil)
+                try controller.applyL2Settings(updated, consent: nil)
                 showAIStatus("AI 设置已保存，活动控制器已更新。", error: false)
             } else {
-                try activeStore().save(loadedL2)
+                try InputController.saveCloudChange(store: configStore) { try activeStore().save(updated) }
                 showAIStatus("AI 设置已保存。控制器未激活。", error: false)
             }
+            displayedL2 = updated
+            loadedL2 = updated
+            loadedL3Consent = updated.l3AutoConsent
+            aiEnabledCheckbox.state = updated.aiMasterEnabled ? .on : .off
+            l2EnabledCheckbox.state = updated.l2Enabled ? .on : .off
+            modePopup.selectItem(at: updated.provider == .local ? 0 : 1)
+            tailSlotsPopup.selectItem(at: PreferencesValidation.popupIndex(forReplacementSlots: updated.l2ReplacementSlots))
+            l3AutoCheckbox.state = updated.l3AutoSentenceCorrection ? .on : .off
+            refreshVoiceRouteSummary()
         } catch {
             showAIStatus("保存失败：未提交所请求的 AI 设置。\(Self.describe(error))", error: true)
         }
@@ -3095,7 +3449,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     var cloudStatusText: String { cloudStatusLabel.stringValue }
 
     private func showAIStatus(_ text: String, error: Bool) {
-        l2StatusLabel.stringValue = text
+        l2StatusLabel.stringValue = text + (cloudPauseReason ?? "")
         l2StatusLabel.textColor = error ? .systemRed : .secondaryLabelColor
     }
 

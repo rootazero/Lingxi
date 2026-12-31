@@ -266,10 +266,7 @@ pub(crate) fn run(
                     .cancel_translation(old.request_id, old.generation),
             );
         }
-        inner.generation = inner
-            .generation
-            .max(inner.ai.runtime.current_generation().get())
-            .wrapping_add(1);
+        inner.generation = next_translation_generation(inner);
         // Advance the same Runtime even when an edit leaves no requestable source.
         // This clears a pending debounce slot before its request ID has been dispatched.
         effects.extend(inner.ai.runtime.schedule_translation(
@@ -424,6 +421,13 @@ fn project(inner: &mut crate::host::LxHostInner, effects: Vec<SchedulerEffect>) 
     wire
 }
 
+fn next_translation_generation(inner: &crate::host::LxHostInner) -> u64 {
+    inner
+        .generation
+        .max(inner.ai.runtime.translation_generation_floor().get())
+        .wrapping_add(1)
+}
+
 /// Revoke pending translation work without changing provider configuration.
 pub(crate) fn invalidate_mode(inner: &mut crate::host::LxHostInner, now_ms: u64) {
     // Empty source also revokes a debounce slot that has not emitted a request yet.
@@ -436,7 +440,7 @@ pub(crate) fn invalidate_mode(inner: &mut crate::host::LxHostInner, now_ms: u64)
             provider_revision: inner.ai.translation.provider_revision,
             provider_kind: ai::TranslationProviderKind::Local,
         },
-        Generation::new(inner.generation.wrapping_add(1)),
+        Generation::new(next_translation_generation(inner)),
         now_ms,
     );
     if let Some(request) = inner.ai.translation.request.take() {

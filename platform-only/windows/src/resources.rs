@@ -1,3 +1,4 @@
+pub use lingxi_dictionaries::validation::AuxiliaryRecordCounts;
 use engine::{
     EmojiIndex, EmojiResourceError, EnglishIndex, EnglishResourceError, MAX_EMOJI_FILE_BYTES,
     MAX_ENGLISH_FILE_BYTES,
@@ -46,14 +47,6 @@ pub struct ResourceManifest {
     pub domain: ResourceFileManifest,
     pub english: Option<ResourceFileManifest>,
     pub emoji: Option<ResourceFileManifest>,
-}
-
-/// Row counts recorded by the generator for an audited auxiliary table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-pub struct AuxiliaryRecordCounts {
-    pub read: u64,
-    pub usable: u64,
-    pub skipped: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,7 +210,7 @@ impl ResourcePaths {
             }
             match release
                 .intact(resource)
-                .and_then(|()| crate::ffi_host::audited_auxiliary(release, resource))
+                .and_then(|()| lingxi_dictionaries::validation::audited_auxiliary(release, resource))
             {
                 Ok(audited) => auxiliary.push(ReleasedAuxiliary {
                     id,

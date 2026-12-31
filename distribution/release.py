@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build and verify immutable dictionary releases; never uploads by default."""
 import argparse
+import datetime
 import hashlib
 from importlib.util import module_from_spec, spec_from_file_location
 import json
@@ -11,11 +12,8 @@ import tempfile
 from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
-if __package__:
-    from .repository.verify_release_series import MAX_RELEASE_MANIFEST_BYTES, safe_name, validate_release_series
-else:
-    from repository.verify_release_series import MAX_RELEASE_MANIFEST_BYTES, safe_name, validate_release_series
-
+WUBI_SERIES = "wubi86-v1"
+MAX_RELEASE_MANIFEST_BYTES = 256 * 1024
 MAX_LEXICONS = 256  # native distribution adapter, excluding sidecars
 KINDS = {"base", "extension", "english", "emoji", "emoji_search", "levels", "auxiliary", "metadata", "license", "wubi86"}
 OFFICIAL_AUXILIARY_IDS = {"builtin-strokes", "wanxiang", "moqi"}
@@ -33,6 +31,27 @@ PUBLICATION_FILENAME_PATTERNS = {
     "license": r"(?!.*(?:\.tsv|\.lx|\.json)$).+",
 }
 AUXILIARY_ROW = re.compile(r"[^\x00-\x7F]\t[a-z]+")
+
+
+def safe_name(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", value) or value in {".", ".."}:
+        raise ValueError(f"unsafe name: {value!r}")
+    return value
+
+
+def validate_release_series(manifest: dict, series: str) -> None:
+    safe_name(series)
+    capabilities = manifest.get("capabilities")
+    resources = manifest.get("resources")
+    if not isinstance(capabilities, dict) or not isinstance(resources, list):
+        raise ValueError("invalid dictionary manifest capabilities or resources")
+    has_capability = "wubi86" in capabilities
+    wubi_version = capabilities.get("wubi86")
+    if has_capability and (type(wubi_version) is not int or wubi_version != 1):
+        raise ValueError("wubi86 capability must be the integer 1")
+    wubi_resources = sum(resource["kind"] == "wubi86" for resource in resources)
+    if (series == WUBI_SERIES) != has_capability or wubi_resources != int(has_capability):
+        raise ValueError("the wubi86-v1 series, wubi86 capability, and exactly one wubi86 resource must be used together")
 
 
 def require_url(value):
@@ -65,11 +84,30 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def parse_version(value) -> tuple[int, int, int]:
+    """`YY.M.D` without leading zeros. A second release on one day uses the next day's date."""
+    match = isinstance(value, str) and re.fullmatch(r"([0-9]{2})\.([1-9][0-9]?)\.([1-9][0-9]?)", value)
+    if not match:
+        raise ValueError(f"invalid version: {value!r}")
+    year, month, day = map(int, match.groups())
+    try:
+        datetime.date(2000 + year, month, day)
+    except ValueError as error:
+        raise ValueError(f"invalid version: {value!r}: {error}") from None
+    return year, month, day
+
+
+def require_release_id(value) -> None:
+    # IDs published up to 2026-12-27 look like 2026.12.27.1. They can still be offered and withdrawn.
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{4}\.[0-9]{2}\.[0-9]{2}\.[0-9]+", value):
+        return
+    parse_version(value)
+
+
 def validate_manifest(manifest):
     if manifest.get("schema_version") != 1:
         raise ValueError("unsupported manifest schema")
-    if not re.fullmatch(r"\d{4}\.\d{2}\.\d{2}\.\d+", manifest["release_id"]):
-        raise ValueError("invalid release_id")
+    require_release_id(manifest["release_id"])
     for field in ["tool_revision", "source_revision"]:
         if not re.fullmatch(r"[0-9a-f]{40}", manifest.get(field, "")):
             raise ValueError(f"{field} must be a pinned full revision")
@@ -283,6 +321,23 @@ def promote_channel(channel: dict, directory: Path, series: str, manifest_url: s
     return {**channel, "releases": [r for r in channel["releases"] if r["series"] != series] + [entry]}
 
 
+def withdraw_release(channel: dict, release_id: str) -> dict:
+    """Stops offering a release. Promote an older one afterwards to give its users a replacement."""
+    if channel.get("schema_version") != 1:
+        raise ValueError("unsupported channel schema")
+    require_release_id(release_id)
+    withdrawn = channel.get("withdrawn_release_ids", [])
+    return {**channel, "releases": [r for r in channel["releases"] if r["release_id"] != release_id],
+            "withdrawn_release_ids": withdrawn if release_id in withdrawn else [*withdrawn, release_id]}
+
+
+def save_channel(path: Path, channel: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pending = path.with_suffix(".pending")
+    write_json(pending, channel)
+    pending.replace(path)
+
+
 def download(url, target):
     require_url(url)
     with urlopen(Request(url, headers={"User-Agent": "Lingxi-release-verifier/1"}), timeout=120) as response:
@@ -322,6 +377,9 @@ def main():
     channel.add_argument("--directory", type=Path, required=True)
     channel.add_argument("--series", required=True)
     channel.add_argument("--manifest-url", required=True)
+    withdraw = commands.add_parser("withdraw")
+    withdraw.add_argument("--channel", type=Path, required=True)
+    withdraw.add_argument("--release-id", required=True)
     args = parser.parse_args()
     if args.command == "build":
         result = build_release(args.source, args.output, args.release_id, args.base_url)
@@ -330,11 +388,10 @@ def main():
     elif args.command == "verify-remote":
         result = verify_remote(args.manifest_url, args.sha256)
     else:
-        result = promote_channel(json.loads(args.channel.read_text()), args.directory, args.series, args.manifest_url)
-        args.channel.parent.mkdir(parents=True, exist_ok=True)
-        pending = args.channel.with_suffix(".pending")
-        write_json(pending, result)
-        pending.replace(args.channel)
+        channel = json.loads(args.channel.read_text())
+        result = (withdraw_release(channel, args.release_id) if args.command == "withdraw"
+                  else promote_channel(channel, args.directory, args.series, args.manifest_url))
+        save_channel(args.channel, result)
     print(json.dumps({"status": "verified", "release_id": result.get("release_id"), "schema_version": result["schema_version"]}))
 
 

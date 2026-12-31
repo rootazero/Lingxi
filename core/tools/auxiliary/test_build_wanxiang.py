@@ -106,7 +106,10 @@ class BuildWanxiangTest(unittest.TestCase):
         self.assertEqual(sorted(report["tables"]), ["moqi", "wanxiang"])
         for scheme_id in ("wanxiang", "moqi"):
             self.assertTrue((output / f"{scheme_id}.tsv").is_file())
-            self.assertTrue((output / f"NOTICE-{scheme_id}.txt").is_file())
+            notice = (output / f"NOTICE-{scheme_id}.txt").read_text(encoding="utf-8")
+            for source in SCHEMES[scheme_id]["license_sources"]:
+                text = (build_wanxiang.LICENSES / source / "LICENSE").read_text(encoding="utf-8")
+                self.assertIn(text, notice)
             metadata = json.loads((output / f"{scheme_id}-metadata.json").read_text(encoding="utf-8"))
             self.assertEqual(metadata["id"], scheme_id)
             self.assertEqual(metadata["word_rule"], "first_last")
@@ -166,6 +169,7 @@ class BuildWanxiangTest(unittest.TestCase):
             "yehe": {
                 "status": build_wanxiang.STATUS_RELEASABLE,
                 "license_evidence": "rime-wanxiang:CC-BY-4.0",
+                "license_sources": ("rime-wanxiang",),
             }
         }
         with self.patched(overrides=overrides):

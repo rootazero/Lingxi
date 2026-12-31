@@ -138,6 +138,32 @@ struct MainAppVoiceIntegrationTests {
         #expect(rig.capture.cancelCount > 0, "cancel count = \(rig.capture.cancelCount)")
     }
 
+    @Test func voicePageExplainsPendingRecoveryAfterRetryAndLocalSwitch() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(try authorizedVoiceCloudConfiguration())
+        let original = try store.load()
+        let rig = AppVoiceRig(store: store, configuration: original)
+        let url = directory.appendingPathComponent("config.json")
+        try JSONEncoder().encode(original.withBehaviorRevision(.max)).write(to: url, options: .atomic)
+        #expect(!rig.coordinator.setVoiceCloudConsent(granted: false))
+        try JSONEncoder().encode(original).write(to: url, options: .atomic)
+        #expect(rig.coordinator.setVoiceCloudConsent(granted: false))
+        for local in [false, true] {
+            if local {
+                #expect(rig.coordinator.persist { $0.withAI(masterEnabled: true, l2Enabled: true, provider: .local,
+                                                            responseSpeed: .fast, consent: nil) })
+            }
+            let controller = VoiceSettingsViewController(coordinator: rig.coordinator)
+            controller.loadViewIfNeeded()
+            #expect(store.cloudChangePending)
+            #expect(rig.coordinator.diagnostic.contains("已保存，云端仍暂停"))
+            #expect(controller.voiceStatusLabel.text?.contains("云端已暂停，请到云端设置核对并恢复") == true)
+            #expect(controller.voiceStatusLabel.text?.contains("请重新保存") == false)
+        }
+    }
+
     @Test func cloudConsentPersistsOnlyAfterExplicitConfirmationAndRevoke() throws {
         let files = FileManager.default
         let directory = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)

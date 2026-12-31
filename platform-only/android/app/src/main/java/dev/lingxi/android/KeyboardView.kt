@@ -2,9 +2,12 @@ package dev.lingxi.android
 
 import android.content.Context
 import android.content.res.Configuration
+import android.content.res.Resources
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.graphics.Rect
 import android.os.Build
 import android.view.HapticFeedbackConstants
@@ -26,11 +29,26 @@ internal class KeyboardView(
     private val onScheme: (InputScheme) -> Unit,
     private val onOpenSettings: () -> Unit,
 ) : LinearLayout(context) {
+    companion object {
+        fun inlineHeight(resources: Resources): Int {
+            val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            return ((if (landscape) 32 else 40) * resources.displayMetrics.density + 0.5f).toInt()
+        }
+    }
+
     private val compact = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-    private val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
-    private val keyTextColor = if (dark) 0xfff3f4f7.toInt() else 0xff171b24.toInt()
-    private val keyBackground = if (dark) 0xff414650.toInt() else Color.WHITE
-    private val accent = if (dark) 0xffa8cbff.toInt() else 0xff174781.toInt()
+    private var dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+    private var stopObservingPalette: (() -> Unit)? = null
+    private var palette = KeyboardPaletteResolver.legacy(dark)
+    private val preview = KeyPreviewDrawable()
+    private val previewPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var previewAllowed = false
+    private var previewKeyBounds: Rect? = null
+    private val buttons = mutableMapOf<TextView, Key>()
+    private var pad: Trackpad? = null
+    private val chips = mutableSetOf<TextView>()
+    private val inlineContainer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) horizontal() else null
+    private val inlineRow = inlineContainer?.let(::scroller)
     private val composing = label("", if (compact) 12f else 14f).apply {
         setPadding(dp(8), 0, dp(8), 0)
         gravity = Gravity.CENTER_VERTICAL
@@ -45,11 +63,60 @@ internal class KeyboardView(
     init {
         orientation = VERTICAL
         pad(0, 0, 0)
-        setBackgroundColor(if (dark) 0xff292d36.toInt() else 0xffe3e9f4.toInt())
+        setBackgroundColor(palette.background)
         addView(composing, LayoutParams(LayoutParams.MATCH_PARENT, dp(if (compact) 20 else 24)))
         addView(scroller(choices))
+        inlineRow?.let {
+            addView(it, LayoutParams(LayoutParams.MATCH_PARENT, inlineHeight(resources)))
+            it.visibility = GONE
+        }
         addView(scroller(candidates))
         addView(keys, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        refreshPalette()
+    }
+
+    /**
+     * 重读系统配色。视图创建、重新显示、主题或壁纸配色变化、显示配置变化时都要调用，
+     * 不能因为行数据没有变化就跳过换色。
+     */
+    fun refreshPalette() {
+        dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        palette = KeyboardPaletteResolver.resolve(dark, SystemPalette.highContrast(context), SystemPalette.tones(context))
+        applyPalette()
+    }
+
+    private fun applyPalette() {
+        setBackgroundColor(palette.background)
+        composing.setTextColor(palette.keyText)
+        buttons.forEach { (view, key) -> styleKey(view, key.action != KeyAction.Text) }
+        chips.forEach(::styleChip)
+        fade(pad != null)
+    }
+
+    private fun styleKey(view: TextView, special: Boolean) {
+        view.setTextColor(if (special) palette.functionText else palette.keyText)
+        view.background = GradientDrawable().apply {
+            setColor(palette.keyBackground)
+            cornerRadius = dp(6).toFloat()
+            if (palette.highContrast) setStroke(dp(1), palette.popupBorder)
+        }
+    }
+
+    private fun styleChip(view: TextView) {
+        view.setTextColor(palette.candidateText)
+        fun background(highlight: Boolean) = GradientDrawable().apply {
+            setColor(palette.candidateBackground)
+            cornerRadius = dp(6).toFloat()
+            if (highlight || palette.highContrast) {
+                setStroke(dp(if (highlight) 2 else 1), palette.candidateText)
+            }
+        }
+        view.background = StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), background(true))
+            addState(intArrayOf(android.R.attr.state_selected), background(true))
+            addState(intArrayOf(android.R.attr.state_focused), background(true))
+            addState(intArrayOf(), background(false))
+        }
     }
 
     private fun pad(left: Int, right: Int, bottom: Int) =
@@ -71,13 +138,27 @@ internal class KeyboardView(
         return super.onApplyWindowInsets(insets)
     }
 
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val oldTop = keys.top
+        val oldLeft = keys.left
+        val oldWidth = keys.width
+        super.onLayout(changed, left, top, right, bottom)
+        // The inline strip and insets can move the keys without rebuilding their rows.
+        if (previewKeyBounds != null && (changed || keys.top != oldTop || keys.left != oldLeft || keys.width != oldWidth)) {
+            hidePreview()
+        }
+    }
+
     fun render(
         editor: Long,
         frame: InputFrame?,
         rows: List<List<Key>>,
         message: String?,
         messageOpensSettings: Boolean = message != null,
+        canPreview: Boolean = false,
     ) {
+        previewAllowed = canPreview
+        if (!canPreview || renderedEditor != editor) hidePreview()
         val echo = frame?.composingEcho().orEmpty()
         composing.text = message ?: echo
         composing.visibility = if (composing.text.isEmpty()) GONE else VISIBLE
@@ -92,16 +173,16 @@ internal class KeyboardView(
         }
     }
 
-    private val buttons = mutableMapOf<TextView, Key>()
     private var origin: Key? = null
     private var temporary = false
     private val originBounds = Rect()
-    private var pad: Trackpad? = null
     private var anchor = 0f
     private var repeats = 0
     private var menu: PopupMenu? = null
 
     private fun drawRows(rows: List<List<Key>>) {
+        // 重排和切层都要撤下气泡。
+        hidePreview()
         // Keep hit rectangles alive for a second tap arriving before the next layout pass.
         if (rows.size == keys.childCount && rows.indices.all { index ->
                 (keys.getChildAt(index) as LinearLayout).childCount == rows[index].size
@@ -141,7 +222,7 @@ internal class KeyboardView(
 
     private fun fade(enabled: Boolean) {
         buttons.keys.forEach { it.setTextColor(if (enabled) Color.TRANSPARENT else
-            if (buttons[it]?.action == KeyAction.Text) keyTextColor else accent) }
+            if (buttons[it]?.action == KeyAction.Text) palette.keyText else palette.functionText) }
     }
 
     private fun hit(event: MotionEvent, remember: Boolean = false): Key? {
@@ -151,7 +232,7 @@ internal class KeyboardView(
             offsetDescendantRectToMyCoords(view, bounds)
             view.visibility == VISIBLE && bounds.contains(event.x.toInt(), event.y.toInt())
         }?.value
-        if (remember) originBounds.set(bounds)
+        if (remember && result != null) originBounds.set(bounds)
         return result
     }
 
@@ -182,8 +263,57 @@ internal class KeyboardView(
         }
     }
 
+    /**
+     * 按键气泡：只在可确认的普通文本字段里，按下普通键时预览键面。
+     * 只显示键面文字，不显示字段内容、候选或提交值，也不额外调用按键。
+     */
+    private fun showPreview(key: Key) {
+        if (!previewAllowed || key.action != KeyAction.Text) return
+        val view = buttons.entries.firstOrNull { it.value == key }?.key ?: return
+        // Both the hit rectangle and ViewOverlay use coordinates local to the keyboard.
+        val bounds = originBounds
+        previewPaint.textSize = view.textSize
+        previewPaint.typeface = view.typeface
+        val metrics = previewPaint.fontMetrics
+        val popupWidth = (previewPaint.measureText(key.label) + dp(20)).toInt()
+        val popupHeight = (metrics.descent - metrics.ascent + dp(12)).toInt()
+        val area = KeyBounds(paddingLeft, paddingTop, width - paddingRight, height - paddingBottom)
+        val placed = KeyPreviewLayout.place(
+            KeyBounds(bounds.left, bounds.top, bounds.right, bounds.bottom),
+            popupWidth, popupHeight, dp(4), area) ?: return
+        preview.show(key.label, placed.left, placed.top, placed.right, placed.bottom,
+            palette.popupBackground, palette.popupText, palette.popupBorder,
+            view.textSize, view.typeface, dp(1).toFloat())
+        previewKeyBounds = bounds
+        overlay.remove(preview)
+        overlay.add(preview)
+    }
+
+    /** 抬起、取消、多指、切层、重排、失焦、隐藏和视图分离都撤下气泡。 */
+    private fun hidePreview() {
+        overlay.remove(preview)
+        preview.clear()
+        previewKeyBounds = null
+    }
+
+    /** 系统内联建议的独立横滚容器，就在原候选条旁边。 */
+    fun addInlineSuggestion(view: View, position: Int) {
+        inlineContainer?.addView(view, position)
+        inlineRow?.visibility = VISIBLE
+    }
+
+    fun clearInlineSuggestions() {
+        inlineContainer?.removeAllViews()
+        inlineRow?.visibility = GONE
+    }
+
+    /** 内联建议条可用的宽度和高度，供系统建议的尺寸计算使用。 */
+    fun inlineArea(): InlineSuggestionArea =
+        InlineSuggestionArea((width - paddingLeft - paddingRight).coerceAtLeast(0), inlineRow?.layoutParams?.height ?: 0)
+
     private fun cancelGesture() {
         removeCallbacks(hold)
+        hidePreview()
         origin = null
         repeats = 0
         if (pad != null) fade(false)
@@ -196,11 +326,21 @@ internal class KeyboardView(
 
     fun endSession() {
         cancelGesture()
+        clearInlineSuggestions()
         menu?.dismiss()
         menu = null
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        stopObservingPalette = SystemPalette.observe(context) {
+            if (isAttachedToWindow) refreshPalette()
+        }
+    }
+
     override fun onDetachedFromWindow() {
+        stopObservingPalette?.invoke()
+        stopObservingPalette = null
         endSession()
         super.onDetachedFromWindow()
     }
@@ -213,7 +353,15 @@ internal class KeyboardView(
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             cancelGesture()
-            val key = hit(event, remember = true) ?: return super.dispatchTouchEvent(event)
+            val key = hit(event, remember = true) ?: run {
+                hidePreview()
+                return super.dispatchTouchEvent(event)
+            }
+            try {
+                showPreview(key)
+            } catch (_: RuntimeException) {
+                hidePreview()
+            }
             when (key.action) {
                 KeyAction.Backspace, KeyAction.Space, KeyAction.Language -> {
                     anchor = event.x
@@ -230,6 +378,12 @@ internal class KeyboardView(
             origin = key
             if (key.action == KeyAction.Backspace) onKey(key, event.eventTime)
             return true
+        }
+        when (event.actionMasked) {
+            // 离开原键立即撤下气泡，不增加滑行选字。
+            MotionEvent.ACTION_MOVE ->
+                if (previewKeyBounds?.contains(event.x.toInt(), event.y.toInt()) != true) hidePreview()
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> hidePreview()
         }
         val key = origin ?: return super.dispatchTouchEvent(event)
         when (event.actionMasked) {
@@ -273,6 +427,7 @@ internal class KeyboardView(
         renderedFrame = frame
         candidates.removeAllViews()
         choices.removeAllViews()
+        chips.clear()
         if (frame != null) {
             fun page(delta: Int) = onPage(delta, editor, frame.sessionId, frame.generation)
             if (frame.windowStart > 0) candidates.addView(candidateButton("‹", "上一页") { page(-1) })
@@ -303,6 +458,8 @@ internal class KeyboardView(
 
     private fun candidateButton(text: String, description: String, click: () -> Unit) =
         button(text, description, true, click).apply {
+            styleChip(this)
+            chips.add(this)
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(if (compact) 32 else 40))
             setPadding(dp(9), 0, dp(9), 0)
             minimumWidth = dp(40)
@@ -318,11 +475,7 @@ internal class KeyboardView(
     private fun button(text: String, description: String, special: Boolean, click: () -> Unit) =
         label(text, if (compact || special) 13f else 17f).apply {
             contentDescription = description
-            setTextColor(if (special) accent else keyTextColor)
-            background = GradientDrawable().apply {
-                setColor(keyBackground)
-                cornerRadius = dp(6).toFloat()
-            }
+            styleKey(this, special)
             setOnClickListener { click() }
             isFocusable = true
             accessibilityDelegate = object : AccessibilityDelegate() {
@@ -338,7 +491,7 @@ internal class KeyboardView(
         textSize = size
         gravity = Gravity.CENTER
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        setTextColor(keyTextColor)
+        setTextColor(palette.keyText)
         maxLines = 1
         includeFontPadding = false
     }

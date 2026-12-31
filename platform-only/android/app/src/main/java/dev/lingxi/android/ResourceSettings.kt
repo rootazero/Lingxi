@@ -29,12 +29,21 @@ internal sealed interface JobState {
 
 internal enum class AutoDownload { Start, AskFirst, No }
 
+/** Minutes to wait after each failure in a row, as on the other platforms; the last one repeats. */
+private val RETRY_MINUTES = longArrayOf(5, 30, 120, 1_440)
+
 /**
  * Installs and removals, one at a time on [worker]. One instance serves the process, so what is running
- * outlives the page that asked for it. [onUnexpected] hears the failures whose cause the page does not show.
+ * outlives the page that asked for it. [nowMillis] only moves forward. [onUnexpected] hears the failures whose
+ * cause the page does not show.
  */
-internal class ResourceJobs(private val worker: Executor, private val onUnexpected: (Throwable) -> Unit) {
+internal class ResourceJobs(
+    private val worker: Executor, private val nowMillis: () -> Long, private val onUnexpected: (Throwable) -> Unit,
+) {
     private val states = mutableMapOf<String, JobState>()
+    // Both guarded by [states].
+    private var baseFailures = 0
+    private var baseRetryAt = 0L
     private val listeners = CopyOnWriteArraySet<() -> Unit>()
 
     fun addListener(listener: () -> Unit) { listeners.add(listener) }
@@ -59,11 +68,21 @@ internal class ResourceJobs(private val worker: Executor, private val onUnexpect
                     error == null -> {
                         states.remove(key)
                         // A new base release makes what failed against the old one meaningless.
-                        if (key == BASE_JOB) states.values.removeAll { it is JobState.Failed }
+                        if (key == BASE_JOB) {
+                            states.values.removeAll { it is JobState.Failed }
+                            baseFailures = 0
+                        }
                     }
                     error is DroppedResourcesException -> states[key] = JobState.Confirm(error.resources)
-                    else -> states[key] = JobState.Failed(kind, (error as? ResourceException)?.message
-                        ?: if (kind == JobKind.Remove) "删除失败，请稍后重试" else "下载失败，请稍后重试")
+                    else -> {
+                        states[key] = JobState.Failed(kind, (error as? ResourceException)?.message
+                            ?: if (kind == JobKind.Remove) "删除失败，请稍后重试" else "下载失败，请稍后重试")
+                        if (key == BASE_JOB) {
+                            val wait = RETRY_MINUTES[baseFailures.coerceAtMost(RETRY_MINUTES.lastIndex)]
+                            baseRetryAt = nowMillis() + wait * 60_000
+                            baseFailures += 1
+                        }
+                    }
                 }
             }
             changed()
@@ -101,11 +120,19 @@ internal class ResourceJobs(private val worker: Executor, private val onUnexpect
         changed()
     }
 
-    /** Fetches the first base dictionary without being asked, at most until it has failed once. */
+    private fun baseInstallDue(): Boolean = synchronized(states) {
+        when (states[BASE_JOB]) {
+            null -> true
+            is JobState.Failed -> nowMillis() >= baseRetryAt
+            else -> false
+        }
+    }
+
+    /** Fetches the first base dictionary without being asked. After a failure it waits before it starts again. */
     fun autoInstallBase(
         channelConfigured: Boolean, hasDictionary: Boolean, metered: Boolean, install: (Set<String>) -> Unit,
     ): AutoDownload = when {
-        !channelConfigured || hasDictionary || state(BASE_JOB) != null -> AutoDownload.No
+        !channelConfigured || hasDictionary || !baseInstallDue() -> AutoDownload.No
         metered -> AutoDownload.AskFirst
         installBase(install) -> AutoDownload.Start
         else -> AutoDownload.No

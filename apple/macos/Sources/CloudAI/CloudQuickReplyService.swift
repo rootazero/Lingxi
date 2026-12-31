@@ -8,11 +8,12 @@
 //    system prompt 里没有任何用户内容（提示词注入无法逃出数据字段）；
 // 3. 经注入的 `CloudQuickReplyTransporting` 发送并解析回复。
 //
-// 复用 `CloudL2Transport`（`send(url:body:apiKey:rejectRedirects:timeoutInterval:)`），
+// 复用 `CloudL2Transport`（`send(url:body:apiKey:timeoutInterval:)`），
 // 但不经过 `CloudRewriteTransport`——L4 与 L3 rewrite 的 scope/consent/预算完全独立。
 // 本服务不持有 key，不在初始化或构造请求之外的时机读取 config.json。
 
 import Foundation
+import LingxiAIShared
 import HostSupport
 
 // MARK: - 错误
@@ -33,6 +34,7 @@ public enum CloudQuickReplyError: Error, Equatable, Sendable, LocalizedError {
     case missingAPIKey
     /// endpoint/model 不合格。
     case invalidConfiguration
+    case settingsChangedAfterSend
     /// 云端响应无法解析（HTTP 200 但正文不是合法回复）。
     case invalidResponse
     /// 云端路径不可达（DNS / 连接 / TLS / 超时 / 重置 / 冷却中）。
@@ -54,7 +56,8 @@ public enum CloudQuickReplyError: Error, Equatable, Sendable, LocalizedError {
         case .memoryTooLong(let characters, let max):
             return "本次授权上传的记忆共 \(characters) 字，超过上限 \(max) 字，已拒绝发送（不做截断）。"
         case .missingAPIKey: return "未配置云端 API key（或当前为本地模式），已拒绝发送。"
-        case .invalidConfiguration: return "云端 endpoint / model 配置无效，已拒绝发送。"
+        case .invalidConfiguration: return "云端设置无效或授权已变化，请求未发送。"
+        case .settingsChangedAfterSend: return "请求已发送，因设置或授权已变化，未采用返回结果。"
         case .invalidResponse: return "云端响应无法解析。"
         case .networkUnavailable: return "云端网络不可用，请检查网络后重试。"
         case .serverError: return "云端服务暂时不可用，请稍后重试。"
@@ -173,10 +176,10 @@ public enum CloudQuickReplyPrompt {
 /// L4 传输缝：与 `CloudL2Transport.send` 的签名一一对应，便于注入 fake。
 public protocol CloudQuickReplyTransporting: Sendable {
     func send(url: URL, body: Data, apiKey: String,
-              rejectRedirects: Bool, timeoutInterval: TimeInterval?) async throws -> Data
+              timeoutInterval: TimeInterval?) async throws -> Data
 }
 
-/// `CloudL2Transport` 已有的 `send(url:body:apiKey:rejectRedirects:timeoutInterval:)`
+/// `CloudL2Transport` 已有的 `send(url:body:apiKey:timeoutInterval:)`
 /// 精确满足该协议要求，直接作为 witness，避免重复实现。
 extension CloudL2Transport: CloudQuickReplyTransporting {}
 
@@ -199,8 +202,8 @@ public struct CloudQuickReplyWireRequest: Encodable, Equatable, Sendable {
 
     public let model: String
     public let messages: [Message]
-    public let temperature: Double
-    public let maxTokens: Int
+    public let temperature: Double?
+    public let maxTokens: Int?
     public let stream: Bool
 }
 
@@ -232,8 +235,14 @@ public final class CloudQuickReplyService: Sendable {
         self.settingsStore = settingsStore
     }
 
+    public var destination: String? { try? settingsStore.load().configuration().completionsURL.absoluteString }
+
     /// 构造请求：先本地校验剪贴板，再读 config.json 的 key；任一步失败都不触网。
     public func makeRequest(input: CloudQuickReplyInput) throws -> CloudQuickReplyPreparedRequest {
+        try makeRequest(input: input, saved: nil)
+    }
+
+    private func makeRequest(input: CloudQuickReplyInput, saved: CloudAISettings?) throws -> CloudQuickReplyPreparedRequest {
         _ = try CloudQuickReplyPolicy.validatedClipboard(input.clipboardMessage)
         // 记忆长度在请求层再严格校验一次（>上限抛 memoryTooLong，不截断）。
         _ = try CloudQuickReplyPolicy.validatedMemory(input.userAuthorizedMemory, authorized: true)
@@ -241,7 +250,7 @@ public final class CloudQuickReplyService: Sendable {
             // 记忆的敏感判定单独报错，不与剪贴板错误混淆。
             throw CloudQuickReplyError.sensitiveMemory
         }
-        let settings = settingsStore.load()
+        let settings = saved ?? settingsStore.load()
         let apiKey = settings.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !apiKey.isEmpty else { throw CloudQuickReplyError.missingAPIKey }
         let configuration: CloudAIConfiguration
@@ -257,8 +266,8 @@ public final class CloudQuickReplyService: Sendable {
                 .init(role: "system", content: CloudQuickReplyPrompt.system),
                 .init(role: "user", content: userContent)
             ],
-            temperature: 0.3,
-            maxTokens: 400,
+            temperature: configuration.usesPreset ? 0.3 : nil,
+            maxTokens: configuration.usesPreset ? 400 : nil,
             stream: false
         )
         return CloudQuickReplyPreparedRequest(
@@ -269,13 +278,23 @@ public final class CloudQuickReplyService: Sendable {
     }
 
     /// 发送并解析。任何取消都抛 `CloudQuickReplyError.cancelled`，不吞掉。
-    public func generate(input: CloudQuickReplyInput) async throws -> String {
+    public func generate(input: CloudQuickReplyInput, confirmedTarget: String,
+                         savedGate: @MainActor @Sendable () -> Bool = { true }) async throws -> String {
         try Task.checkCancellation()
-        let prepared = try makeRequest(input: input)
+        let saved = settingsStore.load()
+        let prepared = try makeRequest(input: input, saved: saved)
+        if prepared.url.absoluteString != confirmedTarget {
+            throw CloudQuickReplyError.invalidConfiguration
+        }
+        func checkSettings(_ failure: CloudQuickReplyError) async throws {
+            guard await savedGate(), settingsStore.load() == saved else { throw failure }
+            try Task.checkCancellation()
+        }
+        try await checkSettings(.invalidConfiguration)
         let data: Data
         do {
             data = try await transport.send(url: prepared.url, body: prepared.body,
-                                            apiKey: prepared.apiKey, rejectRedirects: true,
+                                            apiKey: prepared.apiKey,
                                             timeoutInterval: Self.timeoutInterval)
         } catch is CancellationError {
             throw CloudQuickReplyError.cancelled
@@ -296,7 +315,7 @@ public final class CloudQuickReplyService: Sendable {
             if Task.isCancelled { throw CloudQuickReplyError.cancelled }
             throw CloudQuickReplyError.invalidResponse
         }
-        try Task.checkCancellation()
+        try await checkSettings(.settingsChangedAfterSend)
         return try Self.decodeReply(from: data)
     }
 
@@ -319,24 +338,14 @@ public final class CloudQuickReplyService: Sendable {
     }
 
     static func normalizedReply(_ raw: String) throws -> String {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        // 允许结构化 envelope；envelope 内部的正文再走一次围栏/空白归一。
-        if let envelope = try? JSONDecoder().decode(CloudQuickReplyEnvelope.self,
-                                                    from: Data(text.utf8)) {
-            text = envelope.reply
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = CloudEndpoint.unwrapJSONFence(trimmed)
+        if let envelope = try? JSONDecoder().decode(CloudQuickReplyEnvelope.self, from: Data(text.utf8)) {
+            // Only an unfenced envelope may carry a fenced reply.
+            text = text == trimmed ? CloudEndpoint.unwrapJSONFence(envelope.reply) : envelope.reply
         }
-        text = stripCodeFence(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw CloudQuickReplyError.emptyReply }
         return String(text.prefix(CloudQuickReplyPolicy.maxReplyCharacters))
-    }
-
-    /// 去掉模型偶尔包裹的 ``` 围栏（含语言标记行）。
-    private static func stripCodeFence(_ raw: String) -> String {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.hasPrefix("```") else { return text }
-        var body = text.split(separator: "\n", omittingEmptySubsequences: false).dropFirst()
-            .joined(separator: "\n")
-        if body.hasSuffix("```") { body = String(body.dropLast(3)) }
-        return body
     }
 }

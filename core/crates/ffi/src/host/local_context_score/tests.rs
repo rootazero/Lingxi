@@ -1056,3 +1056,119 @@ fn model_context_rejects_duplicate_ids_over_budget_and_forged_payloads() {
     );
     assert!(!f.inner().promotion_pending());
 }
+
+#[test]
+fn stale_timer_preserves_local_score_request_identity() {
+    use crate::ai_abi::{LxAiEvent, lx_host_ai_process};
+    let mut f = Fixture::new();
+    let scores = f.request();
+    let mut identity = f.inner().ai.last_identity();
+    identity.request_id = scores.request.request_id;
+    let mut old = identity;
+    old.request_id = 0;
+    old.generation -= 1;
+    old.cohort_id = 1;
+    // Wire schema 1, debounce timer 1, deadline 100 ms, token 1.
+    let timer = [
+        1u32.to_le_bytes().as_slice(),
+        &1u32.to_le_bytes(),
+        &100u64.to_le_bytes(),
+        &1u64.to_le_bytes(),
+    ]
+    .concat();
+    let event = LxAiEvent {
+        size: size_of::<LxAiEvent>() as u32,
+        version: 1,
+        identity: old,
+        kind: 7,
+        flags: 0,
+        now_ms: 205,
+        payload: bytes(&timer),
+        reserved0: 0,
+        reserved1: 0,
+    };
+    let mut batch = ptr::null();
+    assert_eq!(
+        unsafe { lx_host_ai_process(f.host, &event, &mut batch) },
+        LxStatus::Ok
+    );
+    assert_eq!(unsafe { (*batch).effect_count }, 0);
+    let payload = encode_local_context_score(&scores).unwrap();
+    let (status, batch) = f.deliver_identity(&payload, 6, 210, identity);
+    assert_eq!(status, LxStatus::Ok);
+    assert_eq!(unsafe { (*batch).effect_count }, 1);
+}
+
+#[test]
+fn decoder_stages_until_score_and_deduplicates_visible_l1() {
+    use crate::ai_wire::local_decode::{LOCAL_DECODE_RESULT_KIND, encode_local_decode};
+    use ai::l2_contract::{L2DecodeCandidate, L2DecodeResult};
+    let mut f = Fixture::new();
+    let mut scores = f.request();
+    scores.scores[0].with_context = 0.0;
+    let decoded = L2DecodeResult {
+        schema_version: format::constants::AI_CONTRACT_SCHEMA,
+        request: scores.request.clone(),
+        model_digest: local_decode::LOCAL_DECODE_MODEL_DIGEST,
+        policy_version: local_decode::LOCAL_DECODE_POLICY_VERSION,
+        candidates: vec![
+            L2DecodeCandidate {
+                text: "好".into(),
+                score: 0.8,
+            },
+            L2DecodeCandidate {
+                text: "浩".into(),
+                score: 0.6,
+            },
+        ],
+    };
+    let bytes = encode_local_decode(&decoded).unwrap();
+    let (status, batch) = f.deliver_bytes(&scores, &bytes, LOCAL_DECODE_RESULT_KIND, 205);
+    assert_eq!(status, LxStatus::Ok);
+    // SAFETY: the successful delivery owns the batch until the next host call.
+    assert_eq!(unsafe { (*batch).effect_count }, 0);
+    assert!(f.inner().overlay_token_ids().is_empty());
+    assert_eq!(
+        f.deliver_bytes(&scores, &bytes, LOCAL_DECODE_RESULT_KIND, 206)
+            .0,
+        LxStatus::StaleResult
+    );
+    use crate::ai_host::exports::L2_DIAGNOSTICS;
+    L2_DIAGNOSTICS.with_borrow_mut(Vec::clear);
+    let (status, batch) = f.deliver(&scores);
+    assert_eq!(status, LxStatus::Ok);
+    // SAFETY: the terminal batch and its one effect live until the next host call.
+    let effect = unsafe {
+        assert_eq!((*batch).effect_count, 1);
+        &*(*batch).effects.ptr.cast::<crate::ai_abi::LxAiEffect>()
+    };
+    // SAFETY: effect is backed by the current batch's host-owned payload.
+    let payload =
+        unsafe { core::slice::from_raw_parts(effect.payload.ptr, effect.payload.len as usize) };
+    let overlay = crate::ai_wire::l2_overlay::decode_l2_overlay(payload).unwrap();
+    let words: Vec<_> = overlay
+        .result
+        .replacement_candidates
+        .iter()
+        .map(|c| c.text.as_str())
+        .collect();
+    assert_eq!(words, ["浩"]);
+    assert!(!f.inner().promotion_pending());
+    assert_eq!(f.inner().overlay_token_ids().len(), 1);
+    let diagnostics = L2_DIAGNOSTICS.take();
+    assert!(
+        !diagnostics
+            .iter()
+            .any(|line| line.contains("reason=legal_zero_candidates")),
+        "{diagnostics:?}"
+    );
+    for reason in ["first_row_deduped", "publication_ready"] {
+        assert!(
+            diagnostics.iter().any(|line| {
+                line.contains(&format!("event=prepare reason={reason} "))
+                    && line.ends_with("response_count=2 accepted_count=1 rejected_count=1")
+            }),
+            "{diagnostics:?}"
+        );
+    }
+}

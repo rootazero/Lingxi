@@ -31,6 +31,21 @@ public struct DictionaryOptionalDownloadInProgress: LocalizedError {
 
 /// Network and large-file validation stay off the input path. Hosts explicitly
 /// activate preflighted releases and let live engines adopt them when idle.
+/// The file being downloaded. Its session reports from other threads.
+private final class FileTransfer: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let size: Int64
+    private let lock = NSLock()
+    private var task: URLSessionTask?
+
+    init(size: Int64) { self.size = size }
+
+    var receivedBytes: Int64 { min(size, lock.withLock { task }?.countOfBytesReceived ?? 0) }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        lock.withLock { self.task = task }
+    }
+}
+
 public actor DictionaryUpdateService {
     public static let capabilities = DictionaryCatalog.supportedCapabilities
     private struct Persistent: Codable {
@@ -45,6 +60,7 @@ public actor DictionaryUpdateService {
     private let channelURL: URL?
     private let supported: [String: Int]
     private let session: URLSession
+    private var transfer: FileTransfer?
     private let jitter: TimeInterval
     private let validateResource: DictionaryResourceValidator
     private let validate: @Sendable (InstalledDictionaryRelease) throws -> Void
@@ -82,14 +98,28 @@ public actor DictionaryUpdateService {
         let file = root.appendingPathComponent("update-state.json")
         persistent = FileManager.default.fileExists(atPath: file.path)
             ? try JSONDecoder().decode(Persistent.self, from: Data(contentsOf: file)) : Persistent()
-        view.policy = persistent.policy
         view.activeReleaseID = try installation.activeReleaseID()
+        // A check is recorded before its download. If the process ended in between, there is still no
+        // dictionary, so only the wait after a failure holds back the next check.
+        if view.activeReleaseID == nil, persistent.policy.failureCount == 0 { persistent.policy.nextCheck = nil }
+        view.policy = persistent.policy
+        Self.removeInterruptedDownloads(in: root)
         view.optionalResources = Self.optionalStates(installation, failures: [:])
+    }
+
+    /// Downloads use a folder named by a UUID; other work in `staging` has a prefix and cleans up itself.
+    private static func removeInterruptedDownloads(in root: URL) {
+        let staging = root.appendingPathComponent("staging")
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: staging.path)) ?? [] where UUID(uuidString: name) != nil {
+            try? FileManager.default.removeItem(at: staging.appendingPathComponent(name))
+        }
     }
 
     /// Memory only: hosts poll this, so it never reads or hashes dictionary files.
     public func snapshot() -> DictionaryUpdateSnapshot {
         var value = view
+        // `downloadBytes` holds the finished files.
+        if value.phase == .downloading, let transfer { value.downloadBytes += transfer.receivedBytes }
         value.optionalResources = value.optionalResources.map { item in
             let download = Operation.downloadOptional(item.id)
             let phase: DictionaryOptionalResourceState.Phase
@@ -402,9 +432,18 @@ public actor DictionaryUpdateService {
         var request = URLRequest(url: resource.url)
         request.allowsConstrainedNetworkAccess = !automatic
         request.allowsExpensiveNetworkAccess = !automatic
-        let (temporary, response) = try await session.download(for: request)
+        let transfer = FileTransfer(size: resource.byteLength)
+        self.transfer = transfer
+        defer { self.transfer = nil }
+        let temporary = try await retrying {
+            let (file, response) = try await session.download(for: request, delegate: transfer)
+            do { try requireSuccess(requireHTTP(response)) } catch {
+                try? FileManager.default.removeItem(at: file)
+                throw error
+            }
+            return file
+        }
         defer { try? FileManager.default.removeItem(at: temporary) }
-        try requireSuccess(requireHTTP(response))
         try Task.checkCancellation()
         try FileManager.default.moveItem(at: temporary, to: stage.appendingPathComponent(resource.filename))
     }
@@ -421,16 +460,19 @@ public actor DictionaryUpdateService {
             request.cachePolicy = .reloadIgnoringLocalCacheData
             if let etag = persistent.etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
             if let modified = persistent.lastModified { request.setValue(modified, forHTTPHeaderField: "If-Modified-Since") }
-            let (body, response) = try await session.data(for: request)
+            let (body, http) = try await retrying {
+                let (body, response) = try await session.data(for: request)
+                let http = try requireHTTP(response)
+                view.lastHTTPStatus = http.statusCode
+                if http.statusCode != 304 { try requireSuccess(http) }
+                return (body, http)
+            }
             try Task.checkCancellation()
-            let http = try requireHTTP(response)
-            view.lastHTTPStatus = http.statusCode
             let data: Data
             if http.statusCode == 304 {
                 guard let cached = persistent.catalog else { throw DictionaryDistributionError.invalid("Dictionary channel has no cached response") }
                 data = cached
             } else {
-                try requireSuccess(http)
                 data = body
             }
             let (catalog, entry) = try readResponse {
@@ -457,8 +499,11 @@ public actor DictionaryUpdateService {
                         expecting: installed.release.expectedResourceIDs(wanted: wantedIDs().ids))
                 }
                 if needsDownload {
-                    let (manifestBytes, manifestResponse) = try await session.data(from: entry.manifestURL)
-                    try requireSuccess(requireHTTP(manifestResponse))
+                    let manifestBytes = try await retrying {
+                        let (bytes, response) = try await session.data(from: entry.manifestURL)
+                        try requireSuccess(requireHTTP(response))
+                        return bytes
+                    }
                     let release = try readResponse {
                         guard dictionarySHA256(manifestBytes) == entry.manifestSHA256 else { throw DictionaryDistributionError.invalid("Dictionary manifest mismatch") }
                         let release = try DictionaryRelease.decodeManifest(manifestBytes)
@@ -478,7 +523,14 @@ public actor DictionaryUpdateService {
                 } else { view.phase = .current }
             } else {
                 view.phase = .incompatible
-                view.message = "没有适用于当前 App 的词库版本，请先更新 App。"
+                // Only a release that is still offered can need a newer App.
+                let offered = catalog.releases.contains { !catalog.withdrawnReleaseIDs.contains($0.releaseID) }
+                view.message = switch (view.activeWithdrawn, offered) {
+                case (true, true): "已安装的词库版本已被撤回，请先更新 App 再获取新版本。"
+                case (true, false): "已安装的词库版本已被撤回，暂时没有可替换的版本。"
+                case (false, true): "没有适用于当前 App 的词库版本，请先更新 App。"
+                case (false, false): "暂时没有可用的词库版本，请稍后重试。"
+                }
             }
             persistent.catalog = data
             persistent.etag = http.value(forHTTPHeaderField: "ETag") ?? persistent.etag
@@ -548,6 +600,26 @@ public actor DictionaryUpdateService {
             view.phase = .available
             view.message = "已取消下载。"
         } catch { failed(error) }
+    }
+
+    /// Asks again after 1, 2 and 4 seconds while the server is briefly unavailable. No try starts later than
+    /// 10 seconds after the first, so a slow timeout is not repeated.
+    private func retrying<Value>(_ request: () async throws -> Value) async throws -> Value {
+        let start = ContinuousClock.now
+        for delay in [1.0, 2, 4] {
+            do { return try await request() } catch {
+                let wait: Double
+                switch error {
+                case DictionaryServiceError.http(502...504, let retryAfter): wait = max(delay, retryAfter ?? 0)
+                case let error as URLError where [.cannotConnectToHost, .secureConnectionFailed, .timedOut].contains(error.code):
+                    wait = delay
+                default: throw error
+                }
+                guard wait <= 10, start.duration(to: .now) + .seconds(wait) <= .seconds(10) else { throw error }
+                try await Task.sleep(for: .seconds(wait))
+            }
+        }
+        return try await request()
     }
 
     private func requireHTTP(_ response: URLResponse) throws -> HTTPURLResponse {

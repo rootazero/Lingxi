@@ -74,11 +74,20 @@ struct DictionaryPageTests {
         var questions: [String] = []
         private var release: URL { root.appendingPathComponent("served") }
 
-        init() throws {
+        /// `nextCheck` starts from an earlier failed check that may be retried at that time.
+        init(nextCheck: Date? = nil) throws {
             let files = FileManager.default
             root = files.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
             let shared = root.appendingPathComponent("shared")
             try files.createDirectory(at: shared, withIntermediateDirectories: true)
+            if let nextCheck {
+                let dictionaries = shared.appendingPathComponent("dict")
+                try files.createDirectory(at: dictionaries, withIntermediateDirectories: true)
+                let policy: [String: Any] = ["automaticChecks": true, "automaticInstall": false, "failureCount": 1,
+                                             "nextCheck": nextCheck.timeIntervalSinceReferenceDate]
+                try JSONSerialization.data(withJSONObject: ["policy": policy])
+                    .write(to: dictionaries.appendingPathComponent("update-state.json"))
+            }
             let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
                 .appendingPathComponent("../../../../distribution/fixtures/synthetic-v3/release").standardizedFileURL
             let release = root.appendingPathComponent("served")
@@ -172,6 +181,16 @@ struct DictionaryPageTests {
         }
 
         var selected: AuxiliaryTableReference? { try? store.load().auxiliaryCode.selectedTable }
+    }
+
+    @Test func aFailedFirstDownloadIsRetriedWhileTheAppStaysOpen() async throws {
+        let harness = try Harness(nextCheck: Date().addingTimeInterval(3))
+        defer { harness.remove() }
+        harness.updates.foreground()
+        defer { harness.updates.background() }
+        try await harness.wait("state shown") { harness.updates.snapshot != nil }
+        #expect(ChannelStub.with { $0.requests }.isEmpty)
+        try await harness.wait("retry") { harness.updates.snapshot?.phase == .current }
     }
 
     private static let moqi = AuxiliaryTableReference(origin: .official, id: "moqi")

@@ -1,10 +1,13 @@
 //! Focused production delivery tests; no baseline Cloud tests are modified.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use super::*;
+mod decoder;
 mod exact_promotion;
+mod fallback_gates;
 mod large_baseline;
 mod mixed_input;
 mod navigation_stability;
+mod revoked_projection;
 mod selection_intent_tests;
 mod selection_preference;
 use crate::abi::{LX_HOST_CONFIG_VERSION, LX_MAX_CANDIDATES_LIMIT, LxBytes, LxHostConfig};
@@ -266,6 +269,11 @@ impl Host {
             unsafe { lx_host_ai_process(self.0, &event, &mut batch) },
             LxStatus::Ok
         );
+        assert!(!batch.is_null());
+        assert!(
+            unsafe { (*batch).effect_count } > 0,
+            "missing Scheduler wake"
+        );
         let effect = unsafe { &*(*batch).effects.ptr.cast::<crate::ai_abi::LxAiEffect>() };
         assert_eq!(effect.kind, crate::ai_wire::l2_timer::L2_WAKE_KIND);
         let wake_bytes =
@@ -280,6 +288,7 @@ impl Host {
             unsafe { lx_host_ai_process(self.0, &event, &mut batch) },
             LxStatus::Ok
         );
+        assert!(!batch.is_null());
         assert_eq!(unsafe { (*batch).effect_count }, 1);
         let effect = unsafe { &*(*batch).effects.ptr.cast::<crate::ai_abi::LxAiEffect>() };
         assert_eq!(effect.kind, 27);
@@ -2102,14 +2111,10 @@ impl DispatchedL2Request {
     }
 }
 
-fn dispatch_local_l2_follow_up(
+fn dispatch_initial_local_l2(
     host: &Host,
     identity: ai::TrackBCIdentity,
-) -> (
-    ai::TrackBCIdentity,
-    DispatchedL2Request,
-    DispatchedL2Request,
-) {
+) -> (ai::TrackBCIdentity, DispatchedL2Request, WireEffect) {
     let generation = identity.generation;
     let key_identity = ai::TrackBCIdentity {
         generation: generation + 1,
@@ -2157,13 +2162,36 @@ fn dispatch_local_l2_follow_up(
         !first_envelope.payload.timing_eligible,
         "first dispatch has not paused 500ms yet"
     );
+    let request = DispatchedL2Request::capture(first_request, first_envelope);
     let follow = first
-        .iter()
+        .into_iter()
         .find(|effect| effect.kind == 1 && effect.arg0 == 1)
         .expect("the ineligible first request arms exactly one follow-up");
     assert_eq!(follow.arg1, 1300);
     assert_eq!(host.inner().ai.runtime.track_bc_awaiting_snapshot(), None);
 
+    (key_identity, request, follow)
+}
+
+fn dispatch_local_l2_follow_up(
+    host: &Host,
+    identity: ai::TrackBCIdentity,
+) -> (
+    ai::TrackBCIdentity,
+    DispatchedL2Request,
+    DispatchedL2Request,
+) {
+    let (key_identity, first, follow) = dispatch_initial_local_l2(host, identity);
+    let second = dispatch_follow_up(host, key_identity, &first, follow);
+    (key_identity, first, second)
+}
+
+fn dispatch_follow_up(
+    host: &Host,
+    key_identity: ai::TrackBCIdentity,
+    first: &DispatchedL2Request,
+    follow: WireEffect,
+) -> DispatchedL2Request {
     // 生产 timer 再次唤醒 → 第二次派发，且停顿已满 500ms。
     let follow_token = wire_timer_token(&follow.payload);
     let (status, second) = process_wire_effects(
@@ -2184,7 +2212,7 @@ fn dispatch_local_l2_follow_up(
         "500ms pause makes the second request timing-eligible"
     );
     assert!(
-        second_envelope.request_id > first_envelope.request_id,
+        second_envelope.request_id > first.stamp.request_id,
         "each dispatch gets a unique request id"
     );
     assert!(
@@ -2195,15 +2223,11 @@ fn dispatch_local_l2_follow_up(
 
     assert_eq!(second_envelope.stamp.generation, key_identity.generation);
     assert_eq!(
-        first_envelope.stamp.registration_stamp(),
+        first.stamp.registration_stamp(),
         second_envelope.stamp.registration_stamp(),
         "the real follow-up retains the original composition"
     );
-    (
-        key_identity,
-        DispatchedL2Request::capture(first_request, first_envelope),
-        DispatchedL2Request::capture(second_request, second_envelope),
-    )
+    DispatchedL2Request::capture(second_request, second_envelope)
 }
 
 #[test]
@@ -3695,7 +3719,11 @@ fn sentence_fixture_with_timing(timing_eligible: bool) -> (Host, L2Result) {
         .min(2) as u32;
     let generation = host.inner().generation;
     host.inner().set_first_row_count(generation, count).unwrap();
-    let result = L2Result {
+    (host, sentence_result(stamp))
+}
+
+fn sentence_result(stamp: L2RequestStamp) -> L2Result {
+    L2Result {
         schema_version: 1,
         request: stamp.clone(),
         replacement_candidates: vec![],
@@ -3713,8 +3741,7 @@ fn sentence_fixture_with_timing(timing_eligible: bool) -> (Host, L2Result) {
             },
             terminal: true,
         }),
-    };
-    (host, result)
+    }
 }
 
 #[test]

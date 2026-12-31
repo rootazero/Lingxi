@@ -238,12 +238,16 @@ final class PromotionControllerTests: XCTestCase {
                     tailSlots: 2, cloudPolicy: .disabled, consentRevision: 0, cloudReady: false,
                     localModelIdentity: nil)
                 case "secure": h.controller.lastSecureForTrackB = true
-                default: h.controller.cloudSettingsFault = true
+                default:
+                    #expect(throws: CocoaError.self) {
+                        try h.controller.configStore.withCloudWrite { throw CocoaError(.fileWriteNoPermission) }
+                    }
                 }
                 let applied = h.controller.applyPendingL2Promotion(generation: 10) != nil
-                #expect(!applied)
-                #expect(h.backend.applyCalls.isEmpty)
-                #expect(h.panel.visibleSnapshot?.isPromotionProjection == false)
+                let allowed = restriction == "fault"
+                #expect(applied == allowed)
+                #expect(h.backend.applyCalls.count == (allowed ? 1 : 0))
+                #expect(h.panel.visibleSnapshot?.isPromotionProjection == allowed)
             }
         }
 
@@ -273,7 +277,7 @@ final class PromotionControllerTests: XCTestCase {
                 stamp: .init(requestID: 9, compositionRevision: 1, configRevision: 1, privacyRevision: 1))])
             let overlay = AIL2ValidatedOverlay(stamp: stamp, candidates: [], tokenIDs: [],
                 l1Prefix: [0, 1, 2, 3], displacedL1: [], appendIndex: 4, frameGeneration: 10, associations: [])
-            #expect(coordinator.publisher?.publishL2Overlay(overlay) == true)
+            #expect(coordinator.publisher?.publishL2Overlay(overlay) == (pending ? .displayed : .unchanged))
             #expect(h.backend.applyCalls.count == (pending ? 1 : 0))
             #expect(h.panel.l2Supplements.isEmpty)
             #expect(h.panel.visibleSnapshot?.isPromotionProjection == pending)

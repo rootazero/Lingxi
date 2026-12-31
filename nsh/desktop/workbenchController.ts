@@ -9,6 +9,7 @@ import type {
   AiPreferences,
   AiState,
   AiSettingsResult,
+  CloudCheckResult,
   AiSettingsUpdate,
   InputMode,
   InputState,
@@ -49,10 +50,15 @@ export type WorkbenchHost = {
   outputSnapshot(): OutputSnapshot;
   outputProof(): OutputProofStatus;
   aiPreferences(): AiPreferences;
+  cloudCheckTarget(endpoint: string, models: boolean): string;
+  checkCloud(input: { endpoint: string; model: string; models: boolean; keyAction: string; key: string }): Promise<CloudCheckResult>;
+  cancelCloudCheck(): void;
   aiState(): AiState;
   setAiFirstRow(generation: number, count: number): void;
   advanceAi(): Promise<AiState>;
-  setCloudConsent(scope: string, granted: boolean): AiSettingsResult;
+  beginManualL2(generation: number): number | null;
+  manualL2(generation: number, request: string): Promise<AiState>;
+  setCloudConsent(scope: string, granted: boolean, target: string): AiSettingsResult;
   selectAi(token: string, generation: number): DesktopSnapshot;
   startRewrite(): Promise<AiState>;
   confirmRewrite(field: string, request: string): AiState;
@@ -199,7 +205,9 @@ export class WorkbenchController {
     const learning = this.host.learningStatistics();
     this.updateDictionaryLibrary(library);
     this.state.learning = learning.statistics;
-    this.state.maintenanceError = [library.libraryError, learning.error].filter((error): error is string => Boolean(error)).join("\n");
+    // Without dictionaries both only repeat what the snapshot already explains.
+    this.state.maintenanceError = learning.snapshot.status === "resourceError" ? ""
+      : [library.libraryError, learning.error].filter((error): error is string => Boolean(error)).join("\n");
     this.apply(learning.snapshot);
   }
 

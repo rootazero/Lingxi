@@ -155,6 +155,10 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
     def cmd(self, args, **kw):
         return subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=True, **kw).stdout
 
+    def app_version(self):
+        plist = self.repo / 'apple/macos/Sources/MacInputMethodApp/Info.plist'
+        return plistlib.loads(plist.read_bytes())['CFBundleShortVersionString']
+
     def git(self, *args):
         return self.cmd(['git', '-C', str(self.repo), *args])
 
@@ -244,12 +248,12 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
             component = expanded / 'Lingxi-component.pkg'
             info = ElementTree.parse(component / 'PackageInfo').getroot()
             self.assertEqual(info.get('identifier'), 'com.lingxi.inputmethod.TrackA.pkg')
-            self.assertEqual(info.get('version'), '0.1.0')
+            self.assertEqual(info.get('version'), self.app_version())
             self.assertEqual(info.get('install-location'), '/')
             self.assertIsNone(info.find('scripts'))
             self.assertEqual(len(info.findall('bundle')), 1)
             self.assertEqual(info.find('bundle').get('path'), './Library/Input Methods/Lingxi.app')
-            # Repeated installs replace the whole bundle even while CFBundleVersion is still 1.
+            # Reinstalling the same version still replaces the whole bundle.
             self.assertEqual(len(info.findall('upgrade-bundle/bundle')), 1)
             self.assertEqual(len(info.findall('strict-identifier/bundle')), 1)
             self.assertEqual(info.get('relocatable'), 'false')
@@ -283,7 +287,7 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
                 self.assertEqual((mounted / '许可与来源' / name).read_bytes(), (self.manifest.parent / name).read_bytes())
             readme = (mounted / 'README-安装说明.txt').read_text()
             self.assertIn(package.name, readme)
-            self.assertIn('0.1.0', readme)
+            self.assertIn(self.app_version(), readme)
             self.assertIn('macOS 26.0', readme)
             self.assertIn('/Library/Input Methods/Lingxi.app', readme)
             self.assertIn('请求管理员授权', readme)

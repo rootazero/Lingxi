@@ -102,7 +102,7 @@ fn dictionary_adoption_preserves_owned_output_and_imported_selection_but_revokes
     let updater = DictionaryUpdater::start(
         root.join("dict"),
         None,
-        crate::ffi_host::validate_dictionary_release,
+        lingxi_dictionaries::validation::validate_dictionary_release,
     )
     .unwrap();
     let mut session = DictionaryUpdateSession {
@@ -165,7 +165,7 @@ fn first_dictionary_install_restores_dictionary_mutation_and_learning_persistenc
     let updater = DictionaryUpdater::start(
         root.join("dict"),
         None,
-        crate::ffi_host::validate_dictionary_release,
+        lingxi_dictionaries::validation::validate_dictionary_release,
     )
     .unwrap();
     let mut session = DictionaryUpdateSession {
@@ -335,7 +335,7 @@ fn optional_table_changes_reload_the_host_only_when_input_is_idle() {
     let updater = DictionaryUpdater::start(
         root.join("dict"),
         None,
-        crate::ffi_host::validate_dictionary_release,
+        lingxi_dictionaries::validation::validate_dictionary_release,
     )
     .unwrap();
     let mut session = DictionaryUpdateSession {

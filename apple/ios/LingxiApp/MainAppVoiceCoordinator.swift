@@ -10,6 +10,7 @@ enum MainAppVoiceCloudAdmission: Equatable {
     case voiceDisabled
     case refinementDisabled
     case aiMasterDisabled
+    case changePending
     case privacyModeEnabled
     case missingConsent
     case staleOrigin
@@ -109,6 +110,7 @@ final class MainAppVoiceCoordinator {
     var admissionOpen: Bool { host?.admissionOpen ?? false }
 
     var voiceCloudAdmission: MainAppVoiceCloudAdmission {
+        guard !store.cloudChangePending else { return .changePending }
         guard configuration.provider == .cloud else { return .notSelected }
         guard !configuration.privacyMode else { return .privacyModeEnabled }
         guard configuration.voiceSettings.enabled else { return .voiceDisabled }
@@ -119,7 +121,7 @@ final class MainAppVoiceCoordinator {
                                                     model: configuration.cloudModel) else {
             return .invalidConfiguration
         }
-        return consent.origin == settings.origin ? .ready : .staleOrigin
+        return settings.authorizesVoice(consent) ? .ready : .staleOrigin
     }
 
     func activateScene() {
@@ -190,13 +192,15 @@ final class MainAppVoiceCoordinator {
     }
 
     func setVoiceCloudConsent(granted: Bool) -> Bool {
-        persist { current in
+        let displayed = try? IOSCloudSettings(endpoint: configuration.cloudEndpoint, model: configuration.cloudModel)
+        return persist { current in
             guard granted else { return current.withVoiceCloudConsent(nil) }
             guard let settings = try? IOSCloudSettings(endpoint: current.cloudEndpoint,
-                                                        model: current.cloudModel) else {
+                                                        model: current.cloudModel),
+                  settings.consentTarget == displayed?.consentTarget else {
                 throw IOSVoiceCloudConsentError.invalidCloudSettings
             }
-            let consent = IOSVoiceCloudConsent(origin: settings.origin,
+            let consent = IOSVoiceCloudConsent(origin: settings.origin, target: settings.consentTarget,
                                                 policyRevision: Self.voiceCloudPolicyRevision,
                                                 fieldScope: IOSVoiceCloudConsent.requiredFieldScope,
                                                 granted: true)
@@ -204,14 +208,23 @@ final class MainAppVoiceCoordinator {
         }
     }
 
+    func cloudDidResume(_ confirmed: IOSConfiguration) {
+        outputRevision &+= 1
+        activeOutputRevision = nil
+        configuration = confirmed
+        diagnostic = "云端暂停已解除。"
+        rebuildHost()
+    }
+
     func persist(_ mutation: (IOSConfiguration) throws -> IOSConfiguration) -> Bool {
         outputRevision &+= 1
         activeOutputRevision = nil
         host?.suspendAdmission()
+        cloudRefiner?.invalidate()
         do {
             let saved = try store.mutate(mutation)
             configuration = saved
-            diagnostic = "语音设置已保存。"
+            diagnostic = store.cloudChangePending ? "语音设置已保存，云端仍暂停，请到云端设置核对并恢复。" : "语音设置已保存。"
             rebuildHost()
             return true
         } catch {

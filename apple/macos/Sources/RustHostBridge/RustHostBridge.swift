@@ -107,6 +107,7 @@ public protocol HostBackend: AnyObject {
     func destroy()
     /// Track B/C（契约 §11.2）：处理一条 AI 事件；`nowMs` 写入 native event.now_ms。
     /// 返回值已复制全部 Rust borrowed batch/effects/payload。
+    func aiManualL2(_ identity: AITransportIdentity, nowMs: UInt64) throws -> (action: UInt32, batch: AITransportBatch)
     func aiProcess(_ event: AITransportEvent, nowMs: UInt64) throws -> AITransportBatch
     /// 投递一条物理 Provider 返回；`nowMs` 是宿主物理回调时刻。
     func aiDeliver(_ result: AITransportResult, nowMs: UInt64) throws -> AITransportBatch
@@ -262,6 +263,10 @@ public extension HostBackend {
     func recordTextCommit(_ text: String, kind: UInt32) throws { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
     func statistics(on day: UInt32) throws -> StatisticsSnapshot { try statistics() }
     func statistics() throws -> StatisticsSnapshot { throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi) }
+
+    func aiManualL2(_ identity: AITransportIdentity, nowMs: UInt64) throws -> (action: UInt32, batch: AITransportBatch) {
+        throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
+    }
 
     func aiProcess(_ event: AITransportEvent, nowMs: UInt64) throws -> AITransportBatch {
         throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)

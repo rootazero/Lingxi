@@ -309,6 +309,100 @@ struct DictionaryServiceTests {
         #expect(try DictionaryInstallation(root: root).blockedReleaseIDs().contains("2026.11.14.1"))
     }
 
+    @Test func withdrawalReturnsToTheOlderReleaseAndTheOnlyReleaseKeepsWorking() async throws {
+        let first = "2026.11.13.1", second = "2026.11.14.1"
+        let files = FileManager.default
+        let served = try temporaryRoot().appendingPathComponent("served"), root = try temporaryRoot(), empty = try temporaryRoot()
+        defer { for url in [served.deletingLastPathComponent(), root, empty] { try? files.removeItem(at: url) } }
+        try files.copyItem(at: fixture, to: served)
+        let manifestURL = served.appendingPathComponent("release/manifest.json")
+        let original = try Data(contentsOf: manifestURL)
+        func withdraw(_ id: String) throws {
+            try JSONEncoder().encode([id]).write(to: served.appendingPathComponent("withdrawn.json"))
+        }
+        let server = try HTTPFixture(root: served)
+        func service(_ root: URL) throws -> DictionaryUpdateService {
+            try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { _ in })
+        }
+        let updates = try service(root)
+        await updates.check(manual: true)
+        try await updates.activatePrepared()
+        var newer = try JSONDecoder().decode(DictionaryRelease.self, from: original)
+        newer.releaseID = second
+        newer.resources = newer.resources.map { var item = $0; item.version = second; return item }
+        try JSONEncoder().encode(newer).write(to: manifestURL)
+        await updates.check(manual: true)
+        await updates.installAvailable()
+        try await updates.activatePrepared()
+        #expect(await updates.snapshot().activeReleaseID == second)
+
+        try withdraw(second)
+        try original.write(to: manifestURL)
+        await updates.check(manual: true)
+        #expect(await updates.snapshot().activeWithdrawn)
+        #expect(await updates.snapshot().phase == .available)
+        #expect(await updates.snapshot().availableReleaseID == first)
+        await updates.installAvailable()
+        try await updates.activatePrepared()
+        await updates.check(manual: true)
+        #expect(await updates.snapshot().phase == .current)
+        #expect(await updates.snapshot().activeReleaseID == first)
+        #expect(await updates.snapshot().activeWithdrawn == false)
+
+        try withdraw(first)
+        await updates.check(manual: true)
+        #expect(await updates.snapshot().message == "已安装的词库版本已被撤回，暂时没有可替换的版本。")
+        #expect(try DictionaryInstallation(root: root).active()?.release.releaseID == first)
+
+        let fresh = try service(empty)
+        await fresh.check(manual: true)
+        #expect(await fresh.snapshot().message == "暂时没有可用的词库版本，请稍后重试。")
+        #expect(await fresh.snapshot().activeReleaseID == nil)
+    }
+
+    @Test func aFirstInstallCutShortStartsAgainAtTheNextLaunch() async throws {
+        let files = FileManager.default
+        let root = try temporaryRoot()
+        defer { try? files.removeItem(at: root) }
+        let server = try HTTPFixture(root: fixture)
+        func launch() throws -> DictionaryUpdateService {
+            try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { _ in })
+        }
+        // The process ends after the check was recorded and before anything was activated.
+        await (try launch()).check()
+        #expect(try DictionaryInstallation(root: root).activeReleaseID() == nil)
+        let leftover = root.appendingPathComponent("staging/\(UUID().uuidString)")
+        let importing = root.appendingPathComponent("staging/import-base")
+        for url in [leftover, importing] { try files.createDirectory(at: url, withIntermediateDirectories: true) }
+
+        let relaunched = try launch()
+        #expect(!files.fileExists(atPath: leftover.path))
+        #expect(files.fileExists(atPath: importing.path))
+        await relaunched.check()
+        #expect(await relaunched.snapshot().completedChecks == 1)
+        #expect(await relaunched.snapshot().phase == .readyToActivate)
+        try await relaunched.activatePrepared()
+
+        // Once something is installed the normal day applies again.
+        let installed = try launch()
+        await installed.check()
+        #expect(await installed.snapshot().completedChecks == 0)
+    }
+
+    @Test func aRelaunchDoesNotShortenTheWaitAfterAFailure() async throws {
+        let root = try temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let policy: [String: Any] = ["automaticChecks": true, "automaticInstall": false, "failureCount": 1,
+                                     "nextCheck": Date().addingTimeInterval(300).timeIntervalSinceReferenceDate]
+        try JSONSerialization.data(withJSONObject: ["policy": policy]).write(to: root.appendingPathComponent("update-state.json"))
+        let server = try HTTPFixture(root: fixture)
+        let updates = try DictionaryUpdateService(root: root, channelURL: server.channel, jitter: 0, validateResource: { _, _, _ in }, validate: { _ in })
+        await updates.check()
+        #expect(await updates.snapshot().phase == .idle)
+        #expect(await updates.snapshot().completedChecks == 0)
+    }
+
     private func prepare(_ id: String, in installation: DictionaryInstallation) throws -> InstalledDictionaryRelease {
         let stage = installation.root.appendingPathComponent("staging/\(id)")
         try FileManager.default.createDirectory(at: stage.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -849,6 +943,51 @@ struct DictionaryServiceTests {
         #expect(await missing.snapshot().message == "没有配置词库下载地址。")
     }
 
+    @Test func aBrieflyBusyServerIsAskedAgainWithinTheSameCheck() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try harness.fail("channel.json", "busy 2")
+        try harness.fail("manifest.json", "busy 1")
+        try harness.fail("base.lx", "busy 1")
+        let service = try harness.service()
+        await service.check(manual: true)
+        #expect(await service.snapshot().phase == .readyToActivate)
+        #expect(await service.snapshot().policy.failureCount == 0)
+        for (name, count) in [("channel.json", 3), ("manifest.json", 2), ("base.lx", 2)] {
+            #expect(harness.requests().filter { $0 == name }.count == count, "\(name)")
+        }
+    }
+
+    /// Four tries, or one when the server asks for a longer wait than a check may take.
+    @Test(arguments: [("busy 99", 4), ("busy 99 3600", 1)])
+    func aServerThatStaysBusyCountsAsOneFailure(rule: String, tries: Int) async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try harness.fail("channel.json", rule)
+        let service = try harness.service()
+        await service.check(manual: true)
+        let view = await service.snapshot()
+        #expect(view.phase == .failed)
+        #expect(view.lastHTTPStatus == 503)
+        #expect(view.policy.failureCount == 1)
+        #expect(harness.requests().count == tries)
+    }
+
+    @Test func cancellingWhileWaitingToAskAgainStopsTheCheck() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        try harness.fail("channel.json", "busy 99")
+        let service = try harness.service()
+        let check = Task { await service.check(manual: true) }
+        try await harness.waitForRequest("channel.json", times: 2)
+        try await Task.sleep(for: .milliseconds(200))
+        await service.cancel()
+        await check.value
+        #expect(await service.snapshot().phase == .idle)
+        #expect(await service.snapshot().policy.failureCount == 0)
+        #expect(harness.requests().count == 2)
+    }
+
     @Test func concurrentChecksCoalesceAndCancellationLeavesNoActiveVersion() async throws {
         let server = try HTTPFixture(mode: "slow")
         let root = try temporaryRoot()
@@ -1019,6 +1158,39 @@ extension DictionaryServiceTests {
         #expect(optional.map(\.kind) == ["auxiliary", "auxiliary", "auxiliary"])
         #expect(optional.map(\.byteLength) == [10, 7, 7])
         #expect(optional.allSatisfy { $0.phase == .notDownloaded })
+    }
+
+    @Test func progressCountsWhatALargeFileHasReceivedSoFar() async throws {
+        let harness = try OptionalHarness()
+        defer { harness.remove() }
+        let large = Data(repeating: 1, count: 4_000_000)
+        try large.write(to: harness.served.appendingPathComponent("release/base.lx"))
+        let file = harness.served.appendingPathComponent("release/manifest.json")
+        var release = try DictionaryRelease.decodeManifest(Data(contentsOf: file))
+        let base = try #require(release.resources.firstIndex { $0.filename == "base.lx" })
+        release.resources[base].byteLength = Int64(large.count)
+        release.resources[base].sha256 = dictionarySHA256(large)
+        try JSONEncoder().encode(release).write(to: file)
+        try harness.fail("base.lx", "stall")
+        let service = try harness.service()
+
+        let check = Task { await service.check(manual: true) }
+        var half = false
+        for _ in 0..<500 where !half {
+            half = await service.snapshot().downloadBytes >= 2_000_000
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(half)
+        let stalled = await service.snapshot()
+        #expect(stalled.phase == .downloading)
+        #expect(stalled.downloadBytes < stalled.totalBytes)
+        harness.heal("base.lx")
+        await check.value
+
+        // Nothing is counted twice once the file is complete.
+        let done = await service.snapshot()
+        #expect(done.phase == .readyToActivate)
+        #expect(done.downloadBytes == done.totalBytes)
     }
 
     @Test func downloadingMoqiRequestsOnlyItsTable() async throws {

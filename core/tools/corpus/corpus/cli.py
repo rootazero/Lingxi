@@ -11,7 +11,7 @@ from . import policy
 from .clean import clean, iter_lccc_texts, iter_wiki_texts, opencc_t2s
 from .download import download_all
 from .heldout import split
-from .lexicon import emoji, english, extensions, thuocl, wanxiang
+from .lexicon import discover, emoji, english, extensions, thuocl, wanxiang
 from .sources import load_sources
 
 
@@ -176,6 +176,13 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("lexicon")
     lex = p.add_subparsers(dest="lexicon_command", required=True)
 
+    p = lex.add_parser("discover")
+    p.add_argument("--data", type=Path, required=True)
+    p.add_argument("--samples", type=Path, required=True)
+    p.add_argument("--manifest", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--min-documents", type=int, default=2)
+
     p = lex.add_parser("thuocl")
     p.add_argument("--raw", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
@@ -272,6 +279,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"heldout: {split(args.input, args.train, args.heldout, args.cap)}")
         return 0
     if args.command == "lexicon":
+        if args.lexicon_command == "discover":
+            try:
+                discover.run(args.data, args.samples, args.manifest, args.out, args.min_documents)
+            except (OSError, ValueError, KeyError) as error:
+                print(f"error: {error}", file=sys.stderr)
+                return 1
+            return 0
         if args.lexicon_command == "thuocl":
             return _run_lexicon_thuocl(args.raw, args.out, args.report)
         if args.lexicon_command == "english":

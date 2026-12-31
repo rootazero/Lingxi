@@ -42,23 +42,33 @@ function Assert-LingxiMachinePath([string]$Path) {
     }
 }
 
-function Get-LingxiTsfBinding($Registry, [string]$Root, [guid]$Clsid, [guid]$Profile) {
+function Get-LingxiTsfBinding($Registry, [string]$Root, [guid]$Clsid, [guid]$Profile, [switch]$ForRemoval) {
     $serverKey = 'Software\Classes\CLSID\' + $Clsid.ToString('B') + '\InprocServer32'
     $profileKey = 'Software\Microsoft\CTF\TIP\' + $Clsid.ToString('B') + '\LanguageProfile\0x00000804\' + $Profile.ToString('B')
     $server = $Registry.OpenSubKey($serverKey)
     $entry = $Registry.OpenSubKey($profileKey)
     try {
-        if (-not ($server -and $entry)) { throw 'Incomplete Lingxi TSF registration.' }
+        if (-not $server -or (-not $entry -and -not $ForRemoval)) { throw 'Incomplete Lingxi TSF registration.' }
+        if ($server.GetValueKind('') -ne 'String' -or $server.GetValueKind('LingxiOwnerSid') -ne 'String' -or
+            $server.GetValueKind('ThreadingModel') -ne 'String') { throw 'Unexpected Lingxi TSF server value type.' }
         $dll = $server.GetValue('', $null, 'DoNotExpandEnvironmentNames')
-        $icon = $entry.GetValue('IconFile', $null, 'DoNotExpandEnvironmentNames')
         $owner = $server.GetValue('LingxiOwnerSid')
-        if ($server.GetValueKind('') -ne 'String' -or $entry.GetValueKind('IconFile') -ne 'String' -or
-            $server.GetValue('ThreadingModel') -ine 'Apartment' -or $owner -notmatch '^S-1-[0-9-]+$' -or
-            -not (Test-LingxiTsfPath $Root $dll) -or
-            ($icon -ine $dll -and $icon -ine (Join-Path $Root 'lingxi.exe'))) { throw 'Unexpected Lingxi TSF binding.' }
+        if ($server.GetValue('ThreadingModel') -ine 'Apartment' -or $owner -notmatch '^S-1-[0-9-]+$' -or
+            -not (Test-LingxiTsfPath $Root $dll)) { throw 'Unexpected Lingxi TSF binding.' }
         Assert-LingxiNoReparse $dll
-        Assert-LingxiNoReparse $icon
         if (-not [IO.File]::Exists($dll)) { throw 'The registered DLL is missing.' }
+        $icon = $null
+        if ($entry) {
+            $icon = $entry.GetValue('IconFile', $null, 'DoNotExpandEnvironmentNames')
+            if ($entry.GetValueKind('IconFile') -ne 'String' -or
+                ($icon -ine $dll -and $icon -ine (Join-Path $Root 'lingxi.exe'))) { throw 'Unexpected Lingxi TSF icon.' }
+            Assert-LingxiNoReparse $icon
+        }
+        if ($ForRemoval) {
+            if ($owner -cne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { throw 'The registered keyboard has a different owner.' }
+            Assert-LingxiMachinePath $dll
+            if ($entry) { Assert-LingxiMachinePath $icon }
+        }
         [pscustomobject]@{ Dll = $dll; Icon = $icon; Owner = $owner; ServerKey = $serverKey; ProfileKey = $profileKey }
     } finally {
         if ($entry) { $entry.Dispose() }
@@ -108,4 +118,43 @@ function Update-LingxiTsfPointers($Registry, [string]$Root, [string]$NewDll, $Pr
         if ($entry) { $entry.Dispose() }
         if ($server) { $server.Dispose() }
     }
+}
+
+function Assert-LingxiUnregistered($Registry, [guid]$Clsid) {
+    $id = $Clsid.ToString('B')
+    # OpenSubKey also returns null for some read errors, so prove absence by listing the parent key.
+    foreach ($path in 'Software\Classes\CLSID', 'Software\Microsoft\CTF\TIP') {
+        $key = $Registry.OpenSubKey($path)
+        if (!$key) { throw "Cannot read TSF registrations: $path" }
+        try { if ($id -in $key.GetSubKeyNames()) { throw 'Unexpected TSF registration.' } }
+        finally { $key.Dispose() }
+    }
+}
+
+# With no binding, only the machine uninstall record can identify the installed generation.
+function Get-LingxiUnregisteredGeneration($Registry, [string]$Root, [string]$AppId) {
+    $record = $Registry.OpenSubKey("Software\Microsoft\Windows\CurrentVersion\Uninstall\${AppId}_is1")
+    if (!$record) { throw 'Missing machine uninstall record.' }
+    try {
+        $names = $record.GetValueNames()
+        foreach ($name in 'InstallLocation','Inno Setup: App Path','UninstallString','LingxiTsfGeneration') {
+            if ($name -notin $names) { throw "Missing uninstall record value: $name" }
+            if ($record.GetValueKind($name) -ne 'String') { throw "Unexpected uninstall record type: $name" }
+        }
+        if ($record.GetValue('InstallLocation').TrimEnd('\') -ine $Root -or
+            $record.GetValue('Inno Setup: App Path').TrimEnd('\') -ine $Root -or
+            $record.GetValue('UninstallString') -notmatch '^"([^"\r\n]+)"\z') { throw 'Invalid machine uninstall record.' }
+        $exe = $Matches[1]
+        if ([IO.Path]::GetDirectoryName($exe) -ine $Root -or [IO.Path]::GetFileName($exe) -notmatch '^unins[0-9]+\.exe\z') {
+            throw 'Unexpected machine uninstaller.'
+        }
+        foreach ($file in $exe, [IO.Path]::ChangeExtension($exe, '.dat')) {
+            Assert-LingxiMachinePath $file
+            if (![IO.File]::Exists($file) -or !(Get-Item -LiteralPath $file).Length) { throw 'Missing machine uninstaller.' }
+        }
+        $generation = $record.GetValue('LingxiTsfGeneration')
+        if ($generation -cnotmatch '^[0-9a-f]{32}\z') { throw 'Invalid recorded TSF generation.' }
+        Assert-LingxiMachinePath (Join-Path $Root "tsf\versions\$generation\lingxi_windows_tsf.dll")
+        $generation
+    } finally { $record.Dispose() }
 }

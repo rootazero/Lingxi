@@ -1,13 +1,18 @@
 package dev.lingxi.android
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
+import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.InlineSuggestionsRequest
+import android.view.inputmethod.InlineSuggestionsResponse
 import java.util.Locale
 import java.util.concurrent.Executors
 
@@ -34,6 +39,12 @@ class LingxiInputMethodService : InputMethodService() {
     private var learningAllowed = false
     private var learningDirty = false
     private val voice = VoiceSession(::dictated, ::render)
+    private val inlineGate = InlineSuggestionGate()
+    private val inlineSlots = mutableSetOf<Int>()
+    private var inlineSpec: InlineSuggestionLayout? = null
+    // Android may request presentation specs immediately before onStartInput.
+    private var startingInline: Pair<EditorInfo, android.view.inputmethod.InputConnection>? = null
+    private var connectionId = 0L
     private val settingsChanged: () -> Unit = {
         main.post {
             if (!destroyed) {
@@ -55,6 +66,7 @@ class LingxiInputMethodService : InputMethodService() {
         this, ::press, ::select, ::page, ::drag, ::chooseScheme, ::openSettings,
     ).also {
         keyboard?.endSession()
+        if (keyboard != null) resetInline()
         keyboard = it
         render()
     }
@@ -65,14 +77,22 @@ class LingxiInputMethodService : InputMethodService() {
         keyboard?.endSession()
         editor?.disarmSpace()
         if (restarting) activeEditor()?.finish()
+        val starting = startingInline
+        startingInline = null
         super.onStartInput(attribute, restarting)
         editor = null
         resetEngine()
         if (learningDirty) retireEngine()
         editorInfo = attribute
+        connectionId++
         val connection = currentInputConnection
         if (attribute != null && connection != null) {
             editor = AndroidInputConnectionAdapter(connection, attribute.initialSelStart, attribute.initialSelEnd)
+        }
+        if (starting != null && starting.first === attribute && starting.second === connection && policy().canInlineSuggest) {
+            inlineGate.begin(editorGeneration, connectionId)
+        } else {
+            resetInline()
         }
         shift = ShiftState()
         layer = when (attribute?.inputType?.and(InputType.TYPE_MASK_CLASS)) {
@@ -86,13 +106,20 @@ class LingxiInputMethodService : InputMethodService() {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         refreshResources()
+        keyboard?.refreshPalette()
         render()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        keyboard?.refreshPalette()
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
         voice.cancel()
         keyboard?.endSession()
         editor?.disarmSpace()
+        resetInline()
         if (!finishingInput) {
             activeEditor()?.finish()
             resetEngine()
@@ -104,6 +131,7 @@ class LingxiInputMethodService : InputMethodService() {
         voice.cancel()
         keyboard?.endSession()
         editor?.disarmSpace()
+        resetInline()
         super.onWindowHidden()
     }
 
@@ -111,6 +139,7 @@ class LingxiInputMethodService : InputMethodService() {
         voice.cancel()
         keyboard?.endSession()
         editor?.disarmSpace()
+        resetInline()
         activeEditor()?.finish()
         editor = null
         editorInfo = null
@@ -137,6 +166,7 @@ class LingxiInputMethodService : InputMethodService() {
         voice.cancel()
         keyboard?.endSession()
         editor?.disarmSpace()
+        resetInline()
         destroyed = true
         store.removeListener(settingsChanged)
         loadRequest++
@@ -155,6 +185,86 @@ class LingxiInputMethodService : InputMethodService() {
     )
 
     private fun canCompose() = policy().canCompose
+
+    /**
+     * API 30 起的内联建议请求。资格只看当前字段，
+     * 空间按实际可用区域和密度计算，算不出来就不给规格。
+     */
+    override fun onCreateInlineSuggestionsRequest(uiExtras: Bundle): InlineSuggestionsRequest? {
+        resetInline()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val info = currentInputEditorInfo ?: return null
+        val connection = currentInputConnection ?: return null
+        if (!EditorPolicy.from(info.inputType, info.imeOptions, true, false).canInlineSuggest) return null
+        val layout = inlineLayout() ?: return null
+        val request = try { InlineSuggestions.buildRequest(layout, uiExtras) } catch (_: RuntimeException) { null } ?: return null
+        inlineSpec = layout
+        if (info === editorInfo && activeEditor() != null) {
+            inlineGate.begin(editorGeneration, connectionId)
+        } else {
+            startingInline = info to connection
+        }
+        return request
+    }
+
+    /**
+     * 系统内联建议的响应。先撤下上次响应，再检查配对请求、字段代次和隐私，
+     * 任何一项不过就不接收。渲染只挂载系统给的视图，交给系统处理点击和确认。
+     */
+    override fun onInlineSuggestionsResponse(response: InlineSuggestionsResponse): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !policy().canInlineSuggest) {
+            resetInline()
+            return false
+        }
+        clearInlinePresentation()
+        val suggestions = response.inlineSuggestions
+        val sequence = inlineGate.accept(editorGeneration, connectionId, suggestions.isNotEmpty())
+        if (sequence < 0) return false
+        val host = keyboard ?: return false
+        val spec = inlineSpec ?: return false
+        val generation = editorGeneration
+        fun current(): Boolean {
+            if (destroyed || keyboard !== host || inlineGate.responseSequence() != sequence ||
+                generation != editorGeneration) return false
+            if (!policy().canInlineSuggest) {
+                resetInline()
+                return false
+            }
+            return host.isShown && host.isAttachedToWindow && inlineRoomAvailable() && host.inlineArea().width >= spec.minWidth
+        }
+        if (!current()) return false
+        return InlineSuggestions.inflate(this, suggestions.take(spec.maxCount), spec) { index, view ->
+            if (!current() || view.parent != null) return@inflate
+            if (inlineSlots.add(index)) host.addInlineSuggestion(view, inlineSlots.count { it < index })
+        }
+    }
+
+    private fun clearInlinePresentation() {
+        inlineSlots.clear()
+        keyboard?.clearInlineSuggestions()
+    }
+
+    private fun resetInline() {
+        inlineGate.invalidate()
+        startingInline = null
+        inlineSpec = null
+        clearInlinePresentation()
+    }
+
+    private fun inlineLayout(): InlineSuggestionLayout? {
+        val density = getResources().displayMetrics.density
+        val area = keyboard?.inlineArea()
+        val height = area?.height ?: KeyboardView.inlineHeight(getResources())
+        return InlineSuggestionLayoutCalculator.compute(
+            area?.width?.takeIf { it > 0 } ?: maxWidth, height, density)
+    }
+
+    /** 有活动组合、语音或错误提示时不给内联建议留位置。 */
+    private fun inlineRoomAvailable(): Boolean {
+        if (frame?.active == true) return false
+        if (voice.active || voice.failure != null || (chinese && canCompose() && engine == null)) return false
+        return true
+    }
 
     private fun updateLearning() {
         val consent = try { store.read().learningEnabled } catch (_: Exception) { false }
@@ -429,11 +539,19 @@ class LingxiInputMethodService : InputMethodService() {
         }
         automatic = !chinese && canCompose() && layer == KeyLayer.Letters && resources?.autoCap != false &&
             activeEditor()?.sentenceBoundary() == true
+        if (inlineSpec != null) {
+            if (!policy().canInlineSuggest) resetInline()
+            else if (!inlineRoomAvailable()) {
+                inlineGate.dismiss()
+                clearInlinePresentation()
+            }
+        }
         keyboard?.render(editorGeneration, frame,
             KeyboardLayout.rows(chineseLayout, scheme, layer, shift.upper(automatic), shift.locked, voice.active,
                 spelling.semicolonKey(frame,
                     resources?.let { it.auxiliaryEnabled && it.auxiliaryTableId.isNotEmpty() } == true)),
-            message, messageOpensSettings = message != null && !voice.active && failure == null)
+            message, messageOpensSettings = message != null && !voice.active && failure == null,
+            canPreview = policy().canPreview)
     }
 
     private fun openSettings() {

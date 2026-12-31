@@ -146,6 +146,10 @@ final class VoiceEffectExecutor {
               pending.token == token else { return }
         pending.refinement.cancel()
         pending.timeout.cancel()
+        var status = status
+        if case .succeeded = status, pending.lifecycle?.canUseResult(requestID: request.requestID) == false {
+            status = .failed(errorCode: "request_invalidated")
+        }
         pending.lifecycle?.cancel(requestID: request.requestID)
         onResult?(VoiceProviderResult(take: take, requestID: request.requestID, status: status))
     }

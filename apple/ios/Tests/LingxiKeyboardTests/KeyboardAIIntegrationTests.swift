@@ -2,7 +2,7 @@ import Foundation
 import LingxiAIShared
 import LingxiIOSAI
 import LingxiIOSLayout
-import LingxiIOSRustBridge
+@testable import LingxiIOSRustBridge
 import LingxiIOSShared
 import Testing
 import Synchronization
@@ -76,20 +76,33 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
     }
 }
 
-/// Only restoration fails; every request, projection, frame and selection is real native work.
-@MainActor private final class RestorationFailureEngine: IOSRustPromotionEngine {
+/// Optionally fail restoration; every request, projection, frame and selection is real native work.
+@MainActor private final class RecordingEngine: IOSRustPromotionEngine {
     let native: RustFFIEngine
     var events: [IOSInputEvent] = []
+    var sentTimes: [UInt64] = []
     var restores = 0
-    init(_ native: RustFFIEngine) { self.native = native }
+    var spaceIntent: IOSSelectionIntent?
+    var restored: IOSFrame?
+    let failRestoration: Bool
+    init(_ native: RustFFIEngine, failRestoration: Bool) {
+        self.native = native
+        self.failRestoration = failRestoration
+    }
     func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
         events.append(event)
-        return try native.process(event, selectionIntent: selectionIntent)
+        if case .space = event { spaceIntent = selectionIntent }
+        let frame = try native.process(event, selectionIntent: selectionIntent)
+        sentTimes.append(native.lastEventMs)
+        return frame
     }
     func setScheme(_ scheme: IOSInputScheme) throws(IOSHostError) -> IOSFrame { try native.setScheme(scheme) }
     func maintain(nowMs: UInt64) throws(IOSHostError) -> IOSFrame? { try native.maintain(nowMs: nowMs) }
     func persist() throws(IOSHostError) { try native.persist() }
     func destroy() { native.destroy() }
+    func manualL2(_ identity: IOSAIIdentity, nowMs: UInt64) throws(IOSHostError) -> (action: UInt32, batch: IOSAIBatch) {
+        try native.manualL2(identity, nowMs: nowMs)
+    }
     func processAI(_ event: IOSAIEvent) throws(IOSHostError) -> IOSAIBatch { try native.processAI(event) }
     func deliverAI(_ result: IOSAIResult, nowMs: UInt64) throws(IOSHostError) -> IOSAIBatch { try native.deliverAI(result, nowMs: nowMs) }
     func aiSnapshot() throws(IOSHostError) -> IOSAIBatch { try native.aiSnapshot() }
@@ -106,9 +119,13 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
                                selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
         try native.selectPromotionTarget(generation: generation, displayRevision: displayRevision, stableID: stableID, selectionIntent: selectionIntent)
     }
-    func restoreL1View(generation: UInt64) throws(IOSHostError) -> IOSFrame {
+    func restoreL1View(generation: UInt64, nowMs: UInt64) throws(IOSHostError) -> IOSFrame {
         restores += 1
-        throw .invalidFrame("injected restoration failure")
+        if failRestoration { throw .invalidFrame("injected restoration failure") }
+        let frame = try native.restoreL1View(generation: generation, nowMs: nowMs)
+        sentTimes.append(native.lastEventMs)
+        restored = frame
+        return frame
     }
 }
 
@@ -128,13 +145,14 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
     let cloud = NeverCloud()
     let timer = ManualRepeatScheduler()
     var now: UInt64 = 100
+    var clockStep: UInt64 = 0
     var credentials = 0
     var creations = 0
     var native: RustFFIEngine?
-    var restorationEngine: RestorationFailureEngine?
+    var restorationEngine: RecordingEngine?
     let directory: URL
     let configurationReads = ConfigurationReads()
-    init(changes: [String: Any] = [:], failRestoration: Bool = false, fallback: Bool = false) throws {
+    init(changes: [String: Any] = [:], failRestoration: Bool = false, record: Bool = false, fallback: Bool = false) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var values: [String: Any] = ["schemaVersion": IOSConfiguration.currentSchemaVersion,
@@ -159,14 +177,17 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
             self.creations += 1
             let engine = try RustFFIEngine(configuration: config)
             self.native = engine
-            if failRestoration {
-                let wrapped = RestorationFailureEngine(engine)
+            if failRestoration || record {
+                let wrapped = RecordingEngine(engine, failRestoration: failRestoration)
                 self.restorationEngine = wrapped
                 return wrapped
             }
             return engine
         }
-        controller.monotonicMilliseconds = { [unowned self] in self.now }
+        controller.monotonicMilliseconds = { [unowned self] in
+            self.now += self.clockStep
+            return self.now
+        }
         controller.aiScheduler = { [unowned self] delay, action in self.timer.schedule(delay, action) }
         controller.aiRuntimeFactory = { [unowned self] clock, live in
             IOSAIProviderRuntime(clock: clock, transport: self.cloud, localBackend: self.local, liveContext: live,
@@ -244,6 +265,214 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
 }
 
 @MainActor struct KeyboardAIIntegrationTests {
+    @Test(arguments: [320, 390])
+    func schemeMenuShowsFullNames(_ width: Int) throws {
+        let (menu, elements) = try renderSchemeMenu(width, category: .large, name: "scheme")
+        let label = IOSInputScheme.abc.displayName
+        let abc = try #require(elements.first { $0.accessibilityLabel == label })
+        let available = abc.accessibilityFrameInContainerSpace.width - 4
+        let font = menu.optionFont(for: label, width: available, height: abc.accessibilityFrameInContainerSpace.height)
+        #expect((label as NSString).size(withAttributes: [.font: font]).width <= available)
+        if width == 390 { #expect(font.pointSize == 15) }
+    }
+
+    @Test(arguments: [320, 390])
+    func schemeMenuFitsLargestAccessibilitySize(_ width: Int) throws {
+        let (menu, elements) = try renderSchemeMenu(width, category: .accessibilityExtraExtraExtraLarge, name: "scheme-ax")
+        for element in elements {
+            let label = try #require(element.accessibilityLabel)
+            let frame = element.accessibilityFrameInContainerSpace
+            let available = frame.width - 4
+            let font = menu.optionFont(for: label, width: available, height: frame.height)
+            let size = (label as NSString).size(withAttributes: [.font: font])
+            #expect(size.width <= available, "\(label)")
+            #expect(size.height <= frame.height, "\(label)")
+            #expect(font.lineHeight <= frame.height, "\(label)")
+        }
+    }
+
+    private func renderSchemeMenu(_ width: Int, category: UIContentSizeCategory, name: String) throws
+        -> (KeyboardSchemeMenu, [UIAccessibilityElement]) {
+        let menu = KeyboardSchemeMenu(frame: CGRect(x: 0, y: 0, width: width, height: 300)) { _ in true }
+        menu.traitOverrides.userInterfaceStyle = .light
+        menu.traitOverrides.preferredContentSizeCategory = category
+        menu.updateTraitsIfNeeded()
+        #expect(menu.traitCollection.preferredContentSizeCategory == category)
+        menu.setNeedsLayout()
+        menu.layoutIfNeeded()
+        let image = UIGraphicsImageRenderer(size: menu.bounds.size).image { context in
+            menu.layer.displayIfNeeded()
+            menu.layer.render(in: context.cgContext)
+        }
+        Attachment.record(try #require(image.pngData()), named: "\(name)-\(width).png")
+        let elements = try #require(menu.accessibilityElements as? [UIAccessibilityElement])
+        #expect(elements.map(\.accessibilityLabel) == menu.labels)
+        return (menu, elements)
+    }
+
+    @Test func lookupFitsNarrowKeyboard() throws {
+        let rig = try AIRig()
+        defer { rig.close() }
+        rig.type()
+        let root = rig.root
+        root.removeFromSuperview()
+        root.onTraitsChange = {}
+        root.frame = CGRect(x: 0, y: 0, width: 320, height: 300)
+        rig.controller.fixtureTraits = keyboardTraits(width: 320, height: 300)
+        rig.render()
+        let key = try #require(root.keyboardLayout?.keys.first { $0.action == .switchToLatin })
+        #expect(root.showSchemeChoices(at: CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)))
+        let menu = try #require(rig.controller.schemeChoiceMenu)
+        menu.layoutSubviews()
+        let options = try #require(menu.accessibilityElements as? [UIAccessibilityElement])
+        for option in options.suffix(2) {
+            let frame = option.accessibilityFrameInContainerSpace
+            let text = try #require(option.accessibilityLabel) as NSString
+            #expect(frame.height == options[0].accessibilityFrameInContainerSpace.height)
+            #expect(text.size(withAttributes: [.font: UIFont.systemFont(ofSize: 15)]).width <= frame.width - 4)
+        }
+        #expect(!options[9].accessibilityFrameInContainerSpace.intersects(options[10].accessibilityFrameInContainerSpace))
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: style)
+            root.traitOverrides.userInterfaceStyle = style
+            menu.traitOverrides.userInterfaceStyle = style
+            root.updateTraitsIfNeeded()
+            menu.updateTraitsIfNeeded()
+            #expect(root.traitCollection.userInterfaceStyle == style)
+            let name = style == .light ? "light" : "dark"
+            for (index, message) in [nil, "正在补查", "当前无法补查", "没有新增", "补查失败"].enumerated() {
+                menu.isHidden = index != 0
+                root.lookupMessage = message
+                root.setNeedsDisplay()
+                menu.setNeedsDisplay()
+                root.layoutIfNeeded()
+                let image = UIGraphicsImageRenderer(size: root.bounds.size).image { context in
+                    traits.performAsCurrent {
+                        UIColor.systemGray4.setFill()
+                        context.fill(root.bounds)
+                        root.layer.displayIfNeeded()
+                        menu.layer.displayIfNeeded()
+                        root.layer.render(in: context.cgContext)
+                    }
+                }
+                let data = try #require(image.pngData())
+                Attachment.record(data, named: "lookup-\(name)-\(index).png")
+            }
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func lookupMenuRechecksAdmissionBeforeDismissal(_ renderFirst: Bool) throws {
+        let rig = try AIRig()
+        defer { rig.close() }
+        rig.type()
+        let key = try #require(rig.root.keyboardLayout?.keys.first { $0.action == .switchToLatin })
+        #expect(rig.root.showSchemeChoices(at: CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)))
+        let menu = try #require(rig.controller.schemeChoiceMenu)
+        menu.layoutSubviews()
+        let option = try #require((menu.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityLabel == "AI 补查" })
+        #expect(!option.accessibilityTraits.contains(.notEnabled))
+        rig.controller.host.isSecureTextEntry = true
+        if renderFirst {
+            rig.render()
+            #expect(option.accessibilityTraits.contains(.notEnabled))
+        }
+        #expect(!option.accessibilityActivate())
+        #expect(option.accessibilityTraits.contains(.notEnabled))
+        #expect(rig.controller.schemeChoiceMenu === menu)
+        #expect(rig.local.calls == 0 && rig.credentials == 0)
+    }
+
+    @Test func lookupMenuTracksContextResetAndNewOwner() throws {
+        let rig = try AIRig()
+        defer { rig.close() }
+        rig.type()
+        let first = try #require(rig.session.aiCoordinator)
+        let key = try #require(rig.root.keyboardLayout?.keys.first { $0.action == .switchToLatin })
+        #expect(rig.root.showSchemeChoices(at: CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)))
+        let menu = try #require(rig.controller.schemeChoiceMenu)
+        menu.layoutSubviews()
+        let option = try #require((menu.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityLabel == "AI 补查" })
+        rig.controller.host.replaceDocument("elsewhere")
+        rig.controller.textDidChange(nil)
+        let second = try #require(rig.session.aiCoordinator)
+        #expect(second !== first)
+        #expect(option.accessibilityTraits.contains(.notEnabled))
+        #expect(!option.accessibilityActivate())
+        #expect(rig.controller.schemeChoiceMenu === menu)
+        rig.type()
+        #expect(!option.accessibilityTraits.contains(.notEnabled))
+        #expect(option.accessibilityActivate())
+        #expect(first.lookupMessage == nil)
+        #expect(second.lookupMessage == "正在补查")
+        #expect(rig.controller.schemeChoiceMenu == nil)
+    }
+
+    @Test func lookupMessageRedisplaysAndClearsOnShiftAndTrackpad() throws {
+        let rig = try AIRig()
+        defer { rig.close() }
+        rig.type()
+        let owner = try #require(rig.session.aiCoordinator)
+        owner.manualLookup()
+        rig.render()
+        let label = try #require(rig.root.subviews.compactMap { $0 as? UILabel }.first { $0.text == "正在补查" })
+        label.isHidden = true
+        rig.render()
+        #expect(label.isHidden)
+        owner.manualLookup()
+        rig.render()
+        #expect(!label.isHidden)
+        #expect(rig.router.activate(.key(.shift)))
+        #expect(rig.root.lookupMessage == nil)
+        owner.manualLookup()
+        let clock = ManualRepeatScheduler()
+        let root = KeyboardRootView(router: rig.router, scheduleDeleteRepeat: clock.schedule)
+        let layout = try #require(rig.root.keyboardLayout)
+        root.render(layout: layout, frame: try #require(rig.session.frame), tokens: rig.session.candidateTokens)
+        root.lookupMessage = owner.lookupMessage
+        #expect(root.lookupMessage == "正在补查")
+        let space = try #require(layout.keys.first { $0.action == .space }).hitFrame.cgRect
+        root.beginTouch(id: 1, at: CGPoint(x: space.midX, y: space.midY))
+        clock.fire()
+        #expect(root.lookupMessage == nil && owner.lookupMessage == nil)
+        root.cancelTouches()
+    }
+
+    @Test func lookupMenuPreservesCompositionPageAndHighlight() async throws {
+        let rig = try AIRig()
+        defer { rig.close() }
+        rig.type()
+        let controller = rig.controller
+        let root = rig.root
+        let session = rig.session
+        let frame = try #require(session.frame)
+        let document = controller.host.textView.text
+        func unchanged() {
+            #expect(session.frame?.generation == frame.generation)
+            #expect(session.frame?.displayPinyin == frame.displayPinyin)
+            #expect(session.frame?.windowStart == frame.windowStart)
+            #expect(session.frame?.highlight == frame.highlight)
+            #expect(session.frame?.candidates == frame.candidates)
+            #expect(controller.host.textView.text == document)
+        }
+        for action in ["取消", "AI 补查"] {
+            let key = try #require(root.keyboardLayout?.keys.first { $0.action == .switchToLatin })
+            #expect(root.showSchemeChoices(at: CGPoint(x: key.hitFrame.x + 2, y: key.hitFrame.y + 2)))
+            unchanged()
+            let menu = try #require(controller.schemeChoiceMenu)
+            menu.layoutSubviews()
+            let options = try #require(menu.accessibilityElements as? [UIAccessibilityElement])
+            let option = try #require(options.first { $0.accessibilityLabel == action })
+            #expect(option.accessibilityActivate())
+            #expect(controller.schemeChoiceMenu == nil)
+            unchanged()
+        }
+        for _ in 0..<100 where rig.local.calls == 0 { await Task.yield() }
+        #expect(rig.local.calls == 1)
+        #expect(rig.cloud.operations.isEmpty)
+        unchanged()
+    }
+
     @Test(arguments: ["cloudAIoff", "cloudActive", "localNoFull"], ["space", "select"])
     func ordinaryPipelineReadsConfigurationOnlyAtActivation(_ mode: String, _ acceptance: String) async throws {
         var changes: [String: Any] = [:]
@@ -278,6 +507,34 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         if mode == "localNoFull" || mode == "cloudAIoff" {
             #expect(rig.credentials == 0 && rig.cloud.prepares == 0 && rig.cloud.starts == 0)
         } else { #expect(rig.cloud.starts == 1) }
+    }
+
+    @Test(arguments: ["space", "enter"])
+    func acceptanceAfterRevocationKeepsNativeTimeMonotonic(_ action: String) async throws {
+        let rig = try AIRig(record: true)
+        defer { rig.close() }
+        rig.local.response = reviewedPromotionResponse
+        rig.controller.access = true
+        rig.type()
+        try await rig.publish()
+        try #require(rig.session.aiCoordinator?.promotion != nil)
+        let engine = try #require(rig.restorationEngine)
+        engine.sentTimes.removeAll()
+        rig.clockStep = 1
+        let before = rig.now
+        rig.controller.host.isSecureTextEntry = true
+        if action == "space" { #expect(rig.router.activate(.key(.space))) }
+        else { #expect(rig.router.activate(.key(.returnAction(.return)))) }
+        #expect(engine.restores == 1)
+        #expect(engine.sentTimes.count == 2)
+        #expect(try #require(engine.sentTimes.first) > before + 1)
+        #expect(engine.sentTimes == engine.sentTimes.sorted())
+        let next = rig.now + 20
+        _ = try engine.process(.reset(nowMs: next), selectionIntent: .passive)
+        #expect(engine.sentTimes.last == next)
+        _ = try engine.maintain(nowMs: next + 1)
+        _ = try engine.process(.reset(nowMs: next), selectionIntent: .passive)
+        #expect(engine.sentTimes.last == next + 1)
     }
 
     @Test(arguments: ["secure", "sensitive", "cloud", "localNoFull"],
@@ -720,6 +977,53 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
             #expect(rig.session.engineEpoch > epoch)
             #expect(rig.session.aiCoordinator !== owner)
         }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func revokedNavigationRestoresVisibleChoiceAndIntent(_ promoted: Bool, _ nativeOnly: Bool) async throws {
+        let rig = try AIRig(record: true); defer { rig.close() }
+        rig.local.response = reviewedPromotionResponse
+        rig.type()
+        let baseline = try #require(rig.session.frame)
+        let index = promoted ? 0 : 1
+        let expected = try #require(baseline.candidates.first { $0.absoluteIndex == UInt32(index) }).text
+        try await rig.publish()
+        #expect(rig.router.activate(.key(.tab)))
+        try rig.session.perform(.tab(reverse: promoted), nowMs: rig.now)
+        rig.render()
+        let old = try #require(rig.root.keyboardLayout?.candidateStrip.cells.first(where: { $0.isHighlighted }))
+        #expect(old.candidate.text == (promoted ? "浩浩浩浩" : expected))
+        let recorder = try #require(rig.restorationEngine)
+        if nativeOnly {
+            // Native invalidation before the host has republished its navigated frame.
+            let generation = try #require(rig.session.frame?.generation)
+            let epoch = rig.session.engineEpoch
+            let id = IOSAIIdentity(sessionID: epoch, generation: generation + 1, requestID: 0, cohortID: 0,
+                clientToken: epoch, activationToken: epoch, inputEpoch: generation + 1,
+                compositionRevision: generation, contextRevision: try recorder.aiSnapshot().identity.contextRevision,
+                candidateRevision: 0, publicationRevision: 1, anchorRevision: 1, frameGeneration: generation,
+                transactionID: 0, applyNonce: 0)
+            _ = try recorder.processAI(.init(identity: id, kind: 19, nowMs: rig.now,
+                payload: Data([1, 0, 0, 0, 3, 0, 0, 0])))
+            #expect(try !recorder.promotionReadiness(generation: generation).isInstalled)
+            #expect(rig.router.activate(.key(.space)))
+            #expect(rig.session.frame?.generation == generation)
+            #expect(!rig.controller.host.writes.contains("insert"))
+            #expect(rig.session.frame?.highlight == UInt32(index))
+        } else {
+            rig.controller.host.isSecureTextEntry = true
+            rig.session.ai?.refreshPlatformContext()
+            rig.render()
+            #expect(recorder.restored?.highlight == UInt32(index))
+        }
+        let visible = try #require(rig.root.keyboardLayout?.candidateStrip.cells.first(where: { $0.isHighlighted }))
+        #expect(visible.candidate.text == expected)
+        #expect(!visible.candidate.isAI)
+        #expect(rig.router.activate(.key(.space)))
+        #expect(recorder.spaceIntent == (promoted ? .passive : .explicit))
+        #expect(rig.controller.host.textView.text == visible.candidate.text)
+        #expect(rig.controller.host.textView.text == expected)
+        #expect(rig.controller.host.writes.filter { $0 == "insert" }.count == 1)
     }
 
     @Test(arguments: ["touch", "accessibility", "oldL1", "space", "enter", "tab"])

@@ -26,9 +26,15 @@ FOUNDATION_EXPORT NSString *LXContextORTBuildInfo(void);
 @end
 
 @interface LXContextORTSession : NSObject
+- (nullable instancetype)initWithModelData:(NSData *)modelData error:(NSError **)error;
 - (nullable instancetype)initWithModelPath:(NSString *)modelPath error:(NSError **)error;
 - (nullable NSDictionary<NSString *, LXContextORTTensor *> *)runWithInputs:(NSDictionary<NSString *, LXContextORTTensor *> *)inputs
                                                                   error:(NSError **)error;
+/// Explicit output names; models with a different output set (for example the
+/// pinyin decoder) must not rely on the fixed context-scoring output list.
+- (nullable NSDictionary<NSString *, LXContextORTTensor *> *)runWithInputs:(NSDictionary<NSString *, LXContextORTTensor *> *)inputs
+                                                              outputNames:(NSArray<NSString *> *)outputNames
+                                                                   error:(NSError **)error;
 @end
 
 NS_ASSUME_NONNULL_END

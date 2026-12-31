@@ -1,12 +1,66 @@
 import AIHostBridge
 import Foundation
 import HostSupport
-import InputController
+@testable import InputController
+import CloudAI
 import XCTest
+
+private final class RewriteBodyProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        var body = request.httpBody ?? Data()
+        if body.isEmpty, let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var bytes = [UInt8](repeating: 0, count: 4096)
+            let length = stream.read(&bytes, maxLength: bytes.count)
+            body = Data(bytes.prefix(max(0, length)))
+        }
+        let content = (try? JSONDecoder().decode(CloudAIRequest.self, from: body))?.messages.last?.content
+        XCTAssertTrue(content?.contains("[已脱敏邮箱]") == true)
+        XCTAssertTrue(content?.contains("[已脱敏号码]") == true)
+        XCTAssertTrue(content?.contains("[已脱敏链接]") == true)
+        XCTAssertFalse(String(decoding: body, as: UTF8.self).contains("alice@"))
+        XCTAssertFalse(String(decoding: body, as: UTF8.self).contains("13800138000"))
+        XCTAssertFalse(String(decoding: body, as: UTF8.self).contains("private"))
+        client?.urlProtocol(self, didFailWithError: URLError(.cancelled))
+    }
+}
 
 /// Track C（Task 7）：Scheduler 拥有的显式改写——预览、单次授权发送、stale 丢弃与 copy-only 应用。
 @MainActor
 final class TrackCTests: XCTestCase {
+    func testSelectionRedactedThroughPreviewAndCloudTransport() throws {
+        let h = try TrackCHarness(test: self, policy: .cloud)
+        let raw = "请处理 alice@example.com 电话 13800138000 网址 https://example.org/private"
+        let proof = try UTF16RangeProof.make(range: NSRange(location: 0, length: raw.utf16.count),
+                                             selected: raw, context: raw, contextOffset: 0)
+        let target = try XCTUnwrap(InputController.rewriteTarget(proof, configRevision: h.trackB.configRevision))
+        h.fake.gate = TrackCGateState(secure: false, activation: 4, client: 3, selection: target.selected_range,
+                                      selectedText: raw, configRevision: h.trackB.configRevision, policy: .cloud)
+        let store = CloudAISettingsStore(configStore: LingxiConfigurationStore(fileURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).appendingPathComponent("config.json")))
+        defer { try? FileManager.default.removeItem(at: store.configStore.directoryURL) }
+        let settings = CloudAISettings(endpoint: "https://example.org", model: "test", apiKey: "fixture")
+        try store.save(settings)
+        let session = CloudRewriteTransport.hardenedConfiguration()
+        session.protocolClasses = [RewriteBodyProtocol.self]
+        let sent = expectation(description: "stub received the preview")
+        let sender = TrackCCloudSender(makeTransport: {
+            CloudRewriteTransport(configuration: $0, settingsStore: store, sessionConfiguration: session)
+        }, deliver: { _ in sent.fulfill() })
+        let coordinator = TrackCCoordinator(bridge: h.bridge, trackB: h.trackB, handleEpoch: 7,
+                                             sender: sender.port, clock: { h.clock.now })
+        coordinator.host = h.fake
+        let preview = try coordinator.prepareRewritePreview(target, stamp: XCTUnwrap(h.trackB.idleStamp()), now_ms: 11)
+        XCTAssertFalse(preview.target.redacted.contains("alice@"))
+        sender.arm(try settings.configuration())
+        try coordinator.confirmAndSend(preview, now_ms: 12)
+        wait(for: [sent], timeout: 3)
+    }
+
     func testPreviewIsAllocatedByRustWithATransactionAndAConfirmNonce() throws {
         let h = try TrackCHarness(test: self)
         let preview = try h.preview()

@@ -146,6 +146,7 @@ export type DesktopSettings = {
 export type AiProvider = "local" | "cloud";
 export type AiCloudConsent = {
   origin: string;
+  target?: string | null;
   policyRevision: number;
   fieldScope: string;
   granted: boolean;
@@ -170,6 +171,7 @@ export type AiSettingsDraft = Omit<AiPreferences, "provider"> & {
   cloudKey: string;
 };
 export type AiSettingsUpdate = Omit<AiSettingsDraft, "hasCloudKey" | "cloudConsent">;
+export type CloudCheckResult = { autoFill?: boolean; models: string[]; message: string };
 export type AiSettingsResult = {
   preferences: AiPreferences;
   saved: boolean;
@@ -312,7 +314,8 @@ export type LibraryDialogResult = {
 export type AiWord = { text: string; token: string; generation: number };
 export type RewritePreview = { original: string; replacement: string; field: string; request: string };
 export type AiState = {
-  availability: string; cloudOrigin: string; l2Status: string; l3Status: string; rewriteStatus: string;
+  availability: string; cloudTarget: string; l2Status: string; l3Status: string; rewriteStatus: string;
+  lookupRequest: string; lookupOutcome: string;
   promoted: boolean; words: AiWord[]; preview?: RewritePreview | null;
 };
 export const cloudScopes = {

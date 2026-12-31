@@ -94,6 +94,31 @@ final class CloudAISettingsStoreTests: XCTestCase {
         XCTAssertTrue(raw.contains("cloudApiKey"))
     }
 
+    func testEndpointAndCredentialChangeTogetherOnDisk() throws {
+        let origin = "https://example.org"
+        let target = origin + "/v1/chat/completions"
+        var config = LingxiConfiguration.default
+        config.cloudEndpoint = origin
+        config.cloudApiKey = "synthetic"
+        config.l2Consent = L2ConsentRecord(origin: origin, target: target, policyRevision: 1,
+                                           fieldScope: CloudGatekeeper.cloudL2Scope, granted: true)
+        config.l3AutoConsent = L3AutoConsentPolicy.grantedConsent(previous: nil, origin: origin)
+        config.translationEndpointApproval = .init(endpoint: target)
+        try configStore.save(config)
+        try settingsStore.save(CloudAISettings(endpoint: origin + "/v1", model: "updated"), key: .keep)
+        let equivalent = try configStore.load()
+        XCTAssertNotNil(equivalent.cloudApiKey)
+        XCTAssertTrue(equivalent.l2Consent?.target == target && equivalent.l3AutoConsent?.target == target)
+        XCTAssertNotNil(equivalent.translationEndpointApproval)
+        try settingsStore.save(CloudAISettings(endpoint: origin + "/team"), key: .keep)
+        let changed = try configStore.load()
+        XCTAssertTrue(changed.cloudApiKey == nil && changed.l2Consent == nil && changed.l3AutoConsent == nil)
+        XCTAssertNil(changed.translationEndpointApproval)
+        try settingsStore.save(CloudAISettings(endpoint: origin + "/team?version=2"), key: .set("synthetic"))
+        let retyped = try configStore.load()
+        XCTAssertTrue(retyped.cloudApiKey != nil && retyped.l2Consent == nil && retyped.l3AutoConsent == nil)
+    }
+
     func testSaveEmptyKeyDeletesStoredCredential() throws {
         try settingsStore.save(CloudAISettings(
             endpoint: "https://api.example.invalid/v1", model: "example-model", apiKey: "sk-test-secret"))

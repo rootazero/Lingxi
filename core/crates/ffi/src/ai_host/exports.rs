@@ -314,6 +314,20 @@ pub(crate) unsafe fn process_impl(
             return status;
         }
     };
+    // A request-bound provider failure is terminal for just that request. A stale
+    // failure cannot cancel a same-generation retry or reset the current L1 view.
+    if matches!(
+        decoded.payload,
+        TrackBCEventPayload::Reset {
+            reason: ai::Reason::ProviderFailure
+        }
+    ) && decoded.identity.request_id != 0
+    {
+        if !inner.fail_l2_request(decoded.identity, decoded.now_ms) {
+            return LxStatus::StaleResult;
+        }
+        return publish_to_batch(inner, vec![], out_batch);
+    }
     // Err 不得污染 last_identity；成功 mixed 导航显式返回完整 next 身份，
     // 不能根据前后值是否相等推断身份归属（此前可能已有同值的过期 ack）。
     match run_event(inner, decoded) {
@@ -494,13 +508,10 @@ fn run_event(
                 | TrackBCEventPayload::SecureChanged { secure: true }
                 | TrackBCEventPayload::ContextChanged { .. }
         );
-    let debounce = matches!(
-        event.payload,
-        TrackBCEventPayload::Timer {
-            timer_kind: TimerKind::Debounce,
-            ..
-        }
-    );
+    let timer = match event.payload {
+        TrackBCEventPayload::Timer { timer_kind, .. } => Some(timer_kind),
+        _ => None,
+    };
     let before = inner.ai.runtime.track_bc_awaiting_snapshot();
     let mut effects = inner.ai.runtime.process_track_bc(event, now_ms);
     if let Some(next) = mixed_navigation {
@@ -514,10 +525,22 @@ fn run_event(
         inner.discard_installed_order();
     }
     let after = inner.ai.runtime.track_bc_awaiting_snapshot();
-    if let (true, None, Some(cohort)) = (debounce, before, after) {
+    if let (Some(TimerKind::Debounce), None, Some(cohort)) = (timer, before, after) {
         effects.extend(wake::wake(inner, cohort, now_ms)?);
+    } else if timer.is_some() && effects.is_empty() {
+        // 有效防抖会唤醒 cohort，其他有效截止计时器必发 CancelRequest。
+        // 被忽略的计时器沿用当前身份，否则会把后续合法回包判为过期。
+        return Ok((
+            effects,
+            Some(super::from_lx_identity(inner.ai.last_identity())),
+        ));
     }
     Ok((effects, mixed_navigation))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static L2_DIAGNOSTICS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 // Keep the fixed, metadata-only event schema aligned across publication gates.
@@ -536,6 +559,8 @@ pub(crate) fn l2_diagnostic(
     let line = format!(
         "LINGXI_L2_PUBLICATION event={event} reason={reason} request_id={request_id} generation={generation} composition_revision={composition_revision} l1_revision={l1_revision} response_count={response_count} accepted_count={accepted_count} rejected_count={rejected_count}"
     );
+    #[cfg(test)]
+    L2_DIAGNOSTICS.with_borrow_mut(|lines| lines.push(line.clone()));
     l2_system_log(&line);
     l2_probe_line(&line);
 }
@@ -595,6 +620,12 @@ pub(crate) unsafe fn deliver_impl(
     }
     // SAFETY: result 非 NULL；caller 保证它指向本调用期间有效的 `LxAiResult`。
     let result_ref = unsafe { &*result };
+    if result_ref.kind == crate::ai_wire::local_decode::LOCAL_DECODE_RESULT_KIND {
+        // SAFETY: the caller owns this live handle; result bytes and non-null out_batch
+        // remain readable/writable for the call under the existing deliver contract.
+        let inner = unsafe { &mut *host.cast::<LxHostInner>() };
+        return unsafe { inner.deliver_local_decode_result(result_ref, now_ms, out_batch) };
+    }
     if result_ref.kind == crate::ai_wire::local_context_score::LOCAL_CONTEXT_SCORE_RESULT_KIND {
         // SAFETY: the caller owns this live handle; result bytes and non-null out_batch
         // remain readable/writable for the call under the existing deliver contract.
@@ -759,7 +790,7 @@ pub(crate) unsafe fn snapshot_impl(
 
 /// 把 runtime 返回的 `Vec<SchedulerEffect>` 过滤后写进 batch store；成功时回填
 /// `*out_batch` 为新 batch 头指针，失败则保持 out_batch 为 NULL（已在入口写）。
-fn publish_to_batch(
+pub(crate) fn publish_to_batch(
     inner: &mut LxHostInner,
     effects: Vec<SchedulerEffect>,
     out_batch: *mut *const LxAiBatch,

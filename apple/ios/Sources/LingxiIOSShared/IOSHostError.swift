@@ -20,6 +20,8 @@ public struct IOSFrameError: Equatable, Sendable {
 public enum IOSHostError: Error, Equatable, Sendable {
     case invalidConfiguration(String)
     case invalidFrame(String)
+    case invalidDeliveryBatch(String)
+    indirect case promotionFrameCopyFailed(IOSHostError)
     case invalidStatistics(String)
     case invalidLearningStatistics(String)
     case invalidDictionaryInfo(String)
@@ -31,6 +33,8 @@ extension IOSHostError: LocalizedError {
     public var errorDescription: String? {
         switch self {
         case let .invalidConfiguration(detail): "配置无效：\(detail)"
+        case let .promotionFrameCopyFailed(cause): cause.errorDescription
+        case let .invalidDeliveryBatch(detail): "Rust 投递返回批次无效：\(detail)"
         case let .invalidFrame(detail): "Rust 帧无效：\(detail)"
         case let .invalidStatistics(detail): "统计快照无效：\(detail)"
         case let .invalidLearningStatistics(detail): "学习统计无效：\(detail)"

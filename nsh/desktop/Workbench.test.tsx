@@ -1,5 +1,178 @@
 import { expect, open, test } from "nsh/test";
 
+test("automatic bridge failure keeps L1 available without manual feedback", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 560,
+    host: { params: { controlledCapture: true, unavailableCaptureSessions: [1], rejectAutomatic: true } },
+  });
+  await app.press("拼音输入框");
+  await app.keyboard.press("a");
+  expect(app.texts()).toContain("编码：nihaoa");
+  expect(app.texts()).not.toContain("原生 AI 任务未完成；L1 仍可使用");
+  expect(app.texts()).not.toContain("补查失败");
+});
+
+function openLookup(controlLookup: string) {
+  return open("./Workbench.fixture.tsx", { platform: "windows", width: 640, height: 980,
+    host: { params: { controlledCapture: true, injectLookup: true, controlLookup } } });
+}
+
+test("unavailable lookup never presents pending feedback", async () => {
+  const app = await openLookup("unavailable");
+  await app.press("fixture-control-slash");
+  expect(app.texts()).not.toContain("正在补查");
+  expect(app.texts()).toContain("当前无法补查");
+});
+
+test("automatic rejection cannot finish the manual lookup", async () => {
+  const app = await openLookup("pending");
+  await app.press("control");
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("正在补查");
+  await app.press("fail-auto");
+  expect(app.texts()).toContain("正在补查");
+  await app.press("finish");
+  expect(app.texts()).toContain("没有新增");
+});
+
+test("reused automatic work alone completes manual feedback", async () => {
+  const app = await openLookup("reuse");
+  await app.press("control");
+  await app.press("fixture-control-slash");
+  await app.press("repeat");
+  expect(app.texts()).toContain("正在补查");
+  await app.press("finish");
+  expect(app.texts()).toContain("没有新增");
+  expect(app.texts()).toContain("follow-ups 1");
+  await app.press("poll");
+  expect(app.texts()).toContain("follow-ups 1");
+});
+
+for (const mode of ["word-reuse", "word-manual", "promotion-reuse"]) {
+  for (const confirm of ["click", "space"]) {
+    test(`${mode} keeps the displayed candidate selectable by ${confirm}`, async () => {
+      const app = await openLookup(mode);
+      if (mode !== "word-manual") await app.press("control");
+      await app.press("fixture-control-slash");
+      expect(app.texts()).toContain("正在补查");
+      await app.press("finish");
+      const promoted = mode === "promotion-reuse";
+      const label = promoted ? "AI 推荐 · 候选 1 你号" : "AI 候选 妮你";
+      expect(app.shows(label)).toBe(true);
+      expect(app.texts()).not.toContain("正在补查");
+      expect(app.texts()).toContain("follow-ups 0");
+      await app.press("finish");
+      await app.press("poll");
+      expect(app.shows(label)).toBe(true);
+      expect(app.texts()).toContain("follow-ups 0");
+      if (confirm === "click") await app.press(label);
+      else {
+        if (!promoted) await app.press("next-word");
+        await app.press("confirm-word");
+      }
+      expect(app.texts()).toContain(promoted ? "已提交：你号" : "已提交：妮你");
+    });
+  }
+}
+
+test("rejected reused automatic promise finishes the lookup", async () => {
+  const app = await openLookup("reject-reuse");
+  await app.press("control");
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("正在补查");
+  await app.press("fail-auto");
+  expect(app.texts()).toContain("补查失败");
+  expect(app.texts()).not.toContain("正在补查");
+});
+
+test("same generation replacement preserves the revoked lookup outcome", async () => {
+  const app = await openLookup("replace");
+  await app.press("control");
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("正在补查");
+  await app.press("finish");
+  expect(app.texts()).toContain("当前无法补查");
+});
+
+test("poll observes silent native identity loss and retains the outcome a full interval", async () => {
+  const app = await openLookup("silent");
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("正在补查");
+  await app.press("invalidate");
+  await app.press("poll");
+  expect(app.texts()).toContain("当前无法补查");
+  await app.press("poll");
+  expect(app.texts()).not.toContain("当前无法补查");
+});
+
+test("second lookup reuses the first manual promise rejection", async () => {
+  const app = await openLookup("twice");
+  await app.press("fixture-control-slash");
+  await app.press("release");
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("正在补查");
+  await app.press("fail-auto");
+  expect(app.texts()).toContain("补查失败");
+});
+
+test("native focus loss immediately dismisses lookup", async () => {
+  const app = await openLookup("terminal");
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("没有新增");
+  await app.press("blur");
+  expect(app.texts()).not.toContain("没有新增");
+});
+
+test("terminal lookup survives the imminent poll and expires one full interval later", async () => {
+  const app = await openLookup("terminal");
+  await app.press("fixture-control-slash");
+  await app.press("poll");
+  expect(app.texts()).toContain("没有新增");
+  await app.press("poll");
+  expect(app.texts()).not.toContain("没有新增");
+});
+
+test("repeating captured lookup after completion waits for a fresh press", async () => {
+  const app = await openLookup("terminal");
+  await app.press("fixture-control-slash");
+  await app.press("repeat");
+  expect(app.texts()).toContain("没有新增");
+  await app.press("release");
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("当前无法补查");
+});
+
+test("captured physical Control Slash keeps focus and the current page", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 560, host: { params: { controlledCapture: true, injectLookup: true, observeFocusLost: true } },
+  });
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("没有新增");
+  expect(app.texts()).toContain("编码：nihao");
+  expect(app.texts()).toContain("你好");
+  expect(app.texts()).toContain("focusLost calls: 0");
+});
+
+test("manual lookup preserves the focused composition and leaves ordinary keys available", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 360, host: { params: { controlledCapture: true, unavailableCaptureSessions: [1], observeKeys: true, observeFocusLost: true } },
+  });
+  await app.press("拼音输入框");
+  // The unavailable capture already released its owner once before fallback bound the keys.
+  expect(app.texts()).toContain("focusLost calls: 1");
+  expect(app.shows("AI 补查")).toBe(true);
+  await app.press("AI 补查");
+  expect(app.texts()).toContain("没有新增");
+  expect(app.texts()).toContain("编码：nihao");
+  await app.keyboard.press("ctrl+/");
+  expect(app.texts()).toContain("当前无法补查");
+  expect(app.texts()).toContain("focusLost calls: 1");
+  expect(app.texts()).toContain("processKey calls: 0");
+  await app.keyboard.press("a");
+  expect(app.texts()).not.toContain("当前无法补查");
+  expect(app.texts()).toContain("编码：nihaoa");
+});
+
 test("Workbench refreshes the mounted Dictionary summary after a live base switch", async () => {
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 700, host: { params: { dictionaryLibrary: {
@@ -317,6 +490,15 @@ test("Workbench uses L1 fallback on first-open capture failure and retries only 
   expect(app.texts()).toContain("processKey calls: 1");
 });
 
+test("a load error reported by the frame and by the host is shown once", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 700,
+    host: { params: { resourceError: true, infoError: "fixture resources unavailable" } },
+  });
+  expect(app.texts()).toContain("fixture resources unavailable");
+  app.dispose();
+});
+
 test("resource errors lock real keyboard and candidate selection", async () => {
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 700, host: { params: { resourceError: true } },
@@ -326,6 +508,93 @@ test("resource errors lock real keyboard and candidate selection", async () => {
   await app.press("你好");
   expect(app.texts()).toContain("编码：nihao");
   expect(app.texts()).toContain("已提交：—");
+});
+
+test("settings shows the application menus and runs their actions inside the window", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", locale: "zh-CN", width: 820, height: 600,
+    host: { params: { appRoot: true, reloadError: "菜单重载" } },
+  });
+  const settings = app.window("main");
+  expect(settings.state()?.contentBounds.size).toEqual({ width: 820, height: 600 });
+  expect(app.texts()).toContain("灵犀偏好设置");
+  expect(app.accessibility("role:toolbar[应用菜单]")?.name).toBe("应用菜单");
+  expect(app.accessibility("灵犀")?.name).toBe("灵犀");
+  await app.press("编辑");
+  expect(app.shows("复制")).toBe(true);
+  await app.keyboard.press("escape");
+  await app.press("灵犀");
+  expect(app.accessibility("role:menuitem[重新读取配置 Ctrl+R]")?.disabled).toBe(false);
+  await app.press("重新读取配置");
+  expect(app.texts()).toContain("配置加载失败：菜单重载");
+  await app.press("窗口");
+  await app.press("输入预览");
+  expect(app.window("input-preview").state()?.focused).toBe(true);
+  expect(app.texts()).toContain("灵犀输入预览");
+  expect(app.count("role:toolbar[应用菜单]")).toBe(1);
+  expect(app.count("id:灵犀输入预览")).toBe(1);
+  expect(app.count("id:灵犀输入预览 >> role:toolbar[应用菜单]")).toBe(0);
+  expect(app.count("id:灵犀偏好设置 >> role:toolbar[应用菜单]")).toBe(1);
+  expect(app.count("灵犀")).toBe(1);
+  await app.press("输入预览内容 >> 设置");
+  expect(settings.state()?.focused).toBe(true);
+});
+
+test("preview reload shortcut preserves the pending composition during controlled capture", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 820, height: 600,
+    host: { params: { controlledCapture: true, observeKeys: true }, handlers: { reloadConfig: null } },
+  });
+  expect(app.window("input-preview").state()?.focused).toBe(true);
+  expect(app.texts()).toContain("capture session: 1 active: true");
+  expect(app.texts()).toContain("编码：nihao");
+  await app.keyboard.press("ctrl+r");
+  expect(app.host.posts().filter((post) => post.name === "reloadConfig").length).toBe(1);
+  expect(app.window("input-preview").state()?.focused).toBe(true);
+  expect(app.texts()).toContain("processKey calls: 0");
+  expect(app.texts()).toContain("编码：nihao");
+  expect(app.texts()).toContain("已提交：—");
+});
+
+test("settings menus support the keyboard and retain all shortcuts at minimum size", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 780, height: 540,
+    host: { params: { appRoot: true, reloadError: "快捷键重载" } },
+  });
+  await app.keyboard.press("tab");
+  await app.keyboard.press("right");
+  await app.keyboard.press("right");
+  await app.keyboard.press("enter");
+  expect(app.shows("输入预览")).toBe(true);
+  await app.keyboard.press("down");
+  await app.keyboard.press("enter");
+  expect(app.window("input-preview").state()?.focused).toBe(true);
+  await app.window("input-preview").pressClose();
+  await app.keyboard.press("ctrl+shift+p");
+  expect(app.window("input-preview").state()?.focused).toBe(true);
+  await app.keyboard.press("ctrl+,");
+  expect(app.window("main").state()?.focused).toBe(true);
+  await app.keyboard.press("ctrl+r");
+  expect(app.texts()).toContain("配置加载失败：快捷键重载");
+  expect(app.window("main").state()?.contentBounds.size).toEqual({ width: 780, height: 540 });
+  expect(app.layout("id:preferences-page-scroll")?.clipped).toBe(false);
+  expect(app.layout("设置分类：关于")?.clipped).toBe(false);
+});
+
+test("the app opens its settings window, which owns the preview and saves when closed", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 820,
+    host: { params: { appRoot: true, observePersistence: true }, handlers: { persist: null } },
+  });
+  const settings = app.window("main");
+  expect(settings.state()?.visible).toBe(true);
+  await app.keyboard.press("ctrl+shift+p");
+  expect(app.window("input-preview").state()?.focused).toBe(true);
+  await app.keyboard.press("1");
+  await settings.pressClose();
+  expect(settings.state()).toBe(null);
+  expect(app.window("input-preview").state()).toBe(null);
+  expect(app.host.posts().filter((post) => post.name === "persist").length).toBe(1);
 });
 
 test("close button synchronously flushes pending learning persistence", async () => {

@@ -8,11 +8,15 @@ For the cross-platform boundary and target status, see [the platform architectur
 
 - Windows and PowerShell 5.1 or later.
 - Rust, Cargo, OpenSSL (`openssl.exe`, for the TLS test), and Inno Setup 6 (`ISCC.exe`) on `PATH`.
-- NSH 0.10.0, matching the exact `nsh-core` and `nsh-base` versions in `nsh/desktop/Cargo.toml`. Check the selected executable with `nsh --version`. The build script finds `nsh` on `PATH`, then falls back to `%LOCALAPPDATA%\nsh\bin\nsh.exe`.
+- NSH 0.12.0, matching the exact `nsh-core` and `nsh-base` versions in `nsh/desktop/Cargo.toml`. Check the selected executable with `nsh --version`. The build script finds `nsh` on `PATH`, then falls back to `%LOCALAPPDATA%\nsh\bin\nsh.exe`.
 - Set `LINGXI_DICTIONARY_CHANNEL_URL` to the published HTTPS dictionary channel in the build shell. The packaged app downloads dictionaries independently on first use; the installer does not contain dictionaries.
 - The official dictionaries at `core/data/out/base.lx` and `core/data/out/domain.lx` and the supplemental outputs needed by the tests. Generate missing outputs with the existing core workflow; these are development and test inputs only.
 
 ## System TSF candidate window
+
+Select Lingxi with `Win+Space`. Right-click Lingxi’s input-mode indicator in the taskbar and choose **灵犀偏好设置…** to open settings or bring the existing window to the front. Left-clicking the indicator switches language mode. After an upgrade, save work and reopen any editor still using the previous TSF library.
+
+The popup uses DirectWrite for text layout and Direct2D for drawing. On rendering failure it discards obsolete hit targets and measures again with GDI. The accessible name remains available to screen readers. In expanded horizontal mode, longer entries can span columns. Number labels follow the active row.
 
 When the TSF input method is installed, its horizontal candidate window uses the configured width in device-independent pixels (DIP), capped by the target monitor's work area. The collapsed list is a single measured row: **每行候选上限** caps how many candidates fit rather than forcing that many to appear. Use `[` / `↓` or the expand control to show more rows; use `]` / `↑` or the collapse control to return to one row. In the expanded list, the displayed numbers and number-key selection apply to the active row only. `-` / `=` page through candidates when enabled in **翻页键**. Vertical layout uses one column, and **每页候选上限** caps the number of candidates per page. Both labels refer to the same stored setting, so switching orientation preserves the chosen value.
 
@@ -37,27 +41,167 @@ The script resolves the repository from its own location, so invoking it by abso
 
 The interactive installer defaults to **all users** (`%ProgramFiles%\lingxi`, elevation required) and offers **current user** (`%LOCALAPPDATA%\Programs\lingxi` by default, no elevation). For an existing Lingxi installation, run the new installer and select the same scope and directory; do not uninstall first. Cross-scope upgrades are not supported. Neither mode moves configuration, learning data, or dictionaries out of the current user's `%APPDATA%\Lingxi`. The separate legacy diagnostic `lingxi-desktop` build is not an upgrade target. The script prints the installer and portable executable paths; it does not sign the installer.
 
+Without `-SignedTsfPayload` the build warns that the installer lacks the Lingxi system keyboard. Such an installer refuses to upgrade an installation that has the keyboard and says so; do not hand it to users who installed for all users.
+
 The **all-users** upgrade requires a signed TSF payload. Build it from the same checkout into a new directory using an x64 Visual Studio Developer shell with the Windows SDK installed:
 
 ```powershell
 .\nsh\desktop\scripts\build-windows-tsf-payload.ps1 -OutputDirectory C:\Temp\lingxi-tsf-new
 ```
 
-The script uses the TSF lockfile and a private Cargo target directory. Choose a signing workflow below before compiling Setup. In both workflows, sign `lingxi_windows_tsf.dll` and `lingxi-tsf-register.exe` in the reported `payload` directory in place with the same signer. Never substitute previously signed binaries. Generate the installer manifest **after** signing the payload, and verify the hashes of the embedded files against that manifest.
+The script uses the TSF lockfile and a private Cargo target directory. Until Lingxi has a publicly trusted signing certificate, follow [the current standard procedure](#current-standard-self-signed-installer). In both signing workflows, sign `lingxi_windows_tsf.dll` and `lingxi-tsf-register.exe` in the reported `payload` directory in place with the same signer. Never substitute previously signed binaries. Generate the installer manifest **after** signing the payload, and verify the hashes of the embedded files against that manifest.
 
 ### Release installer: no manual certificate import
+
+This workflow applies once Lingxi has a publicly trusted signing certificate. Update this README when that happens: the self-signed procedure below then stops being the standard one.
 
 Use a publicly trusted Windows Authenticode signer (for example, [Microsoft Artifact Signing Public Trust](https://learn.microsoft.com/azure/artifact-signing/concept-trust-models)) and an RFC 3161 timestamp. Sign and timestamp both TSF payload files before running `build-windows.ps1 -SignedTsfPayload C:\Temp\lingxi-tsf-new\payload` with the published HTTPS dictionary channel. Sign and timestamp `lingxi-setup.exe` **after** its final compilation; signing Setup alone does not make the files it embeds trusted.
 
 Before calling the package release-ready, run `signtool verify /pa /tw /v` on Setup and on both TSF files extracted from Setup. Require exit code 0 and a valid timestamp for each. Record the final signed Setup hash and test an all-users install on a representative clean Windows account or machine **without** importing a Lingxi or QA root. Confirm that Setup's signature preflight and TSF activation both pass. If the public signer, dictionary channel, or clean-target verification is missing, do not promote a local package to a release.
 
-### Local QA installer: start it only with scoped trust
+### Current standard: self-signed installer
 
-A self-signed payload is for local testing only. Use a separate output directory such as `lingxi-local-qa-<commit>` and label the executable `lingxi-local-qa-setup.exe` when handing it off. Keep the public `.cer`, expected signer thumbprint, and SHA-256 hashes of Setup and both signed payload files with the QA receipt. Do not include the private key or distribute the package as a release.
+There is no publicly trusted signing certificate yet, so this is the standard way to build and install the all-users version during development. It was used on 2026-12-28 to upgrade an all-users 1.0.0 installation to 26.12.27 (`2132ec1d`). The package is for our own machines only; never publish it or hand it to other users.
 
-1. Before launching Setup (interactive **or** silent), verify the Setup hash and the two embedded payload hashes, confirm both embedded signatures identify the recorded signer, and verify the `.cer` thumbprint and expiry. Ask for explicit authorization for this exact certificate before changing trust. If authorization is absent or the certificate has expired, stop; do not open the raw QA executable as a substitute.
-2. From the installing interactive Windows account, temporarily import **only** the approved certificate into `Cert:\CurrentUser\Root`. Keep machine trust and Windows security policy unchanged. Run `Get-AuthenticodeSignature` on both verified payload files and require `Status = Valid` and the expected signer thumbprint on each **before** starting Setup. If either check fails, do not launch Setup.
-3. Launch Setup in the existing installation scope and keep the same trust in place until Setup exits. On success, compare the installed desktop and active TSF DLL with the build hashes. Whether Setup succeeds, fails, or is cancelled, remove only the trust entry added for this run and verify it is gone. Do not reuse an old authorization for a different signer.
+Rules that hold for every run:
+
+- Build and test on the test machine first. Install on a machine in daily use only after its owner approves this exact certificate, identified by its thumbprint. An approval does not carry over to another certificate.
+- Trust the certificate only in `Cert:\CurrentUser\Root`, only while it is needed. Never add it to the machine store and never change Windows security policy.
+- Keep the private key on the build machine. It is not exportable and is deleted after the build.
+- Cloned virtual machines can share a host name. Before changing anything over SSH, check `(Get-CimInstance Win32_ComputerSystemProduct).UUID`.
+
+#### 1. Build and sign
+
+The standard build runs on GitHub: follow [the App build steps](../../distribution/app-release.md), download the `windows-x64-selfsigned` artifact and continue with [step 2](#2-try-the-upgrade-on-the-test-machine). Its folder has the same layout as `$qa` below, the run summary shows the certificate thumbprint, and the private key is discarded with the runner. Build by hand as follows only when GitHub is unavailable.
+
+Use the logged-on desktop session of the test machine, because two desktop tests open Explorer. In an x64 Visual Studio Developer PowerShell, from the repository root, choose a new output directory and build the payload:
+
+```powershell
+$version = '26.12.27'   # the version in nsh/desktop/nsh.json
+$out = 'C:\Temp\lingxi-tsf-new'
+$qa = "C:\Temp\lingxi-local-qa-$(git rev-parse --short=8 HEAD)"
+.\nsh\desktop\scripts\build-windows-tsf-payload.ps1 -OutputDirectory $out
+```
+
+Create a certificate that expires after 14 days and sign both payload files with it:
+
+```powershell
+$files = 'lingxi_windows_tsf.dll', 'lingxi-tsf-register.exe'
+$null = New-Item -ItemType Directory $qa
+$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Lingxi local QA $version" `
+    -CertStoreLocation Cert:\CurrentUser\My -KeyAlgorithm RSA -KeyLength 3072 -HashAlgorithm SHA256 `
+    -KeyExportPolicy NonExportable -NotAfter (Get-Date).AddDays(14)
+$null = Export-Certificate -Cert $cert -FilePath "$qa\lingxi-local-qa.cer"
+foreach ($f in $files) { $null = Set-AuthenticodeSignature "$out\payload\$f" $cert -HashAlgorithm SHA256 }
+$cert.Thumbprint
+```
+
+The build accepts the payload only when both signatures are `Valid`, so trust the certificate on the build machine. Compare the thumbprint in the Windows warning with the one printed above before choosing **Yes**:
+
+```powershell
+certutil.exe -user -addstore Root "$qa\lingxi-local-qa.cer"
+foreach ($f in $files) { (Get-AuthenticodeSignature "$out\payload\$f").Status }   # Valid, twice
+```
+
+Build Setup. This runs all tests and can take more than an hour, so do not put a short time limit on it:
+
+```powershell
+$env:LINGXI_DICTIONARY_CHANNEL_URL = 'https://raw.githubusercontent.com/rootazero/Lingxi/dictionary-channel/channels/stable.json'
+.\nsh\desktop\scripts\build-windows.ps1 -SignedTsfPayload "$out\payload"
+```
+
+The last line must be `System keyboard: included, signed by <thumbprint>`. A warning that the installer lacks the system keyboard means the package cannot upgrade an all-users installation; do not hand it over.
+
+Collect the package and record its hashes:
+
+```powershell
+Copy-Item .\nsh\desktop\.nsh\out\lingxi-setup.exe "$qa\lingxi-local-qa-setup.exe"
+Copy-Item "$out\payload" "$qa\payload" -Recurse
+$hashes = foreach ($f in 'lingxi-local-qa-setup.exe', 'lingxi-local-qa.cer', "payload\$($files[0])", "payload\$($files[1])") {
+    [pscustomobject]@{ Name = $f; Hash = (Get-FileHash "$qa\$f").Hash }
+}
+$hashes | Export-Csv "$qa\hashes.csv" -NoTypeInformation
+$hashes | Format-List
+```
+
+Keep the printed hashes and thumbprint outside the package folder as well, for example in the handoff message.
+
+#### 2. Try the upgrade on the test machine
+
+A fresh install is not enough: a package without the system keyboard installs cleanly and fails only when it upgrades. Install the previous version for all users on a clean test machine. Record the registered TSF DLL path and hash, and create test settings and learning data. Start Lingxi and leave it running during [step 3](#3-install). For 26.12.28, verify that the process is alive even though the settings window is hidden. Check that:
+
+- the old process exits normally, Setup exits with code 0, and the log shows successful `begin`, `verify` and `commit` operations without a leftover recovery directory;
+- the registered DLL matches the signed payload by hash and the input method appears once;
+- the new version shows “灵犀偏好设置”, the preview opens from the menu and with `Ctrl+Shift+P`, and closing settings ends the app;
+- `%APPDATA%\Lingxi` is unchanged by Setup, and the app opens the existing dictionaries without an error;
+- typing in Notepad works, including an auxiliary code when that changed. The candidate window appears only in a connected, unlocked desktop session, so keep the remote desktop window open.
+
+Afterwards uninstall the test version. Once the package is built and tested, delete the certificate and its key from the build machine:
+
+```powershell
+certutil.exe -user -delstore Root $cert.Thumbprint
+Remove-Item "Cert:\CurrentUser\My\$($cert.Thumbprint)" -DeleteKey
+```
+
+#### 3. Install
+
+Copy the whole package folder to the target machine. For a routine install, quit Lingxi. For the running upgrade test in step 2, leave it open. Open a normal PowerShell window, **not** as administrator, under the account that uses Lingxi. Enter the approved thumbprint and check the package. Any error means stop:
+
+```powershell
+$qa = "$HOME\Desktop\lingxi-local-qa-2132ec1d"
+$thumb = '<approved thumbprint>'
+$payload = "$qa\payload\lingxi_windows_tsf.dll", "$qa\payload\lingxi-tsf-register.exe"
+foreach ($h in Import-Csv "$qa\hashes.csv") { if ((Get-FileHash "$qa\$($h.Name)").Hash -ne $h.Hash) { throw "Changed file: $($h.Name)" } }
+$cer = New-Object Security.Cryptography.X509Certificates.X509Certificate2 "$qa\lingxi-local-qa.cer"
+$now = Get-Date
+if ($cer.Thumbprint -ne $thumb -or $now -lt $cer.NotBefore -or $now -ge $cer.NotAfter) { throw 'Wrong certificate or outside validity period' }
+if (Test-Path "Cert:\CurrentUser\Root\$thumb") { throw 'Already trusted. Stop and preserve the existing trust.' }
+foreach ($f in $payload) { if ((Get-AuthenticodeSignature $f).SignerCertificate.Thumbprint -ne $thumb) { throw "Wrong signer: $f" } }
+'Package verified'
+```
+
+Also compare the Setup hash with the one in the handoff message. Trust the certificate, checking the thumbprint in the warning before choosing **Yes**. Both files must then be `Valid`; otherwise skip Setup and go to the removal step:
+
+```powershell
+certutil.exe -user -addstore Root "$qa\lingxi-local-qa.cer"
+foreach ($f in $payload) { (Get-AuthenticodeSignature $f).Status }   # Valid, twice
+```
+
+Run Setup and approve the administrator prompt:
+
+```powershell
+$setup = Start-Process "$qa\lingxi-local-qa-setup.exe" -ArgumentList '/ALLUSERS', "/LOG=`"$qa\setup.log`"" -PassThru
+$setup.WaitForExit()
+"Setup exit code: $($setup.ExitCode)"   # 0
+```
+
+Do not use `Start-Process -Wait`: it also waits for the Lingxi app that Setup opens at the end, so the next step would not run until that app is closed. For an unattended install add `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`, and always name the scope: without `/ALLUSERS` or `/CURRENTUSER`, Setup installs for all users.
+
+**Remove only the trust added in this step, whether Setup succeeded, failed or was cancelled**, and choose **Yes** when Windows asks. The last line must be `False`:
+
+```powershell
+certutil.exe -user -delstore Root $thumb
+Test-Path "Cert:\CurrentUser\Root\$thumb"   # False
+```
+
+Check the result. Expect the new version and `True`:
+
+```powershell
+(Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\dev.nsh.lingxi.desktop_is1').DisplayVersion
+$dll = (Get-Item 'HKLM:\Software\Classes\CLSID\{E5E8DD65-01DD-4282-8054-986A076CDDA8}\InprocServer32').GetValue('')
+(Get-FileHash $dll).Hash -eq (Get-FileHash $payload[0]).Hash
+```
+
+Apps that were already open keep the old keyboard until they are restarted or you sign out.
+
+#### When Setup refuses
+
+| Message | Cause | What to do |
+| --- | --- | --- |
+| `This Setup does not include the Lingxi system keyboard …` | The package was built without `-SignedTsfPayload` | Rebuild from step 1 |
+| `Setup could not verify ownership …` | Packages built before `2132ec1d` also show this when they lack the system keyboard; otherwise the existing registration does not match the installation | Check the build output first, then inspect the registration. Do not uninstall |
+| `Lingxi is already installed for a different scope …` | The chosen scope differs from the existing one | Restart Setup with the existing scope |
+| `A Lingxi file that Setup must replace is in use …` | Setup asks a running Lingxi to save and exit by itself. Another program holds the file, or Lingxi did not exit; packages up to 26.12.28 never ask it, and 26.12.27 and 26.12.28 run without a visible window | Close the program that the Setup log names. For an invisible Lingxi, end `lingxi.exe` in Task Manager. Then retry |
 
 **If Setup says “Windows does not trust the Lingxi keyboard signature, or could not verify it,”** cancel Setup. Check `Get-AuthenticodeSignature` for **both** embedded files under the installing account. Reopening a QA executable after its temporary trust was removed is expected to fail: the embedded signatures are still present but the signing chain is no longer trusted. To test again, start a new scoped QA run, or use a publicly trusted release installer. Do not weaken or skip the signature check, change scopes to avoid it, or uninstall a working copy. A preflight rejection does not change application files.
 
@@ -279,7 +423,7 @@ The current packaged Windows release was built from source `b144a0227c3f5120a2e5
 
 Fix-round settings evidence used BOM-free config writes, actual UI clickable points, isolated child `APPDATA`, and owned HWND checks. It asserted UI and disk values for Shift/Control/Caps Lock/disabled, Chinese and English punctuation widths, and smart punctuation; restart/reload, wrong-type JSON, and applied-unsaved save-error behavior all passed. The machine record is `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix1-settings-pass3/settings.json`.
 
-Release semantic evidence passed six bounded synthetic-input cases, and the existing native-controls record passed six L1 navigation/raw-commit cases. Width evidence captured actual PNGs at 2000×1600 and 1280×1600 physical client sizes at 192 DPI, including long-path dictionary content and a real save-error surface. Records and screenshots are indexed by the [modes and platform keys verification](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md) and detailed [Task 4 report](../../.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-report.md).
+Release semantic evidence passed six bounded synthetic-input cases, and the existing native-controls record passed six L1 navigation/raw-commit cases. Width evidence captured actual PNGs at 2000×1600 and 1280×1600 physical client sizes at 192 DPI, including long-path dictionary content and a real save-error surface. Records and screenshots are indexed by the [modes and platform keys verification](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md) and detailed Task 4 report (local archive `.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-report.md`).
 
 
 ### Modes and platform-key verification (2026-11-15, fix round 2)
@@ -322,7 +466,7 @@ The current Windows package remains in progress. Package identity is recorded at
 
 The current package punctuation matrix remains 10/12 PASS: `cn-url` and `cn-email` are still FAIL. A fresh source-only actual-host fixture at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix4-production-host-trace-round4-url-email/trace.jsonl` drove both cases with Chinese mode, halfwidth punctuation, smart punctuation enabled, and CapsLock false. The 216-line/49,540-byte trace records the actual `NshWindow`, production component availability, shared conversion, and DesktopHost. It reaches the URL/email prefixes, then shows the first `a`/`x` continuation arriving unchanged through component/shared conversion while DesktopHost has empty structured context and creates Chinese candidates; subsequent periods commit `啊.`/`月.`. This is a concrete runtime RED, not an exact package PASS. The earlier 7,483-byte CapsLock-stalled trace remains preserved separately and is not counted as URL/email evidence.
 
-The package build/test evidence is reused from the unchanged current package: Windows groups 3 + 15 + 22 + 21 + 20 + 17 passed, NSH 88/88 passed, and the release host timing record has 201 samples with P50/P95/P99/max `1.207300/1.358200/1.808400/1.882100 ms`, excluding NSH rendering. Physical keyboard F, alternate layout, real-screen ≤20 ms P95, startup I/O, Preferences keyboard accessibility, unknown/dead/IME, full punctuation semantics, and installer/signing gates remain open. See the [current modes and platform keys verification](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md) and [Task 4 recovery report](../../.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-fix4-report.md) for evidence paths and limits.
+The package build/test evidence is reused from the unchanged current package: Windows groups 3 + 15 + 22 + 21 + 20 + 17 passed, NSH 88/88 passed, and the release host timing record has 201 samples with P50/P95/P99/max `1.207300/1.358200/1.808400/1.882100 ms`, excluding NSH rendering. Physical keyboard F, alternate layout, real-screen ≤20 ms P95, startup I/O, Preferences keyboard accessibility, unknown/dead/IME, full punctuation semantics, and installer/signing gates remain open. See the [current modes and platform keys verification](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md) and Task 4 recovery report (local archive `.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-fix4-report.md`) for evidence paths and limits.
 
 ### Current Task 4 source correction (2026-11-15, Shift-prefix fix)
 
@@ -332,7 +476,7 @@ The corrected canonical build used process-local `CARGO_TARGET_DIR=C:\Temp\lingx
 
 The current owned-window/UIA punctuation matrix at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix4-current-release-punctuation-o/punctuation-matrix.json` passes **12/12** with child-only APPDATA and synthetic SendKeys/keybd_event input. It records `capsInitial=false` and `capsRestored=true`; `cn-url` commits `https://a.com` and `cn-email` commits `x@y.com`. Current-source release host timing at `C:/Temp/lingxi-nsh-modes-keys-20261114/task4/task4-fix4-current-host-perf-5f107314.log` is 201 samples, P50/P95/P99/max **1.206500/1.319600/1.883300/2.030600 ms**, excluding NSH rendering.
 
-This scoped fix does not close physical keyboard F, alternate layout, full Preferences keyboard accessibility, startup I/O, historical real-screen ≤20 ms P95, unknown/dead/IME, broader modifier/punctuation, installer/signing, or non-Windows gates. Milestone B remains incomplete. The full evidence is in the [updated verification record](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md) and [updated Task 4 fix4 report](../../.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-fix4-report.md).
+This scoped fix does not close physical keyboard F, alternate layout, full Preferences keyboard accessibility, startup I/O, historical real-screen ≤20 ms P95, unknown/dead/IME, broader modifier/punctuation, installer/signing, or non-Windows gates. Milestone B remains incomplete. The full evidence is in the [updated verification record](../../docs/superpowers/verification/2026-11-14-nsh-modes-keys.md) and updated Task 4 fix4 report (local archive `.superpowers/sdd/2026-11-14-nsh-modes-keys/task-4-fix4-report.md`).
 
 ## Dictionary and learning verification (2026-11-15)
 
@@ -342,10 +486,10 @@ The historical package identity and native records are retained at `C:/Temp/ling
 
 The required `cargo run --manifest-path platform-only/windows/Cargo.toml --release --example l1_perf` command, plus a larger-stack release rerun and a debug rerun, ended with Windows `STATUS_STACK_OVERFLOW` before samples. No P50/P95/P99/max metric is claimed. The detailed historical gate matrix and exact command outcomes are in [the Task 5 verification record](../../docs/superpowers/verification/2026-11-15-nsh-dictionary-learning.md).
 
-The follow-up Task 5 continuation exercises these native dialogs and records both the original source package and an explicitly authorized, narrowly scoped correction with separate evidence. Its test evidence reproduces and fixes stale maintenance views after idle adoption. See the [continuation execution report](../../.superpowers/sdd/2026-11-15-nsh-dictionary-learning/task-5-continuation-report.md); this pointer does not supersede any unresolved acceptance gate above.
+The follow-up Task 5 continuation exercises these native dialogs and records both the original source package and an explicitly authorized, narrowly scoped correction with separate evidence. Its test evidence reproduces and fixes stale maintenance views after idle adoption. See the continuation execution report (local archive `.superpowers/sdd/2026-11-15-nsh-dictionary-learning/task-5-continuation-report.md`); this pointer does not supersede any unresolved acceptance gate above.
 
 ### Current package reconciliation (2026-11-19)
 
 Current product source `a14c36600f322da0188b7967979c25a432b25525` contains a one-line heap allocation for the 1 MiB `copy_bounded` buffer. The exact source passed Release all-targets **261/0/1**, explicit NSH **124/124**, and host-only Release `l1_perf` P50/P95/P99/max **1.301500 / 1.472600 / 1.836300 / 2.176800 ms** (20 warmups/201 samples, no NSH rendering). The unchanged official build script produced a package after a retained OpenSSL child-PATH fixture correction; all 11 payloads match their ZIP entries. ZIP SHA-256 is `9547ca7b0fdc22076d7e07cc030e59a5b3e6f89bdb8d39855a8bfe835337147c`.
 
-The fixed package passed a bounded real native-dialog import smoke (5/5), retained inactive-import semantics and a byte-identical private dictionary, and recorded owned 192-DPI wide/narrow captures. Complete parent-pinned native behavior, the exact delta and current package are mapped separately in [the verification record](../../docs/superpowers/verification/2026-11-15-nsh-dictionary-learning.md) and [Task 5 report](../../.superpowers/sdd/2026-11-15-nsh-dictionary-learning/task-5-report.md). Native capture/#19, physical keyboard F, installer/signing, startup/import I/O and NSH rendering latency remain open; no PMv2 claim is made for the capture runner.
+The fixed package passed a bounded real native-dialog import smoke (5/5), retained inactive-import semantics and a byte-identical private dictionary, and recorded owned 192-DPI wide/narrow captures. Complete parent-pinned native behavior, the exact delta and current package are mapped separately in [the verification record](../../docs/superpowers/verification/2026-11-15-nsh-dictionary-learning.md) and Task 5 report (local archive `.superpowers/sdd/2026-11-15-nsh-dictionary-learning/task-5-report.md`). Native capture/#19, physical keyboard F, installer/signing, startup/import I/O and NSH rendering latency remain open; no PMv2 claim is made for the capture runner.

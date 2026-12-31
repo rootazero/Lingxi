@@ -54,6 +54,11 @@ final class TranslationExecutor {
         }
     }
 
+    func drain() async {
+        await wake?.value
+        for request in requests.values { await request.value }
+    }
+
     func cancelAll() {
         wake?.cancel(); wake = nil
         requests.values.forEach { $0.cancel() }

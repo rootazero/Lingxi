@@ -305,7 +305,7 @@ class IOSInputsTests(unittest.TestCase):
         root = self.fixture()
         for relative in ["apple/ios/Sources/LingxiIOSAI/IOSBoundedURLSessionTransport.swift",
                          "apple/ios/Sources/LingxiIOSVoice/IOSVoiceAdapters.swift",
-                         "apple/shared/Sources/LingxiAIShared/OfficialCloudProvider.swift"]:
+                         "apple/shared/Sources/LingxiAIShared/CloudEndpoint.swift"]:
             path = root / relative
             original = path.read_text()
             for symbol in ["import Security", "SecItemAdd()", "Keychain()",
@@ -317,7 +317,7 @@ class IOSInputsTests(unittest.TestCase):
             path.write_text(original)
 
     def test_capability_symbols_are_target_aware_without_banning_pure_contract_names(self) -> None:
-        self.module.verify_symbols("LanguageModelProvider OfficialCloudProvider")
+        self.module.verify_symbols("LanguageModelProvider CloudEndpoint")
         self.module.verify_symbols("_AVAudioEngine Speech.framework", recording=True)
         self.module.verify_symbols("_OBJC_CLASS_$_NSURLSession", network=True)
         for symbol in ["Security.framework", "_SecItemCopyMatching", "_UIPasteboard"]:

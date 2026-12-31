@@ -21,13 +21,20 @@ $targetDirectory = Join-Path $output 'cargo-target'
 $targetTriple = 'x86_64-pc-windows-msvc'
 $payload = Join-Path $output 'payload'
 
-Push-Location -LiteralPath $output
+# Cargo runs inside the repository so that rust-toolchain.toml selects the compiler.
+Push-Location -LiteralPath $repositoryRoot
 try {
     # A fresh Cargo target avoids taking a DLL from another checkout or from
     # a previous diagnostic build. Build without the local-diagnostic feature.
     & $cargo build --locked --release --manifest-path $manifest --target-dir $targetDirectory --target $targetTriple --lib
     if ($LASTEXITCODE -ne 0) { throw "TSF build failed with exit code $LASTEXITCODE." }
+}
+finally {
+    Pop-Location
+}
 
+Push-Location -LiteralPath $output
+try {
     $registrarSource = Join-Path (Split-Path $manifest) 'installer\register.cpp'
     & $compiler.Source /nologo /std:c++17 /W4 /WX /EHsc /MT $registrarSource /Fe:lingxi-tsf-register.exe ole32.lib uuid.lib
     if ($LASTEXITCODE -ne 0) { throw "TSF registrar build failed with exit code $LASTEXITCODE." }

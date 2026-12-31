@@ -9,7 +9,7 @@ private final class RevisionBox { var value: UInt64? = 1 }
 
 @MainActor struct IOSAIProviderRuntimeTests {
     @Test(arguments: ["unknown", "inactive", "secure", "fullAccess", "epoch", "session", "activation", "generation",
-                      "master", "l2", "privacy", "origin", "scope", "revoked", "zeroConsent", "missingConsent",
+                      "master", "l2", "privacy", "origin", "port", "path", "query", "wrongTarget", "scope", "revoked", "zeroConsent", "missingConsent",
                       "configRevision", "privacyRevision", "deadline", "localPrivacy", "endpoint", "model", "identity", "scheme", "unknownProvider"])
     func rejectionNeverReadsKeyOrStartsTransport(reason: String) async throws {
         var configChanges: [String: Any] = [:]
@@ -31,6 +31,12 @@ private final class RevisionBox { var value: UInt64? = 1 }
             configChanges["l2Consent"] = ["origin": reason == "origin" ? "https://api.minimaxi.com" : "https://api.deepseek.com",
                 "fieldScope": reason == "scope" ? "expanded" : IOSAIProviderRuntime.l2FieldScope,
                 "policyRevision": reason == "zeroConsent" ? 0 : 7, "granted": reason != "revoked"]
+        case "port": configChanges["cloudEndpoint"] = "https://api.deepseek.com:8443/v1"
+        case "path": configChanges["cloudEndpoint"] = "https://api.deepseek.com/team"
+        case "query": configChanges["cloudEndpoint"] = "https://api.deepseek.com/v1?version=2"
+        case "wrongTarget":
+            configChanges["l2Consent"] = ["origin": "https://api.deepseek.com", "fieldScope": IOSAIProviderRuntime.l2FieldScope,
+                "target": "https://api.deepseek.com/team/chat/completions", "policyRevision": 7, "granted": true]
         case "missingConsent": configChanges["l2Consent"] = NSNull()
         case "configRevision": r = request(configRevision: 9)
         case "privacyRevision": r = request(privacyRevision: 9)
@@ -321,6 +327,44 @@ private final class RevisionBox { var value: UInt64? = 1 }
         #expect(try await runtime.run(request()).words.count == 1)
         #expect(runtime.availability.cloud == .available)
         #expect(runtime.availability.local == .unavailable("deviceNotEligible"))
+    }
+
+    @Test func interruptedAppSaveRejectsCloudResultAndNewWorkButAllowsLocal() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(configuration())
+        let activation = store.loadForActivation()
+        let signal = try #require(activation.liveSignal)
+        let transport = OfflineTransport(response: try wrapped())
+        transport.operation.suspended = true
+        let local = OfflineLocal()
+        let runtime = IOSAIProviderRuntime(clock: { 100 }, transport: transport, localBackend: local,
+            liveContext: { context() }, configurationRevision: { signal.currentCloudRevision() })
+        runtime.update(configuration: activation.configuration, context: context())
+        let task = Task { try await runtime.run(request()) }
+        await settle { transport.operation.wait != nil }
+        #expect(transport.operation.starts == 1)
+        let marker = directory.appendingPathComponent(".lingxi-cloud-changing")
+        try Data().write(to: marker)
+        transport.operation.release()
+        await #expect(throws: IOSAIProviderError.admissionDenied) { try await task.value }
+        transport.operation.suspended = false
+        runtime.update(configuration: activation.configuration, context: context())
+        await #expect(throws: IOSAIProviderError.admissionDenied) { try await runtime.run(request()) }
+        #expect(transport.operation.starts == 1)
+        let offline = try configuration(["provider": "local"])
+        runtime.update(configuration: offline, context: context())
+        _ = try await runtime.run(request(privacy: .local, privacyRevision: offline.l2PrivacyRevision))
+        #expect(local.calls == 1)
+        _ = try store.mutate { try $0.withCloudSettings(endpoint: $0.cloudEndpoint, model: "changed", key: .keep) }
+        #expect(FileManager.default.fileExists(atPath: marker.path))
+        let updated = store.loadForActivation()
+        #expect(updated.liveSignal?.currentCloudRevision() == nil)
+        _ = try store.resumeCloud(confirmed: updated.configuration)
+        #expect(!FileManager.default.fileExists(atPath: marker.path))
+        #expect(updated.liveSignal?.currentCloudRevision() == updated.configuration.behaviorRevision)
+        #expect(signal.currentRevision() == nil)
     }
 
     @Test func externalCloudConfigurationRevisionCancelsStaleAdmission() async throws {

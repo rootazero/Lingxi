@@ -301,6 +301,8 @@ pub(crate) struct LxHostInner {
     /// L2 promotion 的**唯一**展示投影表（`None` = 走原始 L1 基线）。
     /// 它不写 `display_to_base` / `mixed_v2_active`，因此 L2 注册与 mixed_v2 语义不变。
     l2_projection: Option<l2_promotion::L2PromotionProjection>,
+    /// 最近发布的帧是否使用提升槽位。撤销投影不代表宿主已刷新。
+    published_projection: bool,
     /// 已被 gate 授予、尚未 apply 的 promotion（每输入最多 apply 一次）。
     l2_pending_promotion: Option<l2_promotion::PendingPromotion>,
     /// 投影 `display_revision` 单调计数器（0 = 从未分配，永不复用）。
@@ -335,6 +337,7 @@ pub(crate) struct LxHostInner {
 pub mod auxiliary;
 mod l2;
 mod local_context_score;
+mod local_decode;
 pub mod resources;
 pub(crate) mod selection_intent;
 pub use selection_intent::{
@@ -721,6 +724,7 @@ impl LxHostInner {
         frame.has_more = end < total;
         let engine = &self.engine;
         let store = &mut self.store;
+        self.published_projection = self.l2_projection.is_some();
         Ok(store.publish(
             &frame,
             self.session_id,
@@ -1560,6 +1564,7 @@ unsafe fn create_impl_with_domain(
         pending_navigation: None,
         trusted_targets: Vec::new(),
         l2_projection: None,
+        published_projection: false,
         l2_pending_promotion: None,
         projection_revision_floor: 0,
         projection_stable_id_floor: 0,
@@ -1909,6 +1914,7 @@ fn process_decoded(
             inner.view_limit = 0;
             let generation = inner.generation;
             let session_id = inner.session_id;
+            inner.published_projection = false;
             let frame = inner.store.clear_with(session_id, generation, 0, 0);
             // 复位帧同样是「当前代」的发布结果：侧视图必须冻结本次复位的空辅助段状态
             // （空码、零行、当前 generation、当前 flags），否则同代 `auxiliary_view`
@@ -1917,6 +1923,14 @@ fn process_decoded(
                 .auxiliary
                 .freeze(&inner.engine, &Frame::default(), generation, 0, 0);
             Ok(frame)
+        }
+        DecodedEvent::Space { .. }
+        | DecodedEvent::Select { .. }
+        | DecodedEvent::MoveSelection { delta: 0, .. }
+            if inner.published_projection && !inner.projection_active() =>
+        {
+            // 旧槽位不再有效。只重发 L1，不按旧下标选词，也不冻结刚派发的后续请求。
+            inner.publish()
         }
         DecodedEvent::MoveSelection { delta, .. } => {
             // 任意导航都冻结迟到的 apply（即使本次没有真正移动）。

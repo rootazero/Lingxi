@@ -695,18 +695,28 @@ pub struct DesktopInfoObject {
     pub scheme_code: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, JsObject)]
+#[derive(Clone, PartialEq, JsObject)]
 pub struct AiCloudConsentObject {
     pub origin: String,
+    pub target: Option<String>,
     pub policy_revision: u64,
     pub field_scope: String,
     pub granted: bool,
+}
+
+impl std::fmt::Debug for AiCloudConsentObject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiCloudConsentObject")
+            .field("cloud_origin", &lingxi_windows::ai::cloud_origin(&self.origin))
+            .finish_non_exhaustive()
+    }
 }
 
 impl From<CloudConsentRecord> for AiCloudConsentObject {
     fn from(consent: CloudConsentRecord) -> Self {
         Self {
             origin: consent.origin,
+            target: consent.target,
             policy_revision: consent.policy_revision,
             field_scope: consent.field_scope,
             granted: consent.granted,
@@ -721,7 +731,7 @@ pub enum AiResponseSpeedObject {
     Deep,
 }
 
-#[derive(Debug, Clone, PartialEq, JsObject)]
+#[derive(Clone, PartialEq, JsObject)]
 pub struct AiPreferencesObject {
     pub master_enabled: bool,
     pub l2_enabled: bool,
@@ -735,6 +745,14 @@ pub struct AiPreferencesObject {
     pub response_speed: AiResponseSpeedObject,
     pub has_cloud_key: bool,
     pub cloud_consent: Option<AiCloudConsentObject>,
+}
+
+impl std::fmt::Debug for AiPreferencesObject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AiPreferencesObject")
+            .field("cloud_origin", &lingxi_windows::ai::cloud_origin(&self.cloud_endpoint))
+            .finish_non_exhaustive()
+    }
 }
 
 impl From<AiPreferencesView> for AiPreferencesObject {
@@ -1011,6 +1029,19 @@ impl DesktopHost {
         self.host.ai_preferences().into()
     }
 
+    /// Resolve the destination with the same parser used by WinHTTP.
+    pub fn cloud_check_target(&self, endpoint: String, models: bool) -> String {
+        use lingxi_windows::ai::{cloud_completion_endpoint, cloud_models_endpoint};
+        if models { cloud_models_endpoint(&endpoint) } else { cloud_completion_endpoint(&endpoint) }
+            .unwrap_or_default()
+    }
+    pub async fn check_cloud(this: Instance<Self>, input: ai_bridge::CloudCheckInput) -> ai_bridge::CloudCheckResult {
+        ai_bridge::check_cloud(this, input).await
+    }
+    pub fn cancel_cloud_check(&mut self) {
+        ai_bridge::cancel_check(self);
+    }
+
     /// Saves AI settings through the native config store; the API key is write-only.
     pub fn configure_ai(&mut self, update: AiSettingsUpdateObject) -> AiSettingsResultObject {
         let provider = match update.provider.as_str() {
@@ -1060,8 +1091,8 @@ impl DesktopHost {
     }
 
     /// Grants only the saved endpoint and exact purpose, separately from key saving.
-    pub fn set_cloud_consent(&mut self, scope: String, granted: bool) -> AiSettingsResultObject {
-        ai_bridge::consent(&mut self.host, &scope, granted)
+    pub fn set_cloud_consent(&mut self, scope: String, granted: bool, target: String) -> AiSettingsResultObject {
+        ai_bridge::consent(&mut self.host, &scope, granted, &target)
     }
     /// Read-only service and native output preview projection.
     pub fn ai_state(&mut self) -> ai_bridge::AiStateObject {
@@ -1069,7 +1100,16 @@ impl DesktopHost {
     }
     /// No host borrow or FFI handle crosses the await/worker boundary.
     pub async fn advance_ai(this: Instance<Self>) -> ai_bridge::AiStateObject {
-        ai_bridge::advance(this).await
+        ai_bridge::advance(this, None).await
+    }
+    /// Resolve the native action synchronously before the UI presents feedback.
+    pub fn begin_manual_l2(&mut self, generation: u64) -> Option<u32> {
+        self.revalidate_workbench_target();
+        self.ai.begin_manual_l2(&mut self.host, generation)
+    }
+    /// Only a fresh dispatch needs to start and await the shared provider path.
+    pub async fn manual_l2(this: Instance<Self>, generation: u64, request: String) -> ai_bridge::AiStateObject {
+        ai_bridge::advance(this, Some((generation, &request))).await
     }
     /// Reports the real candidate layout count, not a provider trust decision.
     pub fn set_ai_first_row(&mut self, generation: u64, count: u32) {

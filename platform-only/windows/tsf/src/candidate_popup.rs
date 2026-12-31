@@ -1,14 +1,16 @@
 use crate::candidate_layout::{
-    pack_l1_rows, CellMeasure, L1PageLayout, L1Rows, PopupLayout, Presentation,
+    chevron_divider, pack_l1_rows, CellMeasure, L1PageLayout, L1Rows, PopupLayout, Presentation,
 };
 use crate::candidate_view::{CandidateHit, CandidateView, Selection, SupplementCandidate};
 use crate::com::Object;
+use crate::dpi::ThreadDpi;
 use crate::keys::Draft;
 use std::cell::{Cell, RefCell};
 use std::{ops::Range, rc::Rc};
 use windows::Win32::Foundation::{
     COLORREF, E_FAIL, E_INVALIDARG, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -16,6 +18,10 @@ use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_core::{w, Result, PCWSTR};
+
+#[path = "candidate_render.rs"]
+mod candidate_render;
+use candidate_render::{RenderedText, Renderer};
 
 const SUBCLASS_ID: usize = 1;
 thread_local! {
@@ -40,7 +46,6 @@ fn popup_word(draft: &Draft, index: usize, word: &str) -> Vec<u16> {
 
 pub(crate) struct CandidatePopup {
     state: Rc<WindowState>,
-    measured: RefCell<Option<Measured>>,
 }
 
 pub(crate) enum PopupCommand {
@@ -61,9 +66,15 @@ struct WindowState {
     clearing: Cell<bool>,
     setting_title: Cell<bool>,
     moving: Cell<bool>,
-    shape: Cell<(i32, i32, i32)>,
+    measured: RefCell<Option<Measured>>,
+    renderer: RefCell<Option<Rc<Renderer>>>,
+    native_failures: Cell<u8>,
+    retry_gdi: Cell<bool>,
+    publishing: Cell<bool>,
+    painting: Cell<bool>,
+    painted: Cell<bool>,
     palette: Cell<Palette>,
-    frame: RefCell<Option<Frame>>,
+    frame: RefCell<Option<Rc<RefCell<Frame>>>>,
     view: RefCell<Option<Rc<CandidateView>>>,
     pressed: Cell<Option<CandidateHit>>,
     pending_hit: Cell<Option<(usize, CandidateHit)>>,
@@ -72,8 +83,16 @@ struct WindowState {
     _object: Object,
 }
 
+#[cfg(test)]
+thread_local! {
+    static CREATE_ATTEMPTS: Cell<usize> = const { Cell::new(0) };
+}
+
 impl CandidatePopup {
     pub(crate) fn new(owner: HWND, dispatch: impl Fn(PopupCommand) + 'static) -> Result<Self> {
+        let awareness = ThreadDpi::per_monitor()?;
+        #[cfg(test)]
+        CREATE_ATTEMPTS.with(|count| count.set(count.get() + 1));
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
@@ -90,6 +109,7 @@ impl CandidatePopup {
                 None,
             )?
         };
+        drop(awareness);
         let state = Rc::new(WindowState {
             hwnd: Cell::new(hwnd),
             owner,
@@ -97,7 +117,13 @@ impl CandidatePopup {
             clearing: Cell::new(false),
             setting_title: Cell::new(false),
             moving: Cell::new(false),
-            shape: Cell::new((0, 0, 0)),
+            measured: RefCell::new(None),
+            renderer: RefCell::new(None),
+            native_failures: Cell::new(0),
+            retry_gdi: Cell::new(false),
+            publishing: Cell::new(false),
+            painting: Cell::new(false),
+            painted: Cell::new(false),
             palette: Cell::new(Palette::system()),
             frame: RefCell::new(None),
             view: RefCell::new(None),
@@ -119,10 +145,12 @@ impl CandidatePopup {
             }
             return Err(E_FAIL.into());
         }
-        Ok(Self {
-            state,
-            measured: RefCell::new(None),
-        })
+        // Clear any inherited clipping once. DWM owns corners and shadows.
+        unsafe {
+            SetWindowRgn(hwnd, None, false);
+        }
+        state.palette.get().apply(hwnd);
+        Ok(Self { state })
     }
 
     pub(crate) fn hide(&self) {
@@ -158,21 +186,40 @@ impl CandidatePopup {
         layout_current: impl Fn() -> bool,
     ) -> Result<()> {
         // An older WM_SETTEXT could otherwise resume and replace a newer title.
-        if self.state.setting_title.get() {
+        let state = &self.state;
+        if state.setting_title.get()
+            || state.painting.get()
+            || state.clearing.get()
+            || state.publishing.replace(true)
+        {
             return Err(E_FAIL.into());
         }
-        let revision = self.state.revision.get();
-        let result = self.present_frame(
-            draft,
-            supplements,
-            selection,
-            anchor,
-            work,
-            initial_dpi,
-            next_id,
-            &layout_current,
-        );
-        if result.is_err() && layout_current() && self.state.revision.get() == revision {
+        let revision = state.revision.get();
+        let present = |native| {
+            self.present_frame(
+                draft,
+                supplements,
+                selection,
+                anchor,
+                work,
+                initial_dpi,
+                &next_id,
+                &layout_current,
+                native,
+            )
+        };
+        let native = !state.retry_gdi.take() && state.native_failures.get() < 2;
+        let mut result = present(native);
+        if native && state.retry_gdi.take() && layout_current() && state.revision.get() == revision
+        {
+            // Never pair a GDI frame with the previous backend's hit rectangles.
+            state.clear_frame();
+            if layout_current() && state.revision.get() == revision {
+                result = present(false);
+            }
+        }
+        state.publishing.set(false);
+        if result.is_err() && layout_current() && state.revision.get() == revision {
             self.hide();
         }
         result
@@ -188,6 +235,7 @@ impl CandidatePopup {
         initial_dpi: u32,
         next_id: impl Fn() -> u64,
         layout_current: impl Fn() -> bool,
+        native: bool,
     ) -> Result<()> {
         let state = &self.state;
         let hwnd = state.hwnd.get();
@@ -207,7 +255,6 @@ impl CandidatePopup {
         // it cannot be selected or clicked.
         let notice = draft.matches_nothing();
         if draft.candidates.is_empty() && !notice {
-            self.measured.replace(None);
             self.hide();
             return Ok(());
         }
@@ -216,7 +263,7 @@ impl CandidatePopup {
             self.hide();
             return Ok(());
         };
-        let mut cached = self.measured.take();
+        let mut cached = state.measured.take();
         let monitor = unsafe { MonitorFromRect(&work, MONITOR_DEFAULTTONULL) };
         if monitor != unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL) } {
             // Probe the destination while hidden, even if nothing would fit at
@@ -241,15 +288,29 @@ impl CandidatePopup {
         // Do not publish trial geometry; verify the per-monitor DPI at the destination.
         for _ in 0..2 {
             let mut measure = match cached.take() {
-                Some(cache) if Rc::ptr_eq(&cache.draft, draft) && cache.prepared.dpi == dpi => {
+                Some(cache)
+                    if supplements.is_empty()
+                        && Rc::ptr_eq(&cache.draft, draft)
+                        && cache.prepared.dpi == dpi
+                        && cache.prepared.native.is_some() == native =>
+                {
                     cache
                 }
                 _ => Measured {
                     draft: draft.clone(),
-                    prepared: PreparedL1Popup::measure(hwnd, draft, dpi)?,
+                    prepared: if native {
+                        state
+                            .measure_native(hwnd, draft, dpi, supplements)
+                            .inspect_err(|_| state.native_failed())?
+                    } else {
+                        PreparedL1Popup::measure(hwnd, draft, dpi)?
+                    },
                     packed: None,
                 },
             };
+            if !current() {
+                return Err(E_INVALIDARG.into());
+            }
             let packed = measure
                 .packed
                 .get_or_insert_with(|| (width, measure.prepared.pack(width).map(Rc::new)));
@@ -257,7 +318,6 @@ impl CandidatePopup {
                 *packed = (width, measure.prepared.pack(width).map(Rc::new));
             }
             let Some(rows) = packed.1.clone() else {
-                self.measured.replace(Some(measure));
                 self.hide();
                 return Ok(());
             };
@@ -267,13 +327,12 @@ impl CandidatePopup {
                         && view.matches(draft, &rows, selection, anchor, work)
                 })
             {
-                self.measured.replace(Some(measure));
+                state.measured.replace(Some(measure));
                 return Ok(());
             }
             let Some(mut view) =
                 CandidateView::new(next_id(), draft.clone(), rows, selection, anchor, work)
             else {
-                self.measured.replace(Some(measure));
                 self.hide();
                 return Ok(());
             };
@@ -283,7 +342,6 @@ impl CandidatePopup {
                 selection.index,
             )?
             else {
-                self.measured.replace(Some(measure));
                 self.hide();
                 return Ok(());
             };
@@ -348,12 +406,8 @@ impl CandidatePopup {
                 cached = Some(measure);
                 continue;
             }
-            state.update_shape(hwnd, panel_width, height, dpi)?;
-            if !current() {
-                return Err(E_INVALIDARG.into());
-            }
             let name = frame.accessible_name();
-            state.frame.replace(Some(frame));
+            state.frame.replace(Some(Rc::new(RefCell::new(frame))));
             unsafe {
                 if !InvalidateRect(Some(hwnd), None, false).as_bool() {
                     return Err(E_FAIL.into());
@@ -366,6 +420,8 @@ impl CandidatePopup {
                 }
             }
             if current()
+                && state.painted.get()
+                && !state.retry_gdi.get()
                 && state.frame.borrow().is_some()
                 && unsafe { IsWindowVisible(hwnd) }.as_bool()
             {
@@ -379,7 +435,9 @@ impl CandidatePopup {
                 // Revocation clears the frame together with the view.
                 if current() && state.frame.borrow().is_some() {
                     title_result?;
-                    self.measured.replace(Some(measure));
+                    if supplements.is_empty() {
+                        state.measured.replace(Some(measure));
+                    }
                     return Ok(());
                 }
                 // Revocation can clear the surface before STATIC consumes the
@@ -428,6 +486,8 @@ impl WindowState {
     }
 
     fn retire(&self) {
+        self.painted.set(false);
+        self.measured.take();
         self.view.replace(None);
         self.frame.replace(None);
         self.pressed.set(None);
@@ -516,21 +576,49 @@ impl WindowState {
         Some(PopupCommand::Hit(hit))
     }
 
-    fn update_shape(&self, hwnd: HWND, width: i32, height: i32, dpi: u32) -> Result<()> {
-        let diameter = scale(12, dpi)?.min(width).min(height);
-        let shape = (width, height, diameter);
-        if self.shape.get() == shape {
-            return Ok(());
+    fn measure_native(
+        &self,
+        hwnd: HWND,
+        draft: &Draft,
+        dpi: u32,
+        supplements: &[SupplementCandidate],
+    ) -> Result<PreparedL1Popup> {
+        let cached = self.renderer.borrow().clone();
+        let renderer = match cached {
+            Some(renderer) => renderer,
+            None => {
+                let renderer = Rc::new(Renderer::new()?);
+                self.renderer.replace(Some(renderer.clone()));
+                renderer
+            }
+        };
+        PreparedL1Popup::prepare(hwnd, draft, dpi, Some(renderer), supplements)
+    }
+
+    fn native_failed(&self) {
+        self.native_failures
+            .set(self.native_failures.get().saturating_add(1));
+        if self.native_failures.get() >= 2 {
+            self.renderer.take();
         }
-        let region = unsafe { CreateRoundRectRgn(0, 0, width, height, diameter, diameter) };
-        let region_handle = GdiObject::new(region.into())?;
-        if unsafe { SetWindowRgn(hwnd, Some(region), false) } == 0 {
-            return Err(E_FAIL.into());
+        self.retry_gdi.set(true);
+    }
+
+    fn paint(&self, dc: HDC) -> Result<()> {
+        let frame = self.frame.borrow().clone().ok_or(E_FAIL)?;
+        let mut frame = frame.try_borrow_mut().map_err(|_| E_FAIL)?;
+        let colors = self.palette.get();
+        if let Some(native) = &frame.native {
+            if native.paint(dc, &frame, colors).is_ok() {
+                self.native_failures.set(0);
+                return Ok(());
+            }
+            self.native_failed();
+            self.retire();
+            // Cover even a partially drawn target in this BeginPaint transaction.
+            // Publication must still remeasure and validate the original draft.
         }
-        // Win32 owns the region after successful SetWindowRgn.
-        std::mem::forget(region_handle);
-        self.shape.set(shape);
-        Ok(())
+        frame.paint(dc, colors)
     }
 }
 
@@ -563,6 +651,7 @@ unsafe extern "system" fn window_proc(
     match message {
         WM_NCDESTROY => {
             state.retire();
+            state.renderer.take();
             let timer = state.reflow_timer.replace(0);
             if timer != 0 {
                 state.kill_timer(timer);
@@ -573,22 +662,31 @@ unsafe extern "system" fn window_proc(
             }
         }
         WM_PAINT => {
+            if state.painting.replace(true) {
+                let reflow = !state.publishing.get() && state.frame.borrow().is_some();
+                state.clear_frame();
+                if reflow {
+                    state.queue_reflow();
+                }
+                return LRESULT(0);
+            }
             let mut paint = PAINTSTRUCT::default();
             let dc = unsafe { BeginPaint(hwnd, &mut paint) };
-            let painted = if dc.is_invalid() || unsafe { GetForegroundWindow() } != state.owner {
-                false
-            } else {
-                state
-                    .frame
-                    .borrow_mut()
-                    .as_mut()
-                    .is_some_and(|frame| frame.paint(dc, state.palette.get()).is_ok())
-            };
-            unsafe {
-                let _ = EndPaint(hwnd, &paint);
-            }
-            if !painted {
+            let painted = !dc.is_invalid()
+                && unsafe { GetForegroundWindow() } == state.owner
+                && state.paint(dc).is_ok()
+                && unsafe { GetForegroundWindow() } == state.owner;
+            let ended = unsafe { EndPaint(hwnd, &paint) }.as_bool();
+            state.painting.set(false);
+            if !painted || !ended || state.retry_gdi.get() || state.frame.borrow().is_none() {
+                let reflow = !state.publishing.get()
+                    && (state.retry_gdi.get() || state.frame.borrow().is_some());
                 state.clear_frame();
+                if reflow {
+                    state.queue_reflow();
+                }
+            } else {
+                state.painted.set(true);
             }
             return LRESULT(0);
         }
@@ -596,13 +694,20 @@ unsafe extern "system" fn window_proc(
             if lparam.0 == 0
                 && state.hwnd.get() == hwnd
                 && !state.clearing.get()
+                && !state.painting.get()
+                && !state.publishing.get()
                 && !state.setting_title.get() =>
         {
             if let Some(command) = state.take_timer_command(wparam.0) {
-                (state.dispatch)(command);
+                if let Ok(_awareness) = ThreadDpi::of_window(state.owner) {
+                    (state.dispatch)(command);
+                }
                 return LRESULT(0);
             }
         }
+        // STATIC paints a new title straight onto the window, over the candidates.
+        // Only store it, for accessibility.
+        WM_SETTEXT => return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
         WM_ERASEBKGND => return LRESULT(1),
         WM_SHOWWINDOW if wparam.0 == 0 => state.retire(),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
@@ -637,13 +742,20 @@ unsafe extern "system" fn window_proc(
             state.hide();
             state.queue_reflow();
         }
-        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
-            state.palette.set(Palette::system());
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE | WM_FONTCHANGE => {
+            if message == WM_FONTCHANGE {
+                state.renderer.take();
+            }
+            if message == WM_SETTINGCHANGE {
+                state.palette.set(Palette::system());
+                state.palette.get().apply(hwnd);
+            }
             state.hide();
             state.queue_reflow();
         }
-        WM_THEMECHANGED | WM_SYSCOLORCHANGE => {
+        WM_THEMECHANGED | WM_SYSCOLORCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
             state.palette.set(Palette::system());
+            state.palette.get().apply(hwnd);
             unsafe {
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
@@ -653,10 +765,10 @@ unsafe extern "system" fn window_proc(
     unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
 }
 
-struct GdiObject(HGDIOBJ);
+pub(crate) struct GdiObject(HGDIOBJ);
 
 impl GdiObject {
-    fn new(handle: HGDIOBJ) -> Result<Self> {
+    pub(crate) fn new(handle: HGDIOBJ) -> Result<Self> {
         if handle.is_invalid() {
             Err(E_FAIL.into())
         } else {
@@ -664,7 +776,7 @@ impl GdiObject {
         }
     }
 
-    fn font(height: i32) -> Result<Self> {
+    pub(crate) fn font(height: i32) -> Result<Self> {
         let mut font = LOGFONTW {
             lfHeight: -height,
             lfCharSet: DEFAULT_CHARSET,
@@ -685,10 +797,10 @@ impl Drop for GdiObject {
     }
 }
 
-struct SelectedObject(HDC, HGDIOBJ);
+pub(crate) struct SelectedObject(HDC, HGDIOBJ);
 
 impl SelectedObject {
-    fn new(dc: HDC, object: &GdiObject) -> Result<Self> {
+    pub(crate) fn new(dc: HDC, object: &GdiObject) -> Result<Self> {
         let prior = unsafe { SelectObject(dc, object.0) };
         if prior.is_invalid() {
             Err(E_FAIL.into())
@@ -748,6 +860,38 @@ fn measurement_test_draft() -> Draft {
         vertical: false,
         width_dip: 520,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn candidate_popup_is_never_bitmap_scaled_by_a_dpi_unaware_host() {
+    use windows::Win32::UI::HiDpi::{
+        AreDpiAwarenessContextsEqual, GetThreadDpiAwarenessContext, GetWindowDpiAwarenessContext,
+        SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        DPI_AWARENESS_CONTEXT_UNAWARE,
+    };
+
+    let host = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE) };
+    let popup = CandidatePopup::new(HWND::default(), |_| {}).unwrap();
+    let hwnd = popup.state.hwnd.get();
+    let sharp = unsafe {
+        AreDpiAwarenessContextsEqual(
+            GetWindowDpiAwarenessContext(hwnd),
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        )
+    };
+    let restored = unsafe {
+        AreDpiAwarenessContextsEqual(
+            GetThreadDpiAwarenessContext(),
+            DPI_AWARENESS_CONTEXT_UNAWARE,
+        )
+    };
+    unsafe { SetThreadDpiAwarenessContext(host) };
+    assert!(
+        sharp.as_bool(),
+        "the popup inherited the host's DPI awareness"
+    );
+    assert!(restored.as_bool(), "the host thread's DPI awareness leaked");
 }
 
 #[cfg(test)]
@@ -832,10 +976,14 @@ fn candidate_popup_paints_the_entire_marker_at_the_exact_ellipsis_threshold() {
     let colors = Palette {
         background: white,
         outline: white,
+        divider: white,
         foreground: black,
         ordinal: black,
+        accent: black,
+        selection: white,
         selected: white,
         selected_text: black,
+        high_contrast: false,
     };
     let background = GdiObject::new(unsafe { CreateSolidBrush(white) }.into()).unwrap();
     for dpi in [96, 144, 192] {
@@ -892,6 +1040,83 @@ fn candidate_popup_paints_the_entire_marker_at_the_exact_ellipsis_threshold() {
         );
         eprintln!("DPI {dpi}: rendered standalone marker at {marker_width} px");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn candidate_popup_marks_the_selected_candidate_with_the_accent_bar() {
+    use crate::candidate_layout::layout_measured_candidate_popup;
+
+    struct OffscreenDc(HDC);
+    impl Drop for OffscreenDc {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DeleteDC(self.0);
+            }
+        }
+    }
+
+    let popup = CandidatePopup::new(HWND::default(), |_| {}).unwrap();
+    let hwnd = popup.state.hwnd.get();
+    let window_dc = MeasureDc::new(hwnd).unwrap();
+    let offscreen = OffscreenDc(unsafe { CreateCompatibleDC(Some(window_dc.1)) });
+    let dc = offscreen.0;
+    let draft = measurement_test_draft();
+    let white = COLORREF(0x00ff_ffff);
+    let black = COLORREF(0);
+    let accent = COLORREF(0x00d8_640a);
+    let wash = COLORREF(0x00f0_00f0);
+    let colors = Palette {
+        background: white,
+        outline: white,
+        divider: white,
+        foreground: black,
+        ordinal: black,
+        accent,
+        selection: wash,
+        selected: accent,
+        selected_text: black,
+        high_contrast: false,
+    };
+    let prepared = PreparedL1Popup::measure(hwnd, &draft, 96).unwrap();
+    let rows = prepared.pack(600).unwrap();
+    let work = RECT {
+        right: 600,
+        bottom: 300,
+        ..Default::default()
+    };
+    let page = layout_measured_candidate_popup(&rows, 0..1, RECT::default(), work).unwrap();
+    let mut frame = prepared.frame(page, 0..1, 0).unwrap().unwrap();
+    let bounds = frame.layout.bounds;
+    let bitmap = GdiObject::new(
+        unsafe {
+            CreateCompatibleBitmap(
+                window_dc.1,
+                bounds.right - bounds.left,
+                bounds.bottom - bounds.top,
+            )
+        }
+        .into(),
+    )
+    .unwrap();
+    let _bitmap = SelectedObject::new(dc, &bitmap).unwrap();
+
+    frame.paint(dc, colors).unwrap();
+    let cell = &frame.layout.cells[0];
+    let height = cell.bounds.bottom - cell.bounds.top;
+    let middle = cell.bounds.top + height / 2;
+    let bar = cell.bounds.left + 1 + frame.accent_width / 2;
+    let pixel = unsafe { GetPixel(dc, bar, middle) }.0;
+    assert_eq!(
+        pixel, accent.0,
+        "the accent bar is missing at {bar},{middle}"
+    );
+    let behind = cell.bounds.left + 1 + frame.accent_width;
+    let pixel = unsafe { GetPixel(dc, behind, middle) }.0;
+    assert_eq!(
+        pixel, wash.0,
+        "the selected candidate has no wash at {behind}"
+    );
 }
 
 struct PopupFonts {
@@ -953,8 +1178,9 @@ fn presentation(draft: &Draft, dpi: u32) -> Result<Presentation> {
 
 const NO_MATCH: &str = "无匹配候选";
 
-// Cached for one candidate snapshot and DPI; viewport and selection do not require a new GDI measure.
+// Reuse only for the same draft, DPI, backend and font settings.
 pub(crate) struct PreparedL1Popup {
+    native: Option<Rc<RenderedText>>,
     dpi: u32,
     item_limit: usize,
     presentation: Presentation,
@@ -968,7 +1194,16 @@ pub(crate) struct PreparedL1Popup {
 
 impl PreparedL1Popup {
     pub(crate) fn measure(hwnd: HWND, draft: &Draft, dpi: u32) -> Result<Self> {
-        let dc = MeasureDc::new(hwnd)?;
+        Self::prepare(hwnd, draft, dpi, None, &[])
+    }
+
+    fn prepare(
+        hwnd: HWND,
+        draft: &Draft,
+        dpi: u32,
+        renderer: Option<Rc<Renderer>>,
+        supplements: &[SupplementCandidate],
+    ) -> Result<Self> {
         let fonts = Rc::new(PopupFonts::new(dpi)?);
         let words: Vec<Vec<u16>> = if draft.matches_nothing() {
             vec![NO_MATCH.encode_utf16().collect()]
@@ -983,8 +1218,47 @@ impl PreparedL1Popup {
         let ordinals: Vec<_> = (1..=draft.page_size.min(words.len()))
             .map(|ordinal| ordinal.to_string().encode_utf16().collect())
             .collect();
+        let pinyin: Vec<_> = draft.pinyin.encode_utf16().collect();
+        let native = renderer
+            .map(|renderer| {
+                RenderedText::measure(renderer, dpi, &ordinals, &words, &pinyin, supplements)
+                    .map(Rc::new)
+            })
+            .transpose()?;
+        let mut presentation = presentation(draft, dpi)?;
+        let (ordinal_sizes, mut word_sizes) = if let Some(native) = &native {
+            if !pinyin.is_empty() {
+                presentation.header_height = presentation
+                    .header_height
+                    .max(native.size(&pinyin, true)?.cy);
+            }
+            (
+                ordinals
+                    .iter()
+                    .map(|text| native.size(text, true))
+                    .collect::<Result<Vec<_>>>()?,
+                words
+                    .iter()
+                    .map(Vec::as_slice)
+                    .chain([END_ELLIPSIS.as_slice()])
+                    .map(|text| native.size(text, false))
+                    .collect::<Result<Vec<_>>>()?,
+            )
+        } else {
+            let dc = MeasureDc::new(hwnd)?;
+            (
+                measure_text(dc.1, &fonts.ordinal, ordinals.iter().map(Vec::as_slice))?,
+                measure_text(
+                    dc.1,
+                    &fonts.word,
+                    words
+                        .iter()
+                        .map(Vec::as_slice)
+                        .chain([END_ELLIPSIS.as_slice()]),
+                )?,
+            )
+        };
         // Every row uses the same measured ordinal slot, whether numbered or not.
-        let ordinal_sizes = measure_text(dc.1, &fonts.ordinal, ordinals.iter().map(Vec::as_slice))?;
         let ordinal = SIZE {
             cx: ordinal_sizes
                 .iter()
@@ -997,14 +1271,6 @@ impl PreparedL1Popup {
                 .max()
                 .unwrap_or_default(),
         };
-        let mut word_sizes = measure_text(
-            dc.1,
-            &fonts.word,
-            words
-                .iter()
-                .map(Vec::as_slice)
-                .chain([END_ELLIPSIS.as_slice()]),
-        )?;
         let ellipsis_width_px = word_sizes.pop().ok_or(E_FAIL)?.cx;
         let measures = word_sizes
             .into_iter()
@@ -1013,13 +1279,14 @@ impl PreparedL1Popup {
         Ok(Self {
             dpi,
             item_limit: draft.page_size,
-            presentation: presentation(draft, dpi)?,
+            presentation,
+            native,
             fonts,
             measures,
             ellipsis_width_px,
             ordinals,
             words,
-            pinyin: draft.pinyin.encode_utf16().collect(),
+            pinyin,
         })
     }
 
@@ -1028,6 +1295,18 @@ impl PreparedL1Popup {
         hwnd: HWND,
         supplements: &[SupplementCandidate],
     ) -> Result<Vec<(SupplementCandidate, CellMeasure)>> {
+        if let Some(native) = &self.native {
+            let ordinal = native.size(&[SUPPLEMENT_MARK], true)?;
+            return supplements
+                .iter()
+                .take(2)
+                .map(|candidate| {
+                    let word =
+                        native.size(&candidate.text.encode_utf16().collect::<Vec<_>>(), false)?;
+                    Ok((candidate.clone(), cell_measure(ordinal, word)))
+                })
+                .collect();
+        }
         let dc = MeasureDc::new(hwnd)?;
         let marker = [SUPPLEMENT_MARK];
         let ordinal = measure_text(
@@ -1104,19 +1383,23 @@ impl PreparedL1Popup {
             Rc::clone(&self.fonts),
             self.dpi,
         )?;
+        frame.native = self.native.clone();
         frame.word_ellipses = word_ellipses;
         Ok(Some(frame))
     }
 }
 
 struct Frame {
+    native: Option<Rc<RenderedText>>,
     layout: PopupLayout,
+    // Supplements appended later may occupy the space under the expand control.
+    l1_cells: usize,
     items: Vec<PopupItem>,
     word_ellipses: Vec<Option<RECT>>,
     pinyin: Vec<u16>,
     fonts: Rc<PopupFonts>,
-    panel_diameter: i32,
     selected_diameter: i32,
+    accent_width: i32,
     chevron: Option<(RECT, bool)>,
 }
 
@@ -1129,13 +1412,15 @@ impl Frame {
         dpi: u32,
     ) -> Result<Self> {
         Ok(Self {
+            l1_cells: layout.cells.len(),
             layout,
             items,
             word_ellipses: Vec::new(),
             pinyin,
             fonts,
-            panel_diameter: scale(12, dpi)?,
+            native: None,
             selected_diameter: scale(8, dpi)?,
+            accent_width: scale(3, dpi)?,
             chevron: None,
         })
     }
@@ -1166,31 +1451,129 @@ impl Frame {
         name
     }
 
-    fn paint(&mut self, dc: HDC, colors: Palette) -> Result<()> {
+    fn client(&self) -> RECT {
         let bounds = self.layout.bounds;
-        let client = RECT {
+        RECT {
             right: bounds.right - bounds.left,
             bottom: bounds.bottom - bounds.top,
             ..Default::default()
-        };
+        }
+    }
+
+    fn dividers(&self) -> impl Iterator<Item = RECT> + '_ {
+        let vertical = chevron_divider(
+            self.chevron.map(|(rect, _)| rect),
+            &self.layout.cells[..self.l1_cells],
+        );
+        vertical.into_iter().flat_map(|line| {
+            let left = self.layout.cells[0].bounds.left;
+            let rows = self.layout.cells[..self.l1_cells]
+                .windows(2)
+                .filter_map(move |pair| {
+                    let bottom = pair[0].bounds.bottom;
+                    let gap = pair[1].bounds.top - bottom;
+                    if gap <= 0 {
+                        return None;
+                    }
+                    let top = bottom + gap / 2;
+                    Some(RECT {
+                        left,
+                        top,
+                        right: line.left,
+                        bottom: top + 1,
+                    })
+                });
+            std::iter::once(line).chain(rows)
+        })
+    }
+
+    fn chevron_points(&self) -> Option<[windows::Win32::Foundation::POINT; 3]> {
+        use windows::Win32::Foundation::POINT;
+        let (bounds, expanded) = self.chevron?;
+        let center_x = bounds.left + (bounds.right - bounds.left) / 2;
+        let center_y = bounds.top + (bounds.bottom - bounds.top) / 2;
+        let dx = (bounds.right - bounds.left) / 6;
+        let dy = if expanded { -dx / 2 } else { dx / 2 };
+        Some([
+            POINT {
+                x: center_x - dx,
+                y: center_y - dy,
+            },
+            POINT {
+                x: center_x,
+                y: center_y + dy,
+            },
+            POINT {
+                x: center_x + dx,
+                y: center_y - dy,
+            },
+        ])
+    }
+
+    fn accent_bar(&self, bounds: RECT) -> RECT {
+        let height = bounds.bottom - bounds.top;
+        RECT {
+            left: bounds.left + 1,
+            top: bounds.top + height / 4,
+            right: bounds.left + 1 + self.accent_width,
+            bottom: bounds.bottom - height / 4,
+        }
+    }
+
+    fn paint(&mut self, dc: HDC, colors: Palette) -> Result<()> {
+        let client = self.client();
         let background = GdiObject::new(unsafe { CreateSolidBrush(colors.background) }.into())?;
-        let outline = GdiObject::new(unsafe { CreatePen(PS_SOLID, 1, colors.outline) }.into())?;
-        let selected = GdiObject::new(unsafe { CreateSolidBrush(colors.selected) }.into())?;
-        let selected_pen =
-            GdiObject::new(unsafe { CreatePen(PS_SOLID, 1, colors.selected) }.into())?;
-        if unsafe { FillRect(dc, &client, HBRUSH(background.0 .0)) } == 0 {
+        let outline = GdiObject::new(unsafe { CreateSolidBrush(colors.outline) }.into())?;
+        if unsafe { FillRect(dc, &client, HBRUSH(background.0 .0)) } == 0
+            || unsafe { FrameRect(dc, &client, HBRUSH(outline.0 .0)) } == 0
+        {
             return Err(E_FAIL.into());
         }
-        round_rect(dc, &background, &outline, client, self.panel_diameter)?;
-        for (cell, item) in self.layout.cells.iter().zip(&self.items) {
-            if item.selected {
+        if self.chevron.is_some() {
+            let divider = GdiObject::new(unsafe { CreateSolidBrush(colors.divider) }.into())?;
+            for separator in self.dividers() {
+                if unsafe { FillRect(dc, &separator, HBRUSH(divider.0 .0)) } == 0 {
+                    return Err(E_FAIL.into());
+                }
+            }
+        }
+        // The selected candidate carries a soft accent wash and a leading accent bar.
+        if self.items.iter().any(|item| item.selected) {
+            let selected = GdiObject::new(unsafe { CreateSolidBrush(colors.selected) }.into())?;
+            let selected_pen =
+                GdiObject::new(unsafe { CreatePen(PS_SOLID, 1, colors.selected) }.into())?;
+            let selection = GdiObject::new(unsafe { CreateSolidBrush(colors.selection) }.into())?;
+            let selection_pen =
+                GdiObject::new(unsafe { CreatePen(PS_SOLID, 1, colors.selection) }.into())?;
+            let accent = GdiObject::new(unsafe { CreateSolidBrush(colors.accent) }.into())?;
+            let accent_pen =
+                GdiObject::new(unsafe { CreatePen(PS_SOLID, 1, colors.accent) }.into())?;
+            for (cell, item) in self.layout.cells.iter().zip(&self.items) {
+                if !item.selected {
+                    continue;
+                }
+                if colors.high_contrast {
+                    round_rect(
+                        dc,
+                        &selected,
+                        &selected_pen,
+                        cell.bounds,
+                        self.selected_diameter,
+                    )?;
+                    continue;
+                }
                 round_rect(
                     dc,
-                    &selected,
-                    &selected_pen,
+                    &selection,
+                    &selection_pen,
                     cell.bounds,
                     self.selected_diameter,
                 )?;
+                // The bar sits right before the ordinal of the selected item.
+                let bar = self.accent_bar(cell.bounds);
+                if bar.right > bar.left && bar.bottom > bar.top {
+                    round_rect(dc, &accent, &accent_pen, bar, self.accent_width)?;
+                }
             }
         }
         unsafe {
@@ -1206,49 +1589,15 @@ impl Frame {
                 true,
             )?;
         }
-        if let Some((bounds, expanded)) = self.chevron {
-            let center_x = bounds.left + (bounds.right - bounds.left) / 2;
-            let center_y = bounds.top + (bounds.bottom - bounds.top) / 2;
-            let dx = (bounds.right - bounds.left) / 6;
-            let dy = if expanded { -dx / 2 } else { dx / 2 };
+        if let Some(points) = self.chevron_points() {
             let pen = GdiObject::new(unsafe { CreatePen(PS_SOLID, 1, colors.foreground) }.into())?;
             let _pen = SelectedObject::new(dc, &pen)?;
-            use windows::Win32::Foundation::POINT;
-            if !unsafe {
-                Polyline(
-                    dc,
-                    &[
-                        POINT {
-                            x: center_x - dx,
-                            y: center_y - dy,
-                        },
-                        POINT {
-                            x: center_x,
-                            y: center_y + dy,
-                        },
-                        POINT {
-                            x: center_x + dx,
-                            y: center_y - dy,
-                        },
-                    ],
-                )
-            }
-            .as_bool()
-            {
+            if !unsafe { Polyline(dc, &points) }.as_bool() {
                 return Err(E_FAIL.into());
             }
         }
         for (index, (cell, item)) in self.layout.cells.iter().zip(&mut self.items).enumerate() {
-            let ordinal = if item.selected {
-                colors.selected_text
-            } else {
-                colors.ordinal
-            };
-            let word = if item.selected {
-                colors.selected_text
-            } else {
-                colors.foreground
-            };
+            let (ordinal, word) = colors.item_colors(item.selected);
             draw_text(
                 dc,
                 &self.fonts.ordinal,
@@ -1334,10 +1683,32 @@ fn draw_text(
 struct Palette {
     background: COLORREF,
     outline: COLORREF,
+    divider: COLORREF,
     foreground: COLORREF,
     ordinal: COLORREF,
+    accent: COLORREF,
+    selection: COLORREF,
     selected: COLORREF,
     selected_text: COLORREF,
+    high_contrast: bool,
+}
+
+/// Reads one of the user's light-theme switches. A missing value means the light theme.
+pub(crate) fn light_theme_disabled(value: PCWSTR) -> bool {
+    let mut light = 1u32;
+    let mut size = std::mem::size_of_val(&light) as u32;
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            value,
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut light as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    read.is_ok() && light == 0
 }
 
 impl Palette {
@@ -1357,44 +1728,143 @@ impl Palette {
         .is_ok()
             && contrast.dwFlags.contains(HCF_HIGHCONTRASTON);
         if high_contrast {
-            let system = |index| COLORREF(unsafe { GetSysColor(index) });
-            return Self {
-                background: system(COLOR_WINDOW),
-                outline: system(COLOR_WINDOWTEXT),
-                foreground: system(COLOR_WINDOWTEXT),
-                ordinal: system(COLOR_WINDOWTEXT),
-                selected: system(COLOR_HIGHLIGHT),
-                selected_text: system(COLOR_HIGHLIGHTTEXT),
-            };
+            return Self::system_pairs();
         }
-        let mut light = 1u32;
-        let mut size = std::mem::size_of_val(&light) as u32;
-        let read = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
-                w!("AppsUseLightTheme"),
-                RRF_RT_REG_DWORD,
-                None,
-                Some((&mut light as *mut u32).cast()),
-                Some(&mut size),
-            )
+        let (dark, accent) = match ui_colors() {
+            Ok((background, foreground, accent)) => {
+                if brightness(background).abs_diff(brightness(foreground)) < 64 {
+                    return Self::system_pairs();
+                }
+                (brightness(background) < brightness(foreground), accent)
+            }
+            Err(_) => (
+                light_theme_disabled(w!("AppsUseLightTheme")),
+                system_accent(),
+            ),
         };
-        let (background, outline, foreground, ordinal, selected) = if read.is_ok() && light == 0 {
-            (0x242424, 0x686868, 0xf2f2f2, 0xbdbdbd, 0x075cb5)
+        let (background, outline, divider, foreground, ordinal) = if dark {
+            (0x242424u32, 0x686868, 0x3f3f3f, 0xf2f2f2, 0xbdbdbd)
         } else {
-            (0xfcfcfc, 0xc7c7c7, 0x202020, 0x606060, 0x0a64d8)
+            (0xfcfcfc, 0xc7c7c7, 0xe0e0e0, 0x202020, 0x606060)
         };
-        let rgb = |v: u32| COLORREF(((v & 0xff) << 16) | (v & 0xff00) | ((v >> 16) & 0xff));
+        let accent = if brightness(accent).abs_diff(brightness(rgb(background))) < 48 {
+            rgb(foreground)
+        } else {
+            accent
+        };
         Self {
             background: rgb(background),
             outline: rgb(outline),
+            divider: rgb(divider),
             foreground: rgb(foreground),
             ordinal: rgb(ordinal),
-            selected: rgb(selected),
+            accent,
+            selection: mix(accent, rgb(background), if dark { 22 } else { 12 }),
+            selected: accent,
             selected_text: rgb(0xffffff),
+            high_contrast: false,
         }
     }
+
+    fn system_pairs() -> Self {
+        let system = |index| COLORREF(unsafe { GetSysColor(index) });
+        Self {
+            background: system(COLOR_WINDOW),
+            outline: system(COLOR_WINDOWTEXT),
+            divider: system(COLOR_WINDOWTEXT),
+            foreground: system(COLOR_WINDOWTEXT),
+            ordinal: system(COLOR_WINDOWTEXT),
+            accent: system(COLOR_HIGHLIGHT),
+            selection: system(COLOR_HIGHLIGHT),
+            selected: system(COLOR_HIGHLIGHT),
+            selected_text: system(COLOR_HIGHLIGHTTEXT),
+            high_contrast: true,
+        }
+    }
+
+    fn item_colors(self, selected: bool) -> (COLORREF, COLORREF) {
+        if selected {
+            let text = if self.high_contrast {
+                self.selected_text
+            } else {
+                self.foreground
+            };
+            (text, text)
+        } else {
+            (self.ordinal, self.foreground)
+        }
+    }
+
+    fn apply(self, hwnd: HWND) {
+        self.apply_attributes(|attribute, value| unsafe {
+            DwmSetWindowAttribute(
+                hwnd,
+                attribute,
+                std::ptr::from_ref(&value).cast(),
+                std::mem::size_of_val(&value) as u32,
+            )
+        });
+    }
+
+    fn apply_attributes(self, mut set: impl FnMut(DWMWINDOWATTRIBUTE, u32) -> Result<()>) {
+        // A rejected attribute leaves the opaque, bordered client area intact.
+        let dark = brightness(self.background) < brightness(self.foreground);
+        for (attribute, value) in [
+            (DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND.0 as u32),
+            (DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(dark)),
+            (DWMWA_BORDER_COLOR, self.outline.0),
+        ] {
+            let _ = set(attribute, value);
+        }
+    }
+}
+
+fn brightness(color: COLORREF) -> u32 {
+    (299 * (color.0 & 255) + 587 * ((color.0 >> 8) & 255) + 114 * ((color.0 >> 16) & 255)) / 1000
+}
+
+fn rgb(value: u32) -> COLORREF {
+    COLORREF(((value & 0xff) << 16) | (value & 0xff00) | ((value >> 16) & 0xff))
+}
+
+fn ui_colors() -> Result<(COLORREF, COLORREF, COLORREF)> {
+    use windows::Win32::System::WinRT::RoActivateInstance;
+    use windows::UI::ViewManagement::{UIColorType, UISettings};
+    use windows_core::{Interface, HSTRING};
+    // Activate directly so an uninitialized host never acquires an implicit MTA.
+    let settings: UISettings =
+        unsafe { RoActivateInstance(&HSTRING::from("Windows.UI.ViewManagement.UISettings")) }?
+            .cast()?;
+    let get = |kind| {
+        settings
+            .GetColorValue(kind)
+            .map(|color| COLORREF(u32::from_le_bytes([color.R, color.G, color.B, 0])))
+    };
+    Ok((
+        get(UIColorType::Background)?,
+        get(UIColorType::Foreground)?,
+        get(UIColorType::Accent)?,
+    ))
+}
+
+/// The system accent color, with the classic highlight color as the fallback.
+fn system_accent() -> COLORREF {
+    let mut color = 0u32;
+    let mut opaque = windows_core::BOOL(0);
+    if unsafe { DwmGetColorizationColor(&mut color, &mut opaque) }.is_ok() && color != 0 {
+        return rgb(color);
+    }
+    COLORREF(unsafe { GetSysColor(COLOR_HIGHLIGHT) })
+}
+
+/// Blends the accent into the background for the selection wash.
+fn mix(accent: COLORREF, background: COLORREF, weight: u32) -> COLORREF {
+    let channel = |shift: u32| {
+        let accent = (accent.0 >> shift) & 0xff;
+        let background = (background.0 >> shift) & 0xff;
+        (accent * weight + background * (100 - weight)) / 100
+    };
+    COLORREF(channel(0) | (channel(8) << 8) | (channel(16) << 16))
 }
 
 #[cfg(test)]
@@ -1409,7 +1879,8 @@ fn candidate_popup_dispatches_on_the_apartment_and_cancels_a_retired_hit() {
     let reflow_count = reflows.clone();
     let thread = std::thread::current().id();
     use crate::keys_tests::{candidate_draft, measured_view};
-    let popup = CandidatePopup::new(HWND::default(), move |command| {
+    let owner = unsafe { GetDesktopWindow() };
+    let popup = CandidatePopup::new(owner, move |command| {
         assert_eq!(std::thread::current().id(), thread);
         match command {
             PopupCommand::Hit(hit) => assert!(callback.replace(Some(hit)).is_none()),
@@ -1613,6 +2084,71 @@ fn candidate_popup_shows_starred_supplements_and_retires_their_hit_tokens() {
     assert!(retired.supplements.is_none());
     assert_eq!(retired.validate_hit(hit), None);
     assert_eq!(popup.state.hit(bounds.left, bounds.top), None);
+
+    let mut expanded = (*draft).clone();
+    expanded.candidates = (0..20).map(|i| format!("候选{i}")).collect();
+    popup
+        .present(
+            &Rc::new(expanded),
+            &[SupplementCandidate {
+                token: 42,
+                text: "补充词".into(),
+            }],
+            Selection {
+                index: 0,
+                expanded: true,
+            },
+            anchor,
+            work,
+            96,
+            || 4,
+            || true,
+        )
+        .unwrap();
+    let frame = popup.state.frame.borrow().clone().unwrap();
+    let mut frame = frame.borrow_mut();
+    let supplement = popup
+        .view()
+        .unwrap()
+        .supplements
+        .as_ref()
+        .unwrap()
+        .layout
+        .cells[0]
+        .bounds;
+    assert!(frame.dividers().next().unwrap().bottom <= supplement.top);
+    assert!(frame.dividers().all(|line| line.bottom <= supplement.top));
+    let first = frame.layout.cells[0].bounds;
+    let second = frame
+        .layout
+        .cells
+        .iter()
+        .find(|cell| cell.bounds.top > first.bottom)
+        .unwrap();
+    let center = (first.bottom + second.bounds.top) / 2;
+    let window = MeasureDc::new(hwnd).unwrap();
+    let dc = unsafe { CreateCompatibleDC(Some(window.1)) };
+    let client = frame.client();
+    let bitmap = GdiObject::new(
+        unsafe { CreateCompatibleBitmap(window.1, client.right, client.bottom) }.into(),
+    )
+    .unwrap();
+    let selected = SelectedObject::new(dc, &bitmap).unwrap();
+    let colors = popup.state.palette.get();
+    if let Some(native) = &frame.native {
+        native.paint(dc, &frame, colors).unwrap();
+        assert_eq!(
+            unsafe { GetPixel(dc, first.left + 1, center) },
+            colors.divider
+        );
+    }
+    frame.paint(dc, colors).unwrap();
+    assert_eq!(
+        unsafe { GetPixel(dc, first.left + 1, center) },
+        colors.divider
+    );
+    drop(selected);
+    let _ = unsafe { DeleteDC(dc) };
 }
 
 #[cfg(test)]
@@ -1763,6 +2299,70 @@ fn candidate_popup_revocation_hides_native_panel_and_clears_name_before_reflow()
 
 #[cfg(test)]
 #[test]
+fn candidate_popup_title_never_paints_over_the_candidates() {
+    use crate::keys_tests::candidate_draft;
+
+    let popup = CandidatePopup::new(unsafe { GetForegroundWindow() }, |_| {}).unwrap();
+    let hwnd = popup.state.hwnd.get();
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    let mut info = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    assert!(unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool());
+    let work = info.rcWork;
+    let anchor = RECT {
+        left: work.left + 40,
+        top: work.top + 20,
+        right: work.left + 41,
+        bottom: work.top + 40,
+    };
+    popup
+        .present(
+            &Rc::new(candidate_draft()),
+            &[],
+            Selection::default(),
+            anchor,
+            work,
+            96,
+            || 1,
+            || true,
+        )
+        .unwrap();
+    assert!(unsafe { GetWindowTextLengthW(hwnd) } > 0);
+    let mut client = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut client) }.unwrap();
+    let (width, height) = (client.right, client.bottom);
+    let window = MeasureDc::new(hwnd).unwrap();
+    let pixels = || unsafe {
+        let copy = CreateCompatibleDC(Some(window.1));
+        let bitmap =
+            GdiObject::new(CreateCompatibleBitmap(window.1, width, height).into()).unwrap();
+        let selected = SelectedObject::new(copy, &bitmap).unwrap();
+        BitBlt(copy, 0, 0, width, height, Some(window.1), 0, 0, SRCCOPY).unwrap();
+        let read = (0..height)
+            .flat_map(|y| (0..width).map(move |x| GetPixel(copy, x, y).0))
+            .collect::<Vec<_>>();
+        drop(selected);
+        let _ = DeleteDC(copy);
+        read
+    };
+    let shown = pixels();
+    assert!(
+        unsafe { RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW) }.as_bool()
+    );
+    let candidates = pixels();
+    assert!(candidates.iter().any(|&pixel| pixel != candidates[0]));
+    let covered = shown
+        .iter()
+        .zip(&candidates)
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(covered, 0, "the title painted over {covered} pixels");
+}
+
+#[cfg(test)]
+#[test]
 fn candidate_popup_says_when_a_code_matches_nothing_without_offering_a_choice() {
     use crate::{keys_tests::candidate_draft, l1::Segment};
 
@@ -1826,6 +2426,54 @@ fn candidate_popup_says_when_a_code_matches_nothing_without_offering_a_choice() 
     }
     assert_eq!(publish(3, empty_code), (false, String::new()));
     assert_eq!(publish(4, nothing).1, "无匹配候选");
+    assert_eq!(popup.state.reflow_timer.get(), 0);
+    popup.state.painting.set(true);
+    unsafe { SendMessageW(hwnd, WM_PAINT, Some(WPARAM(0)), Some(LPARAM(0))) };
+    popup.state.painting.set(false);
+    assert!(popup.view().is_none());
+    assert_ne!(popup.state.reflow_timer.get(), 0);
     assert_eq!(publish(5, found), (true, "1 你".to_owned()));
     assert!(popup.view().is_some());
+}
+
+#[test]
+fn rejected_popup_dpi_switch_prevents_window_creation() {
+    let before = CREATE_ATTEMPTS.get();
+    crate::dpi::REJECT_NEXT_SWITCH.set(true);
+    let popup = CandidatePopup::new(unsafe { GetDesktopWindow() }, |_| panic!());
+    assert_eq!(CREATE_ATTEMPTS.get(), before);
+    assert!(matches!(popup, Err(error) if error.code() == E_FAIL));
+}
+
+#[test]
+fn rejected_owner_dpi_switch_discards_timer_without_dispatch() {
+    let calls = Rc::new(Cell::new(0));
+    let count = calls.clone();
+    let popup = CandidatePopup::new(unsafe { GetDesktopWindow() }, move |_| {
+        count.set(count.get() + 1)
+    })
+    .unwrap();
+    popup.revoke_layout();
+    let timer = popup.state.reflow_timer.get();
+    assert_ne!(timer, 0);
+    crate::dpi::REJECT_NEXT_SWITCH.set(true);
+    unsafe {
+        SendMessageW(
+            popup.state.hwnd.get(),
+            WM_TIMER,
+            Some(WPARAM(timer)),
+            Some(LPARAM(0)),
+        )
+    };
+    assert_eq!(popup.state.reflow_timer.get(), 0);
+    assert_eq!(calls.get(), 0);
+}
+
+#[cfg(test)]
+#[test]
+fn candidate_popup_converts_argb_and_blends_in_colorref_order() {
+    let accent = rgb(0xff1234ab);
+    assert_eq!(accent, COLORREF(0xab3412));
+    assert_eq!(mix(accent, COLORREF(0), 100), accent);
+    assert_eq!(mix(accent, COLORREF(0), 50), COLORREF(0x551a09));
 }

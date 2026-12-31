@@ -12,6 +12,9 @@ begin
 end;
 
 #ifdef LingxiWithTsf
+function LingxiGetFileAttributes(Path: String): Integer;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
 function LingxiKeepDesktopShortcut(): Boolean;
 var
   Shell, Shortcut: Variant;
@@ -61,6 +64,11 @@ begin
     12: Mode := limUpgradeTsf;
     20: begin
       Result := 'Lingxi is already installed for a different scope. Restart Setup and choose the existing installation scope.';
+      Exit;
+    end;
+    22: begin
+      Result := 'This Setup does not include the Lingxi system keyboard that is installed on this computer, so it cannot upgrade it. ' +
+        'No files were changed. Keep the installed version and use a Setup that includes the keyboard.';
       Exit;
     end;
   else
@@ -122,7 +130,7 @@ begin
   ExtractTemporaryFile('lingxi-install-manifest.json');
 #ifdef LingxiWithTsf
   if IsAdminInstallMode then ExtractTemporaryFile('windows-tsf-delete.ps1');
-  if LingxiInstallMode = limUpgradeTsf then ExtractTemporaryFile('windows-tsf-retirement.ps1');
+  if IsAdminInstallMode then ExtractTemporaryFile('windows-tsf-retirement.ps1');
 #endif
   case LingxiRunUpgradePhase('begin') of
     0: LingxiUpgradeActive := True;
@@ -144,6 +152,7 @@ begin
 #ifdef LingxiWithTsf
     if IsAdminInstallMode then
     begin
+      LingxiRecordTsfGeneration();
       if LingxiInstallMode = limUpgradeTsf then
       begin
         if LingxiRunUpgradePhase('activate-tsf') <> 0 then
@@ -154,7 +163,33 @@ begin
 #endif
     if LingxiUpgradeActive then
     begin
-      CommitResult := LingxiRunUpgradePhase('commit');
+      try
+        CommitResult := LingxiRunUpgradePhase('commit');
+      except
+        Log(GetExceptionMessage);
+        CommitResult := 32;
+      end;
+#ifdef LingxiWithTsf
+      if (CommitResult <> 0) and (CommitResult <> 33) and IsAdminInstallMode and (LingxiInstallMode = limUpgradeDesktop) then
+      begin
+        { Directory.Move is the commit point. An inaccessible directory does not prove a commit. }
+        if LingxiGetFileAttributes(LingxiUpgradeRoot + '.lingxi-upgrade-recovery') = -1 then
+        begin
+          if DLLGetLastError <> 2 then
+          begin
+            LingxiTsfRollbackIncomplete := True;
+            RaiseException(LingxiRecoveryMessage());
+          end;
+          LingxiUpgradeActive := False;
+          Log('Lingxi upgrade committed before the helper failed. Keeping the new keyboard and files.');
+          SuppressibleMsgBox('Lingxi was updated, but Setup could not confirm final cleanup. See the Setup log.', mbInformation, MB_OK, IDOK);
+          Exit;
+        end;
+        LingxiRollbackTsf(True, True);
+        if not LingxiTsfRollbackIncomplete then
+          RaiseException('Lingxi could not finish the update. Setup will try to restore the previous installation.');
+      end;
+#endif
       if (CommitResult <> 0) and (CommitResult <> 33) then RaiseException(LingxiRecoveryMessage());
       LingxiUpgradeActive := False;
       if CommitResult = 33 then

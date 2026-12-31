@@ -201,7 +201,7 @@ final class LingxiConfigurationTests: XCTestCase {
     func testConsentValidityRequiresCanonicalOriginScopeAndRevision() throws {
         var config = LingxiConfiguration()
         config.l3AutoSentenceCorrection = true
-        config.l3AutoConsent = L3AutoConsent(origin: OfficialCloudProvider.defaultOrigin, policyRevision: 1,
+        config.l3AutoConsent = L3AutoConsent(origin: "https://api.deepseek.com", policyRevision: 1,
                                             fieldScope: L3AutoConsent.defaultScopeCloud, granted: true)
         XCTAssertTrue(config.l3AutoConsentIsValid)
         XCTAssertTrue(config.l3AutoCorrectionEffective)
@@ -221,16 +221,14 @@ final class LingxiConfigurationTests: XCTestCase {
         config.l3AutoConsent?.fieldScope = L3AutoConsent.defaultScopeCloud
         config.l3AutoConsent?.origin = "https://evil.example"
         XCTAssertFalse(config.l3AutoCorrectionEffective, "非 canonical origin 不得授权")
-        config.l3AutoConsent?.origin = OfficialCloudProvider.defaultOrigin
+        config.l3AutoConsent?.origin = "https://api.deepseek.com"
         config.l3AutoConsent?.granted = false
         XCTAssertFalse(config.l3AutoCorrectionEffective, "granted=false 是撤回")
     }
 
-    /// `canonicalCloudOrigin` 是 L3 / L2 授权判定的唯一 origin 来源：
-    /// 官方主机规范化，非官方 / 近似域名 / 自定义端口一律 nil（fail-closed）。
-    func testCanonicalCloudOriginFollowsEndpointAllowlist() {
+    func testCanonicalCloudOriginDoesNotAuthorizeChangedHostOrPort() {
         var config = LingxiConfiguration.default
-        XCTAssertEqual(config.canonicalCloudOrigin, OfficialCloudProvider.defaultOrigin)
+        XCTAssertEqual(config.canonicalCloudOrigin, "https://api.deepseek.com")
 
         config.cloudEndpoint = "https://api.minimaxi.com/v1/chat/completions"
         XCTAssertEqual(config.canonicalCloudOrigin, "https://api.minimaxi.com")
@@ -240,9 +238,10 @@ final class LingxiConfigurationTests: XCTestCase {
                          "http://api.deepseek.com/v1",
                          "not a url"] {
             config.cloudEndpoint = endpoint
-            XCTAssertNil(config.canonicalCloudOrigin, endpoint)
+            if endpoint.hasPrefix("https://") { XCTAssertNotNil(config.canonicalCloudOrigin) }
+            else { XCTAssertNil(config.canonicalCloudOrigin) }
             // Endpoint 不可信时即使 consent 形状完整也不得授权。
-            config.l3AutoConsent = L3AutoConsent(origin: OfficialCloudProvider.defaultOrigin,
+            config.l3AutoConsent = L3AutoConsent(origin: "https://api.deepseek.com",
                                                  policyRevision: 1,
                                                  fieldScope: L3AutoConsent.defaultScopeCloud,
                                                  granted: true)

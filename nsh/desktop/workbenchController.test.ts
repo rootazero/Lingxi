@@ -42,10 +42,15 @@ class FakeHost implements WorkbenchHost {
     return this.voiceState();
   }
   setAiFirstRow() {}
-  aiState() { return { availability: "test", cloudOrigin: "", l2Status: "", l3Status: "", rewriteStatus: "", promoted: false, words: [], preview: null }; }
+  aiState() { return { availability: "test", cloudTarget: "", l2Status: "", lookupRequest: "", lookupOutcome: "", l3Status: "", rewriteStatus: "", promoted: false, words: [], preview: null }; }
+  beginManualL2() { return 0; }
+  async manualL2() { return this.aiState(); }
   async advanceAi() { return this.aiState(); }
   setCloudConsent() { return { preferences: this.ai, saved: true, error: "" }; }
   selectAi() { return this.frame; }
+  cloudCheckTarget() { return ""; }
+  async checkCloud() { return { models: [], message: "" }; }
+  cancelCloudCheck() {}
   async startRewrite() { return this.aiState(); }
   confirmRewrite() { return this.aiState(); }
   cancelRewrite() { return this.aiState(); }

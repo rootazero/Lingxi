@@ -72,7 +72,17 @@ fn complete_exact_oov_promotes_and_commits_in_quanpin_and_xiaohe() {
         let (host, _, result) = prepared(scheme, keys);
         let baseline = baseline_texts(&host);
         assert!(!baseline.iter().any(|text| text == TARGET));
+        use crate::ai_host::exports::L2_DIAGNOSTICS;
+        L2_DIAGNOSTICS.with_borrow_mut(Vec::clear);
         assert_eq!(host.deliver(&result).0, LxStatus::Ok);
+        let diagnostics = L2_DIAGNOSTICS.take();
+        assert!(
+            diagnostics.iter().any(|line| {
+                line.contains("publication_ready")
+                    && line.ends_with("response_count=1 accepted_count=1 rejected_count=0")
+            }),
+            "{diagnostics:?}"
+        );
         assert!(
             host.inner()
                 .l2_overlay

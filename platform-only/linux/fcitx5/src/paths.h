@@ -10,7 +10,9 @@ namespace lingxi {
 
 struct Paths {
     std::string root;
-    std::string base;   // dict/base/base.lx
+    std::string dictionaries; // dict, where lingxi-dict installs the official release
+    std::string base;         // dict/base/base.lx, placed by hand, or LINGXI_DICT
+    bool overridden = false;  // base comes from LINGXI_DICT
     std::string domain; // dict/extensions/domain.lx, used when present
     std::string learning;
     std::string auxiliaryTables; // dict/auxiliary/imported/tables
@@ -36,10 +38,11 @@ inline std::optional<Paths> resolvePaths(const Env &env) {
     } else {
         return std::nullopt;
     }
-    Paths paths{root, root + "/dict/base/base.lx", root + "/dict/extensions/domain.lx",
+    Paths paths{root, root + "/dict", root + "/dict/base/base.lx", false, root + "/dict/extensions/domain.lx",
                 root + "/learning", root + "/dict/auxiliary/imported/tables"};
     if (auto dict = absolute("LINGXI_DICT")) {
         paths.base = *dict;
+        paths.overridden = true;
     }
     return paths;
 }

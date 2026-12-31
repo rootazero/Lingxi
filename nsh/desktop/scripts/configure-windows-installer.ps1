@@ -78,6 +78,9 @@ if ($TsfPayload) {
     if ($uninstallGuard -le $code -or $lines[$uninstallGuard + 1] -cne '    Exit;') {
         throw 'Unexpected NSH Windows recipe: cannot safely integrate uninstall cleanup.'
     }
+    # The installed retirement script keeps tsf nonempty until Inno removes its own files.
+    $lines[$uninstallGuard] = "  if (CurUninstallStep = usPostUninstall) and LingxiUnregisteredCleanup then`r`n" +
+        "    RemoveDir(ExpandConstant('{app}\tsf'));`r`n" + $lines[$uninstallGuard]
     $lines[$uninstallGuard + 1] += "`r`n  LingxiRemoveKeyboard();"
     # The previous log tracks the fixed-path TSF DLL. Carry forward the supported payload,
     # but let the retirement task own mapped DLLs rather than the inherited uninstall log.

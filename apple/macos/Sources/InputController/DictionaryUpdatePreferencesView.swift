@@ -101,10 +101,11 @@ final class DictionaryUpdatePreferencesView: NSStackView {
             status.stringValue = "正在下载词库 \(version)：\(ByteCountFormatter.string(fromByteCount: view.downloadBytes, countStyle: .file)) / \(ByteCountFormatter.string(fromByteCount: view.totalBytes, countStyle: .file))"
         case .readyToActivate: status.stringValue = "词库 \(version) 已就绪，完成当前输入后自动生效。"
         case .current: status.stringValue = "当前词库：\(view.activeReleaseID ?? "尚未初始化")。\(view.message ?? "")"
-        case .incompatible: status.stringValue = "新词库需要更新版本的灵犀，请先升级应用。"
+        case .incompatible: status.stringValue = view.message ?? "暂时没有可用的词库版本。"
         case .failed: status.stringValue = "词库更新失败，可稍后重试。\(view.message ?? "")"
         }
-        if view.activeWithdrawn { status.stringValue = "当前词库已被撤回，请更新或回退。" + status.stringValue }
+        // That phase's message already names the withdrawal.
+        if view.activeWithdrawn, view.phase != .incompatible { status.stringValue = "当前词库已被撤回，请更新或回退。" + status.stringValue }
         if let error = coordinator.errorMessage { status.stringValue = error }
     }
 }

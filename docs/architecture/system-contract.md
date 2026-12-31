@@ -38,9 +38,17 @@
 ### 2.1 跨平台共享与 `platform-only`（2026-11-07）
 
 - `core/` 的 Rust 引擎、词库与 C ABI 全平台共享；平台 UI、生命周期、资源装载、签名与特性适配必须留在各自 `platform-only` 边界，禁止混入共享 target。
-- 词库独立构建分发，App 禁止内置基础 / 扩展 / 辅助码词库与配套词表；来源仍统一为 `core/data/out`。宿主首次启动只自动下载基础词库、官方 domain 及其依赖，其余词库（含全部辅助码表）由用户按需下载，存放于各平台配置根的 `dict/base`、`dict/extensions`、`dict/auxiliary`；键盘输入路径不得联网；Linux 尚无下载器，词库需手动放置；整体配置目录可备份迁移。执行细则见[跨平台边界](platform-boundary.md)、[独立分发设计](../superpowers/specs/2026-11-13-dictionary-distribution-design.md)与[辅助码与按需下载设计](../superpowers/specs/2026-12-22-auxiliary-code-tables-design.md)。
+- 词库独立构建分发，App 禁止内置基础 / 扩展 / 辅助码词库与配套词表；来源仍统一为 `core/data/out`。宿主首次启动只自动下载基础词库、官方 domain 及其依赖，其余词库（含全部辅助码表）由用户按需下载，存放于各平台配置根的 `dict/base`、`dict/extensions`、`dict/auxiliary`；键盘输入路径不得联网；Linux 由独立命令 `lingxi-dict` 下载，fcitx5 插件不联网；整体配置目录可备份迁移。执行细则见[跨平台边界](platform-boundary.md)、[独立分发设计](../superpowers/specs/2026-11-13-dictionary-distribution-design.md)与[辅助码与按需下载设计](../superpowers/specs/2026-12-22-auxiliary-code-tables-design.md)。
 
 ## 3. AI 铁律
+
+### 2026-12-29 修订 · 拼音解码、补查与退回
+
+按[独立解码设计](../superpowers/specs/2026-12-29-dictionary-accuracy-design.md)分阶段接入。L1 同步路径不等待推理，不重复跑完整解码，不增加诊断副本、锁、网络或文件 I/O。离线按来源去重，隔离训练、开发与封存集，分别核准词表、模型训练和权重分发许可。模型包独立可关闭，平台预先验证格式、兼容性、映射、摘要和资源上限，坏包保留上个合格版本，无合格运行时和模型则保留原路径。
+
+候选增强获准时，Scheduler 可并行调度本地解码，无须等待 L1 缺词。平台推理只依赖引擎给出的有界合法音节路径、边界与方案，短前文可选，不依赖候选预览。自动和手动补查共用调度、请求身份与取消机制。Rust 校验完整覆盖、逐字读音、字符、长度、重复与选择身份。缺证明、截断、错音、迟到均丢弃，不混加不同模型原始分数。推理结果不得直接写入学习，明确选择按原来源和意图处理。
+
+结果与令牌绑定会话、代次、前文版本、已选前缀、模式和配置版本。输入变化（含退格再输）、焦点变化、翻页、导航、选词、隐私或配置变化均撤销对应结果与令牌。平台网络通道遵守[目的地址与授权门禁](../governance/privacy-and-cloud.md)，本地服务不可用不得转云端。
 
 1. **Generation**：每次输入状态变化递增 generation；所有 L2 / L3 结果带 generation，不等于当前值的一律丢弃、永不渲染。
 2. **Scheduler 是唯一的 AI 调度点**：负责 debounce（Track B 约 50–150 ms、Track C 约 200–500 ms 或显式触发）、取消、优先级、模型路由。禁止「每次击键起一个 AI 任务」。
@@ -50,7 +58,7 @@
 6. **模型路由**：L2（A 候选词补充 + B 首选词置换）、L3 自动错别字纠正、L4 剪贴板一键回复都使用统一 `provider` 设置；`provider = local` 时留在设备内，`provider = cloud` 时共同通过安全输入、脱敏、授权、endpoint 与 generation 门禁。L3 另要求独立 `l3_auto_consent`，不得由旧配置迁移；L4 另要求独立的剪贴板读取授权与聊天记忆授权。新配置缺失/未知 provider 按 fail-closed 为 Local，`l2_enabled` 缺失为 false；用户显式开启 L2 后才允许云端请求。快速连续输入仍由 Scheduler 防抖且不阻塞 L1。
 7. **退化**：iOS 关闭 Full Access 或任何平台断网时，至少仍是完整的 L1 输入法；端侧 L2 / L3 可用则照常。
 8. **Intent Bus**：键盘、语音、剪贴板统一为 Intent 的输入源，路由到 Text Entry / Rewrite / Action；AI 功能不做成按钮集合。`/润色` 类快捷指令保留为显式意图入口之一。
-9. **云端授权与发送门**（2026-10-17 修订）：统一 `provider = cloud` 使用既有 consent 文件与结构，以实际 HTTPS origin 和精确 `fieldScope = "cloud-l2-v1:composition.keys,composition.candidates,context"` 区分许可。独立 MainActor `CloudGatekeeper` 守住发送门，共享 Provider/dispatcher 的唯一 cloud slot。Cloud Endpoint/Model/Key 保存前先关闭 admission 并物理取消在途，config.json 与偏好全部成功后才推进配置/能力 revision 并重建运行快照；部分失败保持 gate 关闭与 L1。改变 origin、扩大字段范围需重新授权；不因保存配置自动授权。
+9. **云端授权与发送门**（2026-12-29 修订）：`provider = cloud` 的许可绑定用户明确确认的规范化目的地址（协议、主机、端口、服务路径与查询参数）、用途和精确字段范围。远程须 HTTPS，仅本机回环允许 HTTP。沿用既有 consent 文件，L2 的 `fieldScope = "cloud-l2-v1:composition.keys,composition.candidates,context"` 不授权其他用途。独立 MainActor `CloudGatekeeper` 守住发送门，共享 Provider/dispatcher 的唯一 cloud slot。Cloud Endpoint/Model/Key 保存前先关闭 admission 并物理取消在途请求，`config.json` 与偏好全部成功后才推进配置/能力 revision 并重建运行快照。部分失败保持 gate 关闭与 L1 可用。目的地址变化立即撤销旧授权，禁止自动转发旧密钥。地址、用途或字段范围改变，或升级时无法证明授权仍匹配，须重新授权。保存配置不自动授权。
 
 ## 4. 原生体验
 

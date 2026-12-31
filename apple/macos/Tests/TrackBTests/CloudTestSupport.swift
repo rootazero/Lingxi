@@ -10,11 +10,11 @@ import AppKit
 import CandidatePanelController
 import CloudAI
 import Foundation
-import HostSupport
+@testable import HostSupport
 @testable import InputController
 import InputMethodKit
 import RustHostBridge
-import RustHostBridgeFFI
+@testable import RustHostBridgeFFI
 import XCTest
 
 /// 进程内 URLProtocol 桩：记录每个物理请求、`stopLoading` 次数；不出设备。
@@ -147,6 +147,10 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
     let inner: RustAIHostBridge
     private(set) var events: [AIEvent] = []
     private(set) var batches: [OwnedAIBatch] = []
+    var onConfigChanged: (() throws -> Void)?
+    var failDeliveryCopy = false
+    var manualIdentity: AIIdentity?
+    private(set) var manualActions: [UInt32] = []
     private(set) var l2Deliveries = 0
     private(set) var l2ValidationNanoseconds: [UInt64] = []
     private(set) var l2DeliveryErrors: [String] = []
@@ -165,6 +169,7 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
 
     func process(_ event: AIEvent, now_ms: UInt64) throws -> OwnedAIBatch {
         events.append(event)
+        if case .configChangedV2 = event { try onConfigChanged?() }
         let batch = try inner.process(event, now_ms: now_ms)
         batches.append(batch)
         return batch
@@ -177,11 +182,20 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
         batches.append(batch)
         return batch
     }
+    func manualL2(_ identity: AIIdentity, now_ms: UInt64) throws -> (action: UInt32, batch: OwnedAIBatch) {
+        let result = try inner.manualL2(identity, now_ms: now_ms)
+        manualIdentity = identity
+        manualActions.append(result.action)
+        batches.append(result.batch)
+        return result
+    }
+
     func deliverL2(_ result: AIL2ResultDelivery, now_ms: UInt64) throws -> OwnedAIBatch {
         l2Deliveries += 1
         do {
             let start = DispatchTime.now().uptimeNanoseconds
             let batch = try inner.deliverL2(result, now_ms: now_ms)
+            if failDeliveryCopy { _ = try RustFFIBackend.copyDeliveryBatch(status: 0, nil) }
             l2ValidationNanoseconds.append(DispatchTime.now().uptimeNanoseconds - start)
             batches.append(batch)
             return batch
@@ -235,7 +249,10 @@ final class cloudClient: NSObject, IMKTextInput {
         document = ns as String
         caret += (text as NSString).length
     }
-    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {}
+    private(set) var markedText = ""
+    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {
+        markedText = (string as? String) ?? (string as? NSAttributedString)?.string ?? ""
+    }
     func selectedRange() -> NSRange {
         guard reportsSelection else { return NSRange(location: NSNotFound, length: 0) }
         return selectionOverride ?? NSRange(location: caret, length: 0)
@@ -298,12 +315,41 @@ enum CloudL2Fixtures {
 final class cloudLocalL2Spy: AIL2LanguageModelProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var recorded: [AIL2Request] = []
+    private var pending: CheckedContinuation<Void, Never>?
+    private var promote = false
+    func promoteHao() { lock.withLock { promote = true } }
+    private var hold = false
+    func holdExactCandidate() { lock.withLock { hold = true } }
+    var isHoldingCandidate: Bool { lock.withLock { pending != nil } }
+    func releaseCandidate() {
+        lock.withLock { hold = false; pending?.resume(); pending = nil }
+    }
     var requests: [AIL2Request] { lock.withLock { recorded } }
     func run(_ request: AIL2Request) async throws -> AIL2ProviderRawResult {
-        lock.withLock { recorded.append(request) }
+        let delayed = lock.withLock { recorded.append(request); return hold }
+        if delayed {
+            await withCheckedContinuation { continuation in
+                lock.withLock { if hold { pending = continuation } else { continuation.resume() } }
+            }
+            try Task.checkCancellation()
+        }
+        if lock.withLock({ promote }) {
+            return promotion(for: request)
+        }
+        if delayed {
+            return .init(stamp: request.stamp, words: [.init(text: "施害者", normalized_syllables: ["shi", "hai", "zhe"])], associations: [])
+        }
         return .init(stamp: request.stamp, words: [], associations: [])
     }
-    func cancel(request_id: UInt64) async {}
+    func promotion(for request: AIL2Request) -> AIL2ProviderRawResult {
+        return .init(stamp: request.stamp, words: [.init(text: "浩浩浩",
+            normalized_syllables: ["hao", "hao", "hao"], confidence: 0.01)], associations: [],
+            decision: .init(action: .promote, target: "浩浩浩", pinyin: "hao hao hao",
+                            contextQuote: "", modelConfidence: 0.01))
+    }
+    private var cancelled: [UInt64] = []
+    var cancelledIDs: [UInt64] { lock.withLock { cancelled } }
+    func cancel(request_id: UInt64) async { lock.withLock { cancelled.append(request_id) } }
     func cancelAll() async {}
 }
 
@@ -320,7 +366,7 @@ final class CloudL2HostHarness {
     let stack: PredictionStack
     let controller: InputController
     let client = cloudClient()
-    let panel = CandidatePanelController(presentation: .offscreen)
+    let panel: CandidatePanelController
     let store: L2SettingsStore
     let learningDirectory: URL
     var coordinator: TrackBCoordinator { stack.coordinator }
@@ -328,11 +374,16 @@ final class CloudL2HostHarness {
 
     init(test: XCTestCase? = nil, settings: L2Settings, consent: L2Consent?, key: String? = CloudL2Fixtures.key,
          secure: Bool = false, behavior: cloudHostStubProtocol.Behavior = .respond(status: 500),
-         seed: Bool = true, liveSettings: CloudAISettings? = nil, dictionaryPath: String? = nil,
+         seed: Bool = true, useProductionScorer: Bool = false, liveSettings: CloudAISettings? = nil, dictionaryPath: String? = nil,
          personalExpressions: String? = nil, sessionConfiguration: URLSessionConfiguration? = nil,
          selectionThreshold: Int = LingxiConfiguration.defaultSelectionThreshold,
          scheme: UInt32 = HostConfig.schemeQuanpin,
+         previousScheme: UInt32? = nil,
+         existingStore: LingxiConfigurationStore? = nil,
+         beforeWrite: (@Sendable (LingxiConfiguration) throws -> Void)? = nil,
+         panel: CandidatePanelController = CandidatePanelController(presentation: .offscreen),
          secureInputProvider: @escaping @Sendable () -> Bool = { false }) throws {
+        self.panel = panel
         cloudHostStubProtocol.reset(behavior)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -346,14 +397,17 @@ final class CloudL2HostHarness {
         test?.addTeardownBlock { try? FileManager.default.removeItem(at: temp) }
         let config = HostConfig(dictPath: dictionaryPath ?? root.appendingPathComponent("core/assets/sample/sample.tsv").path,
                                 learnDir: learn.path, pageSize: 45, scheme: scheme)
-        host = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue,
+        // A dictionary replacement can leave the controller on the previous scheme until the next key.
+        var previous = config
+        previous.scheme = previousScheme ?? scheme
+        host = RustHostBridge(config: previous, queue: HostExecutionContext.shared.queue,
                               backend: try RustFFIBackend(config: config,
                                 englishPath: temp.appendingPathComponent("none-en").path,
                                 emojiPath: temp.appendingPathComponent("none-emoji").path))
-        let configStore = ConfigTestSupport.makeStore(in: temp)
+        let configStore = existingStore ?? LingxiConfigurationStore(fileURL: temp.appendingPathComponent("config.json"), beforeWrite: beforeWrite)
         var configuration = LingxiConfiguration.default
         configuration.selectionThreshold = selectionThreshold
-        try configStore.save(configuration)
+        if existingStore == nil { try configStore.save(configuration) }
         // The harness types directly through the host, bypassing controller key admission.
         try host.setSelectionThreshold(UInt32(selectionThreshold))
         controller = InputController(bridge: host, panel: panel, client: client, configStore: configStore,
@@ -362,22 +416,24 @@ final class CloudL2HostHarness {
         let clock = self.clock
         bridge = RecordingRealBridge(RustAIHostBridge(host: host, handleEpoch: epoch, clock: { clock.now }))
         // 隔离 config.json + 隔离凭据存储（不读写生产配置 / 生产 credential store）。
-        let settingsStore = CloudAISettingsStore(configStore: ConfigTestSupport.makeStore(in: temp))
+        let settingsStore = CloudAISettingsStore(configStore: configStore)
         let initialSettings = liveSettings ?? CloudAISettings(
             endpoint: "https://api.deepseek.com",
             model: "test-model",
             apiKey: key ?? ""
         )
-        try! settingsStore.save(initialSettings)
+        if existingStore == nil { try settingsStore.save(initialSettings) }
         persistence = MemoryCloudPersistence(store: settingsStore)
         stack = InputController.makePredictionStack(ai: bridge, handleEpoch: epoch, local: local,
             settingsStore: settingsStore,
             sessionConfiguration: sessionConfiguration ?? (liveSettings == nil ? cloudHostStubProtocol.sessionConfiguration() : .ephemeral),
             timers: timers,
-            clock: { clock.now }, localL2: localL2)
-        store = L2SettingsStore(configStore: ConfigTestSupport.makeStore(in: temp))
-        try store.save(settings)
-        if let consent { try store.saveConsent(consent) }
+            clock: { clock.now }, localL2: useProductionScorer ? nil : localL2)
+        store = L2SettingsStore(configStore: configStore)
+        if existingStore == nil {
+            try store.save(settings)
+            if let consent { try store.saveConsent(consent) }
+        }
         controller.replaceL2SettingsStore(store)
         controller.replaceCloudSettingsPersistence(persistence)
         controller.attachTrackBForTesting(stack.coordinator, clientToken: 3)
@@ -429,7 +485,7 @@ final class CloudL2HostHarness {
     }
 
     /// 推进到 debounce 到期并触发 wake（同步：Rust 发 request effect → admit → 派发 Task）。
-    /// 云端 L2 防抖 300ms（`TRACK_BC_CLOUD_DEBOUNCE_MS`），本地 100ms；推进量须覆盖两者。
+    /// 云端 L2 防抖 150 ms，本地 100 ms。推进量须覆盖两者。
     func wake() {
         clock.now += 350
         timers.fireAll()

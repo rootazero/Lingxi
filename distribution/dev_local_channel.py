@@ -153,7 +153,8 @@ def main() -> None:
             super().__init__(request, client_address, server_instance, directory=str(root))
 
     server.RequestHandlerClass = Handler
-    release_id = datetime.now(timezone.utc).strftime("%Y.%m.%d.1")
+    today = datetime.now(timezone.utc)
+    release_id = f"{today:%y}.{today.month}.{today.day}"
     base_url = f"http://{args.bind}:{server.server_port}"
     manifest = make_release(args.repo.resolve(), root, release_id, base_url)
     release_path = root / "releases" / release_id / "manifest.json"

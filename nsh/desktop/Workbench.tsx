@@ -1,5 +1,5 @@
 import { computed, cleanup, effect, keymap, signal, Scroll, Text, untracked, View } from "nsh";
-import { Button, Input } from "nsh/base";
+import { Button, Input, MenuBar, TitleBar } from "nsh/base";
 import { currentWindow, Menu, Window } from "nsh/desktop";
 import { CandidateView } from "./CandidateView";
 import { CandidateTextMeasurement, LibraryDialog, OwnedWindowInput } from "./native";
@@ -15,6 +15,7 @@ import type {
   AiPreferences,
   AiProvider,
   AiSettingsDraft,
+  CloudCheckResult,
   AiSettingsUpdate,
   AiWord,
   DictionaryRole,
@@ -52,15 +53,35 @@ const keys = [
   "backspace", "enter", "escape", "tab", "space",
   "up", "down", "left", "right", "pageup", "pagedown",
   "shift+tab", "shift+enter", "shift+space",
-  "ctrl+a", "alt+a",
+  "ctrl+a", "alt+a", "ctrl+/",
 ];
+
+function WindowTitle(props: { title: string; showMenu?: boolean }) {
+  const theme = computed(activeTheme);
+  const menuItem = () => `text-[13px] text-[${theme().settingsText}] px-3 py-1 rounded border border-transparent
+    hover:bg-[${theme().navigationSelectedBackground}] focus:border-[${theme().focusRing}]`;
+  return (
+    <TitleBar testID={props.title} style={{ backgroundColor: theme().settingsBackground }}>
+      <Text style={{ marginHorizontal: 16, fontSize: 13, fontWeight: "bold", color: theme().settingsText }}>{props.title}</Text>
+      <If when={props.showMenu}>
+        <MenuBar
+          accessibilityLabel="应用菜单"
+          titleClass={`${menuItem()} aria-expanded:bg-[${theme().navigationSelectedBackground}]`}
+          popupClass={`w-56 p-1 rounded border border-[${theme().controlBorder}] bg-[${theme().settingsBackground}]`}
+          itemClass={`${menuItem()} disabled:opacity-50`}
+          shortcutClass={`text-[12px] text-[${theme().settingsSecondaryText}]`}
+          separatorClass={`h-px my-1 bg-[${theme().divider}]`}
+        />
+      </If>
+    </TitleBar>
+  );
+}
 
 export function Workbench(props: {
   host: WorkbenchHost;
   settings: DesktopSettings;
   initialPersistenceError?: string;
   initialPreviewOpen?: boolean;
-  resizeSettingsForMenu?: boolean;
   /** Test-controlled capture seam; production defaults to the native owned component. */
   capture?: typeof OwnedWindowInput;
   /** Test-controlled dialog seam; production defaults to the native owned component. */
@@ -70,6 +91,34 @@ export function Workbench(props: {
   const settings = signal(props.settings);
   const aiPreferences = signal<AiPreferences>(host.aiPreferences());
   const aiDraft = signal<AiSettingsDraft>(aiSettingsDraft(aiPreferences()));
+  const checkResult = signal<CloudCheckResult>({ models: [], message: "" });
+  const checking = signal(false);
+  let checkRevision = 0;
+  function cancelCloudCheck() {
+    checkRevision++;
+    if (checking()) host.cancelCloudCheck();
+    checking.set(false);
+    checkResult.set({ models: [], message: "" });
+  }
+
+  async function checkCloud(models: boolean) {
+    if (checking()) return;
+    const draft = aiDraft();
+    const revision = ++checkRevision;
+    checking.set(true);
+    checkResult.set({ models: [], message: "正在检查…" });
+    try {
+      const result = await host.checkCloud({ models, endpoint: draft.cloudEndpoint, model: draft.cloudModel,
+        keyAction: draft.cloudKeyAction, key: draft.cloudKey });
+      if (!alive || revision !== checkRevision) return;
+      if (models && result.autoFill && result.models.length === 1) aiDraft.set({ ...aiDraft(), cloudModel: result.models[0] });
+      checkResult.set(result);
+    } catch {
+      if (alive && revision === checkRevision) checkResult.set({ models: [], message: "检查失败，请稍后重试。" });
+    } finally {
+      if (alive && revision === checkRevision) checking.set(false);
+    }
+  }
   const aiSaveStatus = signal<{ saved: boolean; message: string; scope?: "master" | "l2" | "l3" | "all" }>({ saved: false, message: "" });
   const aiState = signal(host.aiState());
   const aiBridgeError = signal("");
@@ -110,7 +159,43 @@ export function Workbench(props: {
   const dictionary = signal(controller.state.dictionary);
   const dictionaryUpdates = signal<DictionaryUpdateState | null>(null);
 
+  const lookupFeedback = signal<{ generation: number; message: string; request?: string; polled?: boolean } | null>(null);
+  function manualLookup() {
+    if (!inputPreviewFocused() || !snapshot().preedit.length || inputState().mode !== "chinese") return;
+    const generation = snapshot().generation;
+    let action: number | null;
+    try { action = host.beginManualL2(generation); }
+    catch { lookupFeedback.set({ generation, message: "补查失败" }); return; }
+    if (action !== 1 && action !== 2) {
+      lookupFeedback.set(action === 3 ? null : { generation, message: action === 0 ? "当前无法补查" : "补查失败" });
+      return;
+    }
+    const request = host.aiState().lookupRequest;
+    lookupFeedback.set({ generation, request, message: "正在补查" });
+    if (action === 1) void host.manualL2(generation, request).then(refreshNativeAi, refreshNativeAi);
+  }
+
+  function finishLookup(polled = false) {
+    const feedback = lookupFeedback();
+    if (!feedback) return;
+    if (!inputPreviewFocused() || feedback.generation !== snapshot().generation) {
+      lookupFeedback.set(null);
+    } else if (!feedback.request) {
+      if (polled) lookupFeedback.set(feedback.polled ? null : { ...feedback, polled: true });
+    } else {
+      const state = aiState();
+      const outcome = state.lookupRequest === feedback.request ? state.lookupOutcome : "unavailable";
+      if (outcome === "pending") return;
+      const message = outcome === "unchanged" ? "没有新增" : outcome === "failed" ? "补查失败" : "当前无法补查";
+      lookupFeedback.set(outcome === "displayed" ? null : { generation: feedback.generation, message, polled });
+      if (outcome === "unchanged") {
+        void host.advanceAi().then(refreshNativeAi, refreshNativeAi);
+      }
+    }
+  }
+
   function releaseNativeCapture() {
+    lookupFeedback.set(null);
     highlightedAi.set(null);
     captureGeneration += 1;
     releaseKeymap();
@@ -136,6 +221,7 @@ export function Workbench(props: {
 
   let releaseKeymap = () => {};
   cleanup(() => {
+    cancelCloudCheck();
     alive = false;
     clearTimeout(dictionaryTimer);
     setPreviewFocused(false);
@@ -147,6 +233,8 @@ export function Workbench(props: {
     releaseKeymap();
     if (!inputPreviewOpen() || !inputPreviewFocused() || captureRequested() || captureEnabled()) return;
     const unbind = keys.map((keystroke) => keymap.bind(keystroke, (event) => {
+      if (keystroke === "ctrl+/") { manualLookup(); return; }
+      lookupFeedback.set(null);
       highlightedAi.set(null);
       controller.key(event.keystroke);
       synchronize();
@@ -206,12 +294,15 @@ export function Workbench(props: {
   let nextPickerToken = 0;
 
   function updateAiDraft(patch: Partial<AiSettingsDraft>) {
-    aiDraft.set({ ...aiDraft(), ...patch });
+    if (patch.cloudEndpoint !== undefined || patch.cloudKey !== undefined || patch.cloudModel !== undefined) cancelCloudCheck();
+    const resetKey = patch.cloudEndpoint !== undefined && patch.cloudEndpoint !== aiDraft().cloudEndpoint;
+    aiDraft.set({ ...aiDraft(), ...patch, ...(resetKey ? { cloudKey: "", cloudKeyAction: "keep" as const } : {}) });
     if (patch.masterEnabled !== undefined) saveAiSettings("master");
     if (patch.l3AutoConsent !== undefined) saveAiSettings("l3");
   }
 
   function saveAiSettings(scope: "master" | "l2" | "l3" | "all") {
+    cancelCloudCheck();
     const currentDraft = aiDraft();
     const saved = aiPreferences();
     // Saving L2 must not send unsaved endpoint or credential edits to the native store.
@@ -286,6 +377,9 @@ export function Workbench(props: {
   }
 
   function synchronize(runAi = true) {
+    // A change refused for want of dictionaries has nothing left to say once they are loaded.
+    if (snapshot().status === "resourceError" && controller.state.snapshot.status !== "resourceError"
+      && settingsError() === snapshot().error) settingsError.set("");
     voice.set(controller.state.voice);
     snapshot.set(controller.state.snapshot);
     committedText.set(controller.state.committedText);
@@ -300,9 +394,7 @@ export function Workbench(props: {
     inputState.set(controller.inputState());
     aiState.set(host.aiState());
     if (runAi && alive) {
-      void host.advanceAi().then(() => refreshNativeAi()).catch(() => {
-        if (alive) aiBridgeError.set("原生 AI 任务未完成；L1 仍可使用");
-      });
+      void host.advanceAi().then(refreshNativeAi, refreshNativeAi);
     }
     dictionary.set(controller.state.dictionary);
     dictionaryUpdates.set(controller.state.dictionaryUpdates);
@@ -311,7 +403,9 @@ export function Workbench(props: {
   function pollDictionaryUpdates() {
     if (!alive) return;
     controller.pollDictionaryUpdates();
+    if (lookupFeedback()) controller.adoptSnapshot(host.snapshot());
     synchronize(false);
+    finishLookup(true);
     dictionaryTimer = setTimeout(pollDictionaryUpdates, 2000);
   }
   let dictionaryTimer = setTimeout(pollDictionaryUpdates, 0);
@@ -335,10 +429,12 @@ export function Workbench(props: {
     if (!alive) return;
     controller.adoptSnapshot(host.snapshot());
     synchronize(false);
+    finishLookup();
   }
 
-  function setCloudConsent(scope: string, granted: boolean) {
-    const result = host.setCloudConsent(scope, granted);
+  function setCloudConsent(scope: string, granted: boolean, target: string) {
+    cancelCloudCheck();
+    const result = host.setCloudConsent(scope, granted, target);
     aiPreferences.set(result.preferences);
     aiDraft.set(aiSettingsDraft(result.preferences));
     aiSaveStatus.set({ saved: result.saved, message: result.saved ? "云端授权已保存。" : `保存失败：${result.error}；云端发送门保持关闭` });
@@ -354,6 +450,15 @@ export function Workbench(props: {
 
   function handleInput(input: { phase: string; logicalKey: string; decodedText: string; shift: boolean; ctrl: boolean; alt: boolean; meta: boolean; capsLock: boolean; altGr: boolean; repeat: boolean }) {
     const nativeInput = { ...input, phase: input.phase as WindowInput["phase"] };
+    if (input.phase === "key_down" && input.logicalKey === "Slash" && input.ctrl && !input.shift && !input.alt && !input.meta) {
+      controller.input(nativeInput);
+      if (!input.repeat) manualLookup();
+      return;
+    }
+    const modifier = /^(Shift|Control|Alt|Meta)(Left|Right)?$|^CapsLock$/.test(input.logicalKey);
+    if (input.phase === "focus_lost" || input.phase === "text" || (input.phase === "key_down" && !modifier)) {
+      lookupFeedback.set(null);
+    }
     const unmodified = !input.ctrl && !input.alt && !input.meta && !input.altGr;
     const focused = highlightedAi();
     const navigation = unmodified && input.phase === "key_down"
@@ -383,10 +488,11 @@ export function Workbench(props: {
       }
     }
     if (input.phase === "text" || input.phase === "focus_lost"
-      || (input.phase === "key_down" && !["Unidentified", "ShiftLeft", "ShiftRight"].includes(input.logicalKey))) {
+      || (input.phase === "key_down" && !["Unidentified", "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight"].includes(input.logicalKey))) {
       highlightedAi.set(null);
     }
     controller.input(nativeInput);
+    if (input.phase === "key_up" && modifier && controller.inputState().mode !== inputState().mode) lookupFeedback.set(null);
     synchronize();
   }
 
@@ -501,6 +607,7 @@ export function Workbench(props: {
   }
 
   function reloadConfig() {
+    cancelCloudCheck();
     invalidatePickerContext();
     const result = host.reloadConfig();
     settings.set(result.settings);
@@ -536,6 +643,7 @@ export function Workbench(props: {
     setPreviewFocused(false);
     inputPreviewOpen.set(false);
     controller.flushPersistence();
+    cancelCloudCheck();
     alive = false;
     clearTimeout(dictionaryTimer);
     host.cancelRewrite();
@@ -571,20 +679,6 @@ export function Workbench(props: {
       submenu: [{ label: "输入预览", shortcut: "ctrl+shift+p", onSelect: openInputPreview }],
     },
   ]);
-  Menu.setMenuBar("autoHide");
-
-  if (props.resizeSettingsForMenu !== false) {
-    // Win32 attaches its application menu after applying the manifest's client size.
-    // Measure the completed frame once; subsequent resizes belong to the user.
-    const timer = setTimeout(() => {
-      const window = windowRef.state();
-      if (!window?.visible) return;
-      const { width, height } = window.contentBounds.size;
-      if (width !== 820 || height >= 600 || height < 570) return;
-      windowRef.setBounds({ size: { height: window.bounds.size.height + 600 - height } });
-    }, 250);
-    cleanup(() => clearTimeout(timer));
-  }
 
   function dictionaryInfo() {
     const info = dictionary();
@@ -601,11 +695,12 @@ export function Workbench(props: {
   const Dialog = props.libraryDialog ?? LibraryDialog;
   return (
     <View style={{ flex: 1, backgroundColor: theme().panelBackground }}>
+      <WindowTitle title="灵犀偏好设置" showMenu />
       <CandidateTextMeasurement />
       <If when={snapshot().error || controller.state.startupError || persistenceError() || settingsError() || maintenanceError() || offlinePublication() === "failed"}>
         <View style={{ paddingHorizontal: 16, paddingTop: 8 }}>
           <Text style={{ fontSize: 12, color: theme().errorText }}>
-            {[snapshot().error, controller.state.startupError, persistenceError(), settingsError(), maintenanceError(), offlinePublication() === "failed" ? "系统输入法配置未更新；可在高级设置中重试" : ""].filter((error) => error).join(" · ")}
+            {[...new Set([snapshot().error, controller.state.startupError, persistenceError(), settingsError(), maintenanceError(), offlinePublication() === "failed" ? "系统输入法配置未更新；可在高级设置中重试" : ""])].filter((error) => error).join(" · ")}
           </Text>
         </View>
       </If>
@@ -616,6 +711,10 @@ export function Workbench(props: {
         aiPreferences={aiPreferences()}
         aiState={aiState()}
         aiDraft={aiDraft()}
+        checkTarget={models => host.cloudCheckTarget(aiDraft().cloudEndpoint, models)}
+        checkResult={checkResult()}
+        checking={checking()}
+        onCheckCloud={checkCloud}
         aiSaveStatus={aiSaveStatus()}
         dictionary={dictionaryInfo()}
         dictionaryUpdates={dictionaryUpdates()}
@@ -673,6 +772,7 @@ export function Workbench(props: {
         id="input-preview"
         parent={windowRef}
         title="灵犀输入预览"
+        titleBar={{ style: "hidden", controls: "system" }}
         defaultSize={{ width: 680, height: 700 }}
         minSize={{ width: 560, height: 420 }}
         defaultPosition="center"
@@ -688,6 +788,7 @@ export function Workbench(props: {
           inputPreviewOpen.set(event.open);
         }}
       >
+        <WindowTitle title="灵犀输入预览" />
         <Scroll accessibilityLabel="输入预览内容" style={{ flex: 1, backgroundColor: theme().panelBackground }} contentStyle={{ flexDirection: "column", gap: 16, padding: 20 }}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
             <Text style={{ fontSize: 15, fontWeight: "bold", color: theme().candidateText }}>输入预览</Text>
@@ -813,7 +914,12 @@ export function Workbench(props: {
               </Button>
             </View>
             <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{aiState().availability}</Text>
-            <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{aiState().l2Status} {aiState().l3Status}</Text>
+            <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+              <Button accessibilityLabel="AI 补查" disabled={!snapshot().preedit.length || inputState().mode !== "chinese"}
+                onPress={manualLookup}><Text style={{ fontSize: 13, color: theme().candidateText }}>AI 补查</Text></Button>
+              <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{lookupFeedback()?.generation === snapshot().generation ? lookupFeedback()?.message : ""}</Text>
+              <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{aiState().l3Status}</Text>
+            </View>
             <Text style={{ fontSize: 12, color: theme().errorText }}>{aiBridgeError()}</Text>
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
             <Text style={{ fontSize: 13, color: theme().candidateText }}>已提交：{committedText() || "—"}</Text>

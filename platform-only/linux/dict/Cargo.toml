@@ -1,0 +1,23 @@
+[package]
+name = "lingxi-dict"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[features]
+# Tests only: takes a loopback channel from LINGXI_DICT_TEST_CHANNEL. Never enable it in a release.
+test-channel = []
+
+[dependencies]
+lingxi-dictionaries = { path = "../../dictionaries" }
+
+[dev-dependencies]
+dict = { path = "../../../core/crates/dict" }
+serde_json = "1"
+
+[[test]]
+name = "commands"
+required-features = ["test-channel"]
+
+[workspace]

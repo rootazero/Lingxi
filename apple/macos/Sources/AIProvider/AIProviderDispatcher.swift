@@ -19,7 +19,7 @@ public actor AIProviderDispatcher {
     private let deliver: Deliver
     private var revoked: Set<UInt64> = []
     /// 端口 Task 可能先 cancel 后 submit；只记撤销事实，不决定排序过期。
-    private var cancelled: Set<AIRequestStamp> = []
+    private(set) var cancelled: Set<AIRequestStamp> = []
     private var inflight: [UInt64: (stamp: AIRequestStamp, task: Task<Void, Never>)] = [:]
     private var nextSerial: UInt64 = 1
 

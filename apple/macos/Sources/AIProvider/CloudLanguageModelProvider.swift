@@ -1,5 +1,6 @@
 import AIHostBridge
 import CloudAI
+import CryptoKit
 import Foundation
 import os
 
@@ -20,10 +21,13 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
     private var responseCache: [String: Data] = [:]
     private var responseCacheOrder: [String] = []
     private var sharedRequests: [String: Task<Data, Error>] = [:]
+    var didJoinSharedRequest: (@Sendable (UInt64) -> Void)?
+    var beforeCandidateReview: (@Sendable (UInt64) async -> Void)?
     private static let responseCacheLimit = 64
 
-    private static func cacheKey(_ request: AIL2Request, _ configuration: CloudL2Configuration) -> String {
-        [configuration.endpoint.absoluteString, configuration.model, request.payload.scheme,
+    private static func cacheKey(_ request: AIL2Request, _ configuration: CloudL2Configuration, apiKey: String) -> String {
+        // Keep responses and in-flight work separate across external key rotations without retaining raw keys.
+        [Data(SHA256.hash(data: Data(apiKey.utf8))).base64EncodedString(), configuration.endpoint.absoluteString, String(configuration.epoch), configuration.model, request.payload.scheme,
          request.payload.normalized_pinyin, request.payload.selected_prefix,
          request.payload.timing_eligible ? "t" : "f"].joined(separator: "\u{1F}")
     }
@@ -36,31 +40,20 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
     }
 
     /// 以可取消的子 Task 发送；完成或取消后从在途表移除。
-    private func sendCancellable(requestID: UInt64, url: URL, body: Data, apiKey: String) async throws -> Data {
-        let transport = self.transport
-        os_log(.error, log: logger, "[L2Send] begin request_id=%{public}llu url=%{public}@ keyLen=%{public}d",
-               requestID, url.absoluteString, apiKey.count)
-        let task = Task<Data, Error> {
-            do {
-                let data = try await transport.send(url: url, body: body, apiKey: apiKey)
-                os_log(.error, log: self.logger, "[L2Send] ok request_id=%{public}llu bytes=%{public}d",
-                       requestID, data.count)
-                return data
-            } catch {
-                os_log(.error, log: self.logger, "[L2Send] FAIL request_id=%{public}llu error=%{public}@",
-                       requestID, String(describing: error))
-                throw error
-            }
-        }
+    private func sendCancellable(requestID: UInt64, configuration: CloudL2Configuration,
+                                 body: Data, settings: CloudAISettings) async throws -> Data {
+        let (ticket, task) = try await gatekeeper.startLegacyCloud(configuration: configuration, body: body,
+            settings: settings, currentSettings: loadSettings, transport: transport)
         inflight[requestID] = task
         defer {
             inflight[requestID] = nil
             cancelledRequestIDs.remove(requestID)
         }
-        if cancelledRequestIDs.contains(requestID) {
-            task.cancel()
-        }
-        return try await task.value
+        if cancelledRequestIDs.contains(requestID) { task.cancel() }
+        let result = await withTaskCancellationHandler { await task.result } onCancel: { task.cancel() }
+        guard await gatekeeper.finishCloud(ticket), !Task.isCancelled,
+              await gatekeeper.permitsL2(configuration, key: settings.apiKey) else { throw AIL2ProviderError.cancelled }
+        return try result.get()
     }
 
     public init(settingsStore: CloudAISettingsStore,
@@ -117,9 +110,6 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
         }
 
         let settings = loadSettings()
-        os_log(.info, log: logger, "[Provider] settings: endpoint=%{public}@ model=%{public}@ hasKey=%{public}@",
-               settings.endpoint, settings.model, String(describing: !settings.apiKey.isEmpty))
-
         guard !settings.apiKey.isEmpty else {
             os_log(.info, log: logger, "[Provider] rank rejected: empty API key")
             return failure(stamp: request.stamp, kind: .rank, code: .gateRejected)
@@ -136,20 +126,16 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
             )
             os_log(.info, log: logger, "[Provider] Configuration created successfully")
         } catch {
-            os_log(.error, log: logger, "[Provider] Configuration error: %{public}@", String(describing: error))
+            os_log(.error, log: logger, "[Provider] Configuration error: %{public}@", String(describing: type(of: error)))
             return failure(stamp: request.stamp, kind: .rank, code: .providerFailure)
         }
-
-        // 使用 configuration.completionsURL 而不是自己拼接
-        let url = configuration.completionsURL
-        os_log(.info, log: logger, "[Provider] Request URL: %{public}@", url.absoluteString)
 
         let bodyData: Data
         do {
             bodyData = try CloudL2Codec.encodeRank(request, configuration: configuration)
         os_log(.info, log: logger, "[Provider] Encoded request, size=%{public}@ bytes", String(describing: bodyData.count))
         } catch {
-            os_log(.error, log: logger, "[Provider] Encode error: %{public}@", String(describing: error))
+            os_log(.error, log: logger, "[Provider] Encode error: %{public}@", String(describing: type(of: error)))
             return failure(stamp: request.stamp, kind: .rank, code: .providerFailure)
         }
 
@@ -157,8 +143,8 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
         os_log(.info, log: logger, "[Provider] Sending HTTP request...")
         do {
             let responseData = try await sendCancellable(requestID: request.stamp.identity.request_id,
-                                                         url: url, body: bodyData, apiKey: settings.apiKey)
-        os_log(.info, log: logger, "[Provider] Got response, size=%{public}@ bytes", String(describing: responseData.count))
+                                                         configuration: configuration, body: bodyData, settings: settings)
+            os_log(.info, log: logger, "[Provider] Got response, size=%{public}@ bytes", String(describing: responseData.count))
 
             // 解码响应
             let result = try CloudL2Codec.decodeRank(responseData, request: request)
@@ -173,7 +159,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
             )
 
         } catch {
-            os_log(.error, log: logger, "[Provider] Request failed: %{public}@", String(describing: error))
+            os_log(.error, log: logger, "[Provider] Request failed: %{public}@", String(describing: type(of: error)))
             return failure(stamp: request.stamp, kind: .rank, code: Self.errorCode(for: error))
         }
     }
@@ -206,9 +192,6 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
             return failure(stamp: request.stamp, kind: .continuation, code: .providerFailure)
         }
 
-        // 使用 configuration.completionsURL 而不是自己拼接
-        let url = configuration.completionsURL
-
         let bodyData: Data
         do {
             bodyData = try CloudL2Codec.encodeContinuation(request, configuration: configuration)
@@ -219,7 +202,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
         // 发送请求
         do {
             let responseData = try await sendCancellable(requestID: request.stamp.identity.request_id,
-                                                         url: url, body: bodyData, apiKey: settings.apiKey)
+                                                         configuration: configuration, body: bodyData, settings: settings)
 
             // 解码响应
             let result = try CloudL2Codec.decodeContinuation(responseData)
@@ -273,25 +256,28 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
         }
         let saved = loadSettings()
         guard !saved.apiKey.isEmpty else { throw AIL2ProviderError.settingsMissing }
-        os_log(.error, log: logger, "[L2Run] settings endpoint=%{public}@ model=%{public}@ speed=%{public}@ epoch=%{public}llu",
-               saved.endpoint, saved.model, String(describing: saved.responseSpeed), request.stamp.config_revision)
         let configuration = try CloudL2Configuration(endpoint: saved.endpoint, model: saved.model,
                                                       epoch: request.stamp.config_revision,
                                                       responseSpeed: saved.responseSpeed)
         let body = try CloudL2Codec.encodeL2(request, configuration: configuration)
-        os_log(.error, log: logger, "[L2Run] startCloud endpoint=%{public}@ origin=%{public}@ epoch=%{public}llu bodyBytes=%{public}d",
-               configuration.endpoint.absoluteString, configuration.origin, configuration.epoch, body.count)
         // Context-free responses depend only on the request key, so they are cached and
         // shared. A superseded keystroke still fills the cache instead of being wasted;
         // every reuse is decoded against the current request and re-proven by Rust.
-        let cacheKey = request.payload.context == nil ? Self.cacheKey(request, configuration) : nil
+        let cacheKey = request.payload.context == nil ? Self.cacheKey(request, configuration, apiKey: saved.apiKey) : nil
         do {
+            var owned: Task<Data, Error>?
+            defer {
+                if let cacheKey, let owned, sharedRequests[cacheKey] == owned {
+                    sharedRequests[cacheKey] = nil
+                }
+            }
             let data: Data
             if let cacheKey, let cached = responseCache[cacheKey] {
                 os_log(.error, log: logger, "[L2Run] cache hit request_id=%{public}llu", id)
                 data = cached
             } else if let cacheKey, let shared = sharedRequests[cacheKey] {
                 os_log(.error, log: logger, "[L2Run] join request_id=%{public}llu", id)
+                didJoinSharedRequest?(id)
                 data = try await shared.value
             } else {
                 let (ticket, task) = try await gatekeeper.startCloud(
@@ -305,9 +291,8 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
                         return data
                     }
                     sharedRequests[cacheKey] = shared
-                    defer { sharedRequests[cacheKey] = nil }
+                    owned = shared
                     data = try await shared.value
-                    remember(data, for: cacheKey)
                 } else {
                     inflight[id] = task
                     defer { inflight[id] = nil }
@@ -321,6 +306,9 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
                 }
             }
             defer { cancelledRequestIDs.remove(id) }
+            await beforeCandidateReview?(id)
+            guard await gatekeeper.permitsL2(configuration, key: saved.apiKey) else { throw AIL2ProviderError.cancelled }
+            if let cacheKey, responseCache[cacheKey] == nil { remember(data, for: cacheKey) }
             guard !cancelledRequestIDs.contains(id), !Task.isCancelled else {
                 throw AIL2ProviderError.cancelled
             }
@@ -351,7 +339,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
                           contextQuote: $0.contextQuote, modelConfidence: $0.modelConfidence)
                 })
         } catch {
-            os_log(.error, log: logger, "[L2Run] FAILED %{public}@", String(describing: error))
+            os_log(.error, log: logger, "[L2Run] FAILED %{public}@", String(describing: type(of: error)))
             cancelledRequestIDs.remove(id)
             throw Self.providerError(from: error)
         }
@@ -388,6 +376,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
                 try await task.value
             } onCancel: { task.cancel() }
             guard await gatekeeper.finishCloud(ticket), !task.isCancelled,
+                  await gatekeeper.permitsL3(configuration, request: request, key: saved.apiKey),
                   !cancelledRequestIDs.contains(id), !Task.isCancelled else {
                 throw AIL3ProviderError.cancelled
             }
@@ -423,7 +412,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
             return .networkFailed(reason: failure.diagnosticLabel)
         }
         if error is CloudL2CodecError || error is CloudL2ResponseDecoderError || error is CloudL2PrivacyError {
-            return .invalidResponse(reason: String(describing: error))
+            return .invalidResponse(reason: String(describing: type(of: error)))
         }
         if Task.isCancelled { return .cancelled }
         return .networkFailed(reason: String(describing: type(of: error)))
@@ -441,7 +430,7 @@ public actor CloudLanguageModelProvider: L2LanguageModelProvider, AIL2LanguageMo
             return .networkFailed(reason: failure.diagnosticLabel)
         }
         if error is CloudL2CodecError || error is CloudL2ResponseDecoderError || error is CloudL2PrivacyError {
-            return .invalidResponse(reason: String(describing: error))
+            return .invalidResponse(reason: String(describing: type(of: error)))
         }
         if Task.isCancelled { return .cancelled }
         return .networkFailed(reason: String(describing: type(of: error)))

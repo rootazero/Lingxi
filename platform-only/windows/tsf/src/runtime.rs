@@ -7,6 +7,7 @@ use crate::{
     edit_session::{request_layout_read, request_write},
     keys::{self, Action, Draft, Key},
     l1::LocalPinyin,
+    language_bar::Mode,
     offline::Refresh,
     target::{can_edit, focused},
     transaction::{Admission, Completion, Receipt},
@@ -46,7 +47,7 @@ pub(crate) struct Runtime {
     layout_busy: Cell<bool>,
     busy: Cell<bool>,
     enabled: Cell<bool>,
-    english_mode: Cell<bool>,
+    mode: Rc<Mode>,
     switch_press: Cell<Option<ModeSwitchKey>>,
     punctuation: RefCell<PunctuationState>,
 }
@@ -144,15 +145,37 @@ impl ITfTextLayoutSink_Impl for Layout_Impl {
 }
 
 impl Runtime {
-    pub fn load(manager: ITfThreadMgr, client: u32) -> Option<Rc<Self>> {
-        let root = dictionary::user_root()?;
-        let initial = lingxi_windows_offline_settings::load(&root).ok()?;
-        let engine = dictionary::load(&root, &initial)?;
-        let offline = Refresh::start(root, initial).ok()?;
-        Some(Self::new(manager, client, engine, offline))
+    pub fn load(manager: ITfThreadMgr, client: u32, mode: Rc<Mode>) -> Option<Rc<Self>> {
+        let root = dictionary::user_root();
+        #[cfg(feature = "local-diagnostic")]
+        if root.is_none() {
+            crate::trace("Runtime unavailable reason=resource-root");
+        }
+        let root = root?;
+        let Ok(initial) = lingxi_windows_offline_settings::load(&root) else {
+            diagnostic!("Runtime unavailable reason=settings");
+            return None;
+        };
+        let engine = dictionary::load(&root, &initial);
+        #[cfg(feature = "local-diagnostic")]
+        if engine.is_none() {
+            crate::trace("Runtime unavailable reason=dictionary");
+        }
+        let engine = engine?;
+        let Ok(offline) = Refresh::start(root, initial) else {
+            diagnostic!("Runtime unavailable reason=refresh");
+            return None;
+        };
+        Some(Self::new(manager, client, engine, offline, mode))
     }
 
-    fn new(manager: ITfThreadMgr, client: u32, engine: LocalPinyin, offline: Refresh) -> Rc<Self> {
+    fn new(
+        manager: ITfThreadMgr,
+        client: u32,
+        engine: LocalPinyin,
+        offline: Refresh,
+        mode: Rc<Mode>,
+    ) -> Rc<Self> {
         Rc::new(Self {
             manager,
             client,
@@ -166,7 +189,7 @@ impl Runtime {
             layout_busy: Cell::new(false),
             busy: Cell::new(false),
             enabled: Cell::new(true),
-            english_mode: Cell::new(false),
+            mode,
             switch_press: Cell::new(None),
             punctuation: RefCell::default(),
         })
@@ -314,13 +337,29 @@ impl Runtime {
                     .preview_options()
                     .is_some_and(|options| Some(options.mode_switch_key) == key)
             {
-                runtime.english_mode.set(!runtime.english_mode.get());
                 runtime.punctuation.borrow_mut().reset_session();
+                runtime.mode.toggle();
             }
             Ok(())
         });
         // Let Windows receive the modifier release too.
         false
+    }
+
+    /// The taskbar button. Like the switch key, it leaves an unfinished composition alone.
+    pub(crate) fn menu_epoch(&self) -> u64 {
+        self.epoch.get()
+    }
+
+    pub(crate) fn can_toggle_mode(&self) -> bool {
+        self.enabled.get() && !self.busy.get() && self.current.borrow().is_none()
+    }
+
+    pub fn toggle_mode(&self) {
+        if self.can_toggle_mode() {
+            self.punctuation.borrow_mut().reset_session();
+            self.mode.toggle();
+        }
     }
 
     fn accepts_punctuation(&self, value: u8, options: &OfflineOptions) -> bool {
@@ -336,7 +375,7 @@ impl Runtime {
     }
 
     fn punctuation_mode(&self, options: &OfflineOptions) -> &'static str {
-        if if self.english_mode.get() {
+        if if self.mode.is_english() {
             options.english_punctuation == EnglishPunctuation::Fullwidth
         } else {
             options.chinese_punctuation == ChinesePunctuation::Fullwidth
@@ -358,6 +397,7 @@ impl Runtime {
             || self.layout_busy.get()
             || focused(&self.manager, context).is_none()
         {
+            diagnostic!("Key rejected reason=inactive-busy-or-unfocused");
             return None;
         }
         let target = self
@@ -366,8 +406,14 @@ impl Runtime {
             .as_ref()
             .map(|current| (current.view.clone(), current.owner));
         if let Some((view, owner)) = target {
-            let active = unsafe { context.GetActiveView() }.ok()?;
-            if active != view || unsafe { active.GetWnd() }.ok()? != owner {
+            let active = diagnosed!("Key failed reason=active-view", unsafe {
+                context.GetActiveView()
+            })
+            .ok()?;
+            if active != view
+                || diagnosed!("Key failed reason=GetWnd", unsafe { active.GetWnd() }).ok()? != owner
+            {
+                diagnostic!("Key rejected reason=view-changed");
                 return None;
             }
         }
@@ -379,6 +425,7 @@ impl Runtime {
                     || !current.candidates.allowed()
             })
         {
+            diagnostic!("Key rejected reason=stale-target");
             return None;
         }
         let draft = current.as_ref().map(|current| current.draft.as_ref());
@@ -405,7 +452,7 @@ impl Runtime {
                 }
                 None => self.accepts_punctuation(value, options),
             },
-            Some(key) if !self.english_mode.get() => key.accepts(draft, view.as_deref(), fallback),
+            Some(key) if !self.mode.is_english() => key.accepts(draft, view.as_deref(), fallback),
             _ => false,
         };
         let accepted = if current.is_some() {
@@ -415,6 +462,13 @@ impl Runtime {
                 .preview_options()
                 .is_some_and(|options| accepts(&options))
         };
+        #[cfg(feature = "local-diagnostic")]
+        if !accepted {
+            crate::trace(&format!(
+                "Key rejected reason=mode-or-policy english={}",
+                self.mode.is_english()
+            ));
+        }
         accepted.then(|| Command::Key(key, view.as_ref().map(|view| view.view_id)))
     }
 
@@ -453,6 +507,7 @@ impl Runtime {
 
     fn execute(self: &Rc<Self>, context: &ITfContext, command: Command) -> bool {
         if !self.enabled.get() || self.layout_busy.get() || self.busy.replace(true) {
+            diagnostic!("Edit rejected reason=inactive-or-busy");
             return false;
         }
         let _reset = Reset(&self.busy);
@@ -500,6 +555,7 @@ impl Runtime {
 
     fn refresh_layout(self: &Rc<Self>, context: &ITfContext, epoch: u64) {
         if self.epoch.get() != epoch || self.layout_busy.get() || self.current.borrow().is_none() {
+            diagnostic!("Layout rejected reason=stale-or-busy");
             return;
         }
         let ticket = self.next_id();
@@ -537,20 +593,24 @@ impl Runtime {
         };
         let current = || self.epoch.get() == epoch && self.layout_ticket.get() == ticket;
         if !current() || self.layout_busy.replace(true) {
+            diagnostic!("Layout rejected reason=superseded-or-busy");
             return;
         }
         let _reset = Reset(&self.layout_busy);
         let result = (|| -> Result<()> {
-            let caret = selection(context, cookie)?;
-            let active = unsafe { context.GetActiveView()? };
+            let caret = diagnosed!("Selection failed reason=read", selection(context, cookie))?;
+            let active = diagnosed!("Layout failed reason=active-view", unsafe {
+                context.GetActiveView()
+            })?;
             if active != view
-                || unsafe { active.GetWnd()? } != owner
+                || diagnosed!("Layout failed reason=GetWnd", unsafe { active.GetWnd() })? != owner
                 || !can_edit(&self.manager, context, cookie, &caret)
                 || !inline.owns_caret(cookie, &caret, &draft.raw)?
             {
+                diagnostic!("Layout failed reason=target-or-ownership", E_FAIL);
                 return Err(E_FAIL.into());
             }
-            let bounds = anchor(&view, cookie, &caret)?;
+            let bounds = anchor(&view, owner, cookie, &caret)?;
             if focused(&self.manager, context).is_none() || !inline.is_live() || !current() {
                 return Err(E_FAIL.into());
             }
@@ -601,7 +661,7 @@ impl Runtime {
     ) -> Result<()> {
         #[cfg(feature = "local-diagnostic")]
         crate::trace("Edit entered");
-        let caret = selection(context, cookie)?;
+        let caret = diagnosed!("Selection failed reason=read", selection(context, cookie))?;
         #[cfg(feature = "local-diagnostic")]
         crate::trace("Selection obtained");
         let document = focused(&self.manager, context).ok_or(E_FAIL)?;
@@ -611,7 +671,7 @@ impl Runtime {
         let caret = if self.current.borrow().is_none() && matches!(command, Command::Key(_, None)) {
             if let Some(retired) = self.take_retired(context) {
                 retired.clean(cookie)?;
-                let caret = selection(context, cookie)?;
+                let caret = diagnosed!("Selection failed reason=read", selection(context, cookie))?;
                 if !can_edit(&self.manager, context, cookie, &caret) || epoch != self.epoch.get() {
                     return Err(E_FAIL.into());
                 }
@@ -624,14 +684,19 @@ impl Runtime {
         };
         #[cfg(feature = "local-diagnostic")]
         crate::trace("Writable target");
-        let view = unsafe { context.GetActiveView()? };
-        let owner = unsafe { view.GetWnd()? };
+        let view = diagnosed!("Anchor failed reason=active-view", unsafe {
+            context.GetActiveView()
+        })?;
+        let owner = diagnosed!("Anchor failed reason=GetWnd", unsafe { view.GetWnd() })?;
+        #[cfg(feature = "local-diagnostic")]
+        crate::trace(&format!("GetWnd valid={}", !owner.is_invalid()));
         if self.current.borrow().is_none() {
             let Command::Key(key, None) = command else {
                 return Ok(());
             };
             let mut offline = self.offline.borrow_mut();
             if !offline.admit_new_composition() {
+                diagnostic!("Edit failed reason=offline-resources", E_FAIL);
                 return Err(E_FAIL.into());
             }
             let options = offline.options();
@@ -660,7 +725,7 @@ impl Runtime {
                 }
                 return Ok(());
             }
-            if self.english_mode.get() {
+            if self.mode.is_english() {
                 return Err(E_FAIL.into());
             }
             self.engine.borrow_mut().configure(options);
@@ -710,7 +775,7 @@ impl Runtime {
             }
         };
         let bounds = needs_anchor
-            .then(|| anchor(&view, cookie, &caret).ok())
+            .then(|| anchor(&view, owner, cookie, &caret).ok())
             .flatten();
         // Authorization and ownership probes can call back into the TIP. Read
         // the published version only after the last COM focus/ownership probe.
@@ -874,7 +939,7 @@ impl Runtime {
                     None
                 } else {
                     // Resolve UI permissions and geometry before taking the first key.
-                    anchor(&view, cookie, &caret)?;
+                    anchor(&view, owner, cookie, &caret)?;
                     #[cfg(feature = "local-diagnostic")]
                     crate::trace("Anchor obtained");
                     let id = self.next_id();
@@ -886,11 +951,12 @@ impl Runtime {
                             }
                         })?;
                     if focused(&self.manager, context).is_none() || epoch != self.epoch.get() {
+                        diagnostic!("Candidates failed reason=stale-target", E_FAIL);
                         return Err(E_FAIL.into());
                     }
-                    #[cfg(feature = "local-diagnostic")]
-                    crate::trace("Candidates registered");
-                    let source: ITfSource = context.cast()?;
+                    diagnostic!("Candidates registered");
+                    let source: ITfSource =
+                        diagnosed!("Layout failed reason=source", context.cast())?;
                     let layout_alive = Rc::new(Cell::new(true));
                     let sink: ITfTextLayoutSink = Layout {
                         runtime: Rc::downgrade(self),
@@ -901,9 +967,12 @@ impl Runtime {
                         _object: crate::com::Object::new(),
                     }
                     .into();
-                    let listener = unsafe { source.AdviseSink(&ITfTextLayoutSink::IID, &sink)? };
+                    let listener = diagnosed!("Layout failed reason=advise-sink", unsafe {
+                        source.AdviseSink(&ITfTextLayoutSink::IID, &sink)
+                    })?;
                     let layout = LayoutSubscription(source, listener);
                     if epoch != self.epoch.get() || focused(&self.manager, context).is_none() {
+                        diagnostic!("Layout failed reason=stale-target", E_FAIL);
                         return Err(E_FAIL.into());
                     }
                     if unsafe { context.GetActiveView()? } != view
@@ -911,9 +980,13 @@ impl Runtime {
                         || !candidates.allowed()
                         || epoch != self.epoch.get()
                     {
+                        diagnostic!("Layout failed reason=view-or-permission", E_FAIL);
                         return Err(E_FAIL.into());
                     }
-                    let inline = Inline::start(context, cookie, &caret)?;
+                    let inline = diagnosed!(
+                        "Layout failed reason=start-composition",
+                        Inline::start(context, cookie, &caret)
+                    )?;
                     Some(Current {
                         context: context.clone(),
                         view: view.clone(),
@@ -1032,18 +1105,36 @@ impl Runtime {
 
 fn anchor(
     view: &ITfContextView,
+    owner: HWND,
     cookie: u32,
     range: &windows::Win32::UI::TextServices::ITfRange,
 ) -> Result<RECT> {
     let mut bounds = RECT::default();
     let mut clipped = BOOL(0);
-    unsafe { view.GetTextExt(cookie, range, &mut bounds, &mut clipped)? };
-    if clipped.as_bool() || bounds.bottom <= bounds.top || bounds.right < bounds.left {
+    diagnosed!("Anchor failed reason=GetTextExt", unsafe {
+        view.GetTextExt(cookie, range, &mut bounds, &mut clipped)
+    })?;
+    caret_anchor(bounds, clipped.as_bool(), |rect| {
+        crate::dpi::physical_rect(owner, rect)
+    })
+}
+
+fn caret_anchor(
+    mut bounds: RECT,
+    clipped: bool,
+    convert: impl FnOnce(RECT) -> Result<RECT>,
+) -> Result<RECT> {
+    if clipped {
+        diagnostic!("Anchor failed reason=clipped", E_FAIL);
+        return Err(E_FAIL.into());
+    }
+    if bounds.bottom <= bounds.top || bounds.right < bounds.left {
+        diagnostic!("Anchor failed reason=invalid-rect", E_FAIL);
         return Err(E_FAIL.into());
     }
     // MonitorFromRect needs nonempty geometry even for a zero-width caret.
     bounds.right = bounds.right.max(bounds.left.saturating_add(1));
-    Ok(bounds)
+    diagnosed!("Anchor failed reason=physical-rect", convert(bounds))
 }
 
 fn switch_key(input: WPARAM) -> Option<ModeSwitchKey> {

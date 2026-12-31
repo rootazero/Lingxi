@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace lingxi::json {
 
@@ -301,6 +302,28 @@ inline std::optional<Value> value(std::string_view s, size_t &i, int depth) {
 }
 
 } // namespace detail
+
+// The items of a nested array, as `parseDocument` keeps it.
+inline std::optional<std::vector<Value>> parseArray(std::string_view s) {
+    size_t i = 0;
+    // Checks the whole text first, so the walk below only meets well-formed items.
+    const auto whole = detail::value(s, i, 0);
+    if (!whole || whole->kind != Value::Kind::Nested || i != s.size() || s.front() != '[') {
+        return std::nullopt;
+    }
+    std::vector<Value> items;
+    i = 1;
+    detail::skipSpace(s, i);
+    while (s[i] != ']') {
+        items.push_back(*detail::value(s, i, 1));
+        detail::skipSpace(s, i);
+        if (s[i] == ',') {
+            ++i;
+            detail::skipSpace(s, i);
+        }
+    }
+    return items;
+}
 
 // Parses one object whose members may nest, up to a fixed depth; `null` members are absent.
 inline std::optional<Document> parseDocument(std::string_view s) {

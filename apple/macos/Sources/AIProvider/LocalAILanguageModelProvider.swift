@@ -46,7 +46,7 @@ public actor LocalAILanguageModelProvider: AIL2LanguageModelProvider {
         let envelope = try JSONSerialization.data(withJSONObject: ["choices": [
             ["finish_reason": "stop", "message": ["content": reply]]
         ]])
-        let raw = try CloudL2Codec.decodeL2(envelope, request: cloudCompatibleRequest)
+        let raw = try CloudL2Codec.decodeL2(envelope, request: cloudCompatibleRequest, local: true)
         return .init(stamp: request.stamp, words: raw.words.map {
             .init(text: $0.text,
                   typed_syllables: $0.typed_syllables,

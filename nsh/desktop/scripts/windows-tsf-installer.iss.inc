@@ -1,4 +1,5 @@
 const
+  LingxiUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#LingxiAppId}_is1';
   LingxiClsid = 'Software\Classes\CLSID\{#LingxiClsidId}';
   LingxiTip = 'Software\Microsoft\CTF\TIP\{#LingxiClsidId}';
 
@@ -10,7 +11,7 @@ type
   end;
 
 var
-  LingxiTsfRollbackIncomplete: Boolean;
+  LingxiTsfRollbackIncomplete, LingxiUnregisteredCleanup: Boolean;
   LingxiTsfGeneration: String;
   LingxiMaintenanceLock: THandle;
 
@@ -81,6 +82,10 @@ var
   ExitCode: Integer;
 begin
   Result := Exec(ExpandConstant('{app}\tsf\lingxi-tsf-register.exe'), Args, '', SW_HIDE, ewWaitUntilTerminated, ExitCode);
+  if not Result then
+    Log(Format('Lingxi TSF helper could not start (Win32 %d).', [ExitCode]))
+  else if ExitCode <> 0 then
+    Log(Format('Lingxi TSF helper failed (HRESULT 0x%.8x).', [ExitCode]));
   Result := Result and (ExitCode = 0);
 end;
 
@@ -117,6 +122,25 @@ begin
   end;
 end;
 
+procedure LingxiRecordTsfGeneration();
+var
+  Stored: String;
+begin
+  if not RegKeyExists(HKLM64, LingxiUninstallKey) or
+    not RegWriteStringValue(HKLM64, LingxiUninstallKey, 'LingxiTsfGeneration', LingxiTsfGeneration) or
+    not RegQueryStringValue(HKLM64, LingxiUninstallKey, 'LingxiTsfGeneration', Stored) or
+    (Stored <> LingxiTsfGeneration) then
+    RaiseException('Could not record the installed Lingxi keyboard DLL.');
+end;
+
+procedure LingxiRollbackTsf(Registered, MayHaveAdded: Boolean);
+begin
+  LingxiTsfRollbackIncomplete := True;
+  if MayHaveAdded and not LingxiAccount('remove', True) then Exit;
+  if (Registered or RegKeyExists(HKLM64, LingxiTip)) and not LingxiProfiles('remove') then Exit;
+  LingxiTsfRollbackIncomplete := not RegDeleteKeyIncludingSubkeys(HKLM64, LingxiClsid);
+end;
+
 procedure LingxiInstallTsf();
 var
   DllPath: String;
@@ -141,12 +165,7 @@ begin
       MayHaveAdded := True;
       if not LingxiAccount('add', True) then RaiseException('Windows could not add the Lingxi keyboard to the initiating account.');
     except
-      if MayHaveAdded and not LingxiAccount('remove', True) then
-        LingxiTsfRollbackIncomplete := True;
-      if not LingxiTsfRollbackIncomplete and (Registered or RegKeyExists(HKLM64, LingxiTip)) then
-        LingxiTsfRollbackIncomplete := not LingxiProfiles('remove');
-      if not LingxiTsfRollbackIncomplete then
-        LingxiTsfRollbackIncomplete := not RegDeleteKeyIncludingSubkeys(HKLM64, LingxiClsid);
+      LingxiRollbackTsf(Registered, MayHaveAdded);
       if LingxiTsfRollbackIncomplete then
         RaiseException('Could not roll back the Lingxi profile. Do not delete the installed files.');
       RaiseException(GetExceptionMessage);
@@ -190,16 +209,36 @@ procedure LingxiRemoveKeyboard();
 var
   DllPath, Args: String;
   ExitCode: Integer;
+  Unregistered: Boolean;
 begin
-  if not IsAdminInstallMode or not RegKeyExists(HKLM64, LingxiClsid) then Exit;
-  if not LingxiOwnsRegistration() or not RegQueryStringValue(HKLM64, LingxiClsid + '\InprocServer32', '', DllPath) then
-    RaiseException('Could not prove ownership of the Lingxi keyboard.');
+  if not IsAdminInstallMode then Exit;
+  Unregistered := not RegKeyExists(HKLM64, LingxiClsid) and not RegKeyExists(HKLM64, LingxiTip);
   Args := '-NoProfile -NonInteractive -File ' + AddQuotes(ExpandConstant('{app}\tsf\windows-tsf-retirement.ps1')) +
-    ' -Operation retire -AppId "{#LingxiAppId}" -InstallRoot ' + AddQuotes(ExpandConstant('{app}')) +
-    ' -Clsid {#LingxiClsidId} -Profile {#LingxiProfileId} -Dll ' + AddQuotes(DllPath);
+    ' -Operation retire -Uninstall -AppId "{#LingxiAppId}" -InstallRoot ' + AddQuotes(ExpandConstant('{app}')) +
+    ' -Clsid {#LingxiClsidId} -Profile {#LingxiProfileId}';
+  if Unregistered then
+    Args := Args + ' -Unregistered'
+  else
+  begin
+    if not LingxiOwnsRegistration() or not RegQueryStringValue(HKLM64, LingxiClsid + '\InprocServer32', '', DllPath) then
+      RaiseException('Could not prove ownership of the Lingxi keyboard.');
+    Args := Args + ' -Dll ' + AddQuotes(DllPath);
+  end;
   if not ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Args, '', SW_HIDE,
-    ewWaitUntilTerminated, ExitCode, nil) or (ExitCode <> 0) then
+    ewWaitUntilTerminated, ExitCode, nil) then
+    RaiseException('Could not start Lingxi keyboard cleanup. Uninstall was stopped.');
+  if Unregistered and (ExitCode = 34) then
+  begin
+    Log('Unverified Lingxi DLL retained. Continuing desktop uninstall. Reinstall may return 21.');
+    Exit;
+  end;
+  if ExitCode <> 0 then
     RaiseException('Could not arrange safe cleanup of the Lingxi keyboard DLL. Uninstall was stopped.');
+  if Unregistered then
+  begin
+    LingxiUnregisteredCleanup := True;
+    Exit;
+  end;
   if not LingxiAccount('remove', False) or not LingxiProfiles('remove') or
     not RegDeleteKeyIncludingSubkeys(HKLM64, LingxiClsid) then
     RaiseException('Could not remove the Lingxi keyboard. No application files should be removed until cleanup succeeds.');

@@ -25,20 +25,25 @@ jobs:
         with:
           python-version: '3.x'
       - name: Install native Rust toolchain
-        run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
+        run: rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
       - name: Verify Windows installation and HTTP contracts
         run: cargo test --lib --test distribution --test distribution_http
+      - name: Verify the shared dictionary updater
+        run: cargo test --locked --manifest-path ../dictionaries/Cargo.toml
       - name: Check Windows desktop bindings
         run: cargo check --all-targets --manifest-path ../../nsh/desktop/Cargo.toml
       - name: Verify Windows installer preflight
         shell: pwsh
-        run: ../../nsh/desktop/scripts/tests/build-windows.test.ps1
+        run: |
+          foreach ($suite in 'build-windows', 'windows-tsf-recipe', 'windows-install-state', 'windows-upgrade-files') {
+            & "../../nsh/desktop/scripts/tests/$suite.test.ps1"
+          }
   check:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install toolchain from rust-toolchain.toml
-        run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy,llvm-tools-preview --target aarch64-apple-ios
+        run: rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy,llvm-tools-preview --target aarch64-apple-ios
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov,cargo-audit,cbindgen@0.29.4
@@ -49,6 +54,10 @@ jobs:
           git diff --exit-code -- core/crates/ffi/include/lingxi_track_a.h
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test --workspace
+      - name: Verify lingxi-dict and the shared dictionary updater
+        run: |
+          cargo test --locked --manifest-path platform-only/dictionaries/Cargo.toml
+          cargo test --locked --manifest-path platform-only/linux/dict/Cargo.toml --features test-channel
       - run: cargo llvm-cov --workspace --fail-under-lines 80
       - run: cargo check -p engine --target aarch64-apple-ios
       - uses: astral-sh/setup-uv@v6

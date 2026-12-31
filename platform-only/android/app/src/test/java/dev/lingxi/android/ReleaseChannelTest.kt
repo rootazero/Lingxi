@@ -22,9 +22,27 @@ class ReleaseChannelTest {
         assertEquals(tables, choose(tables, plain))
     }
 
+    /** The "ascending" list of distribution/fixtures/release-id/cases.json; org.json is a stub here. */
+    @Test fun shortIdsAreNewerThanTheLongOnesTheyReplaced() {
+        val ascending = listOf("2026.11.13.1", "2026.12.27.1", "2026.12.27.2", "26.12.28",
+            "27.3.1", "27.3.2", "27.3.10", "27.10.1")
+        for ((older, newer) in ascending.zipWithNext { a, b -> plain.copy(releaseId = a) to tables.copy(releaseId = b) }) {
+            assertEquals(newer, choose(older, newer))
+            assertEquals(newer, choose(newer, older))
+        }
+    }
+
     @Test fun withdrawnReleaseFallsBackToTheNextOne() {
         assertEquals(plain, choose(tables, plain, withdrawn = setOf(tables.releaseId)))
         assertNull(choose(tables, withdrawn = setOf(tables.releaseId)))
+    }
+
+    @Test fun onlyAnOfferedReleaseCanNeedANewerApp() {
+        val newer = tables.copy(releaseId = "2027.1.1.1", capabilities = tables.capabilities + ("lx" to 2))
+        val withdrawn = setOf(tables.releaseId)
+        assertEquals("当前通道没有兼容的词库版本", noReleaseMessage(listOf(newer, tables), withdrawn))
+        assertEquals("暂时没有可用的词库版本，请稍后重试", noReleaseMessage(listOf(tables), withdrawn))
+        assertEquals("暂时没有可用的词库版本，请稍后重试", noReleaseMessage(emptyList(), emptySet()))
     }
 
     @Test fun releaseNeedingSomethingUnsupportedIsSkipped() {

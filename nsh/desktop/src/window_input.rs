@@ -29,6 +29,7 @@ struct Modifiers {
 struct Normalizer {
     high_surrogate: Option<u16>,
     command_char: Option<u16>,
+    lookup_held: bool,
 }
 
 impl Normalizer {
@@ -41,12 +42,23 @@ impl Normalizer {
     ) -> (bool, Vec<WindowInputObject>) {
         let repeat = message != 0x101 && message != 0x105 && bits & (1 << 30) != 0;
         let count = ((bits as usize) & 0xffff).max(1);
+        let extended = bits & (1 << 24) != 0;
+        // Set 1 scan code for the physical slash key, independent of the current layout.
+        let slash = !extended && (bits >> 16) & 0xff == 0x35;
         if matches!(message, 0x100 | 0x101 | 0x104 | 0x105) {
             self.high_surrogate = None;
             self.command_char = None;
             let down = matches!(message, 0x100 | 0x104);
-            let extended = bits & (1 << 24) != 0;
+            if slash && repeat && self.lookup_held {
+                return (true, Vec::new());
+            }
+            let lookup = slash && !repeat && modifiers.ctrl
+                && !modifiers.shift && !modifiers.alt && !modifiers.meta;
+            if slash && !repeat {
+                self.lookup_held = message == 0x100 && lookup;
+            }
             let logical = match key {
+                _ if lookup => "Slash",
                 0x10 => {
                     if (bits >> 16) & 0xff == 0x36 {
                         "ShiftRight"
@@ -91,8 +103,8 @@ impl Normalizer {
             };
             let command = matches!(key, 0x08 | 0x09 | 0x0d | 0x1b | 0x21 | 0x22 | 0x25..=0x28);
             let consume =
-                message == 0x100 && command && !modifiers.ctrl && !modifiers.alt && !modifiers.meta;
-            if consume && matches!(key, 0x08 | 0x09 | 0x0d | 0x1b) {
+                message == 0x100 && (lookup || (command && !modifiers.ctrl && !modifiers.alt && !modifiers.meta));
+            if consume && !lookup && matches!(key, 0x08 | 0x09 | 0x0d | 0x1b) {
                 self.command_char = Some(key as u16);
             }
             return (
@@ -103,7 +115,7 @@ impl Normalizer {
                     String::new(),
                     repeat,
                     false,
-                    if down { count } else { 1 },
+                    if down && !lookup { count } else { 1 },
                 ),
             );
         }
@@ -112,6 +124,9 @@ impl Normalizer {
                 self.clear();
             }
             return (false, Vec::new());
+        }
+        if self.lookup_held && slash {
+            return (true, Vec::new());
         }
         if self
             .command_char
@@ -152,6 +167,7 @@ impl Normalizer {
     }
 
     fn clear(&mut self) {
+        self.lookup_held = false;
         self.high_surrogate = None;
         self.command_char = None;
     }
@@ -575,8 +591,9 @@ mod native {
         pub(super) owner: Option<usize>,
     }
 
-    // Bounded adapter until NSH exposes a public WindowRef -> HWND mapping. Both
-    // exact titles must be unique even among hidden/non-NSH windows on this UI thread.
+    // Bounded adapter until NSH exposes a public WindowRef -> HWND mapping. The preview's
+    // exact title must be unique even among hidden/non-NSH windows on this UI thread. The
+    // settings window is the preview's owner: NSH's hidden app host has the same title.
     pub(super) fn select_target(
         window_id: &str,
         windows: &[WindowIdentity],
@@ -587,18 +604,20 @@ mod native {
         if window_id != "input-preview" {
             return Err("owned_window_target_id_mismatch".into());
         }
-        let unique_title = |title: &str, role: &str| {
-            let matches: Vec<_> = windows
-                .iter()
-                .filter(|window| window.title == title)
-                .collect();
-            if matches.len() != 1 {
-                return Err(format!("owned_window_{role}_title_count_{}", matches.len()));
-            }
-            Ok(matches[0])
+        let previews: Vec<_> = windows
+            .iter()
+            .filter(|window| window.title == "灵犀输入预览")
+            .collect();
+        let [preview] = previews[..] else {
+            return Err(format!(
+                "owned_window_preview_title_count_{}",
+                previews.len()
+            ));
         };
-        let preview = unique_title("灵犀输入预览", "preview")?;
-        let settings = unique_title("灵犀偏好设置", "settings")?;
+        let settings = windows
+            .iter()
+            .find(|window| preview.owner == Some(window.hwnd) && window.title == "灵犀偏好设置")
+            .ok_or("owned_window_wrong_settings_owner")?;
         for (window, role) in [(preview, "preview"), (settings, "settings")] {
             if window.process != process
                 || window.thread != thread
@@ -608,7 +627,7 @@ mod native {
                 return Err(format!("owned_window_{role}_unverified"));
             }
         }
-        if preview.owner != Some(settings.hwnd) || settings.owner.is_some() {
+        if settings.owner.is_some() {
             return Err("owned_window_wrong_settings_owner".into());
         }
         if foreground != preview.hwnd {

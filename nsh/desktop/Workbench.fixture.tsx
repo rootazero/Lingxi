@@ -1,4 +1,6 @@
 import { host, mount, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { SettingsWindow } from "./SettingsWindow";
 import { Workbench } from "./Workbench";
 import { CandidateTextMeasurement, LibraryDialog, OwnedWindowInput } from "./native";
 import type { WorkbenchHost } from "./workbenchController";
@@ -63,6 +65,18 @@ type ControlledCaptureProps = {
   onStatus: (event: { status: CaptureStatus }) => void;
 };
 
+let failAutomatic: (() => void) | undefined;
+const followUps = signal(0);
+let finishManual: (() => void) | undefined;
+let poll: (() => void) | undefined;
+if (host.params.controlLookup) {
+  const schedule = globalThis.setTimeout;
+  globalThis.setTimeout = ((callback: () => void, delay: number) => {
+    if (delay !== 2000) return schedule(callback, delay);
+    poll = callback;
+    return 0;
+  }) as typeof setTimeout;
+}
 let controlledCaptureSession: number | null = null;
 const observedCaptureSession = signal(-1);
 const observedCaptureActive = signal(false);
@@ -88,6 +102,29 @@ function ControlledCapture(props: ControlledCaptureProps) {
     observedCaptureSession.set(props.session);
     observedCaptureActive.set(props.active);
     controlledCaptureSession = props.session;
+  }
+  if (host.params.injectLookup === true) {
+    const emit = (phase: WindowInput["phase"], repeat = false, logicalKey = "Slash") => props.onInput({
+      input: { session: props.session, input: { phase, logicalKey, decodedText: phase === "text" ? " " : "",
+        ctrl: phase !== "focus_lost" && phase !== "text" && logicalKey !== "Tab",
+        shift: false, alt: false, meta: false, capsLock: false, altGr: false, repeat } },
+    });
+    return <View>
+      <Button accessibilityLabel="fixture-control-slash" onPress={() => emit("key_down")}><Text>fixture-control-slash</Text></Button>
+      <If when={!!host.params.controlLookup}>
+        <Button onPress={() => emit("key_down", true)}><Text>repeat</Text></Button>
+        <Button onPress={() => emit("key_up")}><Text>release</Text></Button>
+        <Button onPress={() => emit("key_down", false, "ControlLeft")}><Text>control</Text></Button>
+        <Button onPress={() => emit("focus_lost", false, "")}><Text>blur</Text></Button>
+        <Button onPress={() => failAutomatic?.()}><Text>fail-auto</Text></Button>
+        <Button onPress={() => emit("key_down", false, "Tab")}><Text>next-word</Text></Button>
+        <Button onPress={() => emit("text", false, " ")}><Text>confirm-word</Text></Button>
+        <Text>{`follow-ups ${followUps()}`}</Text>
+        <Button onPress={() => finishManual?.()}><Text>finish</Text></Button>
+        <Button onPress={() => { fixtureAi.lookupOutcome = "unavailable"; fixtureAi.l2Status = "L2：请求中"; }}><Text>invalidate</Text></Button>
+        <Button onPress={() => poll?.()}><Text>poll</Text></Button>
+      </If>
+    </View>;
   }
   return <View />;
 }
@@ -195,7 +232,7 @@ let outputHistory: string[] = [];
 let inputMode: InputMode = "chinese";
 
 function fixtureInputKey(input: WindowInput) {
-  if (input.phase === "text") return { key: "char", text: input.decodedText, shift: input.shift, ctrl: input.ctrl, alt: input.alt };
+  if (input.phase === "text") return { key: input.decodedText === " " ? " " : "char", text: input.decodedText, shift: input.shift, ctrl: input.ctrl, alt: input.alt };
   const logical: Record<string, string> = {
     Enter: "Enter", Backspace: "Backspace", Escape: "Escape", Tab: "Tab",
     ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight", ArrowUp: "ArrowUp", ArrowDown: "ArrowDown",
@@ -243,11 +280,30 @@ const outputProof = (): OutputProofStatus => ({
 });
 
 let previewRevision = -1;
-let fixtureAi: AiState = { availability: "fixture AI 未联网", cloudOrigin: "https://api.example.com", l2Status: "", l3Status: "", rewriteStatus: "", promoted: false, words: host.params.aiWords ? [{ text: "妮你", token: "42", generation: frame.generation }, ...(host.params.twoAiWords ? [{ text: "你妮", token: "43", generation: frame.generation }] : [])] : [], preview: null };
+function fixtureCloudTarget(endpoint: string) {
+  const [address, ...query] = endpoint.trim().split("?");
+  let base = address.replace(/\/+$/, "");
+  if (/^https?:\/\/[^/]+$/.test(base)) base += "/v1";
+  if (!base.endsWith("/chat/completions")) base += "/chat/completions";
+  return base + (query.length ? "?" + query.join("?") : "");
+}
+let fixtureAi: AiState = { lookupRequest: "", lookupOutcome: "", availability: "fixture AI 未联网", cloudTarget: fixtureCloudTarget(aiPreferencesState.cloudEndpoint), l2Status: "", l3Status: "", rewriteStatus: "", promoted: false, words: host.params.aiWords ? [{ text: "妮你", token: "42", generation: frame.generation }, ...(host.params.twoAiWords ? [{ text: "你妮", token: "43", generation: frame.generation }] : [])] : [], preview: null };
 const fixtureAiState = () => {
   if (fixtureAi.preview && previewRevision !== outputRevision) fixtureAi = { ...fixtureAi, preview: null, rewriteStatus: "预览已失效；请重新请求" };
   return { ...fixtureAi };
 };
+async function publishLookupWord() {
+  await new Promise<void>(resolve => { finishManual = resolve; });
+  fixtureAi.lookupOutcome = "displayed";
+  if (host.params.controlLookup === "promotion-reuse") {
+    fixtureAi.promoted = true;
+    frame = { ...frame, candidates: [candidates[1], candidates[0]] };
+  } else {
+    frame = { ...frame, candidates: [candidates[0]] };
+    fixtureAi.words = [{ text: "妮你", token: "42", generation: frame.generation }];
+  }
+  return fixtureAiState();
+}
 const initialVoiceState = typeof host.params.initialVoiceState === "object" && host.params.initialVoiceState !== null
   ? host.params.initialVoiceState as Partial<VoiceState> : {};
 let fixtureVoice: VoiceState = { session: "", generation: "0", stage: "idle", language: "fixture zh-CN", availability: "fixture：未使用麦克风", recording: false, partial: "", finalText: "", ticket: "", error: "", ...initialVoiceState };
@@ -281,6 +337,18 @@ const strokesUpdates = () => JSON.stringify({
 function auxiliaryResult(): DictionaryOperationResult {
   return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: null, applied: true, saved: true, cancelled: false, error: null };
 }
+// The first download: nothing works until the check asked for by the test installs a release.
+const firstInstallUpdates = () => JSON.stringify({
+  phase: frame.status === "ready" ? "current" : "failed", activeReleaseId: frame.status === "ready" ? "2026.12.22.3" : null,
+  loadedRevision: 0, policy: { automaticChecks: true, automaticInstall: false },
+});
+const firstInstallBindings: Partial<WorkbenchHost> = {
+  dictionaryUpdates: firstInstallUpdates,
+  dictionaryUpdateCommand: () => {
+    frame = { ...frame, status: "ready", error: "" };
+    return firstInstallUpdates();
+  },
+};
 const auxiliaryBindings: Partial<WorkbenchHost> = {
   dictionaryUpdates: strokesUpdates,
   dictionaryLicense: (id: string) => `${id} 许可证全文`,
@@ -303,6 +371,7 @@ const auxiliaryBindings: Partial<WorkbenchHost> = {
   removeAuxiliaryDictionary: () => auxiliaryResult(),
 };
 
+let resolveCloudCheck: (() => void) | undefined;
 const fakeHost: WorkbenchHost = {
   openMicrophoneSettings: () => ({
     opened: false,
@@ -333,10 +402,75 @@ const fakeHost: WorkbenchHost = {
   },
   aiState: fixtureAiState,
   setAiFirstRow: () => {},
-  advanceAi: async () => fixtureAiState(),
-  setCloudConsent: (scope, granted) => {
-    host.post("setCloudConsent", { scope, granted });
-    aiPreferencesState = { ...aiPreferencesState, cloudConsent: { origin: "https://api.example.com", policyRevision: 1, fieldScope: scope, granted } };
+  advanceAi: async () => {
+    if (["word-reuse", "word-manual", "promotion-reuse"].includes(String(host.params.controlLookup))) {
+      if (fixtureAi.lookupOutcome === "displayed") {
+        followUps.set(followUps() + 1);
+        fixtureAi.words = [];
+        if (fixtureAi.promoted) {
+          fixtureAi.promoted = false;
+          frame = { ...frame, candidates: candidates.slice(0, 8) };
+        }
+        await new Promise<void>(resolve => { finishManual = resolve; });
+      } else if (host.params.controlLookup !== "word-manual") return publishLookupWord();
+      return fixtureAiState();
+    }
+    if (host.params.controlLookup === "reuse" && fixtureAi.lookupOutcome === "unchanged") {
+      followUps.set(followUps() + 1);
+      return fixtureAiState();
+    }
+    if (host.params.controlLookup === "reuse" || host.params.controlLookup === "replace") {
+      await new Promise<void>(resolve => { finishManual = resolve; });
+      fixtureAi.lookupOutcome = host.params.controlLookup === "replace" ? "unavailable" : "unchanged";
+      fixtureAi.l2Status = host.params.controlLookup === "replace" ? "L2：请求中" : "没有新增";
+    }
+    if (host.params.controlLookup === "reject-reuse") {
+      await new Promise<void>((_, reject) => { failAutomatic = () => {
+        fixtureAi.lookupOutcome = "failed";
+        reject(new Error("reused"));
+      }; });
+    }
+    if (host.params.controlLookup === "pending") {
+      await new Promise<void>((_, reject) => { failAutomatic = () => reject(new Error("automatic")); });
+    }
+    if (host.params.rejectAutomatic) throw new Error("fixture unavailable");
+    return fixtureAiState();
+  },
+  beginManualL2: () => {
+    if (host.params.controlLookup === "unavailable") return 0;
+    const reused = fixtureAi.lookupOutcome === "pending";
+    fixtureAi.lookupRequest = "91";
+    fixtureAi.lookupOutcome = "pending";
+    if (reused || ["reuse", "word-reuse", "promotion-reuse", "replace", "reject-reuse", "silent"].includes(String(host.params.controlLookup))) {
+      fixtureAi.l2Status = "正在补查";
+      return 2;
+    }
+    return 1;
+  },
+  manualL2: async () => {
+    if (host.params.controlLookup === "word-manual") return publishLookupWord();
+    if (host.params.controlLookup === "twice") {
+      await new Promise<void>((_, reject) => { failAutomatic = () => {
+        fixtureAi.lookupOutcome = "failed";
+        reject(new Error("original"));
+      }; });
+    }
+    if (host.params.controlLookup === "reuse") throw new Error("duplicate provider start");
+    if (host.params.controlLookup === "pending") {
+      await new Promise<void>(resolve => { finishManual = resolve; });
+    }
+    fixtureAi.lookupOutcome = fixtureAi.l2Status === "没有新增" ? "unavailable" : "unchanged";
+    fixtureAi.l2Status = fixtureAi.l2Status === "没有新增" ? "当前无法补查" : "没有新增";
+    return fixtureAiState();
+  },
+  setCloudConsent: (scope, granted, target) => {
+    host.post("setCloudConsent", { scope, granted, target });
+    if (typeof host.params.targetAtConsent === "string") fixtureAi = { ...fixtureAi, cloudTarget: host.params.targetAtConsent };
+    if (!target || target !== fixtureAi.cloudTarget) {
+      return { preferences: { ...aiPreferencesState }, saved: false, error: "目的地址已变化" };
+    }
+    const origin = target.split("/").slice(0, 3).join("/");
+    aiPreferencesState = { ...aiPreferencesState, cloudConsent: { origin, target, policyRevision: 1, fieldScope: scope, granted } };
     return { preferences: { ...aiPreferencesState }, saved: true, error: "" };
   },
   selectAi: (token, generation) => {
@@ -344,6 +478,21 @@ const fakeHost: WorkbenchHost = {
     if (!word || generation !== frame.generation) return { ...frame };
     fixtureAi = { ...fixtureAi, words: [] };
     return commitFrame(word.text);
+  },
+  cloudCheckTarget: (endpoint, models) => {
+    const chat = fixtureCloudTarget(endpoint);
+    return models ? chat.replace("/chat/completions", "/models") : chat;
+  },
+  checkCloud: async input => {
+    host.post("checkCloud", { models: input.models, model: input.model, replacement: input.keyAction === "replace" });
+    if (host.params.delayedCheck === true) await new Promise<void>(resolve => { resolveCloudCheck = resolve; });
+    const models = input.models && Array.isArray(host.params.models) ? host.params.models.map(String) : [];
+    if (host.params.delayedCheck === true) host.post("checkCloud", { finished: true });
+    return { models, autoFill: models.length === 1 && host.params.filtered !== true, message: input.models ? (models.length ? "请选择模型" : "请直接手填模型 ID") : "已收到聊天内容" };
+  },
+  cancelCloudCheck: () => {
+    resolveCloudCheck?.();
+    resolveCloudCheck = undefined;
   },
   startRewrite: async () => {
     if (host.params.rewritePreview) {
@@ -379,8 +528,12 @@ const fakeHost: WorkbenchHost = {
     });
     const error = typeof host.params.aiSaveError === "string" ? host.params.aiSaveError : "";
     if (error) return { preferences: { ...aiPreferencesState }, saved: false, error };
+    const cloudTarget = fixtureCloudTarget(update.cloudEndpoint);
+    const changed = cloudTarget !== fixtureAi.cloudTarget;
+    fixtureAi = { ...fixtureAi, cloudTarget };
     aiPreferencesState = {
       ...aiPreferencesState,
+      cloudConsent: changed ? null : aiPreferencesState.cloudConsent,
       masterEnabled: update.masterEnabled,
       l2Enabled: update.l2Enabled,
       l3AutoConsent: update.l3AutoConsent,
@@ -391,7 +544,7 @@ const fakeHost: WorkbenchHost = {
       cloudEndpoint: update.cloudEndpoint,
       cloudModel: update.cloudModel,
       responseSpeed: update.responseSpeed,
-      hasCloudKey: update.cloudKeyAction === "replace" ? Boolean(update.cloudKey) : update.cloudKeyAction === "clear" ? false : aiPreferencesState.hasCloudKey,
+      hasCloudKey: update.cloudKeyAction === "replace" ? Boolean(update.cloudKey) : update.cloudKeyAction === "clear" || changed ? false : aiPreferencesState.hasCloudKey,
     };
     return { preferences: { ...aiPreferencesState }, saved: true, error: "" };
   },
@@ -521,7 +674,8 @@ const fakeHost: WorkbenchHost = {
     dictionaryExportCount.update((count) => count + 1);
     return { library: fakeHost.dictionaryLibrary(), snapshot: { ...frame }, entry: dictionaryLibraryState.entries.find((entry) => entry.id === id) ?? null, applied: overwriteConfirmed, saved: overwriteConfirmed, cancelled: !overwriteConfirmed, error: overwriteConfirmed ? null : "overwrite confirmation required" };
   },
-  learningStatistics: (): LearningOperationResult => ({ statistics: { ...learningStatisticsState }, snapshot: { ...frame }, applied: false, error: null }),
+  learningStatistics: (): LearningOperationResult => ({ statistics: { ...learningStatisticsState }, snapshot: { ...frame }, applied: false,
+    error: frame.status === "resourceError" ? "engine is unavailable" : null }),
   clearLearningStatistics: (): LearningOperationResult => {
     learningStatisticsState = { ...learningStatisticsState, counts: 0, ngrams: 0, tick: 0 };
     return { statistics: { ...learningStatisticsState }, snapshot: { ...frame }, applied: true, error: null };
@@ -532,7 +686,7 @@ const fakeHost: WorkbenchHost = {
   applySettings: (next) => {
     applyCount += 1;
     host.post("applySettings", { count: applyCount, settings: { ...next } });
-    if (host.params.engineUnavailable === true) {
+    if (host.params.engineUnavailable === true || frame.status === "resourceError") {
       return {
         settings: { ...actualSettings }, snapshot: { ...frame },
         persistenceError: "fixture resources unavailable",
@@ -605,8 +759,13 @@ let actualSettings: DesktopSettings = {
 
 const ready = signal(false);
 if (host.params.auxiliaryTables === true) Object.assign(fakeHost, auxiliaryBindings);
+if (host.params.firstInstall === true) Object.assign(fakeHost, firstInstallBindings);
 
-mount(() => (
+// `appRoot` mounts what App.tsx does. The other tests add Workbench later, inside the window NSH opens for a root
+// without a `<Window>`, so they cannot tell whether the app opens a window itself.
+mount(() => host.params.appRoot === true ? (
+  <SettingsWindow host={fakeHost} settings={actualSettings} capture={captureComponent} libraryDialog={dialogComponent} />
+) : (
   <View>
     <CandidateTextMeasurement />
     <If when={host.params.observeDictionaryOperations === true}>
@@ -617,7 +776,7 @@ mount(() => (
     <If when={host.params.observeKeys === true}><Text>processKey calls: {processKeyCount()}</Text></If>
     <If when={host.params.observeKeys === true}><Text>capture session: {observedCaptureSession()} active: {observedCaptureActive() ? "true" : "false"}</Text></If>
     <If when={host.params.observeKeys === true}><Text>capture window: {observedCaptureWindowId()}</Text></If>
-    <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} initialPreviewOpen={host.params.startPreviewClosed !== true} resizeSettingsForMenu={false} capture={captureComponent} libraryDialog={dialogComponent} /></If>
+    <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} initialPreviewOpen={host.params.startPreviewClosed !== true} capture={captureComponent} libraryDialog={dialogComponent} /></If>
   </View>
 ));
 setTimeout(() => ready.set(true), 0);

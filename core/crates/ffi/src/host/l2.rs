@@ -1,4 +1,5 @@
 //! Bounded kind=27 input seam and atomic L2 publication. Never reads host documents.
+mod fallback;
 use super::LxHostInner;
 use crate::ai_host::contracts::{PublicationError, publish_l2};
 use crate::ai_wire::l2_overlay::L2OverlayView;
@@ -7,9 +8,11 @@ use ai::l2_contract::{BoundedLocalCandidate, L2Result};
 use ai::{
     CandidateId, CandidateItem, CandidateKind, CandidateSnapshot, CompositionRevision,
     ContextRevision, Generation, L2Overlay, L2OverlayAnchor, L2OverlayConfig, L2OverlayHighlight,
-    L2RankingInput, SchedulerEffect,
+    L2RankingInput,
 };
-use format::ai_contract::{CandidateSource, L2CandidateClaim, ProofKind, digest};
+use format::ai_contract::{
+    CandidateSource, L2CandidateClaim, ProofKind, ValidatedL2Candidate, digest,
+};
 
 /// Host-side promoted view handed to Swift so it can place the promoted word in
 /// the first slot and commit it with Space. `token_id = 0` means "no L2 token"
@@ -35,6 +38,11 @@ pub(crate) struct L2Input {
     pub(super) frame_generation: u64,
     pub(super) deadline_ms: u64,
     pub(super) local_context: Option<super::local_context_score::PendingLocalContext>,
+    pub(super) local_decode_identity: Option<ai::TrackBCIdentity>,
+    /// Whole-sentence candidates of the local pinyin decoder that arrived
+    /// before the publication of this request. They are merged as supplements
+    /// and never decide a promotion.
+    pub(super) decode_candidates: Vec<ValidatedL2Candidate>,
 }
 
 /// Sentence and expression-completion admissions grant a supplemental choice only,
@@ -47,124 +55,6 @@ fn promotion_target_is_supplement_only(candidate: &L2CandidateClaim, target: &st
 }
 
 impl LxHostInner {
-    /// 唯一生产入口：Rust debounce 到期后取本地快照，不消费旧 Rank/Continuation。
-    pub(crate) fn start_cloud_l2(
-        &mut self,
-        id: ai::TrackBCIdentity,
-        now_ms: u64,
-    ) -> Result<Vec<ai::SchedulerEffect>, LxStatus> {
-        if self.is_wubi86() {
-            return Ok(Vec::new());
-        }
-        use ai::l2_contract::{AssociationMode, L2ProviderRequest, L2RequestStamp, context_digest};
-        let config = self
-            .ai
-            .runtime
-            .track_b_v2_config()
-            .cloned()
-            .ok_or(LxStatus::StaleResult)?;
-        if !config.ai_enabled {
-            return Ok(Vec::new());
-        }
-        let normalized_pinyin = self
-            .engine
-            .l2_request_pinyin()
-            .ok_or(LxStatus::StaleResult)?;
-        let local = self.engine.l2_registration_stamp();
-        // 生产不再有 `continuation_enabled` feature 开关：该 flag 恒为 false，会丢掉已授权的
-        // L2 语义上下文。`l2_request_context()` 只返回经授权、有界的 overlay 上下文，
-        // 不读文档、不落盘。
-        let context = self.ai.runtime.l2_request_context();
-
-        // AssociationMode 的语义：
-        // - Enabled: context 存在
-        // - DisabledWithoutContext: context 不存在；exact/correction 仍可用
-        // 有界延续由独立 timing_eligible 控制，不能用 context 推断停顿资格。
-        let mode = if context.is_some() {
-            AssociationMode::Enabled
-        } else {
-            AssociationMode::DisabledWithoutContext
-        };
-        let stamp = L2RequestStamp {
-            schema_version: 1,
-            request_id: 1,
-            session_id: id.session_id,
-            activation_id: id.activation_token,
-            generation: local.generation,
-            config_revision: config.config_revision,
-            privacy_revision: config.consent_revision,
-            composition_revision: local.composition_revision,
-            raw_key_digest: local.raw_key_digest,
-            normalized_key_digest: local.normalized_key_digest,
-            remaining_key_span: local.remaining_key_span,
-            selected_prefix_digest: digest(b""),
-            l1_revision: id.candidate_revision,
-            l1_candidate_digest: [1; 32],
-            engine_instance: local.engine_instance,
-            dictionary_epoch: local.dictionary_epoch,
-            scheme: local.scheme.clone(),
-            association_mode: mode,
-            context_revision: local.context_revision,
-            context_digest: context_digest(context.as_ref())
-                .map_err(|_| LxStatus::InvalidArgument)?,
-        };
-        let selected_prefix = self
-            .engine
-            .frame()
-            .preedit
-            .iter()
-            .filter(|s| s.kind == engine::PreeditKind::Committed)
-            .map(|s| s.text.as_str())
-            .collect::<String>();
-        // Timing eligibility is a scheduler decision, independent of context
-        // capability. It is retained in the provider payload for validation.
-        let decoded_syllables = normalized_pinyin.split_whitespace().count();
-        let timing_eligible = now_ms.saturating_sub(
-            self.ai
-                .runtime
-                .track_bc_cohort_created_ms()
-                .unwrap_or(now_ms),
-        ) >= ai::L2_FOLLOW_UP_WAKE_MS
-            || decoded_syllables > ai::L2_SHORT_SYLLABLE_LIMIT;
-        let payload = L2ProviderRequest {
-            schema_version: 1,
-            scheme: local.scheme,
-            normalized_pinyin,
-            selected_prefix,
-            remaining_key_digest: local.normalized_key_digest,
-            association_mode: mode,
-            context,
-            l1_preview: Vec::new(),
-            timing_eligible,
-        };
-        let privacy = if config.mode == ai::L2ProviderMode::Cloud {
-            ai::L2Privacy::Cloud
-        } else {
-            ai::L2Privacy::Local
-        };
-        let input = self.bind_l2_dispatch(crate::ai_wire::L2DispatchEnvelope {
-            privacy: if privacy == ai::L2Privacy::Cloud {
-                1
-            } else {
-                0
-            },
-            stamp,
-            payload,
-        })?;
-        let mut effects = self.ai.runtime.dispatch_l2_ready(now_ms, input, privacy);
-        if effects
-            .iter()
-            .any(|effect| matches!(effect, SchedulerEffect::L2Request { .. }))
-        {
-            effects.extend(
-                self.ai
-                    .runtime
-                    .consume_track_bc_wake(id, now_ms, !timing_eligible),
-            );
-        }
-        Ok(effects)
-    }
-
     /// 当前 Engine L2 注册 stamp 的 context revision（只读对账，不推进任何状态）。
     pub(crate) fn l2_context_revision(&self) -> u64 {
         self.engine.l2_registration_stamp().context_revision
@@ -607,6 +497,8 @@ impl LxHostInner {
             frame_generation: self.generation,
             deadline_ms: 0,
             local_context,
+            local_decode_identity: None,
+            decode_candidates: Vec::new(),
         });
         Ok(input)
     }
@@ -854,50 +746,6 @@ impl LxHostInner {
                 );
                 LxStatus::StaleResult
             })?;
-        let candidate_count = validated.as_result().replacement_candidates.len();
-        let first_row_deduped_count = validated
-            .as_result()
-            .replacement_candidates
-            .iter()
-            .filter(|candidate| {
-                snapshot
-                    .candidates()
-                    .iter()
-                    .take(first_row_count)
-                    .any(|l1| l1.text() == candidate.text)
-            })
-            .count();
-        if first_row_deduped_count > 0 {
-            crate::ai_host::exports::l2_diagnostic(
-                "prepare",
-                "first_row_deduped",
-                current.request_id,
-                current.generation,
-                current.composition_revision,
-                current.l1_revision,
-                result.replacement_candidates.len(),
-                candidate_count.saturating_sub(first_row_deduped_count),
-                first_row_deduped_count,
-            );
-        }
-        crate::ai_host::exports::l2_diagnostic(
-            "prepare",
-            if candidate_count == 0 {
-                "legal_zero_candidates"
-            } else {
-                "candidates_validated"
-            },
-            current.request_id,
-            current.generation,
-            current.composition_revision,
-            current.l1_revision,
-            result.replacement_candidates.len(),
-            candidate_count,
-            result
-                .replacement_candidates
-                .len()
-                .saturating_sub(candidate_count),
-        );
         let highlight = snapshot
             .candidates()
             .get(self.highlight as usize)
@@ -922,6 +770,72 @@ impl LxHostInner {
             _ => None,
         };
         let supplements = validated.excluding_text(promoted);
+        // The local pinyin decoder only supplements. Its candidates join after
+        // the promotion decision, so they can never claim the first slot.
+        let decoded = if pending.decode_candidates.is_empty() {
+            Vec::new()
+        } else {
+            let mut shown: Vec<&str> = supplements
+                .as_result()
+                .replacement_candidates
+                .iter()
+                .map(|candidate| candidate.text.as_str())
+                .collect();
+            if let Some(promoted) = promoted {
+                shown.push(promoted);
+            }
+            pending
+                .decode_candidates
+                .iter()
+                .filter(|candidate| !shown.contains(&candidate.text.as_str()))
+                .cloned()
+                .collect()
+        };
+        let supplements = supplements.with_appended_candidates(decoded);
+        // Count the two inputs before cross-model and visible-row deduplication.
+        let response_count = result.replacement_candidates.len() + pending.decode_candidates.len();
+        let diagnostic = |event, reason, total: usize, accepted: usize| {
+            crate::ai_host::exports::l2_diagnostic(
+                event,
+                reason,
+                current.request_id,
+                current.generation,
+                current.composition_revision,
+                current.l1_revision,
+                total,
+                accepted,
+                total.saturating_sub(accepted),
+            );
+        };
+        let candidate_count = supplements.as_result().replacement_candidates.len();
+        let first_row_deduped_count = supplements
+            .as_result()
+            .replacement_candidates
+            .iter()
+            .filter(|candidate| {
+                snapshot
+                    .candidates()
+                    .iter()
+                    .take(first_row_count)
+                    .any(|l1| l1.text() == candidate.text)
+            })
+            .count();
+        if first_row_deduped_count > 0 {
+            diagnostic(
+                "prepare",
+                "first_row_deduped",
+                candidate_count,
+                candidate_count - first_row_deduped_count,
+            );
+        }
+        if candidate_count > 0 {
+            diagnostic(
+                "prepare",
+                "candidates_validated",
+                response_count,
+                candidate_count,
+            );
+        }
         let overlay = L2Overlay::install_with_first_row(
             &snapshot,
             &supplements,
@@ -943,60 +857,25 @@ impl LxHostInner {
             .map_err(|_| LxStatus::InvalidArgument)?,
         )
         .map_err(|_error| {
-            crate::ai_host::exports::l2_diagnostic(
+            diagnostic(
                 "prepare",
                 "overlay_install",
-                current.request_id,
-                current.generation,
-                current.composition_revision,
-                current.l1_revision,
-                result.replacement_candidates.len(),
+                response_count,
                 candidate_count,
-                result
-                    .replacement_candidates
-                    .len()
-                    .saturating_sub(candidate_count),
             );
             LxStatus::StaleResult
         })?;
         if overlay.l1_prefix().len() != snapshot.candidates().len()
             || !overlay.displaced_l1().is_empty()
         {
-            crate::ai_host::exports::l2_diagnostic(
+            diagnostic(
                 "prepare",
                 "overlay_invariant",
-                current.request_id,
-                current.generation,
-                current.composition_revision,
-                current.l1_revision,
-                result.replacement_candidates.len(),
+                response_count,
                 candidate_count,
-                result
-                    .replacement_candidates
-                    .len()
-                    .saturating_sub(candidate_count),
             );
             return Err(LxStatus::Internal);
         }
-        let has_l2 = overlay.has_l2();
-        crate::ai_host::exports::l2_diagnostic(
-            "prepare",
-            if has_l2 {
-                "publication_ready"
-            } else {
-                "legal_zero_candidates"
-            },
-            current.request_id,
-            current.generation,
-            current.composition_revision,
-            current.l1_revision,
-            result.replacement_candidates.len(),
-            candidate_count,
-            result
-                .replacement_candidates
-                .len()
-                .saturating_sub(candidate_count),
-        );
         let identity = self.ai.last_identity();
         // 发布 L2 批次与解析 promotion 是**两件独立**的事（A/B 独立）：
         // provider 没有给出任何 supplement（合法零候选）**不能**让 promote-only 的
@@ -1019,6 +898,18 @@ impl LxHostInner {
             }
             _ => None,
         };
+        let published_count =
+            overlay.l2_candidates().len() + usize::from(promotion_candidate.is_some());
+        diagnostic(
+            "prepare",
+            if published_count > 0 {
+                "publication_ready"
+            } else {
+                "legal_zero_candidates"
+            },
+            response_count,
+            published_count,
+        );
         if overlay.has_l2() || promotion_candidate.is_some() {
             let (candidates, _) = overlay.registration_input();
             let mut publication = validated.as_result().clone();
@@ -1064,7 +955,7 @@ impl LxHostInner {
                 || Ok(()),
             )
             .map_err(|error| {
-                crate::ai_host::exports::l2_diagnostic(
+                diagnostic(
                     "publish",
                     match error {
                         PublicationError::Contract => "publication_contract",
@@ -1072,16 +963,8 @@ impl LxHostInner {
                         PublicationError::Install => "publication_install",
                         PublicationError::Publish => "publication_publish",
                     },
-                    current.request_id,
-                    current.generation,
-                    current.composition_revision,
-                    current.l1_revision,
-                    result.replacement_candidates.len(),
-                    candidate_count,
-                    result
-                        .replacement_candidates
-                        .len()
-                        .saturating_sub(candidate_count),
+                    response_count,
+                    published_count,
                 );
                 LxStatus::StaleResult
             })?;

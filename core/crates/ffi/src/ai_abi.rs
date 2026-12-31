@@ -173,6 +173,61 @@ pub unsafe extern "C" fn lx_host_ai_process_input(
     )
 }
 
+pub const LX_AI_L2_UNAVAILABLE: u32 = 0;
+pub const LX_AI_L2_DISPATCHED: u32 = 1;
+pub const LX_AI_L2_IN_FLIGHT: u32 = 2;
+pub const LX_AI_L2_DISPLAYED: u32 = 3;
+
+/// Echo the current debounce RankWake identity, with monotonic time in ms.
+/// On Ok, read LX_AI_L2_* from out_action and consume the usual borrowed batch.
+/// A provider refusal echoes the issued request identity in Reset(ProviderFailure).
+/// # Safety
+/// The live handle is exclusively owned. Identity is a readable copy, and the
+/// two non-overlapping output pointers are writable for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_ai_manual_l2(
+    host: *mut LxHost,
+    identity: *const LxAiIdentity,
+    now_ms: u64,
+    out_action: *mut u32,
+    out_batch: *mut *const LxAiBatch,
+) -> LxStatus {
+    // SAFETY: same handle and borrowed-output lifetime as lx_host_ai_process.
+    unsafe {
+        crate::host::clear_slice_borrow(host);
+        crate::host::clear_ai_borrow(host);
+    }
+    ffi_guard(
+        || {
+            if out_batch.is_null() {
+                return LxStatus::InvalidArgument;
+            }
+            // SAFETY: the caller supplies writable, non-overlapping out parameters.
+            unsafe { out_batch.write(core::ptr::null()) };
+            if host.is_null() || identity.is_null() || out_action.is_null() {
+                return LxStatus::InvalidArgument;
+            }
+            // SAFETY: pointers validated above, handle serialized by the caller.
+            let inner = unsafe { &mut *host.cast::<crate::host::LxHostInner>() };
+            let id = unsafe { *identity };
+            let (action, effects) = inner.manual_l2(ai_host::from_lx_identity(id), now_ms);
+            if action == LX_AI_L2_DISPATCHED {
+                inner.ai.set_last_identity(id);
+            }
+            let status = ai_host::exports::publish_to_batch(inner, effects, out_batch);
+            unsafe {
+                out_action.write(if status == LxStatus::Ok {
+                    action
+                } else {
+                    LX_AI_L2_UNAVAILABLE
+                })
+            };
+            status
+        },
+        LxStatus::Internal,
+    )
+}
+
 /// `lx_host_ai_process`：处理一条 Track B/C 事件，发布一个 borrowed batch。
 /// # Safety
 /// `host` 由 `lx_host_create` 返回且未 `lx_host_destroy`；`event` 是合法

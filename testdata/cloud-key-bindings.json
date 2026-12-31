@@ -1,0 +1,7 @@
+[
+  {"usable":true, "config":{"schemaVersion":1,"scheme":"xiaohe","cloudEndpoint":"https://api.deepseek.com/v1","cloudApiKey":"fixture","cloudModel":"example"}},
+  {"usable":true, "config":{"schemaVersion":1,"scheme":"xiaohe","cloudEndpoint":"https://api.deepseek.com/v1","cloudApiKey":"fixture","cloudModel":"example","cloudKeyTarget":"https://api.deepseek.com/v1/chat/completions"}},
+  {"usable":false,"config":{"schemaVersion":1,"scheme":"xiaohe","cloudEndpoint":"https://api.deepseek.com/v1","cloudApiKey":"fixture","cloudModel":"example","cloudKeyTarget":null}},
+  {"usable":false,"config":{"schemaVersion":1,"scheme":"xiaohe","cloudEndpoint":"https://api.deepseek.com/v1","cloudApiKey":"fixture","cloudModel":"example","cloudKeyTarget":123}},
+  {"usable":false,"config":{"schemaVersion":1,"scheme":"xiaohe","cloudEndpoint":"https://api.deepseek.com/v1","cloudApiKey":"fixture","cloudModel":"example","cloudKeyTarget":"https://api.deepseek.com/chat/completions"}}
+]

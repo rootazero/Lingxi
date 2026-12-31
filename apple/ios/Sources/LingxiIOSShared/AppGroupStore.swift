@@ -20,6 +20,18 @@ public struct IOSConfigurationLiveSignal: Sendable {
     fileprivate let version: ConfigurationFileVersion
     fileprivate let revision: UInt64
 
+    public func currentCloudRevision() -> UInt64? {
+        currentCloudRevision(betweenChecks: {})
+    }
+
+    func currentCloudRevision(betweenChecks: () throws -> Void) rethrows -> UInt64? {
+        // The writer marks, replaces, then unmarks. Check the marker FIRST: reversing
+        // these reads would accept an old revision across a complete replacement.
+        guard !AppGroupStore.cloudChangePending(in: url.deletingLastPathComponent()) else { return nil }
+        try betweenChecks()
+        return currentRevision()
+    }
+
     public func currentRevision() -> UInt64? {
         ConfigurationFileVersion.readableVersion(at: url) == version ? revision : nil
     }
@@ -83,6 +95,20 @@ public struct AppGroupStore: IOSConfigurationStore, Sendable {
         storage = sharedDirectoryURL != nil ? .shared : (localDirectoryURL != nil ? .local : .memory)
         self.localDirectoryURL = localDirectoryURL
         self.readConfigurationData = readConfigurationData
+    }
+
+    private static let cloudMarker = ".lingxi-cloud-changing"
+
+    fileprivate static func cloudChangePending(in directory: URL) -> Bool {
+        var info = stat()
+        return directory.appendingPathComponent(cloudMarker).path.withCString {
+            lstat($0, &info) == 0 || errno != ENOENT
+        }
+    }
+
+    public var cloudChangePending: Bool {
+        guard storage == .shared, let directoryURL else { return false }
+        return Self.cloudChangePending(in: directoryURL)
     }
 
     public static func sharedContainerURL() -> URL? {
@@ -161,8 +187,7 @@ public struct AppGroupStore: IOSConfigurationStore, Sendable {
         do {
             try withConfigurationLock(directory: directoryURL) {
                 let current = try readRecord(at: url)
-                let versioned = configuration.withBehaviorRevision(try nextRevision(after: current.configuration))
-                try writeConfiguration(versioned, preserving: current.object, to: url, directory: directoryURL)
+                _ = try commit(configuration, replacing: current, in: directoryURL)
             }
         } catch let error as IOSConfigurationStoreError { throw error }
         catch { throw .writeFailed }
@@ -176,10 +201,52 @@ public struct AppGroupStore: IOSConfigurationStore, Sendable {
         return try withConfigurationLock(directory: directoryURL) {
             let current = try readRecord(at: url)
             let requested = try mutation(current.configuration)
-            let versioned = requested.withBehaviorRevision(try nextRevision(after: current.configuration))
-            try writeConfiguration(versioned, preserving: current.object, to: url, directory: directoryURL)
-            return versioned
+            return try commit(requested, replacing: current, in: directoryURL)
         }
+    }
+
+    /// Only an explicit confirmation in the App can remove a pre-existing marker.
+    public func resumeCloud(confirmed: IOSConfiguration) throws -> Bool {
+        guard storage == .shared, let directoryURL else { throw IOSConfigurationStoreError.sharedContainerUnavailable }
+        return try withConfigurationLock(directory: directoryURL) {
+            let current = try load()
+            guard current == confirmed else { return false }
+            guard current.behaviorRevision < .max else { throw IOSConfigurationStoreError.revisionExhausted }
+            let marker = directoryURL.appendingPathComponent(Self.cloudMarker)
+            var info = stat()
+            guard marker.path.withCString({ lstat($0, &info) }) == 0, info.st_mode & S_IFMT == S_IFREG,
+                  marker.path.withCString({ unlink($0) }) == 0 else { throw IOSConfigurationStoreError.writeFailed }
+            return true
+        }
+    }
+
+    // Called under the inter-process lock. A keyboard scheme save cannot clear an interrupted App change.
+    private func commit(_ requested: IOSConfiguration,
+                        replacing current: (configuration: IOSConfiguration, object: [String: Any]),
+                        in directory: URL) throws -> IOSConfiguration {
+        let old = current.configuration
+        let changingCloud = storage == .shared && (
+            old.cloudEndpoint != requested.cloudEndpoint || old.cloudModel != requested.cloudModel
+            || old.cloudApiKey != requested.cloudApiKey || old.provider != requested.provider
+            || old.aiMasterEnabled != requested.aiMasterEnabled || old.l2Enabled != requested.l2Enabled
+            || old.privacyMode != requested.privacyMode || old.l2Consent != requested.l2Consent
+            || old.l3AutoConsent != requested.l3AutoConsent || old.voiceCloudConsent != requested.voiceCloudConsent
+            || old.l3AutoSentenceCorrection != requested.l3AutoSentenceCorrection
+            || old.voiceEnabled != requested.voiceEnabled || old.voiceSettings.refinementEnabled != requested.voiceSettings.refinementEnabled
+        )
+        let hadMarker = cloudChangePending
+        let marker = directory.appendingPathComponent(Self.cloudMarker)
+        if changingCloud {
+            let fd = marker.path.withCString { open($0, O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0o600) }
+            guard fd >= 0 else { throw IOSConfigurationStoreError.writeFailed }
+            defer { close(fd) }
+            guard ConfigurationFileVersion.version(of: fd) != nil else { throw IOSConfigurationStoreError.writeFailed }
+        }
+        let versioned = requested.withBehaviorRevision(try nextRevision(after: old))
+        try writeConfiguration(versioned, preserving: current.object,
+                               to: directory.appendingPathComponent("config.json"), directory: directory)
+        if changingCloud, !hadMarker, marker.path.withCString({ unlink($0) }) != 0 { throw IOSConfigurationStoreError.writeFailed }
+        return versioned
     }
 
     private func readRecord(at url: URL) throws(IOSConfigurationStoreError) ->
@@ -232,7 +299,9 @@ public struct AppGroupStore: IOSConfigurationStore, Sendable {
             var object = existing
             for (key, value) in owned { object[key] = value }
             object["cloudApiKey"] = configuration.cloudApiKey
+            object["cloudKeyTarget"] = owned["cloudKeyTarget"]
             object["l2Consent"] = owned["l2Consent"]
+            object["l3_auto_consent"] = owned["l3_auto_consent"]
             object["voiceCloudConsent"] = owned["voiceCloudConsent"]
             object.removeValue(forKey: "inputScheme") // Legacy runtime projection is no longer persisted.
             object.removeValue(forKey: "scheme") // schema-1 alias is decode-only.

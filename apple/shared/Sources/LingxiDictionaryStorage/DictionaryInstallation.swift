@@ -694,7 +694,9 @@ public struct DictionaryInstallation: Sendable {
     /// Call only after the platform validates actual formats/engine initialization.
     /// Live engines retain old resources and adopt this record at their own safe boundary.
     public func activate(_ installation: InstalledDictionaryRelease) throws {
-        guard installation.directory.standardizedFileURL == root.appendingPathComponent("releases/\(installation.release.releaseID)").standardizedFileURL,
+        // Paths, not URLs: a URL made before the directory existed lacks the trailing slash.
+        guard installation.directory.standardizedFileURL.path
+                == root.appendingPathComponent("releases/\(installation.release.releaseID)").standardizedFileURL.path,
               try load(installation.release.releaseID)?.release == installation.release else {
             throw DictionaryDistributionError.invalid("Unprepared dictionary installation")
         }

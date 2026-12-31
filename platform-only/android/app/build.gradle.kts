@@ -24,8 +24,8 @@ android {
         applicationId = "dev.lingxi.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 261229
+        versionName = "26.12.29"
         buildConfigField("String", "DICTIONARY_CHANNEL", "\"$dictionaryChannel\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -47,9 +47,9 @@ val bundleNsh by tasks.registering(Exec::class) {
 }
 
 val archivePath = providers.environmentVariable("LINGXI_NSH_ANDROID_ARCHIVE")
-val aar = layout.buildDirectory.file("nsh-runtime/nsh-0.10.0.aar")
+val aar = layout.buildDirectory.file("nsh-runtime/nsh-0.12.0.aar")
 val prepareNshRuntime by tasks.registering {
-    val expected = "d9d15c5fa2893718b47f308d44467ffa748c3b20a48a2e730219576ea9372db8"
+    val expected = "ee26cd193524c8117a3e01326942d1c3b61872ddf0dd88f1b31b57998711cf1c"
     inputs.property("archiveSha256", expected)
     // The archive is optional; without it the task downloads the pinned release.
     inputs.files(archivePath.map { listOf(file(it)) }.orElse(emptyList()))
@@ -58,7 +58,7 @@ val prepareNshRuntime by tasks.registering {
         val output = aar.get().asFile
         output.parentFile.mkdirs()
         val archive = archivePath.orNull?.let { file(it) } ?: temporaryDir.resolve("nsh-embed-android.zip").apply {
-            val connection = URI("https://github.com/longbridge/nsh/releases/download/v0.10.0/nsh-embed-android.zip")
+            val connection = URI("https://github.com/longbridge/nsh/releases/download/v0.12.0/nsh-embed-android.zip")
                 .toURL().openConnection()
             connection.connectTimeout = 15_000
             connection.readTimeout = 30_000
@@ -143,6 +143,7 @@ android.sourceSets.named("main") { jniLibs.srcDir(jniOutput.get().asFile) }
 
 dependencies {
     implementation(files(aar).builtBy(prepareNshRuntime))
+    implementation("androidx.autofill:autofill:1.3.0")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")

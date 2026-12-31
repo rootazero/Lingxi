@@ -127,17 +127,20 @@ pub fn create_user_host(app_root: &Path) -> NativeHost {
     };
     let learning_dir = config_store.learning_dir();
     let development_root = app_root.join("../..");
+    let load_failed = |error: String| format!("词库加载失败：{error}");
     let resources = match crate::distribution::Installation::new(
         config_store.directory().join("dict"),
     )
     .active()
     {
-        Ok(Some(release)) => crate::ffi_host::validate_dictionary_release(&release)
-            .and_then(|()| ResourcePaths::from_installed(&release)),
+        Ok(Some(release)) => lingxi_dictionaries::validation::validate_dictionary_release(&release)
+            .and_then(|()| ResourcePaths::from_installed(&release))
+            .map_err(load_failed),
         Ok(None) if cfg!(debug_assertions) => ResourcePaths::resolve_development(&development_root)
-            .map_err(|e| e.to_string()),
-        Ok(None) => Err("词库初始化未完成，请配置更新地址后重试下载".to_owned()),
-        Err(error) => Err(error),
+            .map_err(|error| load_failed(error.to_string())),
+        // The first download may be running; this stays until its release is adopted.
+        Ok(None) => Err("词库尚未安装，下载完成后自动启用，可在“词库”页查看进度".to_owned()),
+        Err(error) => Err(load_failed(error)),
     };
     let resources = match resources {
         Ok(resources) => resources,
@@ -146,7 +149,7 @@ pub fn create_user_host(app_root: &Path) -> NativeHost {
                 config,
                 Some(config_store),
                 "resourceError",
-                format!("词库加载失败：{error}"),
+                error,
             ).require_verified_workbench().publish_offline_on_start();
         }
     };
@@ -187,7 +190,7 @@ pub fn dictionary_updater() -> Result<crate::dictionary_updates::DictionaryUpdat
     let updater = crate::dictionary_updates::DictionaryUpdater::start(
         root.clone(),
         channel,
-        crate::ffi_host::validate_dictionary_release,
+        lingxi_dictionaries::validation::validate_dictionary_release,
     )?;
     updaters.insert(root, updater.clone());
     Ok(updater)

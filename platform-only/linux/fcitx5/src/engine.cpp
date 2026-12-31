@@ -14,8 +14,8 @@
 #include <fcitx/text.h>
 #include <fcitx/userinterface.h>
 
+#include "config_apply.h"
 #include "lingxi_track_a.h"
-#include "paths.h"
 
 namespace lingxi {
 
@@ -157,42 +157,143 @@ bool sensitive(const fcitx::InputContext *ic) {
 
 Engine::Engine(fcitx::Instance *instance)
     : instance_(instance),
+      dictionaryCommand_(
+          instance->eventLoop(),
+          [this](const std::string &line) {
+              FCITX_INFO() << "lingxi-dict: " << line;
+              constexpr std::string_view prefix = "lingxi-dict: ";
+              dictionaryLine_ = line.starts_with(prefix) ? line.substr(prefix.size()) : line;
+              if (detail::isDisplayText(dictionaryLine_)) {
+                  showDictionaryStatus("词库：" + dictionaryLine_);
+              }
+          },
+          [this](bool succeeded) {
+              if (succeeded) {
+                  // Switching to Lingxi may already have opened the release; opening it again
+                  // here would drop a composition.
+                  if (!host_) {
+                      loadDictionaries();
+                  }
+                  showDictionaryStatus(host_ ? "词库已就绪" : hostError_);
+              } else {
+                  showDictionaryStatus(
+                      "未能下载词库：" +
+                      (detail::isDisplayText(dictionaryLine_) ? dictionaryLine_ : "原因未知") +
+                      "。可运行 lingxi-dict update 重试");
+              }
+          }),
       voiceClient_(
           instance->eventLoop(), [this](const json::Object &e) { onVoiceEvent(e); },
           [this] { onVoiceExit(); }) {
     reloadConfig();
-    const auto paths = resolvePaths(env);
-    if (!paths) {
+    paths_ = resolvePaths(env);
+    if (!paths_) {
         hostError_ = "无法确定配置目录（HOME 未设置）";
         return;
     }
-    auxiliaryTables_ = paths->auxiliaryTables;
     std::error_code ec;
-    std::filesystem::create_directories(paths->learning, ec);
+    std::filesystem::create_directories(paths_->learning, ec);
+    if (ec) {
+        paths_->learning.clear();
+    }
+    loadDictionaries();
+    if (!host_ && !paths_->overridden && !std::filesystem::exists(paths_->base, ec)) {
+        downloadDictionaries();
+    }
+}
+
+lx_host *Engine::createHost(const OfficialRelease &source) {
+    const std::string base = source.base.string();
+    const std::string domain = source.domain.string();
+    const std::string english = source.english.string();
+    const std::string emoji = source.emoji.string();
     LxHostConfig config{};
     config.size = sizeof(LxHostConfig);
     config.version = LX_HOST_CONFIG_VERSION;
-    config.dict_path = bytes(paths->base);
-    config.learn_dir = ec ? LxBytes{} : bytes(paths->learning);
+    config.dict_path = bytes(base);
+    config.learn_dir = bytes(paths_->learning);
     config.page_size = PageSize;
     config.scheme = 0; // quanpin
     config.jianpin_enabled = 1;
     config.max_candidates = 64;
+    config.english_path = bytes(english);
+    config.emoji_path = bytes(emoji);
     config.english_candidates_enabled = 1;
     config.emoji_candidates_enabled = 1;
-    const bool withDomain = std::filesystem::is_regular_file(paths->domain, ec);
-    const LxStatus status =
-        withDomain ? lx_host_create_with_domain(&config, bytes(paths->domain), &host_)
-                   : lx_host_create(&config, &host_);
+    lx_host *host = nullptr;
+    const LxStatus status = domain.empty()
+                                ? lx_host_create(&config, &host)
+                                : lx_host_create_with_domain(&config, bytes(domain), &host);
     if (status != Ok) {
-        host_ = nullptr;
-        hostError_ = "未找到词库：" + paths->base;
-        FCITX_ERROR() << "lingxi: lx_host_create(" << paths->base << ") failed: " << status;
+        FCITX_ERROR() << "lingxi: lx_host_create(" << base << ") failed: " << status;
+        return nullptr;
+    }
+    FCITX_INFO() << "lingxi: dictionary " << base << (domain.empty() ? "" : " + domain");
+    return host;
+}
+
+void Engine::loadDictionaries() {
+    releaseStamp_ = releaseStamp();
+    // The replacement reads the learning files, so they must be complete first.
+    if (host_ && lx_host_persist(host_) != Ok) {
+        FCITX_WARN() << "lingxi: persisting learning data failed";
+    }
+    lx_host *next = nullptr;
+    if (!paths_->overridden) {
+        if (const auto release = readOfficialRelease(paths_->dictionaries)) {
+            next = createHost(*release);
+        }
+    }
+    std::error_code ec;
+    if (!next && std::filesystem::is_regular_file(paths_->base, ec)) {
+        OfficialRelease manual;
+        manual.base = paths_->base;
+        if (std::filesystem::is_regular_file(paths_->domain, ec)) {
+            manual.domain = paths_->domain;
+        }
+        next = createHost(manual);
+    }
+    if (!next) {
+        hostError_ = "词库缺失或无法打开，可运行 lingxi-dict update 下载";
         return;
     }
+    if (host_) {
+        lx_host_destroy(host_);
+    }
+    host_ = next;
+    hostError_.clear();
     lx_host_set_learning_day(host_, learningDay());
-    FCITX_INFO() << "lingxi: dictionary " << paths->base << (withDomain ? " + domain" : "");
+    applied_ = AppliedAuxiliary{};
     applyAuxiliary();
+}
+
+// Changes whenever lingxi-dict activates a release.
+std::filesystem::file_time_type Engine::releaseStamp() const {
+    std::error_code ec;
+    return std::filesystem::last_write_time(paths_->dictionaries + "/active.json", ec);
+}
+
+// Tried once per start; afterwards the user decides, with the command the notice names.
+void Engine::downloadDictionaries() {
+    if (dictionaryCommand_.start(
+            env("LINGXI_DICT_COMMAND").value_or(LINGXI_DICT_COMMAND_DEFAULT))) {
+        hostError_ = "正在下载词库…";
+    }
+}
+
+void Engine::showDictionaryStatus(const std::string &status) {
+    if (!host_) {
+        hostError_ = status;
+    }
+    auto *ic = instance_->mostRecentInputContext();
+    if (ic && ic->hasFocus() && !composition_.active && instance_->inputMethod(ic) == "lingxi") {
+        showNotice(ic, status);
+    }
+}
+
+std::vector<AuxiliaryTable> Engine::auxiliaryTables() const {
+    return paths_ ? listAuxiliaryTables(paths_->dictionaries, paths_->auxiliaryTables)
+                  : std::vector<AuxiliaryTable>{};
 }
 
 Engine::~Engine() {
@@ -208,14 +309,33 @@ void Engine::reloadConfig() {
 }
 
 void Engine::setConfig(const fcitx::RawConfig &raw) {
-    config_.load(raw, true);
-    fcitx::safeSaveAsIni(config_, ConfigFile);
-    applyAuxiliary();
+    const auto enabled = raw.get("AuxiliaryEnabled");
+    if (enabled && !validEnabledValue(enabled->value())) {
+        FCITX_WARN() << "lingxi: invalid AuxiliaryEnabled value";
+        return;
+    }
+    fcitx::RawConfig current;
+    config_.save(current);
+    Config candidate;
+    candidate.load(current);
+    candidate.load(raw, true);
+    // As on reload, planAuxiliary reports invalid triggers and missing tables
+    // without discarding the user's selection in the configuration tool.
+    if (!saveConfig(
+            candidate, [](const Config &next) { return fcitx::safeSaveAsIni(next, ConfigFile); },
+            [this](const Config &next) {
+                fcitx::RawConfig saved;
+                next.save(saved);
+                config_.load(saved);
+                applyAuxiliary();
+            })) {
+        FCITX_WARN() << "lingxi: the settings could not be written";
+    }
 }
 
 const fcitx::Configuration *Engine::getConfig() const {
     config_.auxiliaryTable.annotation().choices =
-        auxiliaryChoices(scanAuxiliaryTables(auxiliaryTables_), *config_.auxiliaryTable);
+        auxiliaryChoices(auxiliaryTables(), *config_.auxiliaryTable);
     return &config_;
 }
 
@@ -225,7 +345,7 @@ void Engine::applyAuxiliary() {
     }
     const AuxiliaryPlan plan =
         planAuxiliary(*config_.auxiliaryEnabled, *config_.auxiliaryTrigger,
-                      *config_.auxiliaryTable, auxiliaryTables_);
+                      *config_.auxiliaryTable, auxiliaryTables());
     AppliedAuxiliary next{.enabled = plan.enabled, .trigger = plan.trigger};
     if (plan.table) {
         std::error_code ec;
@@ -304,6 +424,14 @@ void Engine::applyAuxiliary() {
 
 void Engine::activate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &event) {
     auto *ic = event.inputContext();
+    // lingxi-dict may have been run since: a new release, or the table that was missing.
+    if (paths_ && !composition_.active) {
+        if (releaseStamp() != releaseStamp_) {
+            loadDictionaries();
+        } else if (!auxiliaryProblem_.empty()) {
+            applyAuxiliary();
+        }
+    }
     if (!host_) {
         showNotice(ic, hostError_);
         return;

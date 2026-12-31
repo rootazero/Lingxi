@@ -1,3 +1,4 @@
+pub use lingxi_dictionaries::validation::AuxiliaryRule;
 use crate::config::{replace_file, ConfigStore};
 use crate::resources::{
     ResourcePaths, AUXILIARY_DAMAGED, AUXILIARY_NOT_DOWNLOADED, EXTENSION_DAMAGED,
@@ -59,25 +60,6 @@ impl DictionaryRole {
     fn accepts_extension(self, extension: &str) -> bool {
         extension.eq_ignore_ascii_case(self.owned_extension())
             || (self == Self::Auxiliary && extension.eq_ignore_ascii_case("txt"))
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AuxiliaryRule {
-    #[default]
-    None,
-    FirstLast,
-    Stroke,
-}
-
-impl AuxiliaryRule {
-    pub(crate) fn core_code(self) -> u32 {
-        match self {
-            Self::None => ffi::LX_AUXILIARY_RULE_NONE,
-            Self::FirstLast => ffi::LX_AUXILIARY_RULE_FIRST_LAST,
-            Self::Stroke => ffi::LX_AUXILIARY_RULE_STROKE,
-        }
     }
 }
 

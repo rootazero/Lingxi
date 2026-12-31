@@ -1,3 +1,4 @@
+import LingxiAIShared
 import AIHostBridge
 import Foundation
 
@@ -49,7 +50,6 @@ public final class CloudL2Transport: Sendable {
     /// - 非 HTTP 响应 → `.invalidResponse`；
     /// - 冷却期内 → `.coolingDown`（**零网络请求**）。
     public func send(url: URL, body: Data, apiKey: String,
-                     rejectRedirects: Bool = false,
                      timeoutInterval: TimeInterval? = nil) async throws -> Data {
         // 取消优先于冷却：被取消的请求必须报「取消」而不是「冷却中」，
         // 否则上层会把本地取消误当成网络故障并触发 L1 回退噪音。
@@ -59,6 +59,7 @@ public final class CloudL2Transport: Sendable {
             throw CloudTransportFailure.coolingDown(retryAfter: remaining)
         }
 
+        guard !Task.isCancelled else { throw CloudTransportFailure.cancelled }
         var request = URLRequest(url: url)
         if let timeoutInterval {
             // 非法 timeout 是**调用方契约错误**，不是「取消」，也不是网络故障：
@@ -75,7 +76,7 @@ public final class CloudL2Transport: Sendable {
 
         do {
             let (data, response) = try await session.data(for: request,
-                delegate: rejectRedirects ? NoRedirects() : nil)
+                delegate: NoRedirects())
 
             guard let httpResponse = response as? HTTPURLResponse else {
                 throw CloudTransportFailure.invalidResponse
@@ -114,6 +115,27 @@ public final class CloudL2Transport: Sendable {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
         guard let seconds = TimeInterval(trimmed), seconds > 0 else { return nil }
         return seconds
+    }
+
+    public func check(_ action: CloudServiceCheck, request: URLRequest) async throws -> CloudServiceCheck.Response {
+        do {
+            try Task.checkCancellation()
+            let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirects())
+            defer { bytes.task.cancel() }
+            guard let http = response as? HTTPURLResponse else { throw CloudServiceCheck.Failure.network }
+            guard (200..<300).contains(http.statusCode) else { throw action.failure(status: http.statusCode) }
+            guard response.expectedContentLength <= action.maximumBytes else {
+                throw CloudServiceCheck.Failure.oversized
+            }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < action.maximumBytes else { throw CloudServiceCheck.Failure.oversized }
+                data.append(byte)
+            }
+            return try action.decode(data, request: request, maximumModelBytes: .max)
+        } catch URLError.timedOut { throw CloudServiceCheck.Failure.timeout }
+        catch let error as CloudServiceCheck.Failure { throw error }
+        catch { throw CloudServiceCheck.Failure.network }
     }
 
     private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {

@@ -12,6 +12,7 @@ import type {
   AiPreferences,
   AiState,
   AiSettingsDraft,
+  CloudCheckResult,
   DictionaryEntry,
   AuxiliarySettings,
   AuxiliaryImportOptions,
@@ -92,6 +93,10 @@ export function Preferences(props: {
   aiPreferences: AiPreferences;
   aiState: AiState;
   aiDraft: AiSettingsDraft;
+  checkTarget: (models: boolean) => string;
+  checkResult: CloudCheckResult;
+  checking: boolean;
+  onCheckCloud: (models: boolean) => void;
   aiSaveStatus: { saved: boolean; message: string; scope?: "master" | "l2" | "l3" | "all" };
   dictionary: DesktopInfo | null;
   supplementalSources: SupplementalSources;
@@ -128,7 +133,7 @@ export function Preferences(props: {
   onOpenLocation?: (target: PreferencesLocation) => PreferencesLocationResult;
   onAiDraftChange: (patch: Partial<AiSettingsDraft>) => void;
   onSaveAi: (scope: "l2" | "all") => void;
-  onCloudConsent: (scope: string, granted: boolean) => void;
+  onCloudConsent: (scope: string, granted: boolean, target: string) => void;
 }) {
   const theme = computed(activeTheme);
   const category = signal<PreferenceCategory>("general");
@@ -692,7 +697,7 @@ export function Preferences(props: {
                 () => props.onAiDraftChange({ responseSpeed })))}
           </View>
         </PreferenceFormRow>
-        <Text style={secondaryStyle()}>仅影响云端候选增强。极速减少输出预算，并在模型支持时减少或关闭思考。</Text>
+        <Text style={secondaryStyle()}>仅影响已知预设的云端候选增强。自定义服务使用通用参数，响应速度选项不生效。</Text>
           <AiSaveFeedback scope="master" />
         </PreferenceSection>
         <PreferenceSection title="候选增强（L2）">
@@ -719,8 +724,8 @@ export function Preferences(props: {
           <AiSaveFeedback scope="l3" />
         </PreferenceSection>
         <PreferenceSection title="云端 AI（第三方服务）">
-            <AiInputRow label="Cloud Endpoint" value={draft().cloudEndpoint} onChange={cloudEndpoint => props.onAiDraftChange({ cloudEndpoint })} />
-            <Text style={secondaryStyle()}>填写 https://api.deepseek.com 即可，发送请求时会自动补全 /v1/chat/completions。也支持完整的 Chat Completions 地址。</Text>
+            <AiInputRow label="Cloud Endpoint" value={draft().cloudEndpoint} onChange={cloudEndpoint => { pendingConsent.set(null); props.onAiDraftChange({ cloudEndpoint }); }} />
+            <Text style={secondaryStyle()}>可填写 HTTPS 基础地址或完整的 Chat Completions 地址。更改目的地址会清除原密钥和授权，请在 Key 栏重新输入。</Text>
             <AiInputRow label="Cloud Model" value={draft().cloudModel} onChange={cloudModel => props.onAiDraftChange({ cloudModel })} />
             <AiInputRow label="API key" value={draft().cloudKey} onChange={cloudKey => props.onAiDraftChange({ cloudKey, cloudKeyAction: cloudKey ? "replace" : "keep" })}
               masked placeholder={draft().hasCloudKey ? "已配置 · 留空保持不变" : "未配置"} />
@@ -728,32 +733,60 @@ export function Preferences(props: {
               <Button disabled={!draft().hasCloudKey} accessibilityLabel="清除已保存的 API key" onPress={() => props.onAiDraftChange({ cloudKey: "", cloudKeyAction: "clear" })}><Text style={textStyle()}>清除 API key</Text></Button>
               <Text style={secondaryStyle()}>{draft().cloudKeyAction === "clear" ? "保存后清除密钥" : `密钥：${draft().hasCloudKey ? "已配置（不回显）" : "未配置"}`}</Text>
             </View>
+            <Text style={secondaryStyle()}>点击将向相应地址发送密钥，测试连接可能少量计费。可直接手填模型 ID。</Text>
+            {([true, false] as const).map(models => {
+              const label = models ? "获取模型" : "测试连接";
+              return <PreferenceFormRow label={models ? "模型列表地址" : "聊天接口地址"}>
+                <View style={{ gap: 4, flexShrink: 1 }}>
+                  <Text style={secondaryStyle()}>{props.checkTarget(models) || "请检查服务地址"}</Text>
+                  <Button disabled={props.checking || !props.checkTarget(models)} accessibilityLabel={label}
+                    onPress={() => props.onCheckCloud(models)}><Text style={textStyle()}>{label}</Text></Button>
+                </View>
+              </PreferenceFormRow>;
+            })}
+            <Text style={secondaryStyle()}>{props.checkResult.message}</Text>
+            {props.checkResult.models.length > 0 && !props.checkResult.autoFill ? (
+              <Select accessibilityLabel="选择模型" testID="settings-cloud-model"
+                items={props.checkResult.models.map(value => ({ value, title: value }))}
+                value={draft().cloudModel}
+                popupStyle={{ padding: 4, backgroundColor: theme().settingsBackground, borderWidth: 1,
+                  borderColor: theme().controlBorder, borderRadius: 6 }}
+                itemClass="focus:bg-blue-100 dark:focus:bg-blue-950"
+                itemStyle={{ minHeight: 28, paddingHorizontal: 8, borderRadius: 4 }}
+                renderItem={item => <Text style={textStyle()}>{item.title}</Text>}
+                onChange={({ value }) => {
+                  if (value !== null && props.checkResult.models.includes(value)) props.onAiDraftChange({ cloudModel: value });
+                }}
+                trigger={<View style={{ padding: 6, borderWidth: 1, borderColor: theme().controlBorder }}>
+                  <Text style={textStyle()}>选择模型 ▾</Text>
+                </View>} />
+            ) : null}
             <Text style={secondaryStyle()}>
               {cloudConsent()?.granted
-                ? `当前授权：${cloudConsent()?.origin} · ${cloudConsent()?.fieldScope}`
+                ? `当前授权：${cloudConsent()?.target ?? cloudConsent()?.origin} · ${cloudConsent()?.fieldScope}`
                 : "当前没有云端授权记录。保存配置不会自动授权。"}
             </Text>
-            <Text style={secondaryStyle()}>目的主机（原生规范化）：{props.aiState.cloudOrigin || "请先保存有效端点"}</Text>
-            <Text style={secondaryStyle()}>授权只针对已保存的主机和一种精确用途；切换用途会撤销原用途，不会合并权限。保存配置或 key 不等于授权。</Text>
+            <Text style={secondaryStyle()}>目的地址（原生规范化）：{props.aiState.cloudTarget || "请先保存有效端点"}</Text>
+            <Text style={secondaryStyle()}>授权只针对已保存的地址和一种精确用途；切换用途会撤销原用途，不会合并权限。保存配置或 key 不等于授权。</Text>
             {([
               ["授权云端候选增强", cloudScopes.l2], ["授权云端自动纠错", cloudScopes.l3],
               ["授权云端显式改写", cloudScopes.rewrite],
             ] as const).map(([label, scope]) => (
               <View style={{ gap: 4 }}>
                 <Text style={secondaryStyle()}>{scope}</Text>
-                <Button accessibilityLabel={label} onPress={() => pendingConsent.set({ scope, endpoint: props.aiPreferences.cloudEndpoint })}><Text style={textStyle()}>{label}</Text></Button>
+                <Button accessibilityLabel={label} onPress={() => pendingConsent.set({ scope, endpoint: props.aiState.cloudTarget })}><Text style={textStyle()}>{label}</Text></Button>
               </View>
             ))}
             <If when={pendingConsent()}>
-              <Text style={secondaryStyle()}>确认授权：{props.aiState.cloudOrigin} · {pendingConsent()?.scope}。数据将发送到配置的第三方服务，按该服务政策处理。</Text>
-              <Button accessibilityLabel="确认授权当前主机和字段范围" onPress={() => {
+              <Text style={secondaryStyle()}>确认授权：{props.aiState.cloudTarget} · {pendingConsent()?.scope}。数据将发送到配置的第三方服务，按该服务政策处理。</Text>
+              <Button accessibilityLabel="确认授权当前地址和字段范围" onPress={() => {
                 const pending = pendingConsent(); pendingConsent.set(null);
-                if (pending?.endpoint === props.aiPreferences.cloudEndpoint) props.onCloudConsent(pending.scope, true);
-              }}><Text style={textStyle()}>确认授权当前主机和字段范围</Text></Button>
+                if (pending?.endpoint && pending.endpoint === props.aiState.cloudTarget) props.onCloudConsent(pending.scope, true, pending.endpoint);
+              }}><Text style={textStyle()}>确认授权当前地址和字段范围</Text></Button>
               <Button accessibilityLabel="取消云端授权确认" onPress={() => pendingConsent.set(null)}><Text style={textStyle()}>取消</Text></Button>
             </If>
             <Button accessibilityLabel="撤销云端授权" onPress={() => {
-              pendingConsent.set(null); props.onCloudConsent(cloudConsent()?.fieldScope ?? cloudScopes.l2, false);
+              pendingConsent.set(null); props.onCloudConsent(cloudConsent()?.fieldScope ?? cloudScopes.l2, false, props.aiState.cloudTarget);
             }}><Text style={textStyle()}>撤销云端授权</Text></Button>
           <AiSaveActions label="保存 AI 设置" scope="all" />
         </PreferenceSection>
@@ -870,29 +903,30 @@ export function Preferences(props: {
   }
 
   function auxiliaryInputSection() {
-    const auxiliary = props.settings.auxiliary ?? {
+    // Read inside the controls: a read here would rebuild them all on every change and drop the focus.
+    const auxiliary = () => props.settings.auxiliary ?? {
       enabled: false, trigger: ";", showAnnotations: false, keepEmpty: true,
     };
     function apply(patch: Partial<AuxiliarySettings>) {
-      applySettings({ ...props.settings, auxiliary: { ...auxiliary, ...patch } });
+      applySettings({ ...props.settings, auxiliary: { ...auxiliary(), ...patch } });
     }
     return <PreferenceSection title="辅助码">
-      <SettingsSwitch checked={auxiliary.enabled} accessibilityLabel="启用辅助码"
+      <SettingsSwitch checked={auxiliary().enabled} accessibilityLabel="启用辅助码"
         onChange={({ checked }) => apply({ enabled: checked })}><Text style={textStyle()}>启用辅助码</Text></SettingsSwitch>
-      <SettingsSwitch checked={auxiliary.showAnnotations} accessibilityLabel="显示辅助码注释"
+      <SettingsSwitch checked={auxiliary().showAnnotations} accessibilityLabel="显示辅助码注释"
         onChange={({ checked }) => apply({ showAnnotations: checked })}><Text style={textStyle()}>显示辅助码注释</Text></SettingsSwitch>
-      <SettingsSwitch checked={auxiliary.keepEmpty} accessibilityLabel="删除最后一码后保留辅助段"
+      <SettingsSwitch checked={auxiliary().keepEmpty} accessibilityLabel="删除最后一码后保留辅助段"
         onChange={({ checked }) => apply({ keepEmpty: checked })}><Text style={textStyle()}>删除最后一码后保留辅助段</Text></SettingsSwitch>
       <PreferenceFormRow label="触发键">
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4 }}>
           {[";", ",", "/", ":", "?", "\\", "-", "="].map(trigger =>
-            choiceButton(trigger, `辅助码触发键 ${trigger}`, auxiliary.trigger === trigger, () => apply({ trigger })))}
+            choiceButton(trigger, `辅助码触发键 ${trigger}`, auxiliary().trigger === trigger, () => apply({ trigger })))}
         </View>
       </PreferenceFormRow>
       <Button onPress={() => selectCategory("dictionary")}><Text style={textStyle()}>管理辅助词库…</Text></Button>
       <Text style={secondaryStyle()}>{props.dictionaryLibrary.effectiveAuxiliaryId
         ? "已选择辅助词库。" : props.dictionaryLibrary.auxiliaryError ?? "没有可用的已选辅助词库。"}</Text>
-      <If when={auxiliary.enabled && !props.dictionaryLibrary.effectiveAuxiliaryId && Boolean(props.onDictionaryResource)}>
+      <If when={auxiliary().enabled && !props.dictionaryLibrary.effectiveAuxiliaryId && Boolean(props.onDictionaryResource)}>
         <StrokeDownloadPrompt updates={props.dictionaryUpdates ?? null}
           onResource={(action, id) => props.onDictionaryResource?.(action, id)} />
       </If>

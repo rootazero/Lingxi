@@ -12,6 +12,9 @@ workspace = true
 [features]
 # 把 testkit 模块暴露给其他 crate 的测试（cli）；不是引擎 API。
 testkit = []
+# 只用于离线对照，独立验收通过前不改变正式构建。
+join-competition = []
+limit-prefix-join = ["join-competition"]
 
 [dependencies]
 dict.workspace = true

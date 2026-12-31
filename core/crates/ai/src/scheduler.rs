@@ -220,12 +220,26 @@ impl Scheduler {
     }
 
     /// L2 (Task 2) 调度：单一槽位；新 dispatch 替换旧槽位并取消已发出的旧请求。
-    /// 沿用既有 `WakeAt` ABI；总 deadline = enqueue + budget (Local 750, Cloud 8000)。
+    /// 沿用既有 `WakeAt` ABI；总 deadline = enqueue + debounce + request timeout。
     /// `cloud_allowed=false` 且 mode=Cloud 时，wake 仍发出但 fire 阶段 fail-closed。
     pub(crate) fn schedule_l2(
         &mut self,
         generation: Generation,
         now_ms: u64,
+        input: L2RankingInput,
+        privacy: L2Privacy,
+    ) -> Vec<SchedulerEffect> {
+        let debounce = match privacy {
+            L2Privacy::Local => self.config.l2_local_debounce_ms(),
+            L2Privacy::Cloud => self.config.l2_cloud_debounce_ms(),
+        };
+        self.schedule_l2_at(generation, now_ms.saturating_add(debounce), input, privacy)
+    }
+
+    fn schedule_l2_at(
+        &mut self,
+        generation: Generation,
+        wake_ms: u64,
         input: L2RankingInput,
         privacy: L2Privacy,
     ) -> Vec<SchedulerEffect> {
@@ -236,30 +250,19 @@ impl Scheduler {
         if let Some(cancel) = self.cancel_l2() {
             effects.push(cancel);
         }
-        let budget = match privacy {
-            L2Privacy::Local => self
-                .config
-                .l2_local_debounce_ms()
-                .saturating_add(self.config.l2_local_request_deadline_ms()),
-            L2Privacy::Cloud => self
-                .config
-                .l2_cloud_debounce_ms()
-                .saturating_add(self.config.l2_cloud_request_deadline_ms()),
-        };
-        let deadline_ms = now_ms.saturating_add(budget);
+        let deadline_ms = wake_ms.saturating_add(match privacy {
+            L2Privacy::Local => self.config.l2_local_request_deadline_ms(),
+            L2Privacy::Cloud => self.config.l2_cloud_request_deadline_ms(),
+        });
         let request_id = self.take_request_id();
         let mut stamp = input.request().clone();
         stamp.request_id = request_id.get();
         let input = L2RankingInput::new(stamp, input.payload().clone());
-        let debounce = match privacy {
-            L2Privacy::Local => self.config.l2_local_debounce_ms(),
-            L2Privacy::Cloud => self.config.l2_cloud_debounce_ms(),
-        };
         let scheduled = ScheduledL2 {
             request_id,
             generation,
             privacy,
-            wake_ms: now_ms.saturating_add(debounce),
+            wake_ms,
             deadline_ms,
             issued: false,
             input,
@@ -302,13 +305,8 @@ impl Scheduler {
         input: L2RankingInput,
         privacy: L2Privacy,
     ) -> Vec<SchedulerEffect> {
-        let debounce = match privacy {
-            L2Privacy::Local => self.config.l2_local_debounce_ms(),
-            L2Privacy::Cloud => self.config.l2_cloud_debounce_ms(),
-        };
         let generation = Generation::new(input.request().generation);
-        let mut effects =
-            self.schedule_l2(generation, now_ms.saturating_sub(debounce), input, privacy);
+        let mut effects = self.schedule_l2_at(generation, now_ms, input, privacy);
         effects.retain(|e| !matches!(e, SchedulerEffect::WakeAt { .. }));
         effects.extend(self.fire_l2(generation, now_ms, true));
         effects

@@ -68,6 +68,43 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
         return layer
     }
     var onTraitsChange: () -> Void = {}
+    var lookupMessage: String? {
+        didSet {
+            guard oldValue != lookupMessage else { return }
+            lookupLabel.layer.removeAllAnimations()
+            lookupLabel.text = lookupMessage
+            lookupLabel.isHidden = lookupMessage == nil
+            setNeedsDisplay()
+            guard let lookupMessage else { return }
+            UIAccessibility.post(notification: .announcement, argument: lookupMessage)
+            let fade = CABasicAnimation(keyPath: "opacity")
+            fade.fromValue = 1
+            fade.toValue = 0
+            fade.beginTime = CACurrentMediaTime() + 1.6
+            fade.duration = 0.2
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.lookupMessage == lookupMessage,
+                          self.lookupLabel.layer.animation(forKey: "lookup") == nil else { return }
+                    self.lookupLabel.isHidden = true
+                    self.setNeedsDisplay()
+                }
+            }
+            lookupLabel.layer.add(fade, forKey: "lookup")
+            CATransaction.commit()
+        }
+    }
+    private lazy var lookupLabel: UILabel = {
+        let label = UILabel()
+        label.isHidden = true
+        label.textAlignment = .center
+        label.font = .systemFont(ofSize: 14)
+        label.adjustsFontSizeToFitWidth = true
+        label.isAccessibilityElement = false
+        addSubview(label)
+        return label
+    }()
     var statusMessage: String?
     var statusSummary: String?
     var visibleStatusText: String? { (statusSummary ?? statusMessage ?? router.diagnostic).map(CandidateStripView.statusText) }
@@ -219,7 +256,9 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
                 default: KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection)
                 }
             } else {
-                KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection, hideLabel: trackpadX != nil)
+                let showsLookup = key.action == .space && lookupMessage != nil && !lookupLabel.isHidden
+                if showsLookup { lookupLabel.frame = key.visualFrame.cgRect.insetBy(dx: 2, dy: 0) }
+                KeyboardKeyView.draw(key, pressed: pressed, traits: traitCollection, hideLabel: trackpadX != nil || showsLookup)
             }
         }
         let panelEchoText = layout.candidateStrip.panelEchoFrame == nil ? "" : renderedFrame?.panelEchoText ?? ""
@@ -370,6 +409,8 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
                 guard let self, self.spaceContact == id, let held = self.contacts[id],
                       held.epoch == self.router.engineEpoch, self.router.acceptsText else { return }
                 self.trackpadX = held.last.x
+                self.router.dismissLookupMessage()
+                self.lookupMessage = nil
                 self.bubbles[held.bubble].isHidden = true
                 UISelectionFeedbackGenerator().selectionChanged()
                 self.setNeedsDisplay()
@@ -713,7 +754,25 @@ private final class KeyboardDrawingSurface: UIView {
 final class KeyboardSchemeMenu: UIView {
     private let onChoose: (IOSInputScheme?) -> Bool
     private var pressedIndex: Int?
-    var labels: [String] { IOSInputScheme.allCases.map(\.displayName) + ["取消"] }
+    var onLookup: (() -> Bool)?
+    var lookupEnabled = false {
+        didSet {
+            guard oldValue != lookupEnabled else { return }
+            (accessibilityElements as? [UIAccessibilityElement])?.first {
+                $0.accessibilityIdentifier == "keyboard.scheme.lookup"
+            }?.accessibilityTraits = lookupEnabled ? .button : [.button, .notEnabled]
+            setNeedsDisplay()
+        }
+    }
+    var labels: [String] { IOSInputScheme.allCases.map(\.displayName) + ["AI 补查", "取消"] }
+
+    @discardableResult
+    fileprivate func activate(_ index: Int) -> Bool {
+        if index == 9 {
+            return onLookup?() ?? false
+        }
+        return choose(IOSInputScheme.allCases.indices.contains(index) ? IOSInputScheme.allCases[index] : nil)
+    }
 
     init(frame: CGRect, onChoose: @escaping (IOSInputScheme?) -> Bool) {
         self.onChoose = onChoose
@@ -733,9 +792,10 @@ final class KeyboardSchemeMenu: UIView {
         let height = min(44, max(1, (bounds.height - 56) / 4))
         let top = max(8, (bounds.height - (height * 4 + 40)) / 2) + 32
         return labels.indices.map { index in
-            CGRect(x: index == 9 ? 16 : 16 + CGFloat(index % 3) * (width + 8),
+            let cellWidth = index >= 9 ? (bounds.width - 40) / 2 : width
+            return CGRect(x: 16 + CGFloat(index >= 9 ? index - 9 : index % 3) * (cellWidth + 8),
                    y: top + CGFloat(index / 3) * (height + 4),
-                   width: index == 9 ? bounds.width - 32 : width, height: height)
+                   width: cellWidth, height: height)
         }
     }
 
@@ -744,14 +804,27 @@ final class KeyboardSchemeMenu: UIView {
         accessibilityElements = optionFrames.enumerated().map { index, frame in
             let element = KeyboardSchemeMenuElement(accessibilityContainer: self)
             element.menu = self
-            element.scheme = IOSInputScheme.allCases.indices.contains(index) ? IOSInputScheme.allCases[index] : nil
+            element.index = index
+            let suffix = index == 9 ? "lookup" : index == 10 ? "cancel" : IOSInputScheme.allCases[index].protocolKey
             element.accessibilityLabel = labels[index]
-            element.accessibilityIdentifier = "keyboard.scheme.\(element.scheme?.protocolKey ?? "cancel")"
-            element.accessibilityTraits = .button
+            element.accessibilityIdentifier = "keyboard.scheme.\(suffix)"
+            element.accessibilityTraits = index == 9 && !lookupEnabled ? [.button, .notEnabled] : .button
             element.accessibilityFrameInContainerSpace = frame
             return element
         }
         setNeedsDisplay()
+    }
+
+    func optionFont(for label: String, width: CGFloat, height: CGFloat) -> UIFont {
+        var font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15), compatibleWith: traitCollection)
+        // 系统字体缩放后的字宽并非严格等比，按实际绘制尺寸复核。
+        while font.pointSize > 1 {
+            let size = (label as NSString).size(withAttributes: [.font: font])
+            let scale = min(width / size.width, height / max(size.height, font.lineHeight))
+            guard scale < 1 else { break }
+            font = font.withSize(max(1, floor(font.pointSize * scale)))
+        }
+        return font
     }
 
     override func draw(_ rect: CGRect) {
@@ -766,9 +839,9 @@ final class KeyboardSchemeMenu: UIView {
         for (index, frame) in optionFrames.enumerated() {
             UIColor.secondarySystemBackground.setFill()
             UIBezierPath(roundedRect: frame, cornerRadius: 8).fill()
-            let font = UIFont.systemFont(ofSize: 15)
+            let font = optionFont(for: labels[index], width: frame.width - 4, height: frame.height)
             (labels[index] as NSString).draw(in: frame.insetBy(dx: 2, dy: max(0, (frame.height - font.lineHeight) / 2)),
-                withAttributes: [.font: font, .foregroundColor: UIColor.label, .paragraphStyle: paragraph])
+                withAttributes: [.font: font, .foregroundColor: index == 9 && !lookupEnabled ? UIColor.tertiaryLabel : UIColor.label, .paragraphStyle: paragraph])
         }
     }
 
@@ -781,7 +854,7 @@ final class KeyboardSchemeMenu: UIView {
         defer { pressedIndex = nil }
         guard let index = pressedIndex, let touch = touches.first,
               optionFrames[index].contains(touch.location(in: self)) else { return }
-        choose(IOSInputScheme.allCases.indices.contains(index) ? IOSInputScheme.allCases[index] : nil)
+        activate(index)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { pressedIndex = nil }
@@ -790,6 +863,6 @@ final class KeyboardSchemeMenu: UIView {
 @MainActor
 private final class KeyboardSchemeMenuElement: UIAccessibilityElement {
     weak var menu: KeyboardSchemeMenu?
-    var scheme: IOSInputScheme?
-    override func accessibilityActivate() -> Bool { menu?.choose(scheme) ?? false }
+    var index = 0
+    override func accessibilityActivate() -> Bool { menu?.activate(index) ?? false }
 }

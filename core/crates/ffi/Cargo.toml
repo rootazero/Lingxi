@@ -13,6 +13,10 @@ crate-type = ["lib", "staticlib"]
 [lints]
 workspace = true
 
+[features]
+join-competition = ["engine/join-competition"]
+limit-prefix-join = ["join-competition", "engine/limit-prefix-join"]
+
 [dependencies]
 format.workspace = true
 ai.workspace = true

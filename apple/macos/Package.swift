@@ -93,7 +93,9 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "onnxruntime",
-            url: "https://download.onnxruntime.ai/pod-archive-onnxruntime-c-1.24.2.zip",
+            // Microsoft's unmodified archive. Its own host, download.onnxruntime.ai, no longer serves it
+            // (microsoft/onnxruntime#34408).
+            url: "https://github.com/rootazero/Lingxi/releases/download/deps-onnxruntime-1.24.2/pod-archive-onnxruntime-c-1.24.2.zip",
             checksum: "f7100a992d2a8135168c8afd831e6a58b465349101982aa58b3e11d36e600b54"
         ),
         .target(name: "ORTContextBridge", dependencies: ["onnxruntime"]),
@@ -172,7 +174,7 @@ let package = Package(
         // 云端 AI 协议、配置与 Keychain 封装；不含 AppKit，不联网测试。
         // Task 7：依赖 AIHostBridge 以复用 AIRequestStamp / L2ModelIdentity / CloudL2WireLimit
         // 等 Track B/C typed 契约值类型。
-        .target(name: "CloudAI", dependencies: ["TranslationContracts", "AIHostBridge", "HostSupport"]),
+        .target(name: "CloudAI", dependencies: [.product(name: "LingxiAIShared", package: "shared"), "TranslationContracts", "AIHostBridge", "HostSupport"]),
 
         .testTarget(
             name: "LingxiVoiceHostTests",
@@ -211,6 +213,7 @@ let package = Package(
         .target(
             name: "InputController",
             dependencies: [
+                .product(name: "LingxiAIShared", package: "shared"),
                 "HostSupport",
                 "TranslationContracts",
                 "KeyEventNormalizer",
@@ -249,6 +252,12 @@ let package = Package(
             dependencies: ["LingxiVoiceHost"],
             path: "Tools/VoiceEval"
         ),
+        // 从本地发布目录安装词库，校验与激活同下载；只供开发使用，不进 .app。
+        .executableTarget(
+            name: "lingxi-install-dictionaries",
+            dependencies: ["HostSupport", "RustHostBridgeFFI", .product(name: "LingxiDictionaryStorage", package: "shared")],
+            path: "Tools/InstallDictionaries"
+        ),
 
         .target(name: "LearningTestSupport", dependencies: ["HostSupport", .product(name: "LingxiDictionaryStorage", package: "shared")], path: "Tests/LearningTestSupport"),
         .testTarget(name: "CloudAITests", dependencies: ["TranslationContracts", "CloudAI", "HostSupport"]),
@@ -268,7 +277,7 @@ let package = Package(
         ),
         .testTarget(
             name: "TrackBTests",
-            dependencies: ["LearningTestSupport", "InputController", "AIHostBridge", "AIProvider", "RustHostBridge", "RustHostBridgeFFI",
+            dependencies: ["LearningTestSupport", "InputController", "AIHostBridge", "AIProvider", "LocalContextModel", "RustHostBridge", "RustHostBridgeFFI",
                            "CandidatePanelController", "HostSupport", "CloudAI",
                            .product(name: "LingxiDictionaryStorage", package: "shared"),
                            .product(name: "LingxiAIShared", package: "shared")]

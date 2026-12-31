@@ -5,6 +5,66 @@ import LingxiIOSShared
 @testable import LingxiIOSAI
 
 struct IOSL2CodecTests {
+    @Test func customAndPresetChatParameters() throws {
+        func body(_ host: String, _ model: String) throws -> [String: Any] {
+            let settings = try IOSCloudSettings(endpoint: "https://" + host, model: model)
+            let prompt = try IOSL2Codec.prompt(for: request().envelope, redact: true)
+            let data = try IOSL2Codec.cloudBody(prompt: prompt, settings: settings, speed: .fast)
+            return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        for model in ["deepseek-chat", "minimax-text-01", "o3", "reasoning"] {
+            let custom = try body("gateway.example", model)
+            #expect(Set(custom.keys) == ["model", "messages", "stream"])
+            #expect(custom["stream"] as? Bool == false)
+            #expect(custom["model"] as? String == model)
+        }
+        for (host, model) in [("api.deepseek.com:8443", "deepseek-flash"), ("api.deepseek.com", "MiniMax-Text-01"),
+                              ("api.minimaxi.com", "deepseek-chat")] {
+            let fields = try body(host, model)
+            #expect(fields["max_tokens"] as? Int == 512)
+            #expect(fields["response_format"] as? [String: String] == ["type": "json_object"])
+            #expect(fields["enable_thinking"] == nil)
+            #expect(fields["reasoning_effort"] as? String == (host.contains(":8443") ? "none" : nil))
+        }
+        let mini = try body("api.minimaxi.com", "MiniMax-Text-01")
+        let deep = try body("api.deepseek.com", "deepseek-chat")
+        #expect(mini["enable_thinking"] as? Bool == false)
+        #expect(mini["response_format"] == nil)
+        #expect(deep["reasoning_effort"] as? String == "none")
+        for fields in [mini, deep] {
+            #expect(fields["max_tokens"] as? Int == 512)
+            #expect(fields["stream"] as? Bool == false)
+            #expect((fields["messages"] as? [Any])?.count == 2)
+        }
+        #expect(mini.count == 6 && deep.count == 7)
+        #expect(deep["response_format"] as? [String: String] == ["type": "json_object"])
+        #expect(mini["temperature"] as? Double == 0.3 && deep["temperature"] as? Double == 0.3)
+    }
+
+    @Test func fenceLineBreaksAreLimitedToLFAndCRLF() {
+        for separator in ["\n", "\r\n", "\r", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}", "\r\r\n"] {
+            for tag in ["```json", "```"] {
+                let text = tag + separator + "{}" + separator + "```"
+                #expect(CloudEndpoint.unwrapJSONFence(text) == (["\n", "\r\n"].contains(separator) ? "{}" : text))
+            }
+        }
+    }
+
+    @Test func onlyCompleteFencesAreAcceptedForCloudResponses() throws {
+        let json = #"{"schema_version":1,"words":[]}"#
+        for fence in ["```json", "```"] {
+            let content = fence + "\n" + json + "\n```"
+            _ = try IOSL2Codec.decodeCloud(wrapped(content), request: request().envelope)
+            #expect(throws: IOSAIProviderError.invalidResponse) {
+                try IOSL2Codec.decodeInner(Data(content.utf8), request: request().envelope)
+            }
+        }
+        for text in ["说明\n```json\n" + json + "\n```", "```json\n" + json + "\n```\n说明",
+                     "```json\n```json\n" + json + "\n```\n```", "```json\n" + json] {
+            #expect(throws: IOSAIProviderError.invalidResponse) { try IOSL2Codec.decodeCloud(wrapped(text), request: request().envelope) }
+        }
+    }
+
     @Test(arguments: IOSInputScheme.allCases) func allSchemesPreservedWithoutNativeIdentity(scheme: IOSInputScheme) throws {
         let r = request(scheme: scheme.protocolKey, contextText: "联系 dummy@example.invalid 或 https://private.invalid/abc 13800138000")
         let prompt = try IOSL2Codec.prompt(for: r.envelope, redact: true)

@@ -15,8 +15,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows_core::{Interface, Result, GUID};
 
 pub(crate) fn focused(manager: &ITfThreadMgr, context: &ITfContext) -> Option<ITfDocumentMgr> {
-    let document = unsafe { manager.GetFocus().ok()? };
-    (unsafe { document.GetTop().ok()? } == *context).then_some(document)
+    let document = diagnosed!("Focus failed reason=document", unsafe {
+        manager.GetFocus()
+    })
+    .ok()?;
+    let top = diagnosed!("Focus failed reason=context", unsafe { document.GetTop() }).ok()?;
+    if top != *context {
+        diagnostic!("Focus rejected reason=context-mismatch");
+        return None;
+    }
+    Some(document)
 }
 
 pub(crate) fn can_edit(
@@ -25,22 +33,32 @@ pub(crate) fn can_edit(
     cookie: u32,
     range: &ITfRange,
 ) -> bool {
-    let Ok(extended) = manager.cast::<ITfThreadMgrEx>() else {
+    let Ok(extended) = diagnosed!(
+        "Writable failed reason=thread-manager",
+        manager.cast::<ITfThreadMgrEx>()
+    ) else {
         return false;
     };
-    let secure =
-        unsafe { extended.GetActiveFlags() }.map_or(true, |flags| flags & TF_TMAE_SECUREMODE != 0);
+    let secure = diagnosed!("Writable failed reason=active-flags", unsafe {
+        extended.GetActiveFlags()
+    })
+    .map_or(true, |flags| flags & TF_TMAE_SECUREMODE != 0);
     if secure || focused(manager, context).is_none() {
+        diagnostic!("Writable rejected reason=secure-or-unfocused");
         return false;
     }
     let disabled = compartment(context, &GUID_COMPARTMENT_KEYBOARD_DISABLED);
     let empty = compartment(context, &GUID_COMPARTMENT_EMPTYCONTEXT);
-    let writable = unsafe { context.GetStatus() }
-        .ok()
-        .map(|status| status.dwDynamicFlags & (TF_SD_READONLY | TF_SD_LOADING) == 0);
-    let collapsed = unsafe { range.IsEmpty(cookie) }
-        .ok()
-        .map(|value| value.as_bool());
+    let writable = diagnosed!("Writable failed reason=status", unsafe {
+        context.GetStatus()
+    })
+    .ok()
+    .map(|status| status.dwDynamicFlags & (TF_SD_READONLY | TF_SD_LOADING) == 0);
+    let collapsed = diagnosed!("Writable failed reason=selection", unsafe {
+        range.IsEmpty(cookie)
+    })
+    .ok()
+    .map(|value| value.as_bool());
     #[cfg(feature = "local-diagnostic")]
     crate::trace(&format!(
         "Flags disabled={disabled:?} empty={empty:?} writable={writable:?} collapsed={collapsed:?}"
@@ -50,23 +68,14 @@ pub(crate) fn can_edit(
         || writable != Some(true)
         || collapsed != Some(true)
     {
+        diagnostic!("Writable rejected reason=compartment-status-or-selection");
         return false;
     }
-    let scopes = input_scopes(context, cookie, range);
-    #[cfg(feature = "local-diagnostic")]
-    if let Ok(hwnd) = unsafe { context.GetActiveView().and_then(|view| view.GetWnd()) } {
-        let mut name = [0u16; 128];
-        let len =
-            unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut name) };
-        crate::trace(&format!(
-            "Control class={} hwnd={:p}",
-            String::from_utf16_lossy(&name[..len.max(0) as usize]),
-            hwnd.0
-        ));
-    }
-    #[cfg(feature = "local-diagnostic")]
-    crate::trace(&format!("Scopes {scopes:?}"));
-    admits_offline(EditTarget {
+    let scopes = diagnosed!(
+        "Writable failed reason=input-scope",
+        input_scopes(context, cookie, range)
+    );
+    let accepted = admits_offline(EditTarget {
         current_context: focused(manager, context).is_some(),
         secure_activation: secure,
         keyboard_disabled: disabled,
@@ -78,7 +87,11 @@ pub(crate) fn can_edit(
             Ok(None) => Scope::Absent,
             Err(_) => Scope::Failed,
         },
-    })
+    });
+    if !accepted {
+        diagnostic!("Writable rejected reason=scope-or-focus");
+    }
+    accepted
 }
 
 struct Value(VARIANT);
@@ -89,8 +102,14 @@ impl Drop for Value {
 }
 
 fn compartment(context: &ITfContext, id: &GUID) -> Option<bool> {
-    let manager: ITfCompartmentMgr = context.cast().ok()?;
-    let value = Value(unsafe { manager.GetCompartment(id).ok()?.GetValue().ok()? });
+    let manager: ITfCompartmentMgr =
+        diagnosed!("Writable failed reason=compartment-manager", context.cast()).ok()?;
+    let value = Value(
+        diagnosed!("Writable failed reason=compartment", unsafe {
+            manager.GetCompartment(id).and_then(|item| item.GetValue())
+        })
+        .ok()?,
+    );
     let data = unsafe { &*value.0.Anonymous.Anonymous };
     match data.vt {
         VT_I4 => Some(unsafe { data.Anonymous.lVal } != 0),

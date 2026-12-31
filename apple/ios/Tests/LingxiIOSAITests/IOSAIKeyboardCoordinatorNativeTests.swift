@@ -2,7 +2,7 @@
 import Foundation
 import LingxiAIShared
 import LingxiIOSLayout
-import LingxiIOSRustBridge
+@testable import LingxiIOSRustBridge
 import LingxiIOSShared
 import Testing
 @testable import LingxiIOSAI
@@ -24,10 +24,22 @@ import Testing
 }
 
 /// Records owned ABI traffic, but forwards every operation to ONE real handle.
-@MainActor private final class RecordedAIEngine: IOSRustAIEngine {
+@MainActor private class RecordedAIEngine: IOSRustAIEngine {
     let host: RustFFIEngine
     var batches: [IOSAIBatch] = []
     var deliveries: [IOSAIResult] = []
+    var failDelivery = false
+    var failDeliveryCopy = false
+    var corruptOverlay = false
+    var failFollowUp = false
+    var corruptRequest = false
+    private func received(_ batch: IOSAIBatch) -> IOSAIBatch {
+        guard corruptRequest else { return batch }
+        return .init(identity: batch.identity, effects: batch.effects.map { effect in
+            guard effect.kind == 27 else { return effect }
+            return .init(identity: effect.identity, kind: effect.kind, arg0: effect.arg0, arg1: effect.arg1, payload: Data())
+        })
+    }
     var events: [IOSAIEvent] = []
     init(_ host: RustFFIEngine) { self.host = host }
     func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
@@ -37,15 +49,28 @@ import Testing
     func maintain(nowMs: UInt64) throws(IOSHostError) -> IOSFrame? { try host.maintain(nowMs: nowMs) }
     func persist() throws(IOSHostError) { try host.persist() }
     func destroy() { host.destroy() }
+    func manualL2(_ identity: IOSAIIdentity, nowMs: UInt64) throws(IOSHostError) -> (action: UInt32, batch: IOSAIBatch) {
+        let result = try host.manualL2(identity, nowMs: nowMs)
+        return (result.action, received(result.batch))
+    }
     func processAI(_ event: IOSAIEvent) throws(IOSHostError) -> IOSAIBatch {
         events.append(event)
+        if event.kind == 7 && failFollowUp { throw .invalidFrame("followUp") }
         let batch = try host.processAI(event)
         batches.append(batch)
-        return batch
+        return received(batch)
     }
     func deliverAI(_ result: IOSAIResult, nowMs: UInt64) throws(IOSHostError) -> IOSAIBatch {
         deliveries.append(result)
+        if failDelivery { throw .invalidFrame("deliverAI") }
         let batch = try host.deliverAI(result, nowMs: nowMs)
+        if failDeliveryCopy { return try RustFFIEngine.copyDeliveryBatch(status: 0, nil) }
+        if corruptOverlay {
+            return .init(identity: batch.identity, effects: batch.effects.map { effect in
+                guard effect.kind == 28 else { return effect }
+                return .init(identity: effect.identity, kind: effect.kind, arg0: effect.arg0, arg1: effect.arg1, payload: Data())
+            })
+        }
         batches.append(batch)
         return batch
     }
@@ -57,6 +82,36 @@ import Testing
         try host.selectL2Candidate(tokenID: tokenID, generation: generation, selectionIntent: selectionIntent)
     }
     var requests: [IOSAIEffect] { batches.flatMap(\.effects).filter { $0.kind == 27 } }
+}
+
+@MainActor private final class PromotionEngine: RecordedAIEngine, IOSRustPromotionEngine {
+    var failSnapshot = false
+    var failAppliedFrameCopy = false
+    var failRestoration = false
+    var restorationTimes: [UInt64] = []
+    func restoreL1View(generation: UInt64, nowMs: UInt64) throws(IOSHostError) -> IOSFrame {
+        restorationTimes.append(nowMs)
+        if failRestoration { throw .invalidFrame("restore") }
+        return try host.restoreL1View(generation: generation, nowMs: nowMs)
+    }
+    func promotionReadiness(generation: UInt64) throws(IOSHostError) -> L2PromotionReadiness {
+        try host.promotionReadiness(generation: generation)
+    }
+    func applyPromotion(generation: UInt64, displayRevision: UInt64, stableID: UInt64) throws(IOSHostError) -> IOSFrame {
+        let frame = try host.applyPromotion(generation: generation, displayRevision: displayRevision, stableID: stableID)
+        if failAppliedFrameCopy { throw .promotionFrameCopyFailed(.invalidFrame("applied")) }
+        return frame
+    }
+    func promotionSnapshot(generation: UInt64) throws(IOSHostError) -> L2PromotionSnapshot {
+        let snapshot = try host.promotionSnapshot(generation: generation)
+        if failSnapshot { throw .invalidFrame("promotionSnapshot") }
+        return snapshot
+    }
+    func selectPromotionTarget(generation: UInt64, displayRevision: UInt64, stableID: UInt64,
+                               selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
+        try host.selectPromotionTarget(generation: generation, displayRevision: displayRevision,
+                                       stableID: stableID, selectionIntent: selectionIntent)
+    }
 }
 
 @MainActor private final class CoordinatorReader {
@@ -74,12 +129,14 @@ import Testing
     let coordinator: IOSAIKeyboardCoordinator
     var frame: IOSFrame
     init(provider: String = "local", changes: [String: Any] = [:], learningPath: String? = nil,
-         initialReset: Bool = true, fullAccess: Bool = true) throws {
+         initialReset: Bool = true, fullAccess: Bool = true, failSnapshot: Bool = false, promote: Bool = false) throws {
         self.fullAccess = fullAccess
         let path = try #require(ProcessInfo.processInfo.environment["LINGXI_IOS_TEST_DICTIONARY"])
         let config = try configuration(changes.merging(["provider": provider, "behavior_revision": 19]) { old, _ in old })
-        engine = RecordedAIEngine(try RustFFIEngine(configuration: .init(
-            dictionaryPath: path, learningDirectoryPath: learningPath, configuration: config)))
+        let host = try RustFFIEngine(configuration: .init(
+            dictionaryPath: path, learningDirectoryPath: learningPath, configuration: config))
+        engine = failSnapshot || promote ? PromotionEngine(host) : RecordedAIEngine(host)
+        (engine as? PromotionEngine)?.failSnapshot = failSnapshot
         frame = try engine.process(initialReset ? .reset(nowMs: facts.now) : .moveSelection(delta: 0, nowMs: facts.now))
         transport = OfflineTransport(response: try wrapped(local.response))
         let facts = facts
@@ -166,6 +223,422 @@ import Testing
 }
 
 @Suite(.serialized) @MainActor struct IOSAIKeyboardCoordinatorNativeTests {
+    @Test(arguments: ["dispatch", "reuse", "empty", "failure", "automatic", "key", "page", "deactivate"])
+    func manualLookupFeedback(_ action: String) async throws {
+        let rig = try CoordinatorRig()
+        defer { try? rig.close() }
+        try rig.typeHao()
+        _ = try rig.measure()
+        if action == "empty" { rig.local.response = #"{"schema_version":1,"words":[]}"# }
+        if ["failure", "automatic"].contains(action) { rig.engine.failDelivery = true }
+        if action != "dispatch" { try rig.wake() }
+        if action != "automatic" {
+            rig.coordinator.manualLookup()
+            rig.coordinator.manualLookup()
+            #expect(rig.coordinator.lookupMessage == "正在补查")
+        }
+        let work = try #require(rig.coordinator.task)
+        await settle { rig.local.continuation != nil }
+        let invalidated = ["key", "page", "deactivate"].contains(action)
+        if invalidated { try rig.invalidate(action) }
+        rig.local.release()
+        await work.value
+        #expect(rig.local.calls == 1)
+        #expect(rig.coordinator.lookupMessage == (action == "failure" ? "补查失败" : action == "empty" ? "没有新增" : nil))
+        if invalidated { #expect(!rig.coordinator.canLookup || action == "key") }
+        if action == "reuse" {
+            #expect(rig.coordinator.publication != nil)
+            rig.coordinator.manualLookup()
+            #expect(rig.coordinator.lookupMessage == nil)
+            #expect(rig.coordinator.task == nil)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func failedDeferredWakePreservesPublishedSelection(promote: Bool) async throws {
+        let rig = try CoordinatorRig(promote: promote)
+        defer { rig.local.release(); try? rig.close() }
+        try rig.typeHao()
+        if promote {
+            for _ in 0..<2 { try rig.typeHao() }
+            rig.local.response = #"{"schema_version":1,"words":[{"text":"浩浩浩","pinyin":"hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"浩浩浩","pinyin":"hao hao hao","context_quote":"","model_confidence":0.01}}"#
+            rig.coordinator.projectionDidChange = { [weak rig] frame in
+                rig?.facts.current = context(epoch: 42, session: 42, activation: 42, generation: frame.generation, fullAccess: true)
+            }
+        }
+        if promote { try rig.coordinator.setFirstRowCount(1, generation: rig.frame.generation) }
+        else { _ = try rig.measure() }
+        try rig.wake()
+        let original = try #require(rig.coordinator.task)
+        for _ in 0..<1000 where rig.local.continuation == nil { await Task.yield() }
+        try #require(rig.local.continuation != nil)
+        rig.coordinator.manualLookup()
+        #expect(rig.coordinator.lookupMessage == "正在补查")
+        let followUp = try #require(rig.coordinator.pendingWakes.first { $0.eventKind == 7 })
+        rig.facts.now = followUp.deadlineMs
+        try rig.coordinator.advance(nowMs: rig.facts.now)
+        var installed = false
+        rig.coordinator.publicationDidChange = { [weak coordinator = rig.coordinator] in
+            if promote ? coordinator?.promotion != nil : coordinator?.publication?.tokenIDs.isEmpty == false {
+                installed = true
+            }
+        }
+        rig.engine.failFollowUp = true
+        rig.local.release()
+        await original.value
+        #expect(installed)
+        #expect(rig.engine.events.last?.payload == followUp.payload)
+        #expect(rig.coordinator.lookupMessage == nil)
+        #expect(rig.coordinator.lastError == nil)
+        #expect(rig.coordinator.task == nil)
+        let selected: IOSFrame
+        if promote {
+            let snapshot = try #require(rig.coordinator.promotion)
+            #expect(rig.coordinator.promotionFrame?.candidates.first?.text == "浩浩浩")
+            selected = try rig.coordinator.selectPromotionTarget(stableID: snapshot.promotedStableID,
+                displayRevision: snapshot.displayRevision, generation: snapshot.frameGeneration, selectionIntent: .explicit)
+        } else {
+            let overlay = try #require(rig.coordinator.publication)
+            let token = try #require(overlay.tokenIDs.first)
+            selected = try rig.coordinator.selectL2Candidate(tokenID: token, generation: overlay.frameGeneration, selectionIntent: .explicit)
+        }
+        #expect(selected.commit == (promote ? "浩浩浩" : "浩"))
+    }
+
+    @Test(arguments: [false, true])
+    func malformedRequestReleasesNativeLookup(deferred: Bool) async throws {
+        let rig = try CoordinatorRig()
+        defer { rig.local.release(); try? rig.close() }
+        try rig.typeHao()
+        _ = try rig.measure()
+        if deferred {
+            try rig.wake()
+            let original = try #require(rig.coordinator.task)
+            for _ in 0..<1000 where rig.local.continuation == nil { await Task.yield() }
+            try #require(rig.local.continuation != nil)
+            rig.coordinator.manualLookup()
+            let wake = try #require(rig.coordinator.pendingWakes.first { $0.eventKind == 7 })
+            rig.facts.now = wake.deadlineMs
+            try rig.coordinator.advance(nowMs: rig.facts.now)
+            var token: UInt64?
+            rig.coordinator.publicationDidChange = { [weak coordinator = rig.coordinator] in
+                if let first = coordinator?.publication?.tokenIDs.first { token = first }
+            }
+            rig.engine.corruptRequest = true
+            rig.local.release()
+            await original.value
+            let old = try #require(token)
+            #expect(throws: IOSHostError.ffi(.init(stage: 5, code: 4, recoverable: true, userVisible: true, detail: ""))) {
+                try rig.engine.selectL2Candidate(tokenID: old, generation: rig.frame.generation, selectionIntent: .explicit)
+            }
+            let replacement = try #require(rig.engine.requests.last)
+            #expect(rig.engine.events.last?.identity == replacement.identity)
+        } else {
+            rig.engine.corruptRequest = true
+            rig.coordinator.manualLookup()
+            #expect(rig.coordinator.lookupMessage == "补查失败")
+        }
+        #expect(rig.engine.events.filter { $0.kind == 19 }.count == 1)
+        #expect(rig.coordinator.lastError == .wire)
+        #expect(rig.coordinator.publication == nil && rig.coordinator.requestDeadlineMs == nil)
+        rig.engine.corruptRequest = false
+        rig.coordinator.manualLookup()
+        #expect(rig.coordinator.lookupMessage == "正在补查")
+        #expect(rig.coordinator.task != nil)
+    }
+
+    @Test func manualReuseDefersLocalFollowUpUntilOriginalFinishes() async throws {
+        let rig = try CoordinatorRig()
+        defer { rig.local.release(); try? rig.close() }
+        try rig.typeHao()
+        _ = try rig.measure()
+        let inputTime = rig.facts.now
+        try rig.wake()
+        let original = try #require(rig.coordinator.task)
+        for _ in 0..<1000 where rig.local.continuation == nil { await Task.yield() }
+        try #require(rig.local.continuation != nil)
+        var messages: [String] = []
+        rig.coordinator.publicationDidChange = { [weak coordinator = rig.coordinator] in
+            let message = coordinator?.lookupMessage ?? ""
+            if messages.last != message { messages.append(message) }
+        }
+        rig.coordinator.manualLookup()
+        #expect(rig.coordinator.lookupMessage == "正在补查")
+        let followUp = try #require(rig.coordinator.pendingWakes.first { $0.eventKind == 7 })
+        #expect(followUp.deadlineMs == inputTime + 500)
+        rig.facts.now = followUp.deadlineMs
+        try rig.coordinator.advance(nowMs: rig.facts.now)
+        #expect(rig.engine.requests.count == 1)
+        #expect(!original.isCancelled)
+        #expect(rig.coordinator.nextDeadlineMs == rig.coordinator.requestDeadlineMs)
+        rig.local.response = #"{"schema_version":1,"words":[]}"#
+        rig.local.release()
+        await original.value
+        #expect(rig.coordinator.lookupMessage == "没有新增")
+        let next = try #require(rig.coordinator.task)
+        for _ in 0..<1000 where rig.local.continuation == nil { await Task.yield() }
+        #expect(rig.engine.requests.count == 2 && rig.local.calls == 2)
+        #expect(rig.engine.events.last?.payload == followUp.payload)
+        rig.local.response = "malformed replacement"
+        rig.local.release()
+        await next.value
+        #expect(rig.coordinator.lastError != nil)
+        #expect(messages == ["正在补查", "没有新增"])
+        #expect(rig.coordinator.lookupMessage == "没有新增")
+    }
+
+    @Test func manualLookupMissingCredentialIsUnavailable() async throws {
+        let rig = try CoordinatorRig(provider: "cloud", changes: ["cloudApiKey": NSNull()])
+        defer { try? rig.close() }
+        try rig.typeHao()
+        _ = try rig.measure()
+        rig.coordinator.manualLookup()
+        let work = try #require(rig.coordinator.task)
+        await work.value
+        #expect(rig.reader.credentialReads == 1 && rig.transport.operation.starts == 0)
+        #expect(rig.coordinator.lastError == .provider(.missingCredential))
+        #expect(rig.coordinator.lookupMessage == "当前无法补查")
+    }
+
+    @Test func failedDeliveryReleasesOnlyTheRequest() async throws {
+        let rig = try CoordinatorRig()
+        defer { try? rig.close() }
+        rig.engine.failDelivery = true
+        rig.local.suspended = false
+        try rig.typeHao()
+        _ = try rig.measure()
+        let identity = try #require(rig.coordinator.pendingWakes.first?.identity)
+        try rig.wake()
+        let work = try #require(rig.coordinator.task)
+        await work.value
+        let request = try #require(rig.engine.requests.first)
+        #expect(rig.coordinator.lastError == .bridge(.invalidFrame("deliverAI")))
+        #expect(rig.engine.events.last?.kind == 19 && rig.engine.events.last?.identity == request.identity)
+        #expect(try rig.engine.host.manualL2(identity, nowMs: rig.facts.now).action == 1) // DISPATCHED
+    }
+
+    @Test func failedDeliveryCopyResetsAcceptedResult() async throws {
+        let rig = try CoordinatorRig()
+        defer { try? rig.close() }
+        rig.engine.failDeliveryCopy = true
+        rig.local.suspended = false
+        try rig.typeHao()
+        _ = try rig.measure()
+        let identity = try #require(rig.coordinator.pendingWakes.first?.identity)
+        try rig.wake()
+        let work = try #require(rig.coordinator.task)
+        await work.value
+        #expect(rig.engine.deliveries.count == 1)
+        #expect(rig.engine.events.last?.kind == 19 && rig.engine.events.last?.identity.requestID == 0)
+        #expect(try rig.engine.host.manualL2(identity, nowMs: rig.facts.now).action != 3)
+        #expect(try rig.engine.process(.space(nowMs: rig.facts.now + 1)).commit == "好")
+    }
+
+    private func preparePromotion(_ rig: CoordinatorRig) throws -> IOSFrame {
+        rig.local.response = #"{"schema_version":1,"words":[{"text":"浩浩浩浩","pinyin":"hao hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"浩浩浩浩","pinyin":"hao hao hao hao","context_quote":"","model_confidence":0.01}}"#
+        rig.local.suspended = false
+        for _ in 0..<4 { try rig.typeHao() }
+        let original = rig.frame
+        try rig.coordinator.setFirstRowCount(1, generation: original.generation)
+        return original
+    }
+
+    @Test func revokingPromotionRestoresL1AtCurrentMonotonicTime() async throws {
+        let rig = try CoordinatorRig(promote: true)
+        defer { try? rig.close() }
+        let engine = try #require(rig.engine as? PromotionEngine)
+        let original = try preparePromotion(rig)
+        let lastInputMs = rig.facts.now
+        try #require(lastInputMs > 0)
+        try rig.wake()
+        let work = try #require(rig.coordinator.task)
+        await work.value
+        try #require(rig.coordinator.promotion != nil)
+        try #require(rig.coordinator.promotionFrame?.candidates.first?.text == "浩浩浩浩")
+
+        var restored: IOSFrame?
+        rig.coordinator.projectionDidChange = { restored = $0 }
+        rig.facts.now += 17
+        try rig.invalidate("context")
+        #expect(engine.restorationTimes == [rig.facts.now])
+        let restoredMs = try #require(engine.restorationTimes.first)
+        #expect(restoredMs >= lastInputMs)
+        #expect(rig.coordinator.promotion == nil)
+        let view = try #require(restored)
+        #expect(view.generation == original.generation)
+        #expect(view.candidates == original.candidates)
+        #expect(view.highlight == original.highlight)
+        #expect(view.commit == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func failedOverlayDecodeDoesNotRestoreAnUnappliedProjection(_ failRestoration: Bool) async throws {
+        let rig = try CoordinatorRig(promote: true)
+        defer { try? rig.close() }
+        let engine = try #require(rig.engine as? PromotionEngine)
+        engine.corruptOverlay = true
+        engine.failRestoration = failRestoration
+        let original = try preparePromotion(rig)
+        var changes = 0
+        rig.coordinator.projectionDidChange = { _ in changes += 1 }
+        try rig.wake()
+        let work = try #require(rig.coordinator.task)
+        await work.value
+        #expect(rig.coordinator.lastError == .wire)
+        #expect(engine.events.last?.kind == 19 && engine.events.last?.identity.requestID == 0)
+        #expect(engine.restorationTimes.isEmpty)
+        #expect(changes == 0)
+        #expect(try engine.process(.space(nowMs: rig.facts.now + 1)).commit == original.candidates.first?.text)
+    }
+
+    @Test func failedAppliedFrameCopyStillRestoresL1() async throws {
+        let rig = try CoordinatorRig(promote: true)
+        defer { try? rig.close() }
+        let engine = try #require(rig.engine as? PromotionEngine)
+        engine.failAppliedFrameCopy = true
+        let original = try preparePromotion(rig)
+        var restored: IOSFrame?
+        rig.coordinator.projectionDidChange = { restored = $0 }
+        try rig.wake()
+        let work = try #require(rig.coordinator.task)
+        await work.value
+        #expect(rig.coordinator.lastError == .bridge(.invalidFrame("applied")))
+        #expect(engine.restorationTimes.count == 1)
+        #expect(restored?.candidates == original.candidates)
+    }
+
+    @Test func manualLookupSnapshotFailurePublishesConsistentProjection() async throws {
+        let rig = try CoordinatorRig(failSnapshot: true)
+        defer { try? rig.close() }
+        let original = try preparePromotion(rig)
+        var restored: IOSFrame?
+        rig.coordinator.projectionDidChange = { restored = $0 }
+        try rig.wake()
+        let work = try #require(rig.coordinator.task)
+        var sawFailure = false
+        rig.coordinator.publicationDidChange = { [weak coordinator = rig.coordinator] in
+            guard let coordinator else { return }
+            #expect((coordinator.promotionFrame == nil) == (coordinator.promotion == nil))
+            if coordinator.lookupMessage == "补查失败" { sawFailure = true }
+        }
+        rig.coordinator.manualLookup()
+        #expect(rig.coordinator.lookupMessage == "正在补查")
+        await work.value
+        #expect(sawFailure)
+        #expect(rig.coordinator.lookupMessage == "补查失败")
+        #expect(rig.coordinator.lastError == .bridge(.invalidFrame("promotionSnapshot")))
+        #expect(restored?.candidates == original.candidates)
+    }
+
+    @Test(arguments: ["dismiss", "context", "input", "lookup"])
+    func manualLookupSnapshotFailureRespectsReentrantChanges(_ action: String) async throws {
+        let rig = try CoordinatorRig(failSnapshot: true)
+        defer { try? rig.close() }
+        let engine = try #require(rig.engine as? PromotionEngine)
+        let original = try preparePromotion(rig)
+        try rig.wake()
+        let work = try #require(rig.coordinator.task)
+        rig.coordinator.manualLookup()
+        try #require(rig.coordinator.lookupMessage == "正在补查")
+        var reentered = false
+        var replacement: Task<Void, Never>?
+        var cancellations = 0
+        var restored: IOSFrame?
+        rig.coordinator.projectionDidChange = { restored = $0 }
+        rig.coordinator.publicationDidChange = { [weak rig] in
+            guard let rig else { return }
+            let coordinator = rig.coordinator
+            #expect((coordinator.promotionFrame == nil) == (coordinator.promotion == nil))
+            #expect(coordinator.lookupMessage != "补查失败")
+            guard !reentered, coordinator.lastError == .bridge(.invalidFrame("promotionSnapshot")) else { return }
+            reentered = true
+            do {
+                switch action {
+                case "dismiss": coordinator.dismissLookupMessage()
+                case "context": try rig.invalidate("context")
+                default:
+                    try rig.invalidate("reset")
+                    try rig.typeHao()
+                    _ = try rig.measure()
+                    if action == "lookup" {
+                        rig.local.response = #"{"schema_version":1,"words":[]}"#
+                        coordinator.manualLookup()
+                        #expect(coordinator.lookupMessage == "正在补查")
+                        replacement = coordinator.task
+                    }
+                }
+                cancellations = rig.engine.events.filter { $0.kind == 19 }.count
+            } catch { Issue.record(error) }
+        }
+        await work.value
+        #expect(reentered)
+        if action == "lookup" {
+            let next = try #require(replacement)
+            await next.value
+            #expect(engine.deliveries.count == 2)
+            #expect(rig.coordinator.lookupMessage == "没有新增")
+        } else {
+            #expect(rig.coordinator.lookupMessage == nil)
+        }
+        if action == "dismiss" {
+            #expect(rig.coordinator.lastError == .bridge(.invalidFrame("promotionSnapshot")))
+            #expect(engine.events.last?.kind == 19)
+            #expect(restored?.candidates == original.candidates)
+        } else {
+            #expect(engine.events.filter { $0.kind == 19 }.count == cancellations)
+            if action == "context" {
+                #expect(restored?.candidates == original.candidates)
+                #expect(try engine.process(.space(nowMs: rig.facts.now + 1)).commit == original.candidates.first?.text)
+            } else {
+                #expect(rig.coordinator.lastError == nil)
+                #expect(engine.restorationTimes.isEmpty && restored == nil)
+                if action == "input" { #expect(!rig.coordinator.pendingWakes.isEmpty) }
+            }
+        }
+    }
+
+    @Test func failedPromotionSnapshotRestoresL1() async throws {
+        let rig = try CoordinatorRig(failSnapshot: true)
+        defer { try? rig.close() }
+        let original = try preparePromotion(rig)
+        var restored: IOSFrame?
+        rig.coordinator.projectionDidChange = { restored = $0 }
+        let identity = try #require(rig.coordinator.pendingWakes.first?.identity)
+        try rig.wake()
+        let work = try #require(rig.coordinator.task)
+        await work.value
+        #expect(rig.engine.deliveries.count == 1)
+        #expect(rig.coordinator.lastError == .bridge(.invalidFrame("promotionSnapshot")))
+        #expect(rig.coordinator.publication == nil && rig.coordinator.requestDeadlineMs == nil)
+        #expect(rig.engine.events.last?.kind == 19 && rig.engine.events.last?.identity.requestID == 0)
+        #expect(restored?.candidates == original.candidates)
+        #expect(try rig.engine.host.manualL2(identity, nowMs: rig.facts.now).action != 3) // DISPLAYED
+        let selected = try rig.engine.process(.space(nowMs: rig.facts.now + 1))
+        #expect(selected.commit == original.candidates.first?.text)
+    }
+
+    @Test func measurementKeepsInFlightRequest() async throws {
+        let rig = try CoordinatorRig()
+        defer { try? rig.close() }
+        try rig.typeHao()
+        let identity = try #require(rig.coordinator.pendingWakes.first?.identity)
+        try rig.wake()
+        await settle { rig.local.continuation != nil }
+        let work = try #require(rig.coordinator.task)
+        let deadline = try #require(rig.coordinator.requestDeadlineMs)
+        for count: UInt32 in [2, 3] {
+            try rig.coordinator.setFirstRowCount(count, generation: rig.frame.generation)
+            #expect(rig.coordinator.requestDeadlineMs == deadline)
+            #expect(!work.isCancelled)
+            #expect(try rig.engine.host.manualL2(identity, nowMs: rig.facts.now).action == 2) // IN_FLIGHT
+        }
+        rig.local.release()
+        await work.value
+        #expect(rig.engine.requests.count == 1 && rig.local.calls == 1)
+        #expect(rig.coordinator.publication != nil)
+        #expect(rig.coordinator.requestDeadlineMs == nil)
+    }
+
     @Test("Configured empty frame can activate and the first real key arms Rust")
     func initialEmptyFrame() throws {
         let rig = try CoordinatorRig(initialReset: false)
@@ -219,6 +692,8 @@ import Testing
         try rig.coordinator.advance(nowMs: envelope.deadline_ms)
         #expect(rig.coordinator.lastError == .provider(.deadlineExceeded))
         #expect(announced.last == .some(nil))
+        #expect(rig.engine.events.last?.kind == 19)
+        #expect(rig.engine.events.last?.identity == effect.identity)
         rig.local.release()
         try rig.assertL1Survives()
     }

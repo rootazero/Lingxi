@@ -4,7 +4,9 @@ param(
     [Parameter(Mandatory)][string]$InstallRoot,
     [Parameter(Mandatory)][guid]$Clsid,
     [Parameter(Mandatory)][guid]$Profile,
-    [string]$Dll
+    [string]$Dll,
+    [switch]$Uninstall,
+    [switch]$Unregistered
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,26 +45,53 @@ function Get-CleanupTask {
 try {
     $root = [IO.Path]::GetFullPath($InstallRoot).TrimEnd('\')
     $programFiles = [IO.Path]::GetFullPath($env:ProgramFiles).TrimEnd('\')
-    if ($root -ine $InstallRoot -or [IO.Path]::GetDirectoryName($root) -ine $programFiles) {
-        throw 'Unexpected machine installation root.'
+    if ($root -ine $InstallRoot -or $root.Contains('"')) { throw 'Invalid machine installation root.' }
+    if ($Unregistered -and ($Operation -ne 'retire' -or !$Uninstall -or $Dll)) {
+        throw 'Expected unregistered uninstall without a DLL argument.'
     }
-    if ($AppId -eq 'dev.nsh.lingxi.desktop' -and $root -ine (Join-Path $programFiles 'lingxi')) { throw 'Unexpected Lingxi installation root.' }
     $store = Join-Path $programFiles "$AppId.tsf-maintenance"
     $taskName = "Lingxi TSF cleanup ($AppId)"
     $script = Join-Path $store 'windows-tsf-retirement.ps1'
     $powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
-    if ($root.Contains('"')) { throw 'Invalid machine installation root.' }
     $arguments = '-NoLogo -NoProfile -NonInteractive -File "{0}" -Operation clean -AppId {1} -InstallRoot "{2}" -Clsid {3} -Profile {4}' -f `
         $script,$AppId,$root,$Clsid.ToString('B'),$Profile.ToString('B')
-    Assert-LingxiMachinePath $root
-    Assert-LingxiMachinePath $store
     $registry = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine','Registry64')
     $mutex = $null
     $locked = $false
     try {
+        if ($Unregistered) { Assert-LingxiUnregistered $registry $Clsid }
+        try {
+            if ([IO.Path]::GetDirectoryName($root) -ine $programFiles) { throw 'Unexpected machine installation root.' }
+            if ($AppId -eq 'dev.nsh.lingxi.desktop' -and $root -ine (Join-Path $programFiles 'lingxi')) { throw 'Unexpected Lingxi installation root.' }
+            Assert-LingxiMachinePath $root
+            Assert-LingxiMachinePath $store
+            if ($Unregistered) { $generation = Get-LingxiUnregisteredGeneration $registry $root $AppId }
+        } catch {
+            if (!$Unregistered) { throw }
+            [Console]::Error.WriteLine("Keeping unverified DLL: $($_.Exception.Message) Reinstall may return 21.")
+            exit 34
+        }
         if ($Operation -eq 'retire') {
             # Setup/uninstall already holds the lifecycle lock when recording a retirement.
+            if ($Unregistered) {
+                $Dll = Join-Path $root "tsf\versions\$generation\lingxi_windows_tsf.dll"
+                if (Remove-LingxiReleasedDll $Dll) {
+                    foreach ($directory in (Split-Path $Dll), (Join-Path $root 'tsf\versions'), (Join-Path $root 'tsf')) {
+                        Assert-LingxiMachinePath $directory
+                        if ([IO.Directory]::Exists($directory) -and
+                            -not [IO.Directory]::EnumerateFileSystemEntries($directory).GetEnumerator().MoveNext()) {
+                            [IO.Directory]::Delete($directory)
+                        }
+                    }
+                    exit 0
+                }
+                # A mapped image needs the same deferred retirement as a registered DLL.
+            }
             if (-not (Test-LingxiTsfPath $root $Dll)) { throw 'Invalid retirement path.' }
+            if ($Uninstall -and !$Unregistered) {
+                $binding = Get-LingxiTsfBinding $registry $root $Clsid $Profile -ForRemoval
+                if ($binding.Dll -ine $Dll) { throw 'The registered DLL changed during uninstall.' }
+            }
             Assert-LingxiMachinePath $Dll
             if (-not [IO.File]::Exists($Dll)) { exit 0 }
             if (-not [IO.Directory]::Exists($store)) {

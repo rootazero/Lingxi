@@ -12,6 +12,7 @@ cleanup() {
   local rc=$?
   if [[ -n "${MOUNT}" ]]; then
     hdiutil detach -quiet "${MOUNT}" >/dev/null 2>&1 || true
+    rmdir "${MOUNT}" 2>/dev/null || true
   fi
   rm -rf "${WORK}"
   exit "${rc}"
@@ -71,15 +72,17 @@ DMG 卷图标由 AppIcon.icns 写入 `.VolumeIcon.icns` 并设置为自定义卷
 PY
 USED_KIB="$(du -sk "${WORK}/root" | awk '{print $1}')"
 IMAGE_SIZE_KIB="$(( ((USED_KIB + 65535) / 65536) * 65536 ))"
-MOUNT="$(mktemp -d "${WORK}/mount.XXXXXX")"
-hdiutil create -quiet -size "${IMAGE_SIZE_KIB}k" -fs HFS+ -format UDRW -volname "灵犀" \
-  -srcfolder "${WORK}/root" "${WORK}/Lingxi-rw.dmg"
-hdiutil attach -quiet -nobrowse -mountpoint "${MOUNT}" "${WORK}/Lingxi-rw.dmg" >/dev/null
+# 挂载点是空目录，固定放在系统临时目录：TMPDIR 在外置盘时，macOS 会拒绝挂载到盘内目录。
+MOUNT="$(mktemp -d /tmp/lingxi-mount.XXXXXX)"
+hdiutil create -size "${IMAGE_SIZE_KIB}k" -fs HFS+ -format UDRW -volname "灵犀" \
+  -srcfolder "${WORK}/root" "${WORK}/Lingxi-rw.dmg" >/dev/null
+hdiutil attach -nobrowse -mountpoint "${MOUNT}" "${WORK}/Lingxi-rw.dmg" >/dev/null
 cp "${APP_DIR}/Contents/Resources/AppIcon.icns" "${MOUNT}/.VolumeIcon.icns"
 SetFile -a C "${MOUNT}"
 hdiutil detach -quiet "${MOUNT}"
+rmdir "${MOUNT}"
 MOUNT=""
-hdiutil convert -quiet "${WORK}/Lingxi-rw.dmg" -format UDZO -o "${WORK}/Lingxi.dmg"
-hdiutil verify -quiet "${WORK}/Lingxi.dmg"
+hdiutil convert "${WORK}/Lingxi-rw.dmg" -format UDZO -o "${WORK}/Lingxi.dmg" >/dev/null
+hdiutil verify "${WORK}/Lingxi.dmg"
 mv "${WORK}/Lingxi.dmg" "${OUTPUT}"
 echo "disk image: ${OUTPUT}"

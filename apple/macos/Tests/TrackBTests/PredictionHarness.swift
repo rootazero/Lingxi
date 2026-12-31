@@ -98,11 +98,12 @@ final class FakePublisher: TrackBPublishing {
     /// 发布面默认**拒绝** L2 overlay：只有显式打开 `acceptsL2` 的用例才声称能发布，
     /// 避免“默认接受”掩盖协调器发布失败路径。
     var acceptsL2 = false
+    var displayed: Bool?
 
-    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> Bool {
-        guard acceptsL2 else { return false }
+    func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> L2PublicationResult {
+        guard acceptsL2 else { return .failed }
         publishedL2.append(overlay)
-        return true
+        return (displayed ?? !overlay.tokenIDs.isEmpty) ? .displayed : .unchanged
     }
 
     func clearL2Overlay() { l2Clears += 1 }

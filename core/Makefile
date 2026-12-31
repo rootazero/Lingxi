@@ -121,7 +121,7 @@ endef
 WX_GOALS := $(if $(filter base-wx,$(MAKECMDGOALS)),1)
 WX_COUNT := $(LXB) count --vocab $(GEN)/vocab-base.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/base-wx
 
-.PHONY: all download corpus lexicon lexicon-thuocl lexicon-english lexicon-wanxiang english-pack english-levels emoji-pack emoji-download vocab counts seed category domain base base-wx retained-base keys eval hand-keys hand-typo hand-fuzzy check check-policy check-nesting check-nesting-wx check-wx clean-data dirs
+.PHONY: all download corpus lexicon lexicon-thuocl lexicon-english lexicon-wanxiang english-pack english-levels english-notice emoji-pack emoji-download vocab counts seed category domain base base-wx retained-base keys eval hand-keys hand-typo hand-fuzzy check check-policy check-nesting check-nesting-wx check-wx clean-data dirs
 
 # 顺序固定：先基础，再大而全（首启下载），最后类别（自有 counts/category）。
 all: seed base category domain english-pack emoji-pack keys check
@@ -191,13 +191,24 @@ lexicon: lexicon-thuocl lexicon-english lexicon-wanxiang
 # 独立的数据资产，运行时由宿主进程读文件，不联网。文件名固定 `english-words.tsv`：
 # 它是 bundle 白名单与 `verify-navigation-bundle.sh` 的 `generated.englishWordsSha256`
 # 对账键，换格式（v1/v2）只改字节不改文件名，所以 hash/manifest 链路无需改动。
-english-pack: dirs lexicon-english english-levels
+english-pack: dirs lexicon-english english-levels english-notice
 	@test "$(ENGLISH_RESOURCE_FORMAT)" = v2 || echo "english-pack: WARN 产出 $(ENGLISH_RESOURCE_FORMAT) 历史两列格式；默认宿主读 v2 版本头，v1 只用于对照旧解析器" >&2
 	@src=$(GEN)/english-words.tsv; dst=$(OUT)/english-words.tsv; \
 	test -s "$$src" || { echo "english-pack: 缺少 $$src（先跑 make lexicon-english）" >&2; exit 1; }; \
 	cp "$$src" "$$dst.tmp"; \
 	mv "$$dst.tmp" "$$dst"; \
 	echo "english-pack: $$dst ($$(wc -c < "$$dst") bytes)"
+
+# 英文词表的来源与许可全文，随 english-words.tsv 一起分发。不依赖 download，可单独运行。
+ENGLISH_SOURCES := esdb cspell-software-terms typos
+english-notice: dirs
+	@dst=$(OUT)/NOTICE-english.txt; \
+	for src in $(ENGLISH_SOURCES); do \
+	    test -s "$(LIC)/$$src/LICENSE" || { echo "english-notice: 缺少 $(LIC)/$$src/LICENSE" >&2; exit 1; }; \
+	done; \
+	printf 'Lingxi English resource (english-words.tsv)\n\nSources: %s.\nThe complete license text of every source follows.\n' "$(ENGLISH_SOURCES)" > "$$dst"
+	$(call append_licenses,$(OUT)/NOTICE-english.txt,$(ENGLISH_SOURCES))
+	@echo "english-notice: $(OUT)/NOTICE-english.txt"
 
 # 引擎只从 english-words.tsv 同目录读取 levels-en.tsv 来放行英文前缀补全；缺它只剩精确
 # 匹配。Windows 调试构建直接读 $(OUT)，所以与已安装词库一样把等级表和声明放在旁边。
@@ -277,8 +288,30 @@ vocab: dirs download lexicon
 # （CC-BY-4.0 AND MIT AND Unicode-3.0）的 base-wx.lx——与 seed / category 同一口径。
 # 代价是这一层少了维基语料的覆盖（base.lx 有），可接受性靠 eval 判断。
 # 由 WX_GOALS 守卫，只有命令行直接点 base-wx 时才执行。
+
+# 仅在独立 DATA 下显式传入相对路径，如 APPROVED_VOCAB=approved/name.tsv。
+# 三列 TSV 来自已审核的中文维基词汇。保留原词表给 base-wx 和其他非维基层。
+APPROVED_VOCAB ?=
+BASE_VOCAB := $(GEN)/vocab-base.tsv
+DOMAIN_VOCAB := $(GEN)/vocab-domain.tsv
+ifneq ($(strip $(APPROVED_VOCAB)),)
+BASE_VOCAB := $(GEN)/vocab-base-approved.tsv
+DOMAIN_VOCAB := $(GEN)/vocab-domain-approved.tsv
+APPROVED_NOTICE := . Includes approved vocabulary derived from Chinese Wikipedia (CC-BY-SA-3.0 AND GFDL-1.3-or-later)
+
+.PHONY: approved-vocab
+approved-vocab: dirs vocab
+	$(LXB) import-tsv --input $(DATA)/$(APPROVED_VOCAB) --out $(GEN)/vocab-approved.tsv
+	$(LXB) merge-vocab --base $(GEN)/vocab-base.tsv --add $(GEN)/vocab-approved.tsv \
+	  --out $(BASE_VOCAB) --report $(GEN)/report-merge-approved.md
+	$(LXB) filter-vocab --vocab $(BASE_VOCAB) --min-chars $(DOMAIN_MIN_CHARS) \
+	  --out $(DOMAIN_VOCAB) --report $(GEN)/report-filter-domain-approved.md
+
+counts: approved-vocab
+endif
+
 counts: dirs corpus vocab
-	$(LXB) count --vocab $(GEN)/vocab-base.tsv --corpus $(CORPUS)/wiki.txt --corpus $(CORPUS)/lccc.txt --bigram-corpus $(CORPUS)/web.txt --out $(GEN)/counts/base
+	$(LXB) count --vocab $(BASE_VOCAB) --corpus $(CORPUS)/wiki.txt --corpus $(CORPUS)/lccc.txt --bigram-corpus $(CORPUS)/web.txt --out $(GEN)/counts/base
 	$(LXB) count --vocab $(GEN)/vocab-basic.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/seed
 	$(LXB) count --vocab $(GEN)/vocab-category.tsv --corpus $(CORPUS)/lccc.txt --out $(GEN)/counts/category
 	@if [ -n "$(WX_GOALS)" ]; then $(WX_COUNT) ; fi
@@ -319,10 +352,10 @@ category: dirs counts
 #                        空后继表也避免了它被误认成 base 的语言模型；
 #   * --min-category-count 0 不做类别词门槛：领域层的词来自大而全词表，不是 THUOCL 补词。
 domain: dirs counts
-	$(LXB) pack --vocab $(GEN)/vocab-domain.tsv --counts $(GEN)/counts/base --out $(OUT)/domain.lx \
+	$(LXB) pack --vocab $(DOMAIN_VOCAB) --counts $(GEN)/counts/base --out $(OUT)/domain.lx \
 	  --name domain --display-name $(DOMAIN_DISPLAY) --description "$(DOMAIN_DESC)" \
 	  --license "CC-BY-SA-3.0 AND GFDL-1.3-or-later AND MIT AND Unicode-3.0" \
-	  --attribution "lingxi 领域词库 (domain, domain.lx): the >= $(DOMAIN_MIN_CHARS)-character entries of the comprehensive vocabulary (rime-wanxiang dictionaries CC-BY-4.0, tag v18.1.4, plus the basic layer from pinyin-data / phrase-pinyin-data and THUOCL domain terms, MIT); unigram statistics from the comprehensive counts, which are derived from Chinese Wikipedia (CC-BY-SA-3.0 AND GFDL-1.3-or-later) and LCCC-base (MIT): because it contains Wikipedia-derived statistics, the whole artifact is distributed under CC-BY-SA-3.0 with attribution and share-alike obligations. Entries only — no language model (--max-successors 0)" \
+	  --attribution "lingxi 领域词库 (domain, domain.lx): the >= $(DOMAIN_MIN_CHARS)-character entries of the comprehensive vocabulary (rime-wanxiang dictionaries CC-BY-4.0, tag v18.1.4, plus the basic layer from pinyin-data / phrase-pinyin-data and THUOCL domain terms, MIT); unigram statistics from the comprehensive counts, which are derived from Chinese Wikipedia (CC-BY-SA-3.0 AND GFDL-1.3-or-later) and LCCC-base (MIT): because it contains Wikipedia-derived statistics, the whole artifact is distributed under CC-BY-SA-3.0 with attribution and share-alike obligations. Entries only — no language model (--max-successors 0)$(APPROVED_NOTICE)" \
 	  --source "rime-wanxiang=$(V_WX)=CC-BY-4.0" --source "pinyin-data=$(V_PYD)=MIT" --source "phrase-pinyin-data=$(V_PHR)=MIT" --source "thuocl=$(V_THUOCL)=MIT" \
 	  --source "wikipedia-zh=$(V_WIKI)=CC-BY-SA-3.0 AND GFDL-1.3-or-later" --source "LCCC=$(V_LCCC)=MIT" \
 	  --min-category-count 0 --max-entries 0 --max-successors 0 \
@@ -330,10 +363,10 @@ domain: dirs counts
 	$(call append_licenses,$(OUT)/NOTICE-domain.txt,$(NOTICE_SRCS_DOMAIN))
 
 base: dirs counts
-	$(LXB) pack --vocab $(GEN)/vocab-base.tsv --counts $(GEN)/counts/base --out $(OUT)/$(BASE_NAME).lx \
+	$(LXB) pack --vocab $(BASE_VOCAB) --counts $(GEN)/counts/base --out $(OUT)/$(BASE_NAME).lx \
 	  --name comprehensive --display-name $(BASE_DISPLAY) --description "$(BASE_DESC)" \
 	  --license "CC-BY-SA-3.0 AND GFDL-1.3-or-later AND MIT AND Unicode-3.0 AND ODC-By-1.0" \
-	  --attribution "lingxi 大而全词库 (comprehensive, base.lx): rime-wanxiang dictionaries (CC-BY-4.0, tag v18.1.4) plus the basic layer (pinyin-data / phrase-pinyin-data) and THUOCL domain terms (MIT). Language model derived from Chinese Wikipedia (CC-BY-SA-3.0 AND GFDL-1.3-or-later) and LCCC-base (MIT); word-to-word transitions additionally counted from one FineWeb-2 cmn_Hani shard (HuggingFaceFW/fineweb-2, ODC-By-1.0, subject to the Common Crawl Terms of Use): because it contains Wikipedia-derived statistics, the whole artifact is distributed under CC-BY-SA-3.0 with attribution and share-alike obligations" \
+	  --attribution "lingxi 大而全词库 (comprehensive, base.lx): rime-wanxiang dictionaries (CC-BY-4.0, tag v18.1.4) plus the basic layer (pinyin-data / phrase-pinyin-data) and THUOCL domain terms (MIT). Language model derived from Chinese Wikipedia (CC-BY-SA-3.0 AND GFDL-1.3-or-later) and LCCC-base (MIT); word-to-word transitions additionally counted from one FineWeb-2 cmn_Hani shard (HuggingFaceFW/fineweb-2, ODC-By-1.0, subject to the Common Crawl Terms of Use): because it contains Wikipedia-derived statistics, the whole artifact is distributed under CC-BY-SA-3.0 with attribution and share-alike obligations$(APPROVED_NOTICE)" \
 	  --source "rime-wanxiang=$(V_WX)=CC-BY-4.0" --source "pinyin-data=$(V_PYD)=MIT" --source "phrase-pinyin-data=$(V_PHR)=MIT" --source "thuocl=$(V_THUOCL)=MIT" \
 	  --source "wikipedia-zh=$(V_WIKI)=CC-BY-SA-3.0 AND GFDL-1.3-or-later" --source "LCCC=$(V_LCCC)=MIT" \
 	  --source "FineWeb-2=$(V_WEB)=ODC-By-1.0" \

@@ -71,7 +71,7 @@ class OptionalResourcesTest {
 
         channel.put("withdrawn_release_ids", JSONArray(listOf("2026.12.22.3")))
         val refused = runCatching { installer.channelRelease(channel.toString().toByteArray()) }.exceptionOrNull()
-        assertEquals("当前通道没有兼容的词库版本", refused?.message)
+        assertEquals("暂时没有可用的词库版本，请稍后重试", refused?.message)
     }
 
     @Test fun firstInstallDownloadsOnlyRequiredAndOpensWithoutOptionalExtension() {
@@ -139,6 +139,23 @@ class OptionalResourcesTest {
         downloads.clear()
         download("moqi")
         assertEquals(listOf("moqi.tsv"), downloads)
+        assertEquals(ResourceStatus.Installed, row("moqi").status)
+    }
+
+    @Test fun whatAKilledDownloadLeftBehindIsRemovedByTheNextOne() {
+        fun leftBehind(directory: File, name: String) = File(directory, name).apply {
+            assertTrue(parentFile!!.isDirectory || parentFile!!.mkdirs())
+            writeText("half")
+        }
+        leftBehind(store.releaseDirectory(), "install-cut/base/download-1.tmp")
+        val import = leftBehind(store.baseDirectory(), "install-1.tmp")
+        val installed = install(FIRST)
+        assertEquals(listOf(installed.distributionRoot!!.name), store.releaseDirectory().list()!!.toList())
+        assertFalse(import.exists())
+
+        val table = leftBehind(official(installed, "auxiliary", "moqi.tsv").parentFile!!, "download-2.tmp")
+        download("moqi")
+        assertFalse(table.exists())
         assertEquals(ResourceStatus.Installed, row("moqi").status)
     }
 

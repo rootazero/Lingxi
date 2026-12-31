@@ -1,9 +1,9 @@
+import LingxiAIShared
 import Foundation
 import Security
 import HostSupport
 
 public enum CloudAIPrivacy {
-    public static let maximumTextLength = 4_000
 
     private static let emailPattern = #"[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}"#
     private static let urlPattern = #"https?://[^\s<>\"']+"#
@@ -51,14 +51,14 @@ public enum CloudAIConfigurationError: Error, Equatable, Sendable, LocalizedErro
 
     public var errorDescription: String? {
         switch self {
-        case .invalidEndpoint: return "Endpoint 必须是 https URL。"
+        case .invalidEndpoint: return "地址无效，请使用 HTTPS 或回环 IP，密钥请填入 Key 栏。"
         case .emptyModel: return "Model 不能为空。"
         case .missingAPIKey: return "API key 不能为空。"
         }
     }
 }
 
-public struct CloudAIConfiguration: Codable, Equatable, Sendable {
+public struct CloudAIConfiguration: Equatable, Sendable {
     public static let defaultEndpoint = "https://api.deepseek.com/v1"
     public static let defaultModel = "deepseek-chat"
 
@@ -66,39 +66,19 @@ public struct CloudAIConfiguration: Codable, Equatable, Sendable {
     public let model: String
 
     public init(endpoint: String = Self.defaultEndpoint, model: String = Self.defaultModel) throws {
-        let normalizedEndpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: normalizedEndpoint),
-              let host = url.host?.lowercased(),
-              CloudL2Configuration.schemeAllowed(url.scheme, host: host),
-              url.user == nil,
-              url.password == nil,
-              url.query == nil,
-              url.fragment == nil else {
-            throw CloudAIConfigurationError.invalidEndpoint
-        }
+        guard let address = try? CloudEndpoint(endpoint) else { throw CloudAIConfigurationError.invalidEndpoint }
         let normalizedModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalizedModel.isEmpty else {
             throw CloudAIConfigurationError.emptyModel
         }
         
-        // URL 自动补齐：用户只需输入基础 URL（如 https://api.deepseek.com），
-        // 系统自动补齐 /v1（OpenAI 兼容 API 的标准路径）。
-        var finalEndpoint = normalizedEndpoint.hasSuffix("/")
-            ? String(normalizedEndpoint.dropLast())
-            : normalizedEndpoint
-        
-        // 如果 URL 只有协议和主机名（无路径或只有 /），自动添加 /v1
-        if url.path.isEmpty || url.path == "/" {
-            finalEndpoint += "/v1"
-        }
-        
-        self.endpoint = finalEndpoint
+        self.endpoint = endpoint
+        self.completionsURL = address.completionsURL
         self.model = normalizedModel
     }
 
-    public var completionsURL: URL {
-        URL(string: endpoint)!.appendingPathComponent("chat/completions")
-    }
+    public var usesPreset: Bool { (try? CloudEndpoint(endpoint))?.preset != nil }
+    public let completionsURL: URL
 }
 
 public struct CloudAISettings: Codable, Equatable, Sendable {
@@ -107,12 +87,17 @@ public struct CloudAISettings: Codable, Equatable, Sendable {
     public let apiKey: String
     public let responseSpeed: AIResponseSpeed
 
+    public init(_ config: LingxiConfiguration) {
+        self.init(endpoint: config.cloudEndpoint, model: config.cloudModel,
+                  apiKey: config.cloudApiKey ?? "", responseSpeed: config.aiResponseSpeed)
+    }
+
     public init(endpoint: String = CloudAIConfiguration.defaultEndpoint,
                 model: String = CloudAIConfiguration.defaultModel,
                 apiKey: String = "",
                 responseSpeed: AIResponseSpeed = .fast) {
         self.endpoint = endpoint
-        self.model = model
+        self.model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         self.apiKey = apiKey
         self.responseSpeed = responseSpeed
     }
@@ -139,7 +124,7 @@ public struct CloudAISettingsCodec: Sendable {
 
 public final class CloudAISettingsStore: @unchecked Sendable {
     // 适配器：非敏感字段和 API Key 均通过 config.json 的统一配置存储。
-    private let configStore: LingxiConfigurationStore
+    public let configStore: LingxiConfigurationStore
 
     public init(configStore: LingxiConfigurationStore = .shared) {
         self.configStore = configStore
@@ -147,14 +132,7 @@ public final class CloudAISettingsStore: @unchecked Sendable {
 
     public func load() -> CloudAISettings {
         do {
-            let config = try configStore.load()
-            
-            return CloudAISettings(
-                endpoint: config.cloudEndpoint,
-                model: config.cloudModel,
-                apiKey: config.cloudApiKey ?? "",
-                responseSpeed: config.aiResponseSpeed
-            )
+            return CloudAISettings(try configStore.load())
         } catch {
             // 加载失败，返回默认值
             return CloudAISettings()
@@ -162,16 +140,13 @@ public final class CloudAISettingsStore: @unchecked Sendable {
     }
 
     public func save(_ settings: CloudAISettings) throws {
-        // 验证配置
+        try save(settings, key: settings.apiKey.isEmpty ? .clear : .set(settings.apiKey))
+    }
+
+    public func save(_ settings: CloudAISettings, key: CloudKeyUpdate) throws {
         _ = try settings.configuration()
-        
-        // 加载当前配置
-        var config = (try? configStore.load()) ?? .default
-        
-        // 更新 Cloud 字段（包括 API key）
-        config.cloudEndpoint = settings.endpoint
-        config.cloudModel = settings.model
-        config.cloudApiKey = settings.apiKey.isEmpty ? nil : settings.apiKey
+        var config = try configStore.load()
+        try config.updateCloud(endpoint: settings.endpoint, model: settings.model, key: key)
         config.aiResponseSpeed = settings.responseSpeed
 
         // 保存配置（API key 现在也在 config.json 中）
@@ -193,9 +168,11 @@ public struct CloudAIRequest: Codable, Equatable, Sendable {
 
     public let model: String
     public let messages: [Message]
+    public let stream: Bool?
 
     /// Track C：固定 system（来自 Rust Scheduler 的 RewriteSend）+ 用户确认过的脱敏文本，原样发送、不再改写。
-    public init(model: String, system: String, redacted: String) {
+    public init(model: String, system: String, redacted: String, stream: Bool? = nil) {
+        self.stream = stream
         self.model = model
         self.messages = [
             Message(role: "system", content: system),
@@ -203,13 +180,6 @@ public struct CloudAIRequest: Codable, Equatable, Sendable {
         ]
     }
 
-    public init(model: String, redactedText: String) {
-        self.model = model
-        self.messages = [
-            Message(role: "system", content: "只返回调整后的文本，不要解释；输入内容已在本地脱敏"),
-            Message(role: "user", content: redactedText)
-        ]
-    }
 }
 
 public struct CloudAIResponse: Codable, Equatable, Sendable {
@@ -226,8 +196,6 @@ public struct CloudAIResponse: Codable, Equatable, Sendable {
 
 public enum CloudAIServiceError: Error, Equatable, Sendable, LocalizedError {
     case invalidConfiguration(CloudAIConfigurationError)
-    case invalidRequest
-    case missingAPIKey
     case transport(String)
     case httpStatus(Int)
     case invalidResponse
@@ -236,101 +204,10 @@ public enum CloudAIServiceError: Error, Equatable, Sendable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .invalidConfiguration(let error): return error.localizedDescription
-        case .invalidRequest: return "请求无法构造。"
-        case .missingAPIKey: return "请先保存 API key。"
         case .transport(let detail): return "网络请求失败：\(detail)"
         case .httpStatus(let status): return "服务返回 HTTP \(status)。"
         case .invalidResponse: return "服务返回了无法解析的 JSON。"
         case .emptyResponse: return "服务返回了空文本。"
-        }
-    }
-}
-
-public struct CloudAIService: Sendable {
-    public let session: URLSession
-    public let timeout: TimeInterval
-
-    public init(session: URLSession? = nil, timeout: TimeInterval = 30) {
-        if let session {
-            self.session = session
-        } else {
-            let configuration = URLSessionConfiguration.ephemeral
-            configuration.httpCookieAcceptPolicy = .never
-            configuration.httpShouldSetCookies = false
-            configuration.urlCache = nil
-            configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-            self.session = URLSession(configuration: configuration, delegate: RedirectBlockingDelegate(), delegateQueue: nil)
-        }
-        self.timeout = timeout
-    }
-
-    internal final class RedirectBlockingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-        func urlSession(
-            _ session: URLSession,
-            task: URLSessionTask,
-            willPerformHTTPRedirection response: HTTPURLResponse,
-            newRequest request: URLRequest,
-            completionHandler: @escaping (URLRequest?) -> Void
-        ) {
-            completionHandler(nil)
-        }
-    }
-
-    public func makeRequest(configuration: CloudAIConfiguration, apiKey: String, redactedText: String) throws -> URLRequest {
-        guard !apiKey.isEmpty else { throw CloudAIServiceError.missingAPIKey }
-        guard redactedText.count <= CloudAIPrivacy.maximumTextLength else {
-            throw CloudAIServiceError.invalidRequest
-        }
-        let safeText = CloudAIPrivacy.redact(redactedText)
-        guard !safeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw CloudAIServiceError.invalidRequest
-        }
-        var request = URLRequest(url: configuration.completionsURL)
-        request.httpMethod = "POST"
-        request.timeoutInterval = timeout
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONEncoder().encode(CloudAIRequest(model: configuration.model, redactedText: safeText))
-        return request
-    }
-
-    public func adjust(configuration: CloudAIConfiguration, apiKey: String, redactedText: String) async throws -> String {
-        let request: URLRequest
-        do {
-            request = try makeRequest(configuration: configuration, apiKey: apiKey, redactedText: redactedText)
-        } catch let error as CloudAIServiceError {
-            throw error
-        } catch {
-            throw CloudAIServiceError.invalidRequest
-        }
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch {
-            throw CloudAIServiceError.transport(error.localizedDescription)
-        }
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw CloudAIServiceError.invalidResponse
-        }
-        guard (200..<300).contains(httpResponse.statusCode) else {
-            throw CloudAIServiceError.httpStatus(httpResponse.statusCode)
-        }
-        do {
-            let decoded = try JSONDecoder().decode(CloudAIResponse.self, from: data)
-            guard let content = decoded.choices.first?.message.content else {
-                throw CloudAIServiceError.emptyResponse
-            }
-            guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw CloudAIServiceError.emptyResponse
-            }
-            return content
-        } catch let error as CloudAIServiceError {
-            throw error
-        } catch {
-            throw CloudAIServiceError.invalidResponse
         }
     }
 }
@@ -340,8 +217,8 @@ public struct CloudAIService: Sendable {
 /// 启动发送前的拒绝原因；全部发生在任何网络活动之前。
 public enum CloudRewriteStartFailure: Error, Equatable, Sendable {
     case invalidText
-    /// endpoint 主机不在白名单：在读取 key 之前拒绝，key 永不发往未确认的主机。
-    case hostNotAllowed
+    /// 发送前复核已确认目标和当前配置。
+    case destinationChanged
     case missingAPIKey
     case gateClosed
 }
@@ -366,14 +243,10 @@ public final class CloudRewriteTransport {
     public static let maxUTF16Units = 4000
     /// 响应 JSON 的硬上限；足以容纳协议包装与合法改写结果，避免服务端无界占用输入法内存。
     public nonisolated static let maxResponseBytes = 64 * 1024
-    /// 产品稿：只允许已确认的官方供应商 HTTPS origin（避免把 key 发到任意新主机）。
-    /// 与 ``CloudL2Configuration/allowedHosts`` 同源：新增官方供应商只改那里。
-    public nonisolated static let defaultAllowedHosts: Set<String> = CloudL2Configuration.allowedHosts
     /// 单次请求总时长上限（秒），与 C 逻辑 deadline 一致。
     public nonisolated static let resourceTimeout: TimeInterval = 30
 
     private let configuration: CloudAIConfiguration
-    private let allowedHosts: Set<String>
     private let settingsStore: CloudAISettingsStore
     private let session: URLSession
     private let timeout: TimeInterval
@@ -381,9 +254,8 @@ public final class CloudRewriteTransport {
 
     public init(configuration: CloudAIConfiguration, settingsStore: CloudAISettingsStore,
                 sessionConfiguration: URLSessionConfiguration = CloudRewriteTransport.hardenedConfiguration(),
-                timeout: TimeInterval = 30, allowedHosts: Set<String> = CloudRewriteTransport.defaultAllowedHosts) {
+                timeout: TimeInterval = 30) {
         self.configuration = configuration
-        self.allowedHosts = allowedHosts
         self.settingsStore = settingsStore
         self.timeout = timeout
         let delegate = CloudRewriteDelegate(maxBytes: Self.maxResponseBytes)
@@ -414,13 +286,11 @@ public final class CloudRewriteTransport {
                       completion: @escaping @Sendable (Result<String, CloudAIServiceError>) -> Void) throws
         -> CloudRewriteTask {
         guard Self.isSendable(system), Self.isSendable(redacted) else { throw CloudRewriteStartFailure.invalidText }
-        guard let host = configuration.completionsURL.host?.lowercased(), allowedHosts.contains(host) else {
-            throw CloudRewriteStartFailure.hostNotAllowed
-        }
-        let key: String
-        let stored = settingsStore.load().apiKey
-        guard !stored.isEmpty else { throw CloudRewriteStartFailure.missingAPIKey }
-        key = stored
+        let settings = settingsStore.load()
+        guard (try? settings.configuration().completionsURL.absoluteString) == configuration.completionsURL.absoluteString,
+              settings.model == configuration.model else { throw CloudRewriteStartFailure.destinationChanged }
+        let key = settings.apiKey
+        guard !key.isEmpty else { throw CloudRewriteStartFailure.missingAPIKey }
         var request = URLRequest(url: configuration.completionsURL)
         request.httpMethod = "POST"
         request.timeoutInterval = timeout
@@ -428,13 +298,17 @@ public final class CloudRewriteTransport {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         guard let body = try? JSONEncoder().encode(CloudAIRequest(model: configuration.model, system: system,
-                                                                 redacted: redacted)) else {
+                                                                 redacted: redacted, stream: configuration.usesPreset ? nil : false)) else {
             throw CloudRewriteStartFailure.invalidText
         }
         request.httpBody = body
         let task = session.dataTask(with: request)
-        delegate.register(task, completion: completion)
-        guard gate() else {
+        let unchanged: @Sendable () -> Bool = { [settingsStore] in settingsStore.load() == settings }
+        delegate.register(task) { result in
+            if case .success = result, !unchanged() { completion(.failure(.transport("云端设置已变化"))) }
+            else { completion(result) }
+        }
+        guard gate(), unchanged() else {
             delegate.remove(task)
             throw CloudRewriteStartFailure.gateClosed
         }
@@ -442,7 +316,7 @@ public final class CloudRewriteTransport {
         return CloudRewriteTask(task: task)
     }
 
-    private final class CloudRewriteDelegate: NSObject, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+    final class CloudRewriteDelegate: NSObject, URLSessionDataDelegate, URLSessionTaskDelegate, @unchecked Sendable {
         private struct Pending {
             var data = Data()
             var response: URLResponse?
@@ -542,7 +416,7 @@ public final class CloudRewriteTransport {
     /// 错误只含状态码或系统传输描述，不含请求头、key 或用户文本。
     nonisolated static func decode(data: Data?, response: URLResponse?,
                                    error: (any Error)?) -> Result<String, CloudAIServiceError> {
-        if let error { return .failure(.transport((error as NSError).localizedDescription)) }
+        if let error { return .failure(.transport(String((error as NSError).code))) }
         guard let http = response as? HTTPURLResponse else { return .failure(.invalidResponse) }
         guard (200..<300).contains(http.statusCode) else { return .failure(.httpStatus(http.statusCode)) }
         guard let data, let decoded = try? JSONDecoder().decode(CloudAIResponse.self, from: data) else {

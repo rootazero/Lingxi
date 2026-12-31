@@ -1,4 +1,5 @@
 import Foundation
+import LingxiAIShared
 
 public enum IOSFuzzyRule: String, Codable, CaseIterable, Sendable {
     case zZH = "z_zh"
@@ -54,12 +55,14 @@ public struct IOSL2Consent: Codable, Equatable, Sendable {
     public static let requiredFieldScope = "cloud-l2-v1:composition.keys,composition.candidates,context"
 
     public let origin: String
+    public let target: String?
     public let policyRevision: UInt64
     public let fieldScope: String
     public let granted: Bool
 
-    public init(origin: String, policyRevision: UInt64, fieldScope: String, granted: Bool) {
+    public init(origin: String, target: String? = nil, policyRevision: UInt64, fieldScope: String, granted: Bool) {
         self.origin = origin
+        self.target = target
         self.policyRevision = policyRevision
         self.fieldScope = fieldScope
         self.granted = granted
@@ -68,12 +71,14 @@ public struct IOSL2Consent: Codable, Equatable, Sendable {
 
 public struct IOSL3AutoConsent: Codable, Equatable, Sendable {
     public let origin: String
+    public let target: String?
     public let policyRevision: UInt64
     public let fieldScope: String
     public let granted: Bool
 
-    public init(origin: String, policyRevision: UInt64, fieldScope: String, granted: Bool) {
+    public init(origin: String, target: String? = nil, policyRevision: UInt64, fieldScope: String, granted: Bool) {
         self.origin = origin
+        self.target = target
         self.policyRevision = policyRevision
         self.fieldScope = fieldScope
         self.granted = granted
@@ -84,12 +89,14 @@ public struct IOSVoiceCloudConsent: Codable, Equatable, Sendable {
     public static let requiredFieldScope = "cloud-voice-refine-v1:transcript"
 
     public let origin: String
+    public let target: String?
     public let policyRevision: UInt64
     public let fieldScope: String
     public let granted: Bool
 
-    public init(origin: String, policyRevision: UInt64, fieldScope: String = Self.requiredFieldScope, granted: Bool) {
+    public init(origin: String, target: String? = nil, policyRevision: UInt64, fieldScope: String = Self.requiredFieldScope, granted: Bool) {
         self.origin = origin
+        self.target = target
         self.policyRevision = policyRevision
         self.fieldScope = fieldScope
         self.granted = granted
@@ -152,9 +159,10 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
     public private(set) var l3AutoSentenceCorrection: Bool
     public private(set) var aiResponseSpeed: IOSAIResponseSpeed
     public private(set) var l2Consent: IOSL2Consent?
-    public let l3AutoConsent: IOSL3AutoConsent?
+    public private(set) var l3AutoConsent: IOSL3AutoConsent?
     public private(set) var behaviorRevision: UInt64
     public private(set) var cloudApiKey: String?
+    private var cloudKeyTarget: String?
     public private(set) var cloudEndpoint: String
     public private(set) var cloudModel: String
     public private(set) var voiceSettings: IOSVoiceSettings
@@ -238,14 +246,22 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
     }
 
     public func withCloudSettings(endpoint: String, model: String, apiKey: String?) throws(IOSCloudSettingsError) -> Self {
+        try withCloudSettings(endpoint: endpoint, model: model, key: apiKey.map(CloudKeyUpdate.set) ?? .clear)
+    }
+
+    public func withCloudSettings(endpoint: String, model: String, key: CloudKeyUpdate) throws(IOSCloudSettingsError) -> Self {
         let settings = try IOSCloudSettings(endpoint: endpoint, model: model)
+        let changed = (try? CloudEndpoint(cloudEndpoint).consentTarget) != settings.consentTarget
+        let apiKey = key.resolve(previous: cloudApiKey, targetChanged: changed)
         try IOSCloudSettings.validateKey(apiKey)
         var copy = self
         copy.cloudEndpoint = settings.endpoint.absoluteString
         copy.cloudModel = settings.model
         copy.cloudApiKey = apiKey
-        let oldOrigin = try? IOSCloudSettings(endpoint: cloudEndpoint, model: cloudModel).origin
-        if oldOrigin != settings.origin {
+        if case .set = key { copy.cloudKeyTarget = settings.consentTarget }
+        if apiKey == nil { copy.cloudKeyTarget = nil }
+        if changed {
+            copy.l3AutoConsent = nil
             copy.voiceCloudConsent = nil
             copy.l2Consent = nil
         }
@@ -405,7 +421,7 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, version, inputScheme, scheme, inputMethod, keyboardLayout, shuangpinScheme, ipad_keyboard_form, cloudApiKey, cloudEndpoint, cloudModel
+        case schemaVersion, version, inputScheme, scheme, inputMethod, keyboardLayout, shuangpinScheme, ipad_keyboard_form, cloudApiKey, cloudKeyTarget, cloudEndpoint, cloudModel
         case showPinyinInCandidates, page_size, jianpinEnabled
         case english_candidates_enabled, emoji_candidates_enabled, inputModeSwitchKey, auxiliaryCode
         case chinesePunctuationMode, englishPunctuationMode, smartPunctuationEnabled
@@ -510,7 +526,25 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         behaviorRevision = try values.decodeIfPresent(UInt64.self, forKey: .behavior_revision) ?? 0
         cloudApiKey = try values.decodeIfPresent(String.self, forKey: .cloudApiKey)
         cloudEndpoint = try values.decodeIfPresent(String.self, forKey: .cloudEndpoint) ?? IOSCloudSettings.defaultEndpoint
-        cloudModel = try values.decodeIfPresent(String.self, forKey: .cloudModel) ?? IOSCloudSettings.defaultModel
+        if let consent = l2Consent, consent.target == nil, !Self.legacyConsentMatches(cloudEndpoint, origin: consent.origin) {
+            l2Consent = nil
+        }
+        if let consent = l3AutoConsent, consent.target == nil, !Self.legacyConsentMatches(cloudEndpoint, origin: consent.origin) {
+            l3AutoConsent = nil
+        }
+        if let consent = voiceCloudConsent, consent.target == nil, !Self.legacyConsentMatches(cloudEndpoint, origin: consent.origin) {
+            voiceCloudConsent = nil
+        }
+        if values.contains(.cloudKeyTarget) {
+            if let binding = try? values.decode(String.self, forKey: .cloudKeyTarget),
+               binding == (try? CloudEndpoint(cloudEndpoint).consentTarget) {
+                cloudKeyTarget = binding
+            } else {
+                cloudApiKey = nil
+            }
+        }
+        cloudModel = (try values.decodeIfPresent(String.self, forKey: .cloudModel) ?? IOSCloudSettings.defaultModel)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         voiceSettings = IOSVoiceSettings(
             enabled: (try? values.decode(Bool.self, forKey: .voiceEnabled)) ?? false,
             localeIdentifier: (try? values.decode(String.self, forKey: .voiceLocaleIdentifier)) ?? Locale.current.identifier,
@@ -527,6 +561,7 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         try values.encode(iPadKeyboardForm, forKey: .ipad_keyboard_form)
         try values.encode(persistedShuangpinScheme, forKey: .shuangpinScheme)
         try values.encodeIfPresent(cloudApiKey, forKey: .cloudApiKey)
+        if cloudApiKey != nil { try values.encodeIfPresent(cloudKeyTarget, forKey: .cloudKeyTarget) }
         try values.encode(cloudEndpoint, forKey: .cloudEndpoint)
         try values.encode(cloudModel, forKey: .cloudModel)
         try values.encode(showPinyinInCandidates, forKey: .showPinyinInCandidates)
@@ -568,6 +603,14 @@ public struct IOSConfiguration: Codable, Equatable, Sendable {
         try values.encode(voiceLocaleIdentifier, forKey: .voiceLocaleIdentifier)
         try values.encode(voiceRefinementEnabled, forKey: .voiceRefinementEnabled)
         try values.encode(voiceDismissDelaySeconds, forKey: .voiceDismissDelaySeconds)
+    }
+
+    // 旧 iOS 接受标准完整路径，且只允许一个尾斜杠。必须在保存规范化地址前核对。
+    private static func legacyConsentMatches(_ endpoint: String, origin: String) -> Bool {
+        guard let address = try? CloudEndpoint(endpoint), address.matches(origin: origin, target: nil),
+              let parts = URLComponents(string: endpoint.trimmingCharacters(in: .whitespaces)) else { return false }
+        return ["", "/", "/v1", "/v1/", "/v1/chat/completions", "/v1/chat/completions/",
+                "/chat/completions", "/chat/completions/"].contains(parts.percentEncodedPath)
     }
 
     private static func decodePunctuation(

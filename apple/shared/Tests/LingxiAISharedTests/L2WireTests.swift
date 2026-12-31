@@ -15,11 +15,38 @@ struct L2WireTests {
         #expect(AIL2WireTag.effectRequest == 27)
         #expect(AIL2WireTag.eventDispatch == 27)
         #expect(AIL2WireTag.resultDelivery == 5)
+        #expect(AIL2WireTag.localContextScore == 6)
+        #expect(AIL2WireTag.localPinyinDecode == 7)
         #expect(AIL2WireTag.effectWake == 29)
         #expect(AIL2WireTag.eventTimer == 28)
         var writer = AIL2WireResultWriter()
         writer.appendTopLevelPrefix()
         #expect(writer.bytes == [4, 0, 0, 0, 5, 0, 0, 0])
+    }
+
+    @Test func localPinyinDecodeIsBoundedAndRejectedByTheScoreCodec() throws {
+        let d = [UInt8](repeating: 1, count: 32)
+        let stamp = AIL2RequestStamp(schema_version: 1, request_id: 1, session_id: 1,
+            activation_id: 4, generation: 2, config_revision: 7, privacy_revision: 7,
+            composition_revision: 1, raw_key_digest: d, normalized_key_digest: d,
+            remaining_key_span: .init(start: 0, end: 2), selected_prefix_digest: d,
+            l1_revision: 1, l1_candidate_digest: d, engine_instance: 1, dictionary_epoch: 1,
+            scheme: "quanpin", association_mode: .disabledWithoutContext,
+            context_revision: 0, context_digest: [UInt8](repeating: 0, count: 32))
+        let candidate = AILocalDecodeCandidate(text: "你", score: -0.1)
+        func result(_ words: [AILocalDecodeCandidate], digest: [UInt8] = d) -> AILocalDecodeResult {
+            AILocalDecodeResult(request: stamp, model_digest: digest, policy_version: 1, candidates: words)
+        }
+        let bytes = try AILocalDecodeWireCodec.encode(result([candidate]))
+        #expect(try AILocalDecodeWireCodec.decode(bytes) == result([candidate]))
+        #expect(throws: (any Error).self) { try AILocalContextScoreWireCodec.decode(bytes) }
+        #expect(throws: (any Error).self) { try AILocalDecodeWireCodec.decode(bytes.dropLast()) }
+        #expect(throws: (any Error).self) { try AILocalDecodeWireCodec.decode(bytes + Data([0])) }
+        #expect(throws: (any Error).self) { try AILocalDecodeWireCodec.encode(result([candidate, candidate])) }
+        #expect(throws: (any Error).self) { try AILocalDecodeWireCodec.encode(result([.init(text: "你", score: .nan)])) }
+        #expect(throws: (any Error).self) {
+            try AILocalDecodeWireCodec.encode(result([candidate], digest: [UInt8](repeating: 0, count: 32)))
+        }
     }
 
     @Test func wakeDecodesOwnedLittleEndianValues() throws {

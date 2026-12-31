@@ -59,7 +59,7 @@ import Testing
         var failures = 0
         var delivered = false
         let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, local: provider, cloud: provider,
-            localScorer: scorer, clock: { 100 }, deliver: { _ in delivered = true }, failed: { _ in failures += 1 })
+            localScorer: scorer, clock: { 100 }, deliver: { _ in delivered = true }, failed: { _, _ in failures += 1 })
         let (request, owner) = dispatchRequest()
         dispatcher.submit(request, owner: owner)
         try await dispatchWait { failures == 1 }
@@ -98,7 +98,7 @@ import Testing
         var failures = 0
         let replacement = AIL2ProviderDispatcher(handleEpoch: 5, localScorer: scorer,
             clock: { 100 }, deliver: { _ in Issue.record("Busy native slot delivered") },
-            failed: { _ in failures += 1 })
+            failed: { _, _ in failures += 1 })
         replacement.submit(request, owner: owner)
         try await dispatchWait { failures == 1 }
         #expect(await physical.calls == 1)
@@ -114,7 +114,7 @@ import Testing
         let (request, owner) = dispatchRequest()
         let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, local: provider,
             clock: { request.deadline_ms }, deliver: { _ in Issue.record("Expired request delivered") },
-            failed: { failures.append($0) })
+            failed: { owner, _ in failures.append(owner) })
         dispatcher.submit(request, owner: owner)
         #expect(failures == [owner])
         #expect(await provider.calls == 0)
@@ -126,7 +126,7 @@ import Testing
         var failures: [AIRequestStamp] = []
         let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, localScorer: scorer,
             clock: { clock.now }, deliver: { _ in Issue.record("Duplicate request delivered") },
-            failed: { failures.append($0) })
+            failed: { owner, _ in failures.append(owner) })
         let (request, owner) = dispatchRequest()
         dispatcher.submit(request, owner: owner)
         try await dispatchWait { await scorer.calls == 1 }
@@ -138,13 +138,102 @@ import Testing
         try await dispatchWait { await scorer.cancelled == [request.request_id] }
     }
 
+    @Test(arguments: [true, false])
+    func pinyinDecoderAndScorerKeepTheFastResultWhenTheOtherRunBlocks(slowDecoder: Bool) async throws {
+        let scorer = DispatchScorer(gated: !slowDecoder)
+        let decoder = DispatchDecoder(gated: slowDecoder)
+        var deliveries: [UInt32] = []
+        var failures = 0
+        let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, localScorer: scorer, localDecoder: decoder,
+            clock: { 100 }, deliverToHost: { result in
+                deliveries.append(result.kind)
+                return result.kind == AIL2WireTag.localPinyinDecode ? .staged : .finished
+            }, failed: { _, _ in failures += 1 })
+        let (request, owner) = dispatchRequest(deadline: 750)
+        dispatcher.submit(request, owner: owner)
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(await scorer.calls == 1)
+        #expect(await decoder.calls == 1)
+        #expect(deliveries == (slowDecoder ? [6] : [7, 5]))
+        #expect(failures == 0)
+        await scorer.finish()
+        await decoder.finish()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(deliveries == (slowDecoder ? [6] : [7, 5]))
+        #expect(failures == 0)
+    }
+
+    @Test(arguments: [true, false])
+    func pinyinDecoderFusesBothCompletionsWithinOneDeadline(decoderFirst: Bool) async throws {
+        let scorer = DispatchScorer(gated: true)
+        let decoder = DispatchDecoder(gated: true)
+        var deliveries: [UInt32] = []
+        let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, localScorer: scorer, localDecoder: decoder,
+            clock: { 100 }, deliverToHost: { result in
+                deliveries.append(result.kind)
+                return result.kind == AIL2WireTag.localPinyinDecode ? .staged : .finished
+            })
+        let (request, owner) = dispatchRequest(deadline: 750)
+        dispatcher.submit(request, owner: owner)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await scorer.calls == 1)
+        #expect(await decoder.calls == 1)
+        if decoderFirst { await decoder.finish() } else { await scorer.finish() }
+        try await Task.sleep(for: .milliseconds(300))
+        if decoderFirst { await scorer.finish() } else { await decoder.finish() }
+        try await dispatchWait { !deliveries.isEmpty }
+        #expect(deliveries == [7, 6])
+    }
+
+    @Test(arguments: [true, false])
+    func pinyinDecoderRechecksCancellationAndDeadlineAfterStaging(cancel: Bool) async throws {
+        let clock = DispatchClock()
+        let (request, owner) = dispatchRequest(deadline: 750)
+        var deliveries: [UInt32] = []
+        @MainActor final class DispatcherBox { weak var value: AIL2ProviderDispatcher? }
+        let box = DispatcherBox()
+        let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, localScorer: DispatchScorer(),
+            localDecoder: DispatchDecoder(gated: false), clock: { clock.now }, deliverToHost: { result in
+                deliveries.append(result.kind)
+                if cancel { box.value?.cancel(owner) } else { clock.now = request.deadline_ms }
+                return .staged
+            })
+        box.value = dispatcher
+        dispatcher.submit(request, owner: owner)
+        try await dispatchWait { !deliveries.isEmpty }
+        #expect(deliveries == [7])
+    }
+
+    @Test(arguments: [true, false])
+    func pinyinDecoderCannotPublishAfterCancellationOrExpiry(cancel: Bool) async throws {
+        let clock = DispatchClock()
+        let scorer = DispatchScorer(gated: true)
+        let decoder = DispatchDecoder(gated: false)
+        var deliveries: [UInt32] = []
+        var failures = 0
+        let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, localScorer: scorer, localDecoder: decoder,
+            clock: { clock.now }, deliverToHost: { result in
+                deliveries.append(result.kind)
+                return .staged
+            }, failed: { _, _ in failures += 1 })
+        let (request, owner) = dispatchRequest(deadline: 750)
+        dispatcher.submit(request, owner: owner)
+        try await dispatchWait { await scorer.calls == 1 }
+        try await dispatchWait { await decoder.calls == 1 }
+        if cancel { dispatcher.cancel(owner) } else { clock.now = request.deadline_ms }
+        await scorer.finish()
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(deliveries.isEmpty)
+        #expect(failures == (cancel ? 0 : 1))
+    }
+
     @Test func deadlineRejectsLateNativeCallback() async throws {
         let scorer = DispatchScorer(gated: true)
         let clock = DispatchClock()
         var delivered = false
         var failures = 0
         let dispatcher = AIL2ProviderDispatcher(handleEpoch: 5, localScorer: scorer,
-            clock: { clock.now }, deliver: { _ in delivered = true }, failed: { _ in failures += 1 })
+            clock: { clock.now }, deliver: { _ in delivered = true }, failed: { _, _ in failures += 1 })
         let (request, owner) = dispatchRequest()
         dispatcher.submit(request, owner: owner)
         try await dispatchWait { await scorer.calls == 1 }
@@ -158,7 +247,7 @@ import Testing
 
 @MainActor private final class DispatchClock { var now: UInt64 = 100 }
 
-private func dispatchRequest(cloud: Bool = false) -> (AIL2Request, AIRequestStamp) {
+private func dispatchRequest(cloud: Bool = false, deadline: UInt64 = 60_000) -> (AIL2Request, AIRequestStamp) {
     let d = [UInt8](repeating: 1, count: 32)
     let stamp = AIL2RequestStamp(schema_version: 1, request_id: 9, session_id: 1, activation_id: 4,
         generation: 2, config_revision: 1, privacy_revision: 1, composition_revision: 1,
@@ -169,7 +258,7 @@ private func dispatchRequest(cloud: Bool = false) -> (AIL2Request, AIRequestStam
     let preview = (0..<(cloud ? 5 : 12)).map { index in
         AIL2BoundedLocalCandidate(text: "甲", normalized_syllables: ["jia"], key_span: .init(start: 0, end: 2), source_digest: [UInt8](repeating: UInt8(index + 1), count: 32))
     }
-    let request = AIL2Request(request_id: 9, generation: 2, deadline_ms: 60_000,
+    let request = AIL2Request(request_id: 9, generation: 2, deadline_ms: deadline,
         privacy: cloud ? .cloud : .local, stamp: stamp,
         payload: .init(schema_version: 1, scheme: "quanpin", normalized_pinyin: "jia", selected_prefix: "",
             remaining_key_digest: d, association_mode: .disabledWithoutContext, context: nil, l1_preview: preview))
@@ -187,6 +276,20 @@ private func dispatchRequest(cloud: Bool = false) -> (AIL2Request, AIRequestStam
     }
     Issue.record("Controlled dispatcher operation did not finish")
     throw CancellationError()
+}
+
+private actor DispatchDecoder: AILocalPinyinDecoding {
+    let gated: Bool
+    private var continuation: CheckedContinuation<Void, Never>?
+    private(set) var calls = 0
+    init(gated: Bool) { self.gated = gated }
+    func decode(_ request: AIL2Request) async throws -> AILocalDecodeResult {
+        calls += 1
+        if gated { await withCheckedContinuation { continuation = $0 } }
+        return .init(request: request.stamp, model_digest: [UInt8](repeating: 1, count: 32),
+                     policy_version: 1, candidates: [.init(text: "家", score: 0.5)])
+    }
+    func finish() { continuation?.resume(); continuation = nil }
 }
 
 private actor DispatchScorer: AILocalContextScoring {

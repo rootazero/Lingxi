@@ -17,7 +17,8 @@ includes = ["lingxi_track_a.h"]
 item_types = ["constants", "structs", "functions"]
 include = ["LxAiInput", "LxAiIdentity", "LxAiEvent", "LxAiResult", "LxAiEffect", "LxAiBatch",
            "LX_AI_INPUT_VERSION", "LX_AI_INPUT_KEY_INPUT", "LX_AI_INPUT_DELETE",
-           "lx_host_ai_process_input", "lx_host_ai_process", "lx_host_ai_deliver", "lx_host_ai_snapshot",
+           "LX_AI_L2_UNAVAILABLE", "LX_AI_L2_DISPATCHED", "LX_AI_L2_IN_FLIGHT", "LX_AI_L2_DISPLAYED",
+           "lx_host_ai_process_input", "lx_host_ai_manual_l2", "lx_host_ai_process", "lx_host_ai_deliver", "lx_host_ai_snapshot",
            "lx_host_select_candidate_v2", "lx_host_select_candidate_v2_with_intent",
            "lx_host_select_l2_candidate_with_intent", "lx_host_select_l2_promotion_target_with_intent",
            "lx_host_l2_promotion_readiness", "lx_host_apply_l2_promotion",

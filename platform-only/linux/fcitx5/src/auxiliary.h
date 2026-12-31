@@ -1,5 +1,5 @@
-// Auxiliary code tables placed by hand under dict/auxiliary/imported/tables/<id>/, and the
-// settings that select one. Needs neither fcitx nor the core, so the rules are unit-tested.
+// Auxiliary code tables: those placed by hand under dict/auxiliary/imported/tables/<id>/, and
+// the settings that select one of them or an official one (official.h). Needs neither fcitx nor the core, so the rules are unit-tested.
 #pragma once
 
 #include <algorithm>
@@ -27,7 +27,13 @@ struct AuxiliaryTable {
     std::filesystem::path path; // table.tsv
     AuxiliaryRule rule = AuxiliaryRule::None;
     uint32_t usable = 0; // record_counts.usable; the core must load exactly this many
+    bool available = true; // false for an official table that is not downloaded
 };
+
+// Official tables are selected as this plus their id, so none can be taken for an own one.
+inline constexpr std::string_view ReleasedTablePrefix = "released-auxiliary-";
+// Selected until the user chooses, as on the other platforms.
+inline constexpr const char *DefaultTable = "released-auxiliary-builtin-strokes";
 
 namespace detail {
 
@@ -87,35 +93,30 @@ inline std::optional<std::string_view> member(const json::Document &document, st
     return it->second.text;
 }
 
-inline std::optional<AuxiliaryTable> readTable(const std::filesystem::path &directory) {
-    namespace fs = std::filesystem;
-    using enum json::Value::Kind;
-    AuxiliaryTable table;
-    table.id = directory.filename().string();
-    table.path = directory / "table.tsv";
-    const fs::path manifestPath = directory / "manifest.json";
-    std::error_code ec;
-    // symlink_status: a link in any of the three places disqualifies the table.
-    if (!isTableId(table.id) || !fs::is_directory(fs::symlink_status(directory, ec)) ||
-        !fs::is_regular_file(fs::symlink_status(manifestPath, ec)) ||
-        !fs::is_regular_file(fs::symlink_status(table.path, ec))) {
-        return std::nullopt;
-    }
-    std::string text(ManifestMaxBytes + 1, '\0');
-    std::ifstream input(manifestPath, std::ios::binary);
+inline std::optional<std::string> readSmallFile(const std::filesystem::path &path, size_t limit) {
+    std::string text(limit + 1, '\0');
+    std::ifstream input(path, std::ios::binary);
     input.read(text.data(), static_cast<std::streamsize>(text.size()));
     text.resize(static_cast<size_t>(input.gcount()));
-    if (text.size() > ManifestMaxBytes) {
+    if (text.empty() || text.size() > limit) {
         return std::nullopt;
     }
-    const auto manifest = json::parseDocument(text);
-    if (!manifest || member(*manifest, "schema_version", Scalar) != "1" ||
-        member(*manifest, "id", String) != table.id ||
-        member(*manifest, "format", String) != "lingxi-aux-tsv-v1" ||
-        member(*manifest, "source_kind", String) != "user_import") {
+    return text;
+}
+
+// What a table's manifest says about it; `path` is left for the caller.
+inline std::optional<AuxiliaryTable> describeTable(const json::Document &manifest,
+                                                   std::string_view id,
+                                                   std::string_view sourceKind) {
+    using enum json::Value::Kind;
+    AuxiliaryTable table;
+    table.id = id;
+    if (member(manifest, "schema_version", Scalar) != "1" || member(manifest, "id", String) != id ||
+        member(manifest, "format", String) != "lingxi-aux-tsv-v1" ||
+        member(manifest, "source_kind", String) != sourceKind) {
         return std::nullopt;
     }
-    const auto rule = member(*manifest, "word_rule", String);
+    const auto rule = member(manifest, "word_rule", String);
     if (rule == "none") {
         table.rule = AuxiliaryRule::None;
     } else if (rule == "first_last") {
@@ -125,8 +126,8 @@ inline std::optional<AuxiliaryTable> readTable(const std::filesystem::path &dire
     } else {
         return std::nullopt;
     }
-    const auto name = member(*manifest, "display_name", String);
-    const auto counts = member(*manifest, "record_counts", Nested);
+    const auto name = member(manifest, "display_name", String);
+    const auto counts = member(manifest, "record_counts", Nested);
     if (!name || !isDisplayText(*name) || !counts) {
         return std::nullopt;
     }
@@ -140,6 +141,28 @@ inline std::optional<AuxiliaryTable> readTable(const std::filesystem::path &dire
     const auto parsed = std::from_chars(usable->data(), end, table.usable);
     if (parsed.ec != std::errc() || parsed.ptr != end) {
         return std::nullopt;
+    }
+    return table;
+}
+
+inline std::optional<AuxiliaryTable> readTable(const std::filesystem::path &directory) {
+    namespace fs = std::filesystem;
+    const std::string id = directory.filename().string();
+    const fs::path tablePath = directory / "table.tsv";
+    const fs::path manifestPath = directory / "manifest.json";
+    std::error_code ec;
+    // symlink_status: a link in any of the three places disqualifies the table.
+    if (!isTableId(id) || id.starts_with(ReleasedTablePrefix) ||
+        !fs::is_directory(fs::symlink_status(directory, ec)) ||
+        !fs::is_regular_file(fs::symlink_status(manifestPath, ec)) ||
+        !fs::is_regular_file(fs::symlink_status(tablePath, ec))) {
+        return std::nullopt;
+    }
+    const auto text = readSmallFile(manifestPath, ManifestMaxBytes);
+    const auto manifest = text ? json::parseDocument(*text) : std::nullopt;
+    auto table = manifest ? describeTable(*manifest, id, "user_import") : std::nullopt;
+    if (table) {
+        table->path = tablePath;
     }
     return table;
 }
@@ -184,7 +207,8 @@ inline AuxiliaryChoices auxiliaryChoices(const std::vector<AuxiliaryTable> &tabl
     AuxiliaryChoices choices{{"", "未选择"}};
     bool listed = selected.empty();
     for (const auto &table : tables) {
-        choices.emplace_back(table.id, table.displayName);
+        choices.emplace_back(table.id,
+                             table.displayName + (table.available ? "" : "（未下载）"));
         listed = listed || table.id == selected;
     }
     if (!listed) {
@@ -203,7 +227,8 @@ struct AuxiliaryPlan {
 };
 
 inline AuxiliaryPlan planAuxiliary(bool enabled, std::string_view trigger,
-                                   std::string_view tableId, const std::filesystem::path &root) {
+                                   std::string_view tableId,
+                                   std::vector<AuxiliaryTable> tables) {
     AuxiliaryPlan plan;
     if (!enabled) {
         return plan;
@@ -219,7 +244,12 @@ inline AuxiliaryPlan planAuxiliary(bool enabled, std::string_view trigger,
         plan.problem = "未选择码表";
         return plan;
     }
-    for (auto &table : scanAuxiliaryTables(root)) {
+    for (auto &table : tables) {
+        if (table.id == tableId && !table.available) {
+            plan.problem = "码表“" + table.displayName + "”尚未下载，请运行 lingxi-dict install " +
+                           table.id.substr(ReleasedTablePrefix.size());
+            return plan;
+        }
         if (table.id == tableId) {
             plan.table = std::move(table);
             return plan;

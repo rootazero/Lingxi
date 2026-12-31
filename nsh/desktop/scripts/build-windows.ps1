@@ -33,6 +33,9 @@ if ([string]::IsNullOrWhiteSpace($dictionaryChannelUrl) -or
     $dictionaryChannel.Scheme -ne 'https') {
     throw 'Set LINGXI_DICTIONARY_CHANNEL_URL to the published HTTPS dictionary channel before packaging.'
 }
+$noKeyboard = 'This installer is built without the Lingxi system keyboard and cannot upgrade an installation that has it. ' +
+    'Pass -SignedTsfPayload to include the keyboard.'
+if (-not $SignedTsfPayload) { Write-Warning $noKeyboard }
 if (-not (Get-Command -Name 'openssl' -CommandType Application -ErrorAction SilentlyContinue)) {
     throw 'openssl was not found on PATH. Add OpenSSL to PATH for the Windows TLS regression test.'
 }
@@ -111,3 +114,4 @@ Write-Output "Package path: $($packageExecutable.DirectoryName)"
 Write-Output "Package executable: $($packageExecutable.FullName)"
 Write-Output "Windows installer: $installerPath"
 Write-Output 'Package dictionaries: independently installed beside config.json'
+if ($payload) { Write-Output "System keyboard: included, signed by $signer" } else { Write-Warning $noKeyboard }

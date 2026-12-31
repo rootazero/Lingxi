@@ -257,6 +257,21 @@ def test_reserve_whole_documents_before_sentence_deduplication(monkeypatch):
     assert stats["overlap"] == 2 and stats["duplicate_sentences"] == 2
 
 
+def test_prepare_exports_first_document_and_its_title_spans(tmp_path, monkeypatch):
+    docs = [("a", "读《春日画集》"), ("b", "青山碧水"), ("a", "《另一篇文章》"), ("b", "《后来的标题》")]
+    monkeypatch.setattr(module, "verify_inputs", lambda _: {})
+    monkeypatch.setattr(module, "raw_documents", lambda _: iter(docs))
+    monkeypatch.setattr(module, "opencc_t2s", lambda: str)
+    monkeypatch.setattr(module, "is_heldout", lambda _: False)
+    monkeypatch.setattr(module, "load_exclusions", lambda *args: Exclusions([], freeze([], 4)))
+    samples, manifest = tmp_path / "samples", tmp_path / "manifest"
+    samples.write_text("[]")
+    manifest.write_text(json.dumps(freeze([], 4)))
+    _, titles = module.prepare(tmp_path, samples, manifest, tmp_path)
+    assert titles == {"a": [(1, 7, True)]}
+    assert (tmp_path / "train-wikipedia.tsv").read_text().splitlines() == ["a\t读《春日画集》", "b\t青山碧水"]
+
+
 def test_real_cli_checks_pins_and_exports_only_approved_layers(tmp_path, monkeypatch, vocabulary):
     root = tmp_path / "data"
     for folder in ("raw/lccc", "raw/wikipedia", "generated", "corpus"):

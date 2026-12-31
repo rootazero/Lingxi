@@ -144,11 +144,15 @@ def raw_documents(data: Path) -> Iterator[tuple[str, str]]:
 
 def eligible(documents, simplify, blocked, stats, *, titles=None):
     source = "wikipedia"
-    seen = set()
+    seen_ids, seen = set(), set()
     if {source, SOURCES[source]["repo"]} & blocked.groups:
         raise ValueError("frozen source group")
     for id_, text in documents:
         stats["documents"] += 1
+        if id_ in seen_ids:
+            stats["duplicate_ids"] += 1
+            continue
+        seen_ids.add(id_)
         if (
             hashlib.sha256(text.encode()).hexdigest() in blocked.documents
             or f"{source}:{id_}" in blocked.groups

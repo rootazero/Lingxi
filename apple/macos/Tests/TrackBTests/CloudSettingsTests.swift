@@ -965,6 +965,37 @@ final class CloudL2SettingsTests: XCTestCase {
         }
     }
 
+    func testCloudRecoveryExplainsMissingConfigurationAndAcceptsPreferencesSave() throws {
+        let directory = try ConfigTestSupport.makeTemporaryDirectory("first-cloud-recovery")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("config.json")
+        let store = LingxiConfigurationStore(fileURL: file)
+        let voice = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice.json"))
+        try voice.save(.init(selectedLocaleIdentifier: "en-US", refinementEnabled: true))
+        let preferences = PreferencesWindowController(configStore: store, presentsWindows: false,
+                                                      activeController: { nil }, voiceSettingsStore: voice)
+        preferences.showWindow()
+        defer { preferences.close() }
+        XCTAssertThrowsError(try InputController.saveCloudChange(store: store) { throw CocoaError(.fileWriteNoPermission) })
+        preferences.confirmCloudRecovery { _ in true }
+        XCTAssertTrue(store.cloudSuspended)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(preferences.cloudStatusText, "请先在偏好设置中成功保存一次设置，再恢复云端。云端运行已暂停，请到偏好设置的云端页核对并选择「恢复云端」。")
+        let button = NSButton()
+        button.state = .off
+        XCTAssertTrue(NSApplication.shared.sendAction(NSSelectorFromString("smartPunctuationChanged:"),
+                                                      to: preferences, from: button))
+        XCTAssertEqual(try store.loadIfPresent()?.smartPunctuationEnabled, false)
+        XCTAssertTrue(store.cloudSuspended)
+        preferences.confirmCloudRecovery { _ in true }
+        XCTAssertFalse(store.cloudSuspended)
+        XCTAssertThrowsError(try InputController.saveCloudChange(store: store) { throw CocoaError(.fileWriteNoPermission) })
+        try Data("{".utf8).write(to: file)
+        preferences.confirmCloudRecovery { _ in XCTFail("损坏的配置不能确认"); return true }
+        XCTAssertTrue(store.cloudSuspended)
+        XCTAssertEqual(preferences.cloudStatusText, "无法核对已保存的云端或语音设置，请修复后重试。云端运行已暂停，请到偏好设置的云端页核对并选择「恢复云端」。")
+    }
+
     func testNestedFailureAndDiskChangesDuringConfirmationWithoutActiveController() throws {
         let directory = try ConfigTestSupport.makeTemporaryDirectory("nested-cloud")
         defer { try? FileManager.default.removeItem(at: directory) }

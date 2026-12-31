@@ -2743,8 +2743,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     func confirmCloudRecovery(_ confirm: (String) -> Bool) {
         let store = activeController()?.configStore ?? configStore
         guard store.cloudSuspended else { showCloudStatus("云端未暂停。", error: false); return }
+        let missing = "请先在偏好设置中成功保存一次设置，再恢复云端。"
         do {
-            let saved = try store.load()
+            guard let saved = try store.loadIfPresent() else {
+                showCloudStatus(missing, error: true)
+                return
+            }
             let voice = try voiceSettingsStore.load()
             let endpoint = saved.cloudEndpoint
             let address = try CloudEndpoint(endpoint)
@@ -2761,8 +2765,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             """) else { return }
             if try store.load() == saved && voiceSettingsStore.load() == voice {
                 InputController.refreshCloudMirrors(store: store, saved: saved)
-                guard let latest = L2SettingsStore(configStore: store).savedConfiguration() else {
-                    throw CocoaError(.fileReadUnknown)
+                guard let latest = try store.loadIfPresent() else {
+                    showCloudStatus(missing, error: true)
+                    return
                 }
                 let confirmed: Bool
                 do {

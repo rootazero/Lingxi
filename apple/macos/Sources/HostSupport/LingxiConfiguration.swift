@@ -726,7 +726,7 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
         try loadIfPresent() ?? .default
     }
 
-    func loadIfPresent() throws -> LingxiConfiguration? {
+    public func loadIfPresent() throws -> LingxiConfiguration? {
         beforeRead?()
         lock.lock(); defer { lock.unlock() }
         guard FileManager.default.fileExists(atPath: fileURL.path) else { return nil }

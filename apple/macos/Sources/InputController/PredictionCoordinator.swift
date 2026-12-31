@@ -7,6 +7,7 @@ import Foundation
 import HostSupport
 import OSLog
 import RustHostBridge
+import RustHostBridgeFFI
 
 /// Provider 物理派发端口：生产经 ``AIProviderDispatcher``（进程唯一 FM slot），测试同步记录。
 /// 只传 owned V2 请求（Task 5/8）；结果另经 ``TrackBCoordinator/deliver(_:)`` 回到 MainActor。
@@ -644,7 +645,7 @@ public final class TrackBCoordinator {
             Self.log.error("[Coordinator] deliverL2 BRIDGE_THROW error=\(String(describing: error), privacy: .public)")
             // RustAIHostBridge 仅在原生投递成功后解码返回批次，此时请求槽已释放。
             finishLookup(result.owner, message: "补查失败")
-            if error is AIL2WireError || error is AIWireError {
+            if error is AIL2WireError || error is AIWireError || error is RustFFIBackend.DeliveryCopyError {
                 if pendingL2?.owner == result.owner { reset(reason: .providerFailure) }
             } else {
                 rejectL2(result.owner)

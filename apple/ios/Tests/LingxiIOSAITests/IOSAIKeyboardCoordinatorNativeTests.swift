@@ -29,6 +29,7 @@ import Testing
     var batches: [IOSAIBatch] = []
     var deliveries: [IOSAIResult] = []
     var failDelivery = false
+    var failDeliveryCopy = false
     var failFollowUp = false
     var corruptRequest = false
     private func received(_ batch: IOSAIBatch) -> IOSAIBatch {
@@ -62,6 +63,7 @@ import Testing
         deliveries.append(result)
         if failDelivery { throw .invalidFrame("deliverAI") }
         let batch = try host.deliverAI(result, nowMs: nowMs)
+        if failDeliveryCopy { return try RustFFIEngine.copyDeliveryBatch(status: 0, nil) }
         batches.append(batch)
         return batch
     }
@@ -401,6 +403,23 @@ import Testing
         #expect(rig.coordinator.lastError == .bridge(.invalidFrame("deliverAI")))
         #expect(rig.engine.events.last?.kind == 19 && rig.engine.events.last?.identity == request.identity)
         #expect(try rig.engine.host.manualL2(identity, nowMs: rig.facts.now).action == 1) // DISPATCHED
+    }
+
+    @Test func failedDeliveryCopyResetsAcceptedResult() async throws {
+        let rig = try CoordinatorRig()
+        defer { try? rig.close() }
+        rig.engine.failDeliveryCopy = true
+        rig.local.suspended = false
+        try rig.typeHao()
+        _ = try rig.measure()
+        let identity = try #require(rig.coordinator.pendingWakes.first?.identity)
+        try rig.wake()
+        let work = try #require(rig.coordinator.task)
+        await work.value
+        #expect(rig.engine.deliveries.count == 1)
+        #expect(rig.engine.events.last?.kind == 19 && rig.engine.events.last?.identity.requestID == 0)
+        #expect(try rig.engine.host.manualL2(identity, nowMs: rig.facts.now).action != 3)
+        #expect(try rig.engine.process(.space(nowMs: rig.facts.now + 1)).commit == "好")
     }
 
     private func preparePromotion(_ rig: CoordinatorRig) throws -> IOSFrame {

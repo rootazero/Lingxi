@@ -14,7 +14,7 @@ import Foundation
 @testable import InputController
 import InputMethodKit
 import RustHostBridge
-import RustHostBridgeFFI
+@testable import RustHostBridgeFFI
 import XCTest
 
 /// 进程内 URLProtocol 桩：记录每个物理请求、`stopLoading` 次数；不出设备。
@@ -148,6 +148,8 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
     private(set) var events: [AIEvent] = []
     private(set) var batches: [OwnedAIBatch] = []
     var onConfigChanged: (() throws -> Void)?
+    var failDeliveryCopy = false
+    var manualIdentity: AIIdentity?
     private(set) var manualActions: [UInt32] = []
     private(set) var l2Deliveries = 0
     private(set) var l2ValidationNanoseconds: [UInt64] = []
@@ -182,6 +184,7 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
     }
     func manualL2(_ identity: AIIdentity, now_ms: UInt64) throws -> (action: UInt32, batch: OwnedAIBatch) {
         let result = try inner.manualL2(identity, now_ms: now_ms)
+        manualIdentity = identity
         manualActions.append(result.action)
         batches.append(result.batch)
         return result
@@ -192,6 +195,7 @@ final class RecordingRealBridge: AIHostBridgeProtocol {
         do {
             let start = DispatchTime.now().uptimeNanoseconds
             let batch = try inner.deliverL2(result, now_ms: now_ms)
+            if failDeliveryCopy { _ = try RustFFIBackend.copyDeliveryBatch(status: 0, nil) }
             l2ValidationNanoseconds.append(DispatchTime.now().uptimeNanoseconds - start)
             batches.append(batch)
             return batch

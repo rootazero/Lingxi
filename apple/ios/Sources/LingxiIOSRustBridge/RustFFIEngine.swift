@@ -252,7 +252,15 @@ public final class RustFFIEngine: IOSRustPromotionEngine, IOSRustStatisticsHost 
             )
             return lx_host_ai_deliver(handle, &raw, nowMs, &batch)
         }
-        return try IOSAICodec.copyBatch(status: status, batch, stage: UInt32(LX_STAGE_EVENT))
+        return try Self.copyDeliveryBatch(status: status, batch)
+    }
+
+    static func copyDeliveryBatch(status: UInt32, _ batch: UnsafePointer<LxAiBatch>?) throws(IOSHostError) -> IOSAIBatch {
+        do { return try IOSAICodec.copyBatch(status: status, batch, stage: UInt32(LX_STAGE_EVENT)) }
+        catch {
+            if status == Ok.rawValue, case .invalidFrame(let detail) = error { throw .invalidDeliveryBatch(detail) }
+            throw error
+        }
     }
 
     public func aiSnapshot() throws(IOSHostError) -> IOSAIBatch {

@@ -382,6 +382,27 @@ final class CloudL2IntegrationTests: XCTestCase {
         }
     }
 
+    func testFailedDeliveryCopyResetsAcceptedResult() async throws {
+        let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local,
+                                       consent: CloudL2Fixtures.consent, seed: false)
+        h.clock.now = InputController.monotonicMilliseconds()
+        try h.seedOwnContext()
+        h.localL2.promoteHao()
+        h.type("haohaohao")
+        let frame = try XCTUnwrap(h.panel.currentFrame)
+        XCTAssertTrue(h.host.setFirstRowCount(generation: frame.generation, firstRowCount: 1))
+        h.bridge.failDeliveryCopy = true
+        XCTAssertTrue(try lookup(h))
+        let identity = try XCTUnwrap(h.bridge.manualIdentity)
+        await h.settle { !h.bridge.l2DeliveryErrors.isEmpty }
+        XCTAssertEqual(h.bridge.l2DeliveryErrors.count, 1)
+        guard case let .reset(id, .providerFailure) = h.bridge.events.last else { return XCTFail("缺少重置") }
+        XCTAssertEqual(id.request_id, 0)
+        XCTAssertNotEqual(try h.bridge.manualL2(identity, now_ms: h.clock.now).action, 3)
+        h.type(" ")
+        XCTAssertEqual(h.client.insertions.last, frame.candidates.first?.text)
+    }
+
     func testManualLookupKeepsSelectionAndFocus() async throws {
         let h = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.cloud, consent: CloudL2Fixtures.consent)
         XCTAssertFalse(try lookup(h))

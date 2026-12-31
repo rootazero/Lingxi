@@ -1156,7 +1156,14 @@ extension RustFFIBackend {
             )
             return UInt32(lx_host_ai_deliver(handle, &raw, nowMs, &out))
         }
-        return try Self.copyBatch(status: status, out, stage: BridgeStage.event)
+        return try Self.copyDeliveryBatch(status: status, out)
+    }
+
+    public struct DeliveryCopyError: Error { public let underlying: any Error }
+
+    static func copyDeliveryBatch(status: UInt32, _ out: UnsafePointer<LxAiBatch>?) throws -> AITransportBatch {
+        do { return try copyBatch(status: status, out, stage: BridgeStage.event) }
+        catch where status == LXStatusCode.ok { throw DeliveryCopyError(underlying: error) }
     }
 
     /// 取当前 batch 快照；不推进时间，恒无 effect。

@@ -403,8 +403,11 @@ public enum IOSAIKeyboardInvalidation: Sendable {
                 lookupMessage = publication?.tokenIDs.isEmpty != false && promotion == nil ? "没有新增" : nil
             }
             replaceWakes(pendingWakes.filter { $0.eventKind != 28 })
-        } catch let error as IOSHostError { failAndCancel(.bridge(error)); return }
-        catch let error as IOSAICoordinatorError { failAndCancel(error, restoreView: true, token: token); return }
+        } catch let error as IOSHostError {
+            if case .invalidDeliveryBatch = error { self.work = nil }
+            failAndCancel(.bridge(error), token: token)
+            return
+        } catch let error as IOSAICoordinatorError { failAndCancel(error, restoreView: true, token: token); return }
         catch { failAndCancel(.wire); return }
 
         if let wake = work.followUp, self.work == nil, rankWake == wake.identity, admitted() {

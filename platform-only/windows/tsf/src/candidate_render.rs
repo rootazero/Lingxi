@@ -343,7 +343,7 @@ impl RenderedText {
             0,
             colors.background,
         );
-        if let Some(separator) = frame.divider() {
+        for separator in frame.dividers() {
             canvas.fill(separator, 0, colors.divider);
         }
         if let Some(header) = frame.layout.header {

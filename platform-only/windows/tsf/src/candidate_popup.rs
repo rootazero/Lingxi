@@ -1460,11 +1460,31 @@ impl Frame {
         }
     }
 
-    fn divider(&self) -> Option<RECT> {
-        chevron_divider(
+    fn dividers(&self) -> impl Iterator<Item = RECT> + '_ {
+        let vertical = chevron_divider(
             self.chevron.map(|(rect, _)| rect),
             &self.layout.cells[..self.l1_cells],
-        )
+        );
+        vertical.into_iter().flat_map(|line| {
+            let left = self.layout.cells[0].bounds.left;
+            let rows = self.layout.cells[..self.l1_cells]
+                .windows(2)
+                .filter_map(move |pair| {
+                    let bottom = pair[0].bounds.bottom;
+                    let gap = pair[1].bounds.top - bottom;
+                    if gap <= 0 {
+                        return None;
+                    }
+                    let top = bottom + gap / 2;
+                    Some(RECT {
+                        left,
+                        top,
+                        right: line.left,
+                        bottom: top + 1,
+                    })
+                });
+            std::iter::once(line).chain(rows)
+        })
     }
 
     fn chevron_points(&self) -> Option<[windows::Win32::Foundation::POINT; 3]> {
@@ -1509,11 +1529,12 @@ impl Frame {
         {
             return Err(E_FAIL.into());
         }
-        // The separator between the candidates and the expand control.
-        if let Some(separator) = self.divider() {
+        if self.chevron.is_some() {
             let divider = GdiObject::new(unsafe { CreateSolidBrush(colors.divider) }.into())?;
-            if unsafe { FillRect(dc, &separator, HBRUSH(divider.0 .0)) } == 0 {
-                return Err(E_FAIL.into());
+            for separator in self.dividers() {
+                if unsafe { FillRect(dc, &separator, HBRUSH(divider.0 .0)) } == 0 {
+                    return Err(E_FAIL.into());
+                }
             }
         }
         // The selected candidate carries a soft accent wash and a leading accent bar.
@@ -2095,8 +2116,8 @@ fn candidate_popup_shows_starred_supplements_and_retires_their_hit_tokens() {
         .layout
         .cells[0]
         .bounds;
-    let divider = frame.divider().unwrap();
-    assert!(divider.bottom <= supplement.top);
+    assert!(frame.dividers().next().unwrap().bottom <= supplement.top);
+    assert!(frame.dividers().all(|line| line.bottom <= supplement.top));
     let first = frame.layout.cells[0].bounds;
     let second = frame
         .layout

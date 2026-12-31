@@ -273,13 +273,27 @@ struct SettingsTests {
         try await checkFailedSelection(paused: true, recoverable: true)
     }
 
-    private func checkFailedSelection(paused: Bool, recoverable: Bool) async throws {
+    @Test func cloudSelectionCanResumeAfterInterruptedModelSave() async throws {
+        try await checkFailedSelection(paused: true, recoverable: true, interruption: .modelSave)
+    }
+
+    @Test func cloudFetchShowsRecoveryForPauseAfterRendering() async throws {
+        try await checkFailedSelection(paused: true, recoverable: true, interruption: .beforeFetch)
+    }
+
+    @Test func cloudSelectionShowsRecoveryForPauseAfterFetch() async throws {
+        try await checkFailedSelection(paused: true, recoverable: true, interruption: .beforeSelection)
+    }
+
+    private enum Interruption { case keySave, modelSave, beforeFetch, beforeSelection }
+
+    private func checkFailedSelection(paused: Bool, recoverable: Bool, interruption: Interruption = .keySave) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = AppGroupStore(sharedDirectoryURL: directory)
         try store.save(IOSConfiguration().withCloudSettings(endpoint: "https://gateway.example/choices/v1", model: "m",
-                                                              apiKey: recoverable ? "old" : "draft"))
+                                                              apiKey: recoverable && interruption == .keySave ? "old" : "draft"))
         if paused && !recoverable {
             let full = try store.load().withCloudSettings(endpoint: "https://gateway.example/choices/v1", model: "m", apiKey: "old")
             try JSONEncoder().encode(full.withBehaviorRevision(.max)).write(to: directory.appendingPathComponent("config.json"))
@@ -288,9 +302,12 @@ struct SettingsTests {
         let owner = SettingsRuntimeOwner(configuration: before)
         owner.store = store
         owner.shouldSave = paused && !recoverable
+        func pauseCloud() throws {
+            try Data().write(to: directory.appendingPathComponent(".lingxi-cloud-changing"))
+        }
         if recoverable {
             // Simulate an interrupted write just after the store creates the marker.
-            owner.onRejectedSave = { try Data().write(to: directory.appendingPathComponent(".lingxi-cloud-changing")) }
+            owner.onRejectedSave = pauseCloud
         }
         let model = SettingsModel(store: store, runtimeOwner: owner)
         let controller = SettingsCategoryViewController(category: .cloud, model: model)
@@ -306,30 +323,42 @@ struct SettingsTests {
         let key = try #require(views.first { $0.accessibilityIdentifier == "cloudAPIKey" } as? UITextField)
         let list = try #require(views.first { $0.accessibilityIdentifier == "cloud.models" } as? UIButton)
         let status = try #require(views.first { $0.accessibilityIdentifier == "cloud.checkStatus" } as? UILabel)
-        try #require(key.becomeFirstResponder() && key.isFirstResponder)
-        key.text = "draft"
-        key.sendActions(for: .editingChanged)
+        if interruption == .keySave {
+            try #require(key.becomeFirstResponder() && key.isFirstResponder)
+            key.text = "draft"
+            key.sendActions(for: .editingChanged)
+        } else {
+            try #require(!key.isFirstResponder && key.text == "" && before.cloudApiKey == "draft")
+        }
         func fetchAndChoose() async throws {
+            if interruption == .beforeFetch { try pauseCloud() }
             list.sendActions(for: .touchUpInside)
+            if interruption == .beforeFetch {
+                #expect(controller.checkTask == nil)
+                return
+            }
             await controller.checkTask?.value
             try #require(status.text == "请选择或手填模型 ID。")
             let action = try #require(views.compactMap { ($0 as? UIButton)?.menu }.flatMap(\.children).first { $0.title == "chosen" } as? UIAction)
+            if interruption == .beforeSelection { try pauseCloud() }
             UIButton(primaryAction: action).sendActions(for: .primaryActionTriggered)
         }
         let prompt = "密钥尚未保存。请点入密钥框确认后，再重新获取模型。"
         #expect(!views.contains { $0.accessibilityIdentifier == "cloud.resume" && !$0.isHidden })
         try await fetchAndChoose()
-        #expect(owner.saveCount == 1)
+        let expectedSaves = interruption == .beforeFetch || interruption == .beforeSelection ? 0 : 1
+        #expect(owner.saveCount == expectedSaves)
         #expect(try store.load().cloudModel == "m")
         if paused {
             #expect(store.cloudChangePending)
             #expect(try store.load() == before)
-            #expect(key.text == "draft")
+            let expectedKey = interruption == .keySave ? "draft" : ""
+            #expect(key.text == expectedKey)
             #expect(status.text == "云端已暂停，请核对已保存的设置并恢复云端。")
             let resume = try #require(allSubviews(of: controller.view).compactMap { $0 as? UIButton }
                 .first { $0.accessibilityIdentifier == "cloud.resume" && !$0.isHidden })
             #expect(resume.window === window && resume.isEnabled)
-            #expect(key.window === window && key.text == "draft")
+            #expect(key.window === window && key.text == expectedKey)
             list.sendActions(for: .touchUpInside)
             #expect(controller.checkTask == nil)
             #expect(status.text == "云端已暂停，请核对已保存的设置并恢复云端。")

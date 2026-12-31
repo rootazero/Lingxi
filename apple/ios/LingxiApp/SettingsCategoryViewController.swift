@@ -287,13 +287,11 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
                 guard let target, let address = try? CloudEndpoint(self.endpointField?.text ?? ""),
                       address.consentTarget == target else {
                     self.cancelCheck()
-                    if self.model.cloudChangePending {
-                        self.checkStatus.text = Self.pausedCloudPrompt
-                    } else if target == nil, let saved = try? CloudEndpoint(self.model.configuration.cloudEndpoint),
-                              saved == (try? CloudEndpoint(self.endpointField?.text ?? "")) {
-                        self.checkStatus.text = "请先修复并保存模型 ID，再填写密钥。"
+                    if target == nil, let saved = try? CloudEndpoint(self.model.configuration.cloudEndpoint),
+                       saved == (try? CloudEndpoint(self.endpointField?.text ?? "")) {
+                        self.showCloudStatus("请先修复并保存模型 ID，再填写密钥。")
                     } else {
-                        self.checkStatus.text = "地址尚未保存，密钥未保存。请先结束地址编辑，再填写密钥。"
+                        self.showCloudStatus("地址尚未保存，密钥未保存。请先结束地址编辑，再填写密钥。")
                     }
                     return
                 }
@@ -525,7 +523,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             let saved = model.updateCloudEndpoint(sender.text ?? "")
             finishCloudEdit(saved)
             if saved, model.displayedCloudTarget != previous, model.configuration.cloudApiKey == nil {
-                checkStatus.text = model.cloudChangePending ? Self.pausedCloudPrompt : "地址已保存，请填写密钥。"
+                showCloudStatus("地址已保存，请填写密钥。")
             }
         case "cloudModel": finishCloudEdit(model.updateCloudModel(sender.text ?? ""))
         default: return
@@ -535,7 +533,6 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     private func finishCloudEdit(_ saved: Bool) {
         if selectionEditSaved != nil && !saved {
             selectionEditSaved = false
-            resumeCloudButton.isHidden = !model.cloudChangePending
             cancelCheck()
             statusLabel.text = model.diagnostic
             return
@@ -867,11 +864,17 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     @objc private func fetchModels() { checkCloud(.models) }
     @objc private func testConnection() { checkCloud(.connection) }
 
+    private func showCloudStatus(_ message: String) {
+        let paused = model.cloudChangePending
+        resumeCloudButton.isHidden = !paused
+        checkStatus.text = paused ? Self.pausedCloudPrompt : message
+    }
+
     private func checkCloud(_ action: CloudServiceCheck) {
         cancelCheck()
         let saved = model.configuration
         guard model.cloudSettingsAreCurrent(saved) else {
-            checkStatus.text = model.cloudChangePending ? Self.pausedCloudPrompt : "云端已暂停或设置有变化，请重新进入设置核对。"
+            showCloudStatus("云端已暂停或设置有变化，请重新进入设置核对。")
             return
         }
         guard let endpoint = try? CloudEndpoint(endpointField?.text ?? "") else {
@@ -938,7 +941,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
                               (try? CloudEndpoint(self.endpointField?.text ?? "")) == endpoint,
                               self.keyField?.text == draft, self.modelField?.text == name,
                               draft.isEmpty || self.model.displayedCloudTarget == endpoint.consentTarget else {
-                            self.checkStatus.text = self.model.cloudChangePending ? Self.pausedCloudPrompt : (editing && !draft.isEmpty ? unsavedKey : warning)
+                            self.showCloudStatus(editing && !draft.isEmpty ? unsavedKey : warning)
                             return
                         }
                         // Ending another edit can rebuild the form and discard the pending key.
@@ -957,7 +960,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
                               current.cloudApiKey == key, self.model.updateCloudModel(id, expected: current) else {
                             let pendingKey = !draft.isEmpty && self.keyField?.text == draft
                                 && self.model.displayedCloudTarget == endpoint.consentTarget
-                            self.checkStatus.text = self.model.cloudChangePending ? Self.pausedCloudPrompt : (pendingKey ? unsavedKey : warning)
+                            self.showCloudStatus(pendingKey ? unsavedKey : warning)
                             return
                         }
                         self.refresh()

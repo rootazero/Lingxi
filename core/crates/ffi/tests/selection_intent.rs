@@ -315,6 +315,18 @@ impl Host {
         );
         stats.tick
     }
+    fn commits(&self) -> u64 {
+        let mut summary = LxStatisticsSummary {
+            size: size_of::<LxStatisticsSummary>() as u32,
+            version: LX_STATISTICS_VERSION,
+            ..Default::default()
+        };
+        assert_eq!(
+            unsafe { ffi::lx_host_statistics(self.raw, &mut summary) },
+            LxStatus::Ok
+        );
+        summary.usage.total.commits
+    }
     fn votes(&self) -> u8 {
         self.preferences().iter().map(|row| row.count).sum()
     }
@@ -377,6 +389,7 @@ fn reset_focus_privacy_clear_and_next_key_revoke_unverified_output() {
         "expressions",
         "statistics",
         "key",
+        "deferred key",
         "escape",
     ] {
         let host = Host::new();
@@ -408,6 +421,9 @@ fn reset_focus_privacy_clear_and_next_key_revoke_unverified_output() {
             ),
             "key" => {
                 host.feed("n");
+            }
+            "deferred key" => {
+                assert_eq!(host.deferred(event(LX_EV_CHAR, b'n' as u64), 0, ""), 0);
             }
             _ => {
                 host.process(event(LX_EV_ESCAPE, 0));
@@ -492,34 +508,22 @@ fn invalid_deferred_call_does_not_select_or_leave_a_token() {
 
 #[test]
 fn usage_waits_for_write_and_privacy_never_stages_a_receipt() {
-    use ffi::host::{lx_host_set_learning_enabled, lx_host_set_statistics_day, lx_host_statistics};
+    use ffi::host::{lx_host_set_learning_enabled, lx_host_set_statistics_day};
     let host = Host::new();
     assert_eq!(
         unsafe { lx_host_set_statistics_day(host.raw, 20270101) },
         LxStatus::Ok
     );
-    let commits = || {
-        let mut summary = LxStatisticsSummary {
-            size: size_of::<LxStatisticsSummary>() as u32,
-            version: LX_STATISTICS_VERSION,
-            ..Default::default()
-        };
-        assert_eq!(
-            unsafe { lx_host_statistics(host.raw, &mut summary) },
-            LxStatus::Ok
-        );
-        summary.usage.total.commits
-    };
     for accepted in [0, 1] {
         let token = host.choose_hao();
-        assert_eq!(commits(), 0);
+        assert_eq!(host.commits(), 0);
         assert_eq!(host.finish(token, accepted), LxStatus::Ok);
-        assert_eq!(commits(), u64::from(accepted));
+        assert_eq!(host.commits(), u64::from(accepted));
     }
     host.feed("hao");
     let raw = host.deferred(event(LX_EV_ENTER, 0), 0, "hao");
     assert_eq!(host.finish(raw, 0), LxStatus::Ok);
-    assert_eq!(commits(), 1);
+    assert_eq!(host.commits(), 1);
     assert_eq!(
         unsafe { lx_host_set_learning_enabled(host.raw, 0) },
         LxStatus::Ok
@@ -529,6 +533,77 @@ fn usage_waits_for_write_and_privacy_never_stages_a_receipt() {
         unsafe { lx_host_set_learning_enabled(host.raw, 1) },
         LxStatus::Ok
     );
-    assert_eq!(commits(), 1);
+    assert_eq!(host.commits(), 1);
     assert_eq!(host.tick(), 1);
+}
+
+#[track_caller]
+fn check_pending_write_after_rejection(
+    expected: LxStatus,
+    reject: impl FnOnce(*mut LxHost, *mut *const LxFrame, *mut u64) -> LxStatus,
+) {
+    let host = Host::new();
+    assert_eq!(
+        unsafe { ffi::lx_host_set_statistics_day(host.raw, 20270101) },
+        LxStatus::Ok
+    );
+    let pending = host.choose_hao();
+    let before = host.current().generation;
+    let mut frame = ptr::null();
+    let mut token = 0;
+    assert_eq!(reject(host.raw, &mut frame, &mut token), expected);
+    assert!(frame.is_null());
+    assert_eq!(token, 0);
+    assert_eq!(host.current().generation, before);
+    assert_eq!((host.tick(), host.commits()), (0, 0));
+    assert_eq!(host.finish(pending, 1), LxStatus::Ok);
+    assert_eq!(host.finish(pending, 1), LxStatus::StaleResult);
+    assert_eq!((host.tick(), host.commits(), host.votes()), (1, 1, 1));
+    assert_eq!(host.preferences()[0].text, "豪");
+}
+
+#[test]
+fn invalid_deferred_call_preserves_write_after_invalid_intent_or_event() {
+    for (ev, intent, status) in [
+        (event(LX_EV_SELECT, 0), 99, LxStatus::InvalidArgument),
+        (event(LX_EV_CHAR, b'n' as u64), 1, LxStatus::InvalidArgument),
+        (event(LX_EV_SELECT, 99), 1, LxStatus::InvalidArgument),
+        (event(LX_EV_SELECT_PINYIN, 99), 1, LxStatus::InvalidArgument),
+        (event(LX_EV_MOVE_SELECTION, 99), 0, LxStatus::InvalidEvent),
+    ] {
+        check_pending_write_after_rejection(status, |host, frame, token| unsafe {
+            lx_host_process_deferred(host, &ev, intent, frame, token)
+        });
+    }
+}
+
+#[test]
+fn invalid_deferred_call_also_preserves_write_after_legacy_bad_index() {
+    let ev = event(LX_EV_SELECT, 99);
+    check_pending_write_after_rejection(LxStatus::InvalidArgument, |host, frame, _| unsafe {
+        lx_host_process(host, &ev, frame)
+    });
+    check_pending_write_after_rejection(LxStatus::InvalidArgument, |host, frame, _| unsafe {
+        lx_host_process_with_selection_intent(host, &ev, 1, frame)
+    });
+}
+
+#[test]
+fn invalid_deferred_call_preserves_write_after_stale_or_malformed_target() {
+    let ev = ai_host_support::make_event(ai_host_support::base_identity(), 24, 0, 0, 0, 0, &[]);
+    check_pending_write_after_rejection(LxStatus::InvalidArgument, |host, frame, token| unsafe {
+        ffi::lx_host_select_candidate_v2_deferred(host, &ev, 1, frame, token)
+    });
+    check_pending_write_after_rejection(LxStatus::StaleResult, |host, frame, token| unsafe {
+        ffi::lx_host_select_l2_candidate_deferred(host, 77, 0, 1, frame, token)
+    });
+    check_pending_write_after_rejection(LxStatus::StaleResult, |host, frame, token| unsafe {
+        ffi::lx_host_select_l2_promotion_target_deferred(host, 0, 1, 1, 1, frame, token)
+    });
+    check_pending_write_after_rejection(LxStatus::StaleResult, |host, frame, token| unsafe {
+        ffi::lx_host_select_wubi_checked_deferred(host, 0, 0, 1, 1, frame, token)
+    });
+    check_pending_write_after_rejection(LxStatus::InvalidArgument, |host, frame, token| unsafe {
+        ffi::lx_host_select_wubi_checked_deferred(host, 0, 0, 1, 2, frame, token)
+    });
 }

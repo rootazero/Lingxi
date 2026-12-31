@@ -524,22 +524,6 @@
  */
 #define LOCAL_CONTEXT_SCORE_ITEM_BYTES 40
 
-/**
- * Dedicated local decode result kind. Legacy L2 results remain kind 5 and the
- * local context scores remain kind 6.
- */
-#define LOCAL_DECODE_RESULT_KIND 7
-
-/**
- * Maximum bytes for any local decode envelope.
- */
-#define LOCAL_DECODE_WIRE_BYTES (16 * 1024)
-
-/**
- * Smallest possible candidate record: a length field plus one f32 score.
- */
-#define LOCAL_DECODE_ITEM_MIN_BYTES 8
-
 #define LX_AUXILIARY_VERSION 1
 
 #define LX_AUXILIARY_ENABLED 1
@@ -2292,7 +2276,7 @@ LxStatus lx_host_set_selection_threshold(struct lx_host *host, uint32_t threshol
  * 1 only for explicit selection. A nonzero token requires one finish call after
  * verifying this write. A zero token needs no acknowledgement (e.g. a prefix
  * or a commit while learning is disabled).
- * Another deferred call supersedes an unanswered token. The old process APIs
+ * Another successful deferred call supersedes an unanswered token. The old process APIs
  * keep their synchronous contract and cannot issue receipts.
  * # Safety
  * Same requirements as `lx_host_process`, with a separate writable token output.

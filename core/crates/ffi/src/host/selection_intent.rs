@@ -129,7 +129,9 @@ pub(crate) unsafe fn deferred_entry(
     let token = inner
         .engine
         .end_deferred_selection((status == LxStatus::Ok).then_some(inner.generation));
-    inner.selection_usage = usage.filter(|s| token != 0 && s.day != 0 && s.usage.is_some());
+    if status == LxStatus::Ok {
+        inner.selection_usage = usage.filter(|s| token != 0 && s.day != 0 && s.usage.is_some());
+    }
     // SAFETY: Output storage was checked above.
     unsafe { out_token.write(token) };
     status
@@ -139,7 +141,7 @@ pub(crate) unsafe fn deferred_entry(
 /// 1 only for explicit selection. A nonzero token requires one finish call after
 /// verifying this write. A zero token needs no acknowledgement (e.g. a prefix
 /// or a commit while learning is disabled).
-/// Another deferred call supersedes an unanswered token. The old process APIs
+/// Another successful deferred call supersedes an unanswered token. The old process APIs
 /// keep their synchronous contract and cannot issue receipts.
 /// # Safety
 /// Same requirements as `lx_host_process`, with a separate writable token output.

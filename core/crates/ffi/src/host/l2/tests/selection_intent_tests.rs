@@ -319,6 +319,16 @@ fn deferred_l2_token_is_consumed_before_learning_and_cannot_authorize_the_write(
         assert_eq!(host.inner().engine.learning_statistics().counts, 0);
         assert!(host.inner().engine.last_commit().is_none());
         assert!(host.inner().engine.preview_l2_candidate(token).is_err());
+        let mut stale = receipt;
+        // SAFETY: Replay the original identity with separate writable outputs.
+        let replay = unsafe {
+            crate::lx_host_select_l2_candidate_deferred(
+                host.0, token, generation, 1, &mut out, &mut stale,
+            )
+        };
+        assert_eq!(replay, LxStatus::StaleResult);
+        assert!(out.is_null());
+        assert_eq!(stale, 0);
         let finish = |id| unsafe { crate::host::lx_host_finish_selection(host.0, id, accepted) };
         assert_eq!(finish(token), LxStatus::StaleResult);
         assert_eq!(finish(receipt), LxStatus::Ok);

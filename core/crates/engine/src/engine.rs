@@ -81,6 +81,7 @@ pub struct Engine {
     /// 纠错登记表（≤ `CORRECTION_MAX_PROPOSALS` 项）：状态变化只推进 revision 使登记项失效，
     /// 堆内存由 install / maintain 回收，键入路径不打批释放。
     corrections: Vec<RegisteredCorrection>,
+    capturing_selection: bool,
     deferred_selection: deferred::DeferredSelection,
     pending_usage: Option<statistics::UsageDelta>,
     pending_confirmed_expression: Option<crate::ConfirmedExpression>,
@@ -163,6 +164,7 @@ impl Engine {
             revision: 0,
             correction_identity: Arc::new(()),
             corrections: Vec::new(),
+            capturing_selection: false,
             deferred_selection: deferred::DeferredSelection::Idle,
             pending_usage: None,
             pending_confirmed_expression: None,

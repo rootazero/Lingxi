@@ -1898,6 +1898,30 @@ fn process_decoded(
     {
         return Err(LxStatus::InvalidArgument);
     }
+    // Reject invalid identities before advancing expression time or revoking the
+    // previous write. A revoked projection still gets its existing L1-only refresh.
+    let revoked_projection = inner.published_projection && !inner.projection_active();
+    match decoded {
+        DecodedEvent::Select { index, .. } if !revoked_projection => {
+            if inner.is_wubi86() || inner.mixed_v2_active {
+                return Err(LxStatus::StaleResult);
+            }
+            if index as usize >= inner.display_total()? {
+                return Err(LxStatus::InvalidArgument);
+            }
+        }
+        DecodedEvent::SelectPinyin { index, .. } => {
+            // SAFETY: The store owns the current frame for this exclusive host call.
+            if index >= unsafe { (*inner.store.current()).pinyin_choices_count } {
+                return Err(LxStatus::InvalidArgument);
+            }
+        }
+        DecodedEvent::Space { .. } if !revoked_projection && inner.mixed_v2_active => {
+            return Err(LxStatus::StaleResult);
+        }
+        DecodedEvent::Enter { .. } if inner.mixed_v2_active => return Err(LxStatus::StaleResult),
+        _ => {}
+    }
     inner.cancel_pending_selection();
     // 宿主注入的时间仅供投影超时判定；Rust 层不读时钟。
     inner.last_event_ms = event_now_ms(&decoded);
@@ -1929,7 +1953,7 @@ fn process_decoded(
         DecodedEvent::Space { .. }
         | DecodedEvent::Select { .. }
         | DecodedEvent::MoveSelection { delta: 0, .. }
-            if inner.published_projection && !inner.projection_active() =>
+            if revoked_projection =>
         {
             // 旧槽位不再有效。只重发 L1，不按旧下标选词，也不冻结刚派发的后续请求。
             inner.publish()
@@ -1960,14 +1984,10 @@ fn process_decoded(
             }
             inner.publish()
         }
-        DecodedEvent::Enter { .. } if inner.mixed_v2_active => Err(LxStatus::StaleResult),
         other => {
             let is_escape = matches!(other, DecodedEvent::Escape { .. });
             let key = match other {
                 DecodedEvent::Space { .. } => {
-                    if inner.mixed_v2_active {
-                        return Err(LxStatus::StaleResult);
-                    }
                     let selected = inner.current_selection()?.unwrap_or(0);
                     let index = inner.base_index(selected);
                     if !inner.engine.can_confirm_candidate(index) {
@@ -1976,23 +1996,6 @@ fn process_decoded(
                     KeyEvent::Select(index)
                 }
                 DecodedEvent::Select { index, .. } => {
-                    if inner.is_wubi86() {
-                        return Err(LxStatus::StaleResult);
-                    }
-                    if inner.mixed_v2_active {
-                        return Err(LxStatus::StaleResult);
-                    }
-                    // Task 4：FFI 层 SELECT 范围校验。`index >= total` 返回
-                    // `InvalidArgument` 且**不**触碰任何 mutator——generation /
-                    // 候选缓存 / engine 状态全部保持原样，调用者下一帧仍可比对。
-                    // Engine 自身有 `checked_index` 兜底，但 FFI 必须在契约层显式区分
-                    // "非法输入" 与 "合法但无 commit"；返回 INVALID_ARGUMENT 是
-                    // 宿主在 navigation 修复路径上预期的明确错误。
-                    // 范围与目标都取自统一展示表（投影存在时越界不回落基线）。
-                    let total = inner.display_total()?;
-                    if (index as usize) >= total {
-                        return Err(LxStatus::InvalidArgument);
-                    }
                     if inner.projection_active() {
                         let target = inner.selection_target(index)?;
                         return inner.commit_target_with_intent(target, intent);
@@ -2011,13 +2014,7 @@ fn process_decoded(
                     }
                     KeyEvent::Select(inner.base_index(index))
                 }
-                DecodedEvent::SelectPinyin { index, .. } => {
-                    let choice_count = unsafe { (*inner.store.current()).pinyin_choices_count };
-                    if index >= choice_count {
-                        return Err(LxStatus::InvalidArgument);
-                    }
-                    KeyEvent::SelectPinyin(index)
-                }
+                DecodedEvent::SelectPinyin { index, .. } => KeyEvent::SelectPinyin(index),
                 _ => key_event(other).ok_or(LxStatus::InvalidEvent)?,
             };
             inner

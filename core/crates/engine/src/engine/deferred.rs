@@ -7,7 +7,6 @@ use crate::{ActiveSelection, Commit, ConfirmedExpression, LastWord};
 pub(super) enum DeferredSelection {
     #[default]
     Idle,
-    Capturing,
     Prepared(Box<Output>),
     Pending {
         token: u64,
@@ -33,13 +32,19 @@ pub(super) enum Output {
 }
 
 impl Engine {
-    /// Scope one direct keyboard call. A new call supersedes any unanswered output.
+    /// Capture only the next output. The previous receipt survives failed validation.
     pub fn begin_deferred_selection(&mut self) {
-        self.deferred_selection = DeferredSelection::Capturing;
+        self.capturing_selection = true;
     }
 
     /// End capture even on error. A successful partial selection has no output to acknowledge.
     pub fn end_deferred_selection(&mut self, generation: Option<u64>) -> u64 {
+        self.capturing_selection = false;
+        if generation.is_none()
+            && matches!(self.deferred_selection, DeferredSelection::Pending { .. })
+        {
+            return 0;
+        }
         let prepared = std::mem::take(&mut self.deferred_selection);
         let (DeferredSelection::Prepared(output), Some(generation)) = (prepared, generation) else {
             return 0;
@@ -102,7 +107,7 @@ impl Engine {
 
     pub(super) fn complete_output(&mut self, output: Output) -> Option<ConfirmedExpression> {
         self.composition.clear();
-        if matches!(self.deferred_selection, DeferredSelection::Capturing) {
+        if self.capturing_selection {
             self.deferred_selection = DeferredSelection::Prepared(Box::new(output));
             self.relattice();
             return None;

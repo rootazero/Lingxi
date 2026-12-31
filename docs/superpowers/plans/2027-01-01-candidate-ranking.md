@@ -85,7 +85,7 @@
 
 ### Task 5  写入核验与共享调用边界
 
-**Files**  修改 `ffi/src/host/{mod,selection_intent,l2}.rs`、`engine/src/engine/{learning,preview}.rs`、公开头文件 `ffi/include/lingxi_track_a.h` 和 `ffi/tests/selection_intent.rs`。优先复用现有提交令牌，新增导出时同步头文件生成源与 ABI 检查。
+**Files**（2027-01-01 修订）修改 `engine/src/engine.rs`、`engine/src/engine/{deferred,learning,wubi}.rs`、`ffi/src/{lib,host,ai_abi,ai_host/exports}.rs`、`ffi/src/host/{selection_intent,l2_promotion}.rs`、`ffi/cbindgen.toml`、`ffi/include/{lingxi_track_a,lingxi_track_b_ai}.h`、`ffi/tests/{selection_intent.rs,headers.c}` 和 `ffi/src/host/{l2,selection}/tests/selection_intent_tests.rs`。沿用 `engine/src/engine/preview.rs` 的原子回执与 `ffi/src/host/l2.rs` 的候选身份核验，新增导出时同步头文件生成源与 ABI 检查。
 
 **Interfaces**  沿用 `lx_host_process_with_selection_intent` 的签名和旧同步语义。为宿主提供显式延后学习的调用与一次结算，若现有接口无法覆盖，补 `lx_host_finish_selection(host: *mut LxHost, token: u64, accepted: u32) -> LxStatus`，token 非零、结果仅限 0/1，按主机及代次核验。
 

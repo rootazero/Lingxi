@@ -62,6 +62,17 @@ fn v2_selection_intent_reaches_both_trusted_target_domains_once() {
                     },
                     0
                 );
+                // The consumed trusted payload can no longer select, but its rejection
+                // must leave the separate write acknowledgement available.
+                let mut stale = token;
+                let replay = unsafe {
+                    crate::lx_host_select_candidate_v2_deferred(
+                        host, &ev, mode, &mut frame, &mut stale,
+                    )
+                };
+                assert_eq!(replay, LxStatus::StaleResult);
+                assert!(frame.is_null());
+                assert_eq!(stale, 0);
                 assert_eq!(
                     unsafe { crate::lx_host_finish_selection(host, token, accepted) },
                     LxStatus::Ok

@@ -3857,8 +3857,9 @@ impl WindowsHost {
                     && !frame.raw_input.is_empty() && frame.generation == self.frame.generation
                     && frame.commit.is_empty() && utility_commit.is_none()
                     && !self.frame.auxiliary_active;
+                // Date queries can forward ordinary selections through the utility protocol.
                 #[cfg(windows)]
-                let refresh = refresh && !use_utilities;
+                let refresh = refresh && !calculator && !toolbar_shortcut;
                 if refresh {
                     // Both promotion layouts put the promoted target at absolute index zero.
                     self.selection_navigated = was_navigated && self.frame.highlight != 0;
@@ -4042,10 +4043,12 @@ mod tests {
     }
 
     fn lookup_host(case: &str) -> (WindowsHost, std::path::PathBuf) {
-        lookup_host_with_input(case, "ni", None)
+        lookup_host_with_input(case, "ni", None, DesktopConfig::default())
     }
 
-    fn lookup_host_with_input(case: &str, keys: &str, dictionary: Option<&str>) -> (WindowsHost, std::path::PathBuf) {
+    fn lookup_host_with_input(
+        case: &str, keys: &str, dictionary: Option<&str>, config: DesktopConfig,
+    ) -> (WindowsHost, std::path::PathBuf) {
         use super::{InputPhase, WindowInput};
         let root = std::env::temp_dir().join(format!("lingxi-lookup-{case}-{}", std::process::id()));
         let mut resources = crate::test_resources::resources();
@@ -4055,7 +4058,7 @@ mod tests {
             dict::Dictionary::parse_tsv(rows).unwrap().save(&resources.base, 1).unwrap();
         }
         let mut host = WindowsHost::create(
-            DesktopConfig::default(),
+            config,
             super::HostPaths {
                 resources,
                 learning_dir: root.join("learning"),
@@ -4085,12 +4088,29 @@ mod tests {
         verify_revoked_projection("punctuation");
     }
 
-    fn install_test_promotion(host: &mut WindowsHost) {
+    #[cfg(windows)]
+    #[test]
+    fn revoked_projection_preserves_ordinary_choice_through_utilities() {
+        let config = DesktopConfig {
+            input_scheme: "xiaohe".into(),
+            date_time_candidates_enabled: false,
+            ..DesktopConfig::default()
+        };
+        let rows = "吸\txi\t8000\n细\txi\t2000\n能\tneng\t8000\n器\tqi\t8000\n气\tqi\t2000\n吸能器\txi neng qi\t9000\n细能器\txi neng qi\t8000\n";
+        let (host, root) = lookup_host_with_input("xingqi", "xingqi", Some(rows), config);
+        let settings = host.engine.as_ref().unwrap().reconcile_settings(&host.config).unwrap();
+        assert_eq!(settings.input_scheme, "xiaohe");
+        assert!(!settings.date_time_candidates_enabled);
+        assert_eq!(host.frame.raw_input, "xingqi");
+        verify_projection_selection("ordinary", host, root, "吸能气", ["xi", "neng", "qi"]);
+    }
+
+    fn install_test_promotion(host: &mut WindowsHost, text: &str, syllables: [&str; 3]) {
         use format::ai_contract::{CandidateSource, L2CandidateClaim, ProofKind, ValidatedL2Candidate};
         let stamp = host.pending_l2_request().unwrap().stamp;
         let mut claim = L2CandidateClaim {
-            text: "号号号".into(), typed_syllables: vec!["hao".into(); 3],
-            normalized_syllables: vec!["hao".into(); 3], continuation_syllables: vec![],
+            text: text.into(), typed_syllables: syllables.map(String::from).into(),
+            normalized_syllables: syllables.map(String::from).into(), continuation_syllables: vec![],
             key_span: stamp.remaining_key_span, proof_digest: [0; 32], proof_kind: ProofKind::Exact,
             source: CandidateSource::L2Candidate,
         };
@@ -4099,26 +4119,32 @@ mod tests {
             schema_version: 1, request: stamp.clone(), associations: vec![], sentence_candidate: None,
             replacement_candidates: vec![ValidatedL2Candidate::from_wire(claim).unwrap()],
             decision: Some(ai::DecisionClaim {
-                action: ai::DECISION_ACTION_PROMOTE, target: "号号号".into(), pinyin: "hao hao hao".into(),
+                action: ai::DECISION_ACTION_PROMOTE, target: text.into(), pinyin: syllables.join(" "),
                 span: Some(stamp.remaining_key_span), quote: String::new(), model_confidence_bits: 1.0_f32.to_bits(),
             }),
         }).unwrap();
         let shown = host.deliver_l2_result(&payload, host.ai_now_ms()).unwrap();
         assert!(host.l2_promotion_installed());
-        assert_eq!(shown.candidates[0].text, "号号号");
+        assert_eq!(shown.candidates[0].text, text);
     }
 
     fn verify_revoked_projection(case: &str) {
-        use super::{InputPhase, WindowInput};
         // Full static words make a real L1 commit eligible for trusted output.
         let rows = "好\thao\t8000\n号\thao\t2000\n好好好\thao hao hao\t9000\n好好号\thao hao hao\t8000\n";
-        let (mut host, root) = lookup_host_with_input(case, "haohaohao", Some(rows));
+        let (host, root) = lookup_host_with_input(case, "haohaohao", Some(rows), DesktopConfig::default());
+        verify_projection_selection(case, host, root, "号号号", ["hao"; 3]);
+    }
+
+    fn verify_projection_selection(
+        case: &str, mut host: WindowsHost, root: std::path::PathBuf, text: &str, syllables: [&str; 3],
+    ) {
+        use super::{InputPhase, WindowInput};
         let baseline = host.snapshot();
         host.set_l2_first_row_count(baseline.generation, 2).unwrap();
         let (_, deadline, _) = host.pending_l2_wake().unwrap();
         host.engine.as_mut().unwrap().advance_clock(deadline);
         host.fire_l2_wake(host.ai_now_ms()).unwrap();
-        install_test_promotion(&mut host);
+        install_test_promotion(&mut host, text, syllables);
         let input = |phase, key: &str, text: &str| WindowInput {
             phase, logical_key: key.into(), decoded_text: text.into(), ctrl: false,
             shift: false, alt: false, meta: false, caps_lock: false, alt_gr: false, repeat: false,

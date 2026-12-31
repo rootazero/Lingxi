@@ -595,6 +595,10 @@ impl FfiHost {
         append: impl FnOnce(&str) -> bool,
     ) -> Result<DesktopSnapshot, String> {
         use serde_json::json;
+        #[cfg(test)]
+        {
+            self.last_selection_intent = Some(selection_intent);
+        }
         self.configure_utilities(settings)?;
         if settings.0 && date_query {
             use windows::Win32::System::SystemInformation::GetLocalTime;

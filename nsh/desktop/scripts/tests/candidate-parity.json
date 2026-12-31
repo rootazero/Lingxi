@@ -1,0 +1,1191 @@
+[
+  {
+    "id": "page5Slots1Ai0",
+    "width": 280,
+    "workWidth": 1600,
+    "pageSize": 5,
+    "slots": 1,
+    "local": [
+      {"id":"L1","text":"本地1","width":56},
+      {"id":"L2","text":"本地2","width":56},
+      {"id":"L3","text":"本地3","width":56},
+      {"id":"L4","text":"本地4","width":56},
+      {"id":"L5","text":"本地5","width":56}
+    ],
+    "ai": [],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 5,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5],
+        "expanded": [1, 2, 3, 4, 5]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page5Slots1Ai1",
+    "width": 398,
+    "workWidth": 1600,
+    "pageSize": 5,
+    "slots": 1,
+    "local": [
+      {"id":"L1","text":"本地1","width":79},
+      {"id":"L2","text":"本地2","width":79},
+      {"id":"L3","text":"本地3","width":79},
+      {"id":"L4","text":"本地4","width":79},
+      {"id":"L5","text":"本地5","width":79}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 5,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6],
+        "expanded": [1, 2, 3, 4, 5]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "A1"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page5Slots1Ai2",
+    "width": 520,
+    "workWidth": 1600,
+    "pageSize": 5,
+    "slots": 1,
+    "local": [
+      {"id":"L1","text":"本地1","width":104},
+      {"id":"L2","text":"本地2","width":104},
+      {"id":"L3","text":"本地3","width":104},
+      {"id":"L4","text":"本地4","width":104},
+      {"id":"L5","text":"本地5","width":104}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80},
+      {"id":"A2","text":"补充2","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 5,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6],
+        "expanded": [1, 2, 3, 4, 5]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "A1"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page5Slots2Ai0",
+    "width": 640,
+    "workWidth": 1600,
+    "pageSize": 5,
+    "slots": 2,
+    "local": [
+      {"id":"L1","text":"本地1","width":128},
+      {"id":"L2","text":"本地2","width":128},
+      {"id":"L3","text":"本地3","width":128},
+      {"id":"L4","text":"本地4","width":128},
+      {"id":"L5","text":"本地5","width":128}
+    ],
+    "ai": [],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 5,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5],
+        "expanded": [1, 2, 3, 4, 5]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page5Slots2Ai1",
+    "width": 800,
+    "workWidth": 1600,
+    "pageSize": 5,
+    "slots": 2,
+    "local": [
+      {"id":"L1","text":"本地1","width":160},
+      {"id":"L2","text":"本地2","width":160},
+      {"id":"L3","text":"本地3","width":160},
+      {"id":"L4","text":"本地4","width":160},
+      {"id":"L5","text":"本地5","width":160}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 5,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6],
+        "expanded": [1, 2, 3, 4, 5]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "A1"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page5Slots2Ai2",
+    "width": 280,
+    "workWidth": 1600,
+    "pageSize": 5,
+    "slots": 2,
+    "local": [
+      {"id":"L1","text":"本地1","width":56},
+      {"id":"L2","text":"本地2","width":56},
+      {"id":"L3","text":"本地3","width":56},
+      {"id":"L4","text":"本地4","width":56},
+      {"id":"L5","text":"本地5","width":56}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80},
+      {"id":"A2","text":"补充2","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 5,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7],
+        "expanded": [1, 2, 3, 4, 5]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "A1", "A2"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page6Slots1Ai0",
+    "width": 398,
+    "workWidth": 1600,
+    "pageSize": 6,
+    "slots": 1,
+    "local": [
+      {"id":"L1","text":"本地1","width":66},
+      {"id":"L2","text":"本地2","width":66},
+      {"id":"L3","text":"本地3","width":66},
+      {"id":"L4","text":"本地4","width":66},
+      {"id":"L5","text":"本地5","width":66},
+      {"id":"L6","text":"本地6","width":66}
+    ],
+    "ai": [],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 6,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6],
+        "expanded": [1, 2, 3, 4, 5, 6]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page6Slots1Ai1",
+    "width": 520,
+    "workWidth": 1600,
+    "pageSize": 6,
+    "slots": 1,
+    "local": [
+      {"id":"L1","text":"本地1","width":86},
+      {"id":"L2","text":"本地2","width":86},
+      {"id":"L3","text":"本地3","width":86},
+      {"id":"L4","text":"本地4","width":86},
+      {"id":"L5","text":"本地5","width":86},
+      {"id":"L6","text":"本地6","width":86}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 6,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7],
+        "expanded": [1, 2, 3, 4, 5, 6]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "A1"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page6Slots1Ai2",
+    "width": 640,
+    "workWidth": 1600,
+    "pageSize": 6,
+    "slots": 1,
+    "local": [
+      {"id":"L1","text":"本地1","width":106},
+      {"id":"L2","text":"本地2","width":106},
+      {"id":"L3","text":"本地3","width":106},
+      {"id":"L4","text":"本地4","width":106},
+      {"id":"L5","text":"本地5","width":106},
+      {"id":"L6","text":"本地6","width":106}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80},
+      {"id":"A2","text":"补充2","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 6,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7],
+        "expanded": [1, 2, 3, 4, 5, 6]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "A1"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page6Slots2Ai0",
+    "width": 800,
+    "workWidth": 1600,
+    "pageSize": 6,
+    "slots": 2,
+    "local": [
+      {"id":"L1","text":"本地1","width":133},
+      {"id":"L2","text":"本地2","width":133},
+      {"id":"L3","text":"本地3","width":133},
+      {"id":"L4","text":"本地4","width":133},
+      {"id":"L5","text":"本地5","width":133},
+      {"id":"L6","text":"本地6","width":133}
+    ],
+    "ai": [],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 6,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6],
+        "expanded": [1, 2, 3, 4, 5, 6]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page6Slots2Ai1",
+    "width": 280,
+    "workWidth": 1600,
+    "pageSize": 6,
+    "slots": 2,
+    "local": [
+      {"id":"L1","text":"本地1","width":46},
+      {"id":"L2","text":"本地2","width":46},
+      {"id":"L3","text":"本地3","width":46},
+      {"id":"L4","text":"本地4","width":46},
+      {"id":"L5","text":"本地5","width":46},
+      {"id":"L6","text":"本地6","width":46}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 6,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7],
+        "expanded": [1, 2, 3, 4, 5, 6]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "A1"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page6Slots2Ai2",
+    "width": 398,
+    "workWidth": 1600,
+    "pageSize": 6,
+    "slots": 2,
+    "local": [
+      {"id":"L1","text":"本地1","width":66},
+      {"id":"L2","text":"本地2","width":66},
+      {"id":"L3","text":"本地3","width":66},
+      {"id":"L4","text":"本地4","width":66},
+      {"id":"L5","text":"本地5","width":66},
+      {"id":"L6","text":"本地6","width":66}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80},
+      {"id":"A2","text":"补充2","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 6,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7, 8],
+        "expanded": [1, 2, 3, 4, 5, 6]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "A1", "A2"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page7Slots1Ai0",
+    "width": 520,
+    "workWidth": 1600,
+    "pageSize": 7,
+    "slots": 1,
+    "local": [
+      {"id":"L1","text":"本地1","width":74},
+      {"id":"L2","text":"本地2","width":74},
+      {"id":"L3","text":"本地3","width":74},
+      {"id":"L4","text":"本地4","width":74},
+      {"id":"L5","text":"本地5","width":74},
+      {"id":"L6","text":"本地6","width":74},
+      {"id":"L7","text":"本地7","width":74}
+    ],
+    "ai": [],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 7,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6", "L7"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7],
+        "expanded": [1, 2, 3, 4, 5, 6, 7]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "L7"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page7Slots1Ai1",
+    "width": 640,
+    "workWidth": 1600,
+    "pageSize": 7,
+    "slots": 1,
+    "local": [
+      {"id":"L1","text":"本地1","width":91},
+      {"id":"L2","text":"本地2","width":91},
+      {"id":"L3","text":"本地3","width":91},
+      {"id":"L4","text":"本地4","width":91},
+      {"id":"L5","text":"本地5","width":91},
+      {"id":"L6","text":"本地6","width":91},
+      {"id":"L7","text":"本地7","width":91}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 7,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6", "L7"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7, 8],
+        "expanded": [1, 2, 3, 4, 5, 6, 7]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "A1"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page7Slots1Ai2",
+    "width": 800,
+    "workWidth": 1600,
+    "pageSize": 7,
+    "slots": 1,
+    "local": [
+      {"id":"L1","text":"本地1","width":114},
+      {"id":"L2","text":"本地2","width":114},
+      {"id":"L3","text":"本地3","width":114},
+      {"id":"L4","text":"本地4","width":114},
+      {"id":"L5","text":"本地5","width":114},
+      {"id":"L6","text":"本地6","width":114},
+      {"id":"L7","text":"本地7","width":114}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80},
+      {"id":"A2","text":"补充2","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 7,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6", "L7"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7, 8],
+        "expanded": [1, 2, 3, 4, 5, 6, 7]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "A1"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page7Slots2Ai0",
+    "width": 280,
+    "workWidth": 1600,
+    "pageSize": 7,
+    "slots": 2,
+    "local": [
+      {"id":"L1","text":"本地1","width":40},
+      {"id":"L2","text":"本地2","width":40},
+      {"id":"L3","text":"本地3","width":40},
+      {"id":"L4","text":"本地4","width":40},
+      {"id":"L5","text":"本地5","width":40},
+      {"id":"L6","text":"本地6","width":40},
+      {"id":"L7","text":"本地7","width":40}
+    ],
+    "ai": [],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 7,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6", "L7"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7],
+        "expanded": [1, 2, 3, 4, 5, 6, 7]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "L7"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page7Slots2Ai1",
+    "width": 398,
+    "workWidth": 1600,
+    "pageSize": 7,
+    "slots": 2,
+    "local": [
+      {"id":"L1","text":"本地1","width":56},
+      {"id":"L2","text":"本地2","width":56},
+      {"id":"L3","text":"本地3","width":56},
+      {"id":"L4","text":"本地4","width":56},
+      {"id":"L5","text":"本地5","width":56},
+      {"id":"L6","text":"本地6","width":56},
+      {"id":"L7","text":"本地7","width":56}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 7,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6", "L7"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7, 8],
+        "expanded": [1, 2, 3, 4, 5, 6, 7]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "A1"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page7Slots2Ai2",
+    "width": 520,
+    "workWidth": 1600,
+    "pageSize": 7,
+    "slots": 2,
+    "local": [
+      {"id":"L1","text":"本地1","width":74},
+      {"id":"L2","text":"本地2","width":74},
+      {"id":"L3","text":"本地3","width":74},
+      {"id":"L4","text":"本地4","width":74},
+      {"id":"L5","text":"本地5","width":74},
+      {"id":"L6","text":"本地6","width":74},
+      {"id":"L7","text":"本地7","width":74}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80},
+      {"id":"A2","text":"补充2","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 7,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6", "L7"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7, 8, 9],
+        "expanded": [1, 2, 3, 4, 5, 6, 7]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "A1", "A2"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page8Slots1Ai0",
+    "width": 640,
+    "workWidth": 1600,
+    "pageSize": 8,
+    "slots": 1,
+    "local": [
+      {"id":"L1","text":"本地1","width":80},
+      {"id":"L2","text":"本地2","width":80},
+      {"id":"L3","text":"本地3","width":80},
+      {"id":"L4","text":"本地4","width":80},
+      {"id":"L5","text":"本地5","width":80},
+      {"id":"L6","text":"本地6","width":80},
+      {"id":"L7","text":"本地7","width":80},
+      {"id":"L8","text":"本地8","width":80}
+    ],
+    "ai": [],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 8,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7, 8],
+        "expanded": [1, 2, 3, 4, 5, 6, 7, 8]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page8Slots1Ai1",
+    "width": 800,
+    "workWidth": 1600,
+    "pageSize": 8,
+    "slots": 1,
+    "local": [
+      {"id":"L1","text":"本地1","width":100},
+      {"id":"L2","text":"本地2","width":100},
+      {"id":"L3","text":"本地3","width":100},
+      {"id":"L4","text":"本地4","width":100},
+      {"id":"L5","text":"本地5","width":100},
+      {"id":"L6","text":"本地6","width":100},
+      {"id":"L7","text":"本地7","width":100},
+      {"id":"L8","text":"本地8","width":100}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 8,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7, 8, 9],
+        "expanded": [1, 2, 3, 4, 5, 6, 7, 8]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "A1"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page8Slots1Ai2",
+    "width": 280,
+    "workWidth": 1600,
+    "pageSize": 8,
+    "slots": 1,
+    "local": [
+      {"id":"L1","text":"本地1","width":35},
+      {"id":"L2","text":"本地2","width":35},
+      {"id":"L3","text":"本地3","width":35},
+      {"id":"L4","text":"本地4","width":35},
+      {"id":"L5","text":"本地5","width":35},
+      {"id":"L6","text":"本地6","width":35},
+      {"id":"L7","text":"本地7","width":35},
+      {"id":"L8","text":"本地8","width":35}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80},
+      {"id":"A2","text":"补充2","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 8,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7, 8, 9],
+        "expanded": [1, 2, 3, 4, 5, 6, 7, 8]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "A1"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page8Slots2Ai0",
+    "width": 398,
+    "workWidth": 1600,
+    "pageSize": 8,
+    "slots": 2,
+    "local": [
+      {"id":"L1","text":"本地1","width":49},
+      {"id":"L2","text":"本地2","width":49},
+      {"id":"L3","text":"本地3","width":49},
+      {"id":"L4","text":"本地4","width":49},
+      {"id":"L5","text":"本地5","width":49},
+      {"id":"L6","text":"本地6","width":49},
+      {"id":"L7","text":"本地7","width":49},
+      {"id":"L8","text":"本地8","width":49}
+    ],
+    "ai": [],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 8,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7, 8],
+        "expanded": [1, 2, 3, 4, 5, 6, 7, 8]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "page8Slots2Ai1",
+    "width": 520,
+    "workWidth": 1600,
+    "pageSize": 8,
+    "slots": 2,
+    "local": [
+      {"id":"L1","text":"本地1","width":65},
+      {"id":"L2","text":"本地2","width":65},
+      {"id":"L3","text":"本地3","width":65},
+      {"id":"L4","text":"本地4","width":65},
+      {"id":"L5","text":"本地5","width":65},
+      {"id":"L6","text":"本地6","width":65},
+      {"id":"L7","text":"本地7","width":65},
+      {"id":"L8","text":"本地8","width":65}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 8,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7, 8, 9],
+        "expanded": [1, 2, 3, 4, 5, 6, 7, 8]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "A1"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "eightPlusTwo",
+    "width": 640,
+    "workWidth": 1600,
+    "pageSize": 8,
+    "slots": 2,
+    "local": [
+      {"id":"L1","text":"本地1","width":80},
+      {"id":"L2","text":"本地2","width":80},
+      {"id":"L3","text":"本地3","width":80},
+      {"id":"L4","text":"本地4","width":80},
+      {"id":"L5","text":"本地5","width":80},
+      {"id":"L6","text":"本地6","width":80},
+      {"id":"L7","text":"本地7","width":80},
+      {"id":"L8","text":"本地8","width":80}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80},
+      {"id":"A2","text":"补充2","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 8,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7, 8, 9, 0],
+        "expanded": [1, 2, 3, 4, 5, 6, 7, 8]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "A1", "A2"],
+      "hits": {
+        "collapsed:9": "A1",
+        "collapsed:0": "A2",
+        "expanded:9": null,
+        "expanded:0": null
+      }
+    }
+  },
+  {
+    "id": "width398Six",
+    "width": 398,
+    "workWidth": 1600,
+    "pageSize": 8,
+    "slots": 2,
+    "local": [
+      {"id":"L1","text":"本地1","width":64},
+      {"id":"L2","text":"本地2","width":64},
+      {"id":"L3","text":"本地3","width":64},
+      {"id":"L4","text":"本地4","width":64},
+      {"id":"L5","text":"本地5","width":64},
+      {"id":"L6","text":"本地6","width":78},
+      {"id":"L7","text":"本地7","width":64},
+      {"id":"L8","text":"本地8","width":64}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80},
+      {"id":"A2","text":"补充2","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 6,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6"],
+        ["L7", "L8"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7, 8],
+        "expanded": [1, 2, 3, 4, 5, 6]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "A1", "A2"],
+      "hits": {
+        "collapsed:7": "A1",
+        "collapsed:8": "A2",
+        "expanded:7": null,
+        "expanded:8": null
+      }
+    }
+  },
+  {
+    "id": "overflowOnePixel",
+    "width": 398,
+    "workWidth": 1600,
+    "pageSize": 8,
+    "slots": 2,
+    "local": [
+      {"id":"L1","text":"本地1","width":64},
+      {"id":"L2","text":"本地2","width":64},
+      {"id":"L3","text":"本地3","width":64},
+      {"id":"L4","text":"本地4","width":64},
+      {"id":"L5","text":"本地5","width":64},
+      {"id":"L6","text":"本地6","width":79},
+      {"id":"L7","text":"本地7","width":64},
+      {"id":"L8","text":"本地8","width":64}
+    ],
+    "ai": [],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 5,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5"],
+        ["L6", "L7", "L8"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5],
+        "expanded": [1, 2, 3, 4, 5]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "empty",
+    "width": 398,
+    "workWidth": 1600,
+    "pageSize": 8,
+    "slots": 2,
+    "local": [],
+    "ai": [],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 0,
+      "rows": [],
+      "numbers": {
+        "collapsed": [],
+        "expanded": []
+      },
+      "selected": null,
+      "collapsed": [],
+      "hits": {}
+    }
+  },
+  {
+    "id": "mixedShortLast",
+    "width": 520,
+    "workWidth": 1600,
+    "pageSize": 5,
+    "slots": 1,
+    "local": [
+      {"id":"L1","text":"本地1","width":200},
+      {"id":"L2","text":"本地2","width":60},
+      {"id":"L3","text":"本地3","width":140},
+      {"id":"L4","text":"本地4","width":60},
+      {"id":"L5","text":"本地5","width":60},
+      {"id":"L6","text":"本地6","width":120},
+      {"id":"L7","text":"本地7","width":320}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80}
+    ],
+    "actions": [
+      "focus:L5",
+      "expand",
+      "down"
+    ],
+    "expected": {
+      "columns": 5,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5"],
+        ["L6", "L7"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6],
+        "expanded": [1, 2]
+      },
+      "selected": "L7",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "A1"],
+      "hits": {
+        "expanded:2": "L7",
+        "expanded:3": null
+      }
+    }
+  },
+  {
+    "id": "oversize",
+    "width": 280,
+    "workWidth": 1600,
+    "pageSize": 8,
+    "slots": 1,
+    "local": [
+      {"id":"L1","text":"超长候选超长候选超长候选超长候选超长候选超长候选超长候选超长候选","width":960},
+      {"id":"L2","text":"本地2","width":52}
+    ],
+    "ai": [],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 1,
+      "rows": [
+        ["L1"],
+        ["L2"]
+      ],
+      "numbers": {
+        "collapsed": [1],
+        "expanded": [1]
+      },
+      "selected": "L1",
+      "collapsed": ["L1"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "sixthRow",
+    "width": 280,
+    "workWidth": 1600,
+    "pageSize": 5,
+    "slots": 1,
+    "local": [
+      {"id":"L1","text":"本地1","width":56},
+      {"id":"L2","text":"本地2","width":56},
+      {"id":"L3","text":"本地3","width":56},
+      {"id":"L4","text":"本地4","width":56},
+      {"id":"L5","text":"本地5","width":56},
+      {"id":"L6","text":"本地6","width":56},
+      {"id":"L7","text":"本地7","width":56},
+      {"id":"L8","text":"本地8","width":56},
+      {"id":"L9","text":"本地9","width":56},
+      {"id":"L10","text":"本地10","width":56},
+      {"id":"L11","text":"本地11","width":56},
+      {"id":"L12","text":"本地12","width":56},
+      {"id":"L13","text":"本地13","width":56},
+      {"id":"L14","text":"本地14","width":56},
+      {"id":"L15","text":"本地15","width":56},
+      {"id":"L16","text":"本地16","width":56},
+      {"id":"L17","text":"本地17","width":56},
+      {"id":"L18","text":"本地18","width":56},
+      {"id":"L19","text":"本地19","width":56},
+      {"id":"L20","text":"本地20","width":56},
+      {"id":"L21","text":"本地21","width":56},
+      {"id":"L22","text":"本地22","width":56},
+      {"id":"L23","text":"本地23","width":56},
+      {"id":"L24","text":"本地24","width":56},
+      {"id":"L25","text":"本地25","width":56},
+      {"id":"L26","text":"本地26","width":56},
+      {"id":"L27","text":"本地27","width":56}
+    ],
+    "ai": [],
+    "actions": [
+      "expand",
+      "down",
+      "down",
+      "down",
+      "down",
+      "down",
+      "redraw"
+    ],
+    "expected": {
+      "columns": 5,
+      "rows": [
+        ["L6", "L7", "L8", "L9", "L10"],
+        ["L11", "L12", "L13", "L14", "L15"],
+        ["L16", "L17", "L18", "L19", "L20"],
+        ["L21", "L22", "L23", "L24", "L25"],
+        ["L26", "L27"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5],
+        "expanded": [1, 2]
+      },
+      "selected": "L26",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5"],
+      "hits": {}
+    }
+  },
+  {
+    "id": "staleRelease",
+    "width": 398,
+    "workWidth": 1600,
+    "pageSize": 8,
+    "slots": 2,
+    "local": [
+      {"id":"L1","text":"本地1","width":60},
+      {"id":"L2","text":"本地2","width":60},
+      {"id":"L3","text":"本地3","width":60},
+      {"id":"L4","text":"本地4","width":60},
+      {"id":"L5","text":"本地5","width":60},
+      {"id":"L6","text":"本地6","width":60},
+      {"id":"L7","text":"本地7","width":60},
+      {"id":"L8","text":"本地8","width":60}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80},
+      {"id":"A2","text":"补充2","width":80}
+    ],
+    "actions": [
+      "focus:L3",
+      "press:A1",
+      "expand",
+      "collapse",
+      "release:A1",
+      "expand"
+    ],
+    "expected": {
+      "columns": 6,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6"],
+        ["L7", "L8"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7, 8],
+        "expanded": [1, 2, 3, 4, 5, 6]
+      },
+      "selected": "L3",
+      "collapsed": ["L1", "L2", "L3", "L4", "L5", "L6", "A1", "A2"],
+      "hits": {
+        "release:A1": null
+      }
+    }
+  },
+  {
+    "id": "eleven",
+    "width": 800,
+    "workWidth": 1600,
+    "pageSize": 8,
+    "slots": 2,
+    "local": [
+      {"id":"L1","text":"本地1","width":88},
+      {"id":"L2","text":"本地2","width":88},
+      {"id":"L3","text":"本地3","width":88},
+      {"id":"L4","text":"本地4","width":88},
+      {"id":"L5","text":"本地5","width":88},
+      {"id":"L6","text":"本地6","width":88},
+      {"id":"L7","text":"本地7","width":88},
+      {"id":"L8","text":"本地8","width":88}
+    ],
+    "ai": [
+      {
+        "id": "P",
+        "text": "新增首选",
+        "width": 96,
+        "role": "promotion"
+      },
+      {"id":"A1","text":"补充1","width":80},
+      {"id":"A2","text":"补充2","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 8,
+      "rows": [
+        ["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6, 7, 8, 9, 0],
+        "expanded": [1, 2, 3, 4, 5, 6, 7, 8]
+      },
+      "selected": "L1",
+      "collapsed": ["P", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8", "A1", "A2"],
+      "hits": {
+        "collapsed:0": "A1",
+        "collapsed:click:A2": "A2",
+        "expanded:0": null
+      }
+    }
+  },
+  {
+    "id": "narrowWorkArea",
+    "width": 640,
+    "workWidth": 280,
+    "pageSize": 8,
+    "slots": 2,
+    "local": [
+      {"id":"L1","text":"本地1","width":70},
+      {"id":"L2","text":"本地2","width":70},
+      {"id":"L3","text":"本地3","width":70},
+      {"id":"L4","text":"本地4","width":70},
+      {"id":"L5","text":"本地5","width":70},
+      {"id":"L6","text":"本地6","width":70},
+      {"id":"L7","text":"本地7","width":70},
+      {"id":"L8","text":"本地8","width":70}
+    ],
+    "ai": [
+      {"id":"A1","text":"补充1","width":80},
+      {"id":"A2","text":"补充2","width":80}
+    ],
+    "actions": [
+      "expand"
+    ],
+    "expected": {
+      "columns": 4,
+      "rows": [
+        ["L1", "L2", "L3", "L4"],
+        ["L5", "L6", "L7", "L8"]
+      ],
+      "numbers": {
+        "collapsed": [1, 2, 3, 4, 5, 6],
+        "expanded": [1, 2, 3, 4]
+      },
+      "selected": "L1",
+      "collapsed": ["L1", "L2", "L3", "L4", "A1", "A2"],
+      "hits": {}
+    }
+  }
+]

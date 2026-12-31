@@ -5,7 +5,9 @@ import { Button } from "nsh/base";
 import { Text } from "nsh";
 import { Workbench } from "./Workbench";
 const paths = developmentDictionaryPaths();
-const id = `ai-component-${Date.now()}`;
+const id = `ai-component-${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+const directory = `${paths.appPath}/.nsh/test-data/${id}`;
+console.log(`DesktopFixture=${id}`);
 function createNative() { return new DesktopHost({
   inputModeSwitchKey: "shift", chinesePunctuationMode: "fullwidth", englishPunctuationMode: "halfwidth",
   smartPunctuationEnabled: true, inputScheme: "quanpin", jianpinEnabled: true, fuzzyMask: 0,
@@ -13,8 +15,8 @@ function createNative() { return new DesktopHost({
   workbenchHistory: host.params.verifiedHistory === true ? { enabled: true, ttlDays: 30, maxRecords: 1000, maxMib: 10 } : null,
   emojiCandidatesEnabled: false, candidateOrientation: "horizontal", candidateHorizontalWidth: 398,
   showPinyinInCandidates: false,
-}, paths.basePath, paths.domainPath, `${paths.appPath}/.nsh/test-data/${id}/learning`,
-  host.params.saveFailure ? paths.appPath : `${paths.appPath}/.nsh/test-data/${id}/config.json`); }
+}, paths.basePath, paths.domainPath, `${directory}/learning`,
+  host.params.saveFailure ? `${directory}/invalid/..` : `${directory}/config.json`); }
 const native = signal<DesktopHost | null>(null);
 mount(() => <View style={{ flex: 1 }}>
   <CandidateTextMeasurement />

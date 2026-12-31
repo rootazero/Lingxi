@@ -473,3 +473,44 @@ def test_acceptance_uses_frozen_readings_and_scheme_keys(scheme, fault):
     result = accuracy_matrix.assess(baseline, candidate, manifest)
     assert not result["eligible"]
     assert f"{scheme}/base/acceptance: missing or invalid paired results" in result["reasons"]
+
+
+def test_wrong_output_cannot_keep_five_wins():
+    baseline, candidate, manifest = gate_fixture()
+    cases = candidate["reports"]["xiaohe"]["base"]["acceptance"]["passes"][0]["cases"]
+    for row in cases[5:10]:
+        row["hypothesis"] = "丙"
+    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not result["eligible"]
+    assert "xiaohe/base/acceptance: missing or invalid paired results" in result["reasons"]
+
+
+@pytest.mark.parametrize("dataset", ["wiki", "lccc"])
+@pytest.mark.parametrize("fault", ["exact", "matched", "ref_chars", "output", "infinite", "nan"])
+def test_holdout_scores_must_match_output(dataset, fault):
+    baseline, candidate, manifest = gate_fixture()
+    for side in (baseline, candidate):
+        evaluation = side["reports"]["quanpin"]["base"][dataset]["passes"][0]
+        row, totals = evaluation["cases"][0], evaluation["totals"]
+        if fault == "exact":
+            row["hypothesis"] += "乙"  # All reference positions match, but the output is longer.
+        elif fault == "matched":
+            row["matched"] = totals["matched"] = 0
+        elif fault == "ref_chars":
+            row["ref_chars"] = totals["ref_chars"] = 2
+        elif fault == "output":
+            row["hypothesis"] = None
+        elif side is candidate:
+            row.update(hypothesis="丙", exact=float("inf" if fault == "infinite" else "nan"))
+    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not result["eligible"]
+    assert f"quanpin/base/{dataset}: missing or invalid paired results" in result["reasons"]
+
+
+def test_holdout_counts_unicode_scalars_and_matches_by_position():
+    baseline, candidate, manifest = gate_fixture()
+    for side in (baseline, candidate):
+        evaluation = side["reports"]["quanpin"]["base"]["wiki"]["passes"][0]
+        evaluation["cases"][0].update(reference="𠀀月星", hypothesis="𠀀星", exact=False, matched=1, ref_chars=3)
+        evaluation["totals"].update(exact=0, matched=1, ref_chars=3)
+    assert accuracy_matrix.assess(baseline, candidate, manifest)["eligible"]

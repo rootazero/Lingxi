@@ -193,15 +193,19 @@ def _check_pair(before, after, scheme, identities, dataset, mapping):
                 raise ValueError("invalid line")
             if row["status"] == "skipped" and mapping is None:
                 continue
+            reference, output = row["reference"], row["hypothesis"]
             if (row["status"] != "evaluated" or not row["typed_keys"]
-                    or type(row["ref_chars"]) is not int or type(row["matched"]) is not int
-                    or not 0 <= row["matched"] <= row["ref_chars"] or row["ref_chars"] <= 0):
-                raise ValueError("incomplete score")
+                    or not isinstance(reference, str) or not reference or not isinstance(output, str)
+                    or row["exact"] is not (reference == output)
+                    or type(row["ref_chars"]) is not int or row["ref_chars"] != len(reference)
+                    or type(row["matched"]) is not int
+                    or row["matched"] != sum(a == b for a, b in zip(reference, output))):
+                raise ValueError("incomplete or inconsistent score")
             if mapping is not None:
                 sample = mapping[row["data_row"]]
                 keys = row["canonical_keys"]
                 syllables = sample["syllables"]
-                if (row["reference"] != sample["text"] or keys["quanpin"] != "".join(syllables)
+                if (reference != sample["text"] or keys["quanpin"] != "".join(syllables)
                         or not isinstance(row["typed_keys"], str)
                         or (scheme in SCHEMES[:2] and row["typed_keys"] != keys[scheme])
                         or (scheme != "quanpin" and len(row["typed_keys"]) != 2 * len(syllables))):

@@ -40,8 +40,6 @@ pub(crate) struct L1Rows {
     header_height: i64,
     chevron_width: i64,
     vertical_item_limit: Option<usize>,
-    // The measured text widths, kept beside the clipped flow cells.
-    word_widths: Vec<i32>,
 }
 
 impl L1Rows {
@@ -144,7 +142,6 @@ pub(crate) fn pack_l1_rows(
     let content_right = width - outer - chevron_width;
     let mut rows = Vec::new();
     let mut cells = Vec::with_capacity(measures.len());
-    let mut word_widths = Vec::with_capacity(measures.len());
     let mut start = 0;
     let mut right = outer;
     let row_limit = if presentation.vertical { 1 } else { item_limit };
@@ -167,7 +164,6 @@ pub(crate) fn pack_l1_rows(
         let word_left = ordinal_right + label_gap;
         let word_right = (word_left + word_width).min(content_right - inset);
         right = word_right + inset;
-        word_widths.push(measure.word_width);
         cells.push(CellLayout {
             bounds: rect(left, 0, right, row_height),
             ordinal: rect(ordinal_left, 0, ordinal_right, row_height),
@@ -187,102 +183,32 @@ pub(crate) fn pack_l1_rows(
         header_height: i64::from(presentation.header_height.max(0)),
         chevron_width,
         vertical_item_limit: presentation.vertical.then_some(item_limit),
-        word_widths,
     })
 }
 
-/// Lays the items of one page on uniform column starts, so every row of the
-/// page starts its items on one grid. A word that does not fit into a single
-/// column spans the next one.
-///
-/// The row composition, the page ranges and the selection keep the measured
-/// flow. No candidate is compressed for the sake of the alignment: a word
-/// keeps its measured width and a row that cannot fit the grid keeps its
-/// measured placement.
-fn aligned_page_cells(packed: &L1Rows, rows: &[Range<usize>]) -> Option<Vec<CellLayout>> {
-    if rows.len() < 2 || packed.vertical_item_limit.is_some() {
-        return None;
-    }
-    let content_right = i64::from(packed.panel_width_px) - packed.outer - packed.chevron_width;
-    let content_width = content_right - packed.outer;
-    if content_width <= 0 {
-        return None;
-    }
-    // One ordinal slot for the page keeps every word of a column on one start.
-    let ordinal = rows
-        .iter()
-        .flat_map(|row| row.clone())
-        .filter_map(|index| packed.cells.get(index))
-        .map(|cell| i64::from(cell.ordinal.right - cell.ordinal.left))
-        .max()?;
-    let chrome = 2 * packed.inset + ordinal + packed.label_gap;
-    let advance = |index: usize| -> Option<i64> {
-        Some(chrome + i64::from(*packed.word_widths.get(index)?) + packed.gap)
-    };
-    // The narrowest item of the page defines the smallest column: every item
-    // then starts on a column of its own and keeps its own width.
-    let min_advance = rows
-        .iter()
-        .flat_map(|row| row.clone())
-        .filter_map(|index| advance(index))
-        .min()?;
-    let columns_of = |advance: i64, pitch: i64| -> i64 { (advance + pitch - 1) / pitch };
-    // The grid uses one pitch for the whole page; a long word spans columns.
-    let spanned = |row: &Range<usize>, pitch: i64| -> Option<i64> {
-        let mut column = 0;
-        for index in row.clone() {
-            column += columns_of(advance(index)?, pitch).max(1);
-        }
-        Some(column)
-    };
-    // The coarsest grid that still holds the most rows wins.
-    let mut best: Option<(usize, i64, i64)> = None;
-    for columns in 1..=content_width / min_advance {
-        let pitch = content_width / columns;
-        if pitch <= 0 {
-            break;
-        }
-        let grid_columns = content_width / pitch;
-        let aligned = rows
-            .iter()
-            .filter(|row| spanned(row, pitch).map_or(false, |used| used <= grid_columns))
-            .count();
-        let better = match best {
-            Some((score, _, _)) => aligned > score,
-            None => true,
+/// Expand on a shared grid without changing row membership, word widths or hit targets.
+/// Reserve the measured tail before adding space, so a long cell can miss one
+/// grid line without forcing the rest of its row off the grid.
+fn align_row(cells: &mut [CellLayout], outer: i64, right: i64, gap: i64, pitch: i64) {
+    let Some(last) = cells.last() else { return };
+    let slack = right - i64::from(last.bounds.right);
+    let mut next = outer;
+    for cell in cells {
+        let original = i64::from(cell.bounds.left);
+        let column = (next - outer + pitch - 1) / pitch;
+        let target = outer + column * pitch;
+        let left = if target <= original + slack {
+            target
+        } else {
+            next
         };
-        if better {
-            best = Some((aligned, pitch, grid_columns));
+        let shift = (left - original) as i32;
+        for area in [&mut cell.bounds, &mut cell.ordinal, &mut cell.word] {
+            area.left += shift;
+            area.right += shift;
         }
+        next = i64::from(cell.bounds.right) + gap;
     }
-    let (score, pitch, columns) = best?;
-    if score == 0 {
-        return None;
-    }
-    let mut cells = Vec::with_capacity(rows.iter().map(|row| row.len()).sum());
-    for row in rows {
-        if spanned(row, pitch).map_or(true, |used| used > columns) {
-            // The row does not fit the grid and keeps its measured flow.
-            cells.extend(packed.cells[row.clone()].iter().cloned());
-            continue;
-        }
-        let mut column = 0;
-        for index in row.clone() {
-            let word_width = i64::from(*packed.word_widths.get(index)?);
-            let span = columns_of(advance(index)?, pitch).max(1);
-            let left = packed.outer + column * pitch;
-            let ordinal_left = left + packed.inset;
-            let word_left = ordinal_left + ordinal + packed.label_gap;
-            let word_right = word_left + word_width;
-            cells.push(CellLayout {
-                bounds: rect(left, 0, word_right + packed.inset, packed.row_height),
-                ordinal: rect(ordinal_left, 0, ordinal_left + ordinal, packed.row_height),
-                word: rect(word_left, 0, word_right, packed.row_height),
-            });
-            column += span;
-        }
-    }
-    Some(cells)
 }
 
 #[derive(Clone)]
@@ -327,8 +253,9 @@ pub(crate) fn layout_measured_candidate_popup(
     let mut cells = Vec::with_capacity(page.len());
     // A page with several rows is laid out on uniform column starts; a single
     // row and the vertical layout keep the measured flow.
-    let aligned = aligned_page_cells(packed, rows);
-    let mut aligned_cursor = 0;
+    let content_right = width - packed.outer - packed.chevron_width;
+    let columns = rows.iter().map(Range::len).max()? as i64;
+    let pitch = (content_right - packed.outer + packed.gap).checked_div(columns)?;
     for (index, row) in rows.iter().enumerate() {
         let top = first_top + index as i64 * stride;
         let at_row = |bounds: RECT| {
@@ -339,19 +266,21 @@ pub(crate) fn layout_measured_candidate_popup(
                 top + packed.row_height,
             )
         };
-        let source: &[CellLayout] = match &aligned {
-            Some(aligned) => {
-                let start = aligned_cursor;
-                aligned_cursor += row.len();
-                &aligned[start..aligned_cursor]
-            }
-            None => &packed.cells[row.clone()],
-        };
-        cells.extend(source.iter().map(|cell| CellLayout {
+        let start = cells.len();
+        cells.extend(packed.cells[row.clone()].iter().map(|cell| CellLayout {
             bounds: at_row(cell.bounds),
             ordinal: at_row(cell.ordinal),
             word: at_row(cell.word),
         }));
+        if rows.len() > 1 && columns > 1 && pitch > 0 {
+            align_row(
+                &mut cells[start..],
+                packed.outer,
+                content_right,
+                packed.gap,
+                pitch,
+            );
+        }
     }
     let header = (packed.header_height > 0).then(|| {
         rect(
@@ -717,6 +646,41 @@ mod tests {
         // A single row keeps the measured flow geometry.
         let collapsed = layout_measured_candidate_popup(&rows, 0..3, anchor, screen).unwrap();
         assert_eq!(collapsed.popup.cells[1].word.left, 88);
+    }
+
+    #[test]
+    fn one_oversize_span_does_not_displace_an_alignable_tail() {
+        // 364 px including the trailing gap. Three columns of ~121 px.
+        // The second row starts with a word just too long for a single slot,
+        // but its last word still fits at the start of the third column.
+        let measures = [
+            measure(80),
+            measure(80),
+            measure(80),
+            measure(100),
+            measure(40),
+            measure(80),
+        ];
+        let rows = pack_l1_rows(
+            &measures,
+            900,
+            96,
+            Presentation::default(),
+            3,
+            ELLIPSIS_WIDTH_PX,
+        )
+        .unwrap();
+        assert_eq!(rows.rows(), &[0..3, 3..6]);
+        let page =
+            layout_measured_candidate_popup(&rows, 0..6, work(0, 20), work(900, 600)).unwrap();
+        let cells = &page.popup.cells;
+        assert_eq!(cells[2].word.left, cells[5].word.left);
+        for (cell, measure) in cells.iter().zip(&measures) {
+            assert_eq!(cell.word.right - cell.word.left, measure.word_width);
+            assert!(cell.bounds.right <= 366);
+        }
+        assert!(cells[3].bounds.right + 2 <= cells[4].bounds.left);
+        assert!(cells[4].bounds.right + 2 <= cells[5].bounds.left);
     }
 
     #[test]

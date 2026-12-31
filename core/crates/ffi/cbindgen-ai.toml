@@ -24,7 +24,7 @@ include = ["LxAiInput", "LxAiIdentity", "LxAiEvent", "LxAiResult", "LxAiEffect",
            "lx_host_l2_promotion_readiness", "lx_host_apply_l2_promotion",
            "lx_host_l2_promotion_snapshot", "lx_host_select_l2_promotion_target"]
 exclude = ["LxStatus", "LxBytes", "LxEvent", "LxPreedit", "LxCandidate", "LxFrame",
-           "LxUtilitiesFrameV1", "lx_host_utilities_v1",
+           "LxUtilitiesFrameV1", "lx_host_utilities_v1", "lx_host_utilities_v1_deferred",
            "LxAuxiliaryConfig", "LxAuxiliaryImportStats", "LxAuxiliaryView",
            "LxHostConfig", "LxSliceRequest", "LxSliceResult", "LxViewRequest", "LxHost",
            "lx_host_create", "lx_host_process", "lx_host_process_with_selection_intent",

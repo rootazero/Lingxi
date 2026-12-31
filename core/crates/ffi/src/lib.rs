@@ -80,6 +80,7 @@ pub use host::{
     lx_host_set_learning_enabled, lx_host_set_max_candidates, lx_host_set_page_size,
     lx_host_set_scheme, lx_host_set_selection_threshold, lx_host_set_statistics_day,
     lx_host_set_view, lx_host_settings, lx_host_statistics, lx_host_utilities_v1,
+    lx_host_utilities_v1_deferred,
 };
 pub use slice::SliceStore;
 pub use utilities_abi::{LX_UTILITIES_VERSION, LxUtilitiesFrameV1};

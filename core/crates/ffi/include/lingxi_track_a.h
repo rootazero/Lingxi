@@ -2139,6 +2139,19 @@ LxStatus lx_host_utilities_v1(struct lx_host *host,
                               const struct LxUtilitiesFrameV1 **out_frame);
 
 /**
+ * Process a utility input command with deferred selection learning. Finish nonzero
+ * tokens after verifying the document write. Use `lx_host_utilities_v1` for
+ * formatting or other queries while the receipt is pending.
+ * # Safety
+ * Same as `lx_host_utilities_v1`, plus a disjoint writable token output.
+ */
+LxStatus lx_host_utilities_v1_deferred(struct lx_host *host,
+                                       const uint8_t *command,
+                                       uint32_t command_len,
+                                       const struct LxUtilitiesFrameV1 **out_frame,
+                                       uint64_t *out_token);
+
+/**
  * Select a Wubi row only from its originating published frame.
  *
  * This entry never feeds the learner: it dispatches through the engine's raw

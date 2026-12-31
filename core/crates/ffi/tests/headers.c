@@ -20,6 +20,9 @@ static LxStatus (*create_distribution)(const LxHostConfig *, const LxHostDistrib
 static LxStatus (*reload_distribution)(lx_host *, const LxHostDistributionV1 *) = lx_host_reload_v1;
 static LxStatus (*process_deferred)(lx_host *, const LxEvent *, uint32_t, const LxFrame **,
                                     uint64_t *) = lx_host_process_deferred;
+static LxStatus (*utilities_deferred)(lx_host *, const uint8_t *, uint32_t,
+                                      const struct LxUtilitiesFrameV1 **,
+                                      uint64_t *) = lx_host_utilities_v1_deferred;
 static LxStatus (*finish_selection)(lx_host *, uint64_t, uint32_t) = lx_host_finish_selection;
 static LxStatus (*select_deferred)(lx_host *, const struct LxAiEvent *, uint32_t,
                                    const LxFrame **, uint64_t *) = lx_host_select_candidate_v2_deferred;

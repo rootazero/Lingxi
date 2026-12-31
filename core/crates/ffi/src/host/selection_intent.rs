@@ -96,9 +96,9 @@ impl LxHostInner {
 /// containment and frame publication. No host borrow crosses the call to it.
 /// # Safety
 /// The host is live and serially owned. Both outputs are writable and disjoint.
-pub(crate) unsafe fn deferred_entry(
+pub(crate) unsafe fn deferred_entry<Frame>(
     host: *mut LxHost,
-    out_frame: *mut *const LxFrame,
+    out_frame: *mut *const Frame,
     out_token: *mut u64,
     invoke: impl FnOnce() -> LxStatus,
 ) -> LxStatus {

@@ -607,3 +607,60 @@ fn invalid_deferred_call_preserves_write_after_stale_or_malformed_target() {
         ffi::lx_host_select_wubi_checked_deferred(host, 0, 0, 1, 2, frame, token)
     });
 }
+
+#[test]
+fn utilities_selection_waits_for_write_through_formatting_and_invalid_commands() {
+    let host = Host::new();
+    for accepted in [0, 1] {
+        host.feed("hao");
+        let select = serde_json::json!({"version":1,"command":"input","payload":{
+            "event":"select","index":host.choice("豪"),"selection_intent":"explicit"}})
+        .to_string();
+        let mut frame = ptr::null();
+        let mut token = 0;
+        assert_eq!(
+            unsafe {
+                ffi::lx_host_utilities_v1_deferred(
+                    host.raw,
+                    select.as_ptr(),
+                    select.len() as u32,
+                    &mut frame,
+                    &mut token,
+                )
+            },
+            LxStatus::Ok
+        );
+        assert_eq!(host.tick(), 0);
+        assert_ne!(token, 0);
+        let mut invalid_token = 42;
+        assert_eq!(
+            unsafe {
+                ffi::lx_host_utilities_v1_deferred(
+                    host.raw,
+                    b"{".as_ptr(),
+                    1,
+                    &mut frame,
+                    &mut invalid_token,
+                )
+            },
+            LxStatus::InvalidArgument
+        );
+        assert_eq!(invalid_token, 0);
+        assert!(frame.is_null());
+        let format = r#"{"version":1,"command":"format_commit","payload":{"text":"豪","han_latin":true,"han_digit":true,"left":null,"right":null,"policy":"eligible"}}"#;
+        assert_eq!(
+            unsafe {
+                ffi::lx_host_utilities_v1(
+                    host.raw,
+                    format.as_ptr(),
+                    format.len() as u32,
+                    &mut frame,
+                )
+            },
+            LxStatus::Ok
+        );
+        assert_eq!(host.finish(token, accepted), LxStatus::Ok);
+        assert_eq!(host.finish(token, 1), LxStatus::StaleResult);
+        assert_eq!(host.votes(), accepted as u8);
+    }
+}

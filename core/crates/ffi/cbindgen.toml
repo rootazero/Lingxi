@@ -184,7 +184,7 @@ include = [
     "lx_host_learning_statistics",
     "lx_host_dictionary_info",
     "lx_host_scheme_info",
-    "lx_host_utilities_v1",]
+    "lx_host_utilities_v1", "lx_host_utilities_v1_deferred",]
 
 # Rust 侧 `LxHost` 在 C 侧取小写下划线名 `lx_host`（与函数命名空间一致）。
 [export.rename]

@@ -3976,6 +3976,27 @@ pub unsafe extern "C" fn lx_host_utilities_v1(
     )
 }
 
+/// Process a utility input command with deferred selection learning. Finish nonzero
+/// tokens after verifying the document write. Use `lx_host_utilities_v1` for
+/// formatting or other queries while the receipt is pending.
+/// # Safety
+/// Same as `lx_host_utilities_v1`, plus a disjoint writable token output.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_utilities_v1_deferred(
+    host: *mut LxHost,
+    command: *const u8,
+    command_len: u32,
+    out_frame: *mut *const crate::utilities_abi::LxUtilitiesFrameV1,
+    out_token: *mut u64,
+) -> LxStatus {
+    // SAFETY: Both calls share the documented host and pointer contract.
+    unsafe {
+        selection_intent::deferred_entry(host, out_frame, out_token, || {
+            lx_host_utilities_v1(host, command, command_len, out_frame)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     mod auxiliary;

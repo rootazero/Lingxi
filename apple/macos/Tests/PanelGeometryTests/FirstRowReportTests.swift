@@ -256,6 +256,26 @@ final class FirstRowPanelReportTests: XCTestCase {
         XCTAssertEqual(reports.last, CandidateLayoutReport(generation: 5, firstRowCount: many))
     }
 
+    func testOnlyAnEmptyComposingBaselineReportsZero() {
+        var reports: [CandidateLayoutReport] = []
+        panel.onLayoutApplied = { reports.append($0) }
+        func display(_ generation: UInt64, text: String = "ni", start: UInt32 = 0, more: Bool = false, truncated: Bool = false) {
+            let empty = FrameSnapshot(generation: generation, sessionId: 1,
+                preedit: text.isEmpty ? [] : [.init(text: text, kind: .pending)], candidates: [], windowStart: start,
+                commit: nil, hasMore: more, truncated: truncated, persistHint: 0, error: nil)
+            panel.show(frame: empty, cursorRect: .zero, targetScreen: nil)
+        }
+        display(1, text: "")
+        display(2, start: 3)
+        display(3, more: true)
+        display(4, truncated: true)
+        XCTAssertTrue(reports.isEmpty)
+        display(5)
+        display(5)
+        display(6)
+        XCTAssertEqual(reports, [5, 6].map { CandidateLayoutReport(generation: $0, firstRowCount: 0) })
+    }
+
     func testNoReportWhenPanelHasNoCandidates() {
         var reports: [CandidateLayoutReport] = []
         panel.onLayoutApplied = { reports.append($0) }

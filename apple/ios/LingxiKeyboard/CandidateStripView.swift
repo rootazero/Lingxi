@@ -47,11 +47,12 @@ enum CandidateStripView {
         })
     }
 
-    static let markerWidth = 16.0
+    // L1 cells always reserve at least 10.5 pt of trailing padding, even before AI arrives.
+    private static let markerWidth = 10.0
 
     static func measuredWidths(items: [IOSCandidatePresentation], traits: UITraitCollection) -> [Double] {
         let font = KeyboardKeyView.font(for: traits, candidates: true)
-        return items.map { Double(($0.text as NSString).size(withAttributes: [.font: font]).width) + ($0.isAI ? markerWidth : 0) }
+        return items.map { Double(($0.text as NSString).size(withAttributes: [.font: font]).width) }
     }
 
     /// Hide only presentation pinyin; the session retains the original frame for marked and commit text.
@@ -77,11 +78,10 @@ enum CandidateStripView {
                 UIBezierPath(roundedRect: cell.highlightFrame.cgRect,
                     cornerRadius: strip.isPhoneRow ? 10 : 5).fill()
             }
-            var textFrame = cell.textFrame.cgRect
+            let textFrame = cell.textFrame.cgRect
             if cell.candidate.isAI {
-                textFrame.size.width -= markerWidth
-                KeyboardKeyView.drawSymbol("sparkle", in: CGRect(x: textFrame.maxX - 4, y: textFrame.midY - 6,
-                    width: 12, height: 12), pointSize: 10, color: .secondaryLabel)
+                KeyboardKeyView.drawSymbol("sparkle", in: CGRect(x: textFrame.maxX - markerWidth, y: textFrame.midY - 5,
+                    width: markerWidth, height: markerWidth), pointSize: 9, color: .secondaryLabel)
             }
             KeyboardKeyView.drawText(cell.candidate.text, in: textFrame,
                 font: KeyboardKeyView.font(for: traits, candidates: true), color: .label)

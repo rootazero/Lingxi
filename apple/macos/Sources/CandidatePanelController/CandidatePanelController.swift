@@ -1010,14 +1010,18 @@ public final class CandidatePanelController {
 
     /// 布局已应用后上报真实首行 L1 条数（Track B 度量）。
     ///
-    /// 只在面板可见、当前帧有候选且布局非空时上报；`(generation, count)` 未变化则
-    /// 不重复回调（Rust 侧本来就幂等，这里再去重以免每次重绘都跨桥）。
+    /// 有效组合没有 L1 时尚无单元布局，显式上报 0，避免与未度量混淆。
     private func reportLayoutApplied() {
-        guard let panel, panel.isVisible,
-              let snapshot = listView.snapshot,
-              let layout = listView.currentLayout() else { return }
-        let count = layout.firstRowCount
-        guard count > 0 else { return }
+        guard let panel, panel.isVisible, let snapshot = listView.snapshot else { return }
+        let count: UInt32
+        if snapshot.candidates.isEmpty {
+            guard snapshot.windowStart == 0, !snapshot.hasMore, !snapshot.truncated,
+                  snapshot.error == nil, !snapshot.markedText.isEmpty else { return }
+            count = 0
+        } else {
+            guard let layout = listView.currentLayout(), layout.firstRowCount > 0 else { return }
+            count = layout.firstRowCount
+        }
         let report = CandidateLayoutReport(generation: snapshot.generation, firstRowCount: count)
         guard report != lastLayoutReport else { return }
         lastLayoutReport = report

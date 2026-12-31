@@ -257,14 +257,17 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         default: try revokeCloudConfiguration(readFailure: change == "readFailure")
         }
     }
-    func aiCell() throws -> CandidateStripLayout.Cell {
+    func supplementCell() throws -> CandidateStripLayout.Cell {
         if session.aiCoordinator?.publication?.tokenIDs.isEmpty == false {
             session.aiCoordinator?.manualLookup()
             render()
         }
         // Native order keeps every L1 entry. Scroll rather than hiding originals.
         router.scroll(by: 10000); render()
-        return try #require(root.keyboardLayout?.candidateStrip.cells.first { $0.candidate.isAI })
+        return try #require(root.keyboardLayout?.candidateStrip.cells.first {
+            if case .l2 = $0.candidate.target { return $0.hitFrame.width > 0 }
+            return false
+        })
     }
 }
 
@@ -559,8 +562,12 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         try await rig.publish()
         let owner = try #require(rig.session.aiCoordinator)
         #expect(owner.promotion != nil)
-        let target = try rig.aiCell().candidate.target
-        guard case .l2 = target else { Issue.record("Expected an explicit supplement token"); return }
+        let marked = try #require(rig.root.keyboardLayout?.candidateStrip.cells.first)
+        #expect(marked.candidate.text == l1 && marked.candidate.isAI)
+        guard case .promotion = marked.candidate.target else { Issue.record("Expected the original L1 marker"); return }
+        let supplement = try rig.supplementCell()
+        #expect(supplement.candidate.text == "浩浩浩浩" && supplement.candidate.isAI)
+        let target = supplement.candidate.target
         let counters = [rig.credentials, rig.cloud.prepares, rig.cloud.starts, rig.local.calls]
         #expect(Array(counters.prefix(3)) == (gate == "cloud" ? [1, 1, 1] : [0, 0, 0]))
         switch gate {
@@ -841,6 +848,32 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         #expect(rig.controller.host.textView.text == "haohaohaohaon")
     }
 
+    @Test func automaticMarkersPreserveHitFramesAtRestAndWhileScrolled() async throws {
+        let rig = try AIRig(changes: ["l2_replacement_slots": 2]); defer { rig.close() }
+        rig.local.response = #"{"schema_version":1,"words":[{"text":"好好好好","pinyin":"hao hao hao hao","type":"exact","confidence":0.9},{"text":"浩浩浩浩","pinyin":"hao hao hao hao","type":"exact","confidence":0.9}]}"#
+        rig.controller.fixtureTraits = keyboardTraits(width: 320)
+        rig.type()
+        let original = try #require(rig.root.keyboardLayout?.candidateStrip)
+        rig.router.scroll(by: 45); rig.render()
+        let scrolled = try #require(rig.root.keyboardLayout?.candidateStrip)
+        try #require(scrolled.scrollOffset > 0)
+        try await rig.publish()
+        for baseline in [scrolled, original] {
+            for _ in 0..<2 {
+                rig.render()
+                let displayed = try #require(rig.root.keyboardLayout?.candidateStrip)
+                #expect(displayed.cells.first?.candidate.isAI == true)
+                #expect(displayed.cells.map(\.hitFrame) == baseline.cells.map(\.hitFrame))
+                #expect(displayed.cells.map(\.accessibilityFrame) == baseline.cells.map(\.accessibilityFrame))
+                #expect(displayed.scrollOffset == baseline.scrollOffset)
+            }
+            rig.router.scroll(by: -10000)
+        }
+        let first = try rig.supplementCell()
+        let repeated = try rig.supplementCell()
+        #expect(first == repeated && first.candidate.text == "浩浩浩浩")
+    }
+
     @Test(arguments: ["touch", "voiceOver"])
     func promotedAndRemainingSupplementRenderAndSelectThroughNative(_ selection: String) async throws {
         let rig = try AIRig(changes: ["l2_replacement_slots": 2]); defer { rig.close() }
@@ -896,7 +929,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         #expect(baseline.cells.filter { $0.hitFrame.width > 0 }.count > 0)
         try await rig.publish()
         #expect(rig.cloud.prepares == 0 && rig.credentials == 0)
-        let cell = try rig.aiCell()
+        let cell = try rig.supplementCell()
         #expect(cell.candidate.text == "浩浩浩浩")
         #expect(cell.candidate.identity == nil, "L2 never borrows an L1 index")
         #expect(rig.session.frame?.preedit == canonical.preedit)
@@ -908,7 +941,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         else {
             let hit: KeyboardRect
             if selection == "digit" {
-                let slot = try #require(rig.root.keyboardLayout?.candidateStrip.cells.firstIndex { $0.candidate.isAI })
+                let slot = try #require(rig.root.keyboardLayout?.candidateStrip.cells.firstIndex { $0.candidate.target == cell.candidate.target })
                 let key = try #require(rig.root.keyboardLayout?.keys.first { $0.action == .candidateSlot(slot) })
                 #expect(key.isEnabled)
                 hit = key.hitFrame
@@ -1083,7 +1116,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         // A three-syllable request keeps the follow-up wake and proves an out-of-list word.
         rig.local.response = #"{"schema_version":1,"words":[{"text":"浩浩浩","pinyin":"hao hao hao","type":"exact","confidence":0.9}]}"#
         rig.type("haohaohao"); try await rig.publish()
-        let old = try rig.aiCell()
+        let old = try rig.supplementCell()
         let point = CGPoint(x: old.hitFrame.x + 2, y: old.hitFrame.y + 2)
         let element = try #require((rig.root.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityLabel == "浩浩浩，AI 建议" })
         rig.root.beginTouch(id: 7, at: point)
@@ -1251,7 +1284,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         try await rig.publish()
         let owner = try #require(rig.session.aiCoordinator)
         let token = owner.publication?.tokenIDs
-        _ = try rig.aiCell()
+        _ = try rig.supplementCell()
         rig.router.activate(.toggle); rig.render()
         rig.router.activate(.toggle); rig.render()
         #expect(owner.publication?.tokenIDs == token)

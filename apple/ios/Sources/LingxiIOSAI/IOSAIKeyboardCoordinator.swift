@@ -57,6 +57,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     private var rankWake: IOSAIIdentity?
     private var lookupToken: UUID?
     public private(set) var visibleSupplementLimit = 0
+    public private(set) var manualSupplements = false
     public private(set) var lookupMessage: String? {
         didSet { if oldValue != lookupMessage { publicationDidChange?() } }
     }
@@ -80,7 +81,8 @@ public enum IOSAIKeyboardInvalidation: Sendable {
                 lookupMessage = lookupToken == nil ? "当前无法补查" : "正在补查"
             case 3:
                 let count = publication?.tokenIDs.count ?? 0
-                let reveal = count > visibleSupplementLimit
+                let reveal = count > 0 && !manualSupplements
+                manualSupplements = count > 0
                 visibleSupplementLimit = count
                 lookupMessage = nil
                 if reveal { publicationDidChange?() }
@@ -346,9 +348,10 @@ public enum IOSAIKeyboardInvalidation: Sendable {
                 let overlay: AIL2ValidatedOverlay
                 do { overlay = try AIL2WireCodec.decodeOverlay(effect.payload) } catch { throw .wire }
                 guard admitted(), overlay.frameGeneration == frame?.generation else { clearPublication(); continue }
+                manualSupplements = lookupToken != nil
                 visibleSupplementLimit = AIL2ValidatedOverlay.supplementLimit(
                     l1Count: overlay.appendIndex, firstRowCount: measurement?.count ?? 0,
-                    pageSize: configuration.pageSize, manual: lookupToken != nil)
+                    pageSize: configuration.pageSize, manual: manualSupplements)
                 publication = overlay
                 if let native = engine as? any IOSRustPromotionEngine {
                     do {
@@ -479,6 +482,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         promotionFrame = nil
         guard publication != nil else { return }
         publication = nil
+        manualSupplements = false
         visibleSupplementLimit = 0
         publicationDidChange?()
     }

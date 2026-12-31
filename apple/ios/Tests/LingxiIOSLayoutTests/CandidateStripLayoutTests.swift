@@ -201,3 +201,28 @@ func candidateScrollGeometry() {
 func invalidWidths(_ width: Double) {
     #expect(CandidateStripLayout.make(frame: layoutFrame(), bounds: stripBounds, measuredTextWidths: [7: width]).cells.isEmpty)
 }
+
+@Test(arguments: [false, true])
+func automaticSupplementsPreserveRightEdgeAndFitOnlyWholeWords(metadata: Bool) {
+    let source = (7..<10).map { candidate(UInt32($0)) }
+    let frame = layoutFrame(candidates: source, highlight: 7)
+    let ordinary = source.map(IOSCandidatePresentation.init)
+    let words = [1, 2].map { IOSCandidatePresentation(text: "补充", target: .l2(tokenID: UInt64($0), generation: 4), isAI: true) }
+    for spare in [0, 1, 2] {
+        let width = 3 * 65 + spare * 78 + (metadata ? 120 : 0)
+        let bounds = KeyboardRect(x: 0, y: 0, width: Double(width), height: 44)
+        let baseline = CandidateStripLayout.make(frame: frame, bounds: bounds, showsPanelEcho: metadata,
+            items: ordinary, itemTextWidths: [44, 44, 44], phone: true)
+        let actual = CandidateStripLayout.make(frame: frame, bounds: bounds, showsPanelEcho: metadata,
+            items: ordinary + words, itemTextWidths: [44, 44, 44, 57, 57], phone: true)
+        #expect(actual.toggle == nil)
+        #expect(actual.cells.prefix(3).map(\.hitFrame) == baseline.cells.map(\.hitFrame))
+        #expect(actual.cells.prefix(3).map(\.accessibilityFrame) == baseline.cells.map(\.accessibilityFrame))
+        #expect(actual.cells.count == 3 + spare)
+        #expect(actual.cells.last?.hitFrame.maxX == bounds.maxX)
+        let manual = CandidateStripLayout.make(frame: frame, bounds: bounds, scrollOffset: 1000, showsPanelEcho: metadata,
+            items: ordinary + words, itemTextWidths: [44, 44, 44, 57, 57], phone: true, manualSupplements: true)
+        #expect(manual.cells.map(\.candidate) == ordinary + words)
+        #expect(manual.cells.last?.hitFrame.width == 78)
+    }
+}

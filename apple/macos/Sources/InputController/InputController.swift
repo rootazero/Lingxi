@@ -3747,8 +3747,11 @@ public final class InputController: IMKInputController {
             // 拒绝 / 未安装：保留已通过的 L1 帧，只记录被拒的 promote view。
             rejectedPromotion = bridge?.promotionView(generation: overlay.frameGeneration)
         }
+        let panel = self.panel
+        let focusedPayload = validatedL2Overlay == overlay ? supplementFocus.flatMap { index in
+            MainActor.assumeIsolated { panel.l2SelectionPayload(at: index) }
+        } : nil
         validatedL2Overlay = overlay
-        clearSupplementFocus()
         let promoted = applied.flatMap(Self.promotionPromotedSlot(in:))
         var supplements = Self.l2Supplements(for: overlay,
                                             excludingPromotedToken: promoted?.tokenID,
@@ -3758,7 +3761,6 @@ public final class InputController: IMKInputController {
                 l2FeedbackCandidate($0.tokenID, in: overlay)
             })
         }
-        let panel = self.panel
         if applied != nil {
             // 主投影已安装：再按当前**已绘制首行**文字去重（只去重，不改普通 overlay 语义）。
             let drawnFirstRow = MainActor.assumeIsolated { () -> Set<String> in
@@ -3781,6 +3783,15 @@ public final class InputController: IMKInputController {
             return panel.l2Supplements.enumerated().compactMap { index, candidate in
                 panel.l2SelectionPayload(at: index) == nil ? nil : candidate
             }
+        }
+        if let focusedPayload {
+            supplementFocus = MainActor.assumeIsolated {
+                let index = panel.l2Supplements.indices.first { panel.l2SelectionPayload(at: $0) == focusedPayload }
+                panel.setL2Highlight(index)
+                return index
+            }
+        } else {
+            clearSupplementFocus()
         }
         if let client = hostContext.sync({ session?.client }),
            let context = l2FeedbackContext(client: client) {
@@ -4557,10 +4568,13 @@ public final class InputController: IMKInputController {
             }
             hostContext.sync {
                 navigation?.hide()
+                // hide() advances the revision. The empty snapshot still authenticates L2 clicks.
+                lastAppliedCandidateRevision = navigation?.candidateRevision ?? 0
                 hasAcceptedCandidates = false
             }
+            let visible = visibleSnapshot(frame: frame, indices: [])
             MainActor.assumeIsolated {
-                panel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor))
+                panel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor), visible: visible)
                 // 清掉更早 Shift ASCII overlay 可能残留的英文槽；云端 L2 补充槽不受影响。
                 panel.setEnglishSupplements([])
                 panel.setLeadEnglish(nil)

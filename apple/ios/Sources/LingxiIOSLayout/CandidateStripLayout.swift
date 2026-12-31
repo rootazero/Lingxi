@@ -34,7 +34,8 @@ public struct CandidateStripLayout: Equatable, Sendable {
         frame: IOSFrame, bounds: KeyboardRect, contentSize: KeyboardTraits.ContentSize = .large,
         expanded: Bool = false, measuredTextWidths: [UInt32: Double] = [:], scrollOffset: Double = 0,
         showsDiagnostic: Bool = false, showsPanelEcho: Bool = false, wideDiagnostic: Bool = false,
-        items: [IOSCandidatePresentation]? = nil, itemTextWidths: [Double]? = nil, phone: Bool = false
+        items: [IOSCandidatePresentation]? = nil, itemTextWidths: [Double]? = nil, phone: Bool = false,
+        manualSupplements: Bool = false
     ) -> CandidateStripLayout {
         let phoneRow = phone && !expanded
         guard [bounds.x, bounds.y, bounds.width, bounds.height].allSatisfy(\.isFinite),
@@ -44,22 +45,37 @@ public struct CandidateStripLayout: Equatable, Sendable {
                 contentHeight: 0, scrollOffset: 0, cells: [], toggle: nil, pageControls: [])
         }
         let fallback: Double = switch contentSize { case .small: 120; case .large: 136; case .accessibility: 184 }
-        let candidates = items ?? frame.candidates.map(IOSCandidatePresentation.init)
-        let widths = candidates.enumerated().map { index, item in
+        var candidates = items ?? frame.candidates.map(IOSCandidatePresentation.init)
+        var widths = candidates.enumerated().map { index, item in
             let measured = itemTextWidths.flatMap { $0.indices.contains(index) ? $0[index] : nil }
                 ?? item.absoluteIndex.flatMap { measuredTextWidths[$0] }
             // Measured iPhone row: 20pt CJK text occupies a 41pt cell. Expanded
             // panels and iPad retain their existing sizing until measured separately.
             return measured.map { max(phoneRow && contentSize != .accessibility ? 41 : 64, $0 + (phoneRow ? 21 : 24)) } ?? fallback
         }
-        let total = widths.reduce(0, +)
         // Up to two lines of bounded host summaries. Combined states use eight 18pt
         // glyphs per line; retain the echo and at least 64pt of candidate viewport.
         let metadata = (showsDiagnostic || showsPanelEcho) && bounds.width >= 228 && bounds.height >= 44
         let requestedStatusWidth = wideDiagnostic ? 172.0 : 120.0
         let both = showsDiagnostic && showsPanelEcho
         let requestedMetadataWidth = both ? 216 : (showsDiagnostic ? requestedStatusWidth : 120)
-        let showsToggle = !candidates.isEmpty && (expanded || frame.hasMore || total + (metadata ? requestedMetadataWidth : 0) > bounds.width)
+        // Automatic words must fit in the original row. A new toggle alone would take
+        // 44 points from L1. Explicit lookup may instead grow the scrollable content.
+        let metadataSpace = metadata ? requestedMetadataWidth : 0
+        let l1Count = frame.candidates.count
+        if !manualSupplements, l1Count > 0, candidates.count > l1Count {
+            let available = bounds.width - metadataSpace - (frame.hasMore || expanded ? 44 : 0)
+            var used = widths.prefix(l1Count).reduce(0, +)
+            var end = l1Count
+            while end < candidates.count, used + widths[end] <= available {
+                used += widths[end]
+                end += 1
+            }
+            candidates.removeSubrange(end...)
+            widths.removeSubrange(end...)
+        }
+        let total = widths.reduce(0, +)
+        let showsToggle = !candidates.isEmpty && (expanded || frame.hasMore || total + metadataSpace > bounds.width)
         let viewportWidth = bounds.width - (showsToggle ? 44 : 0)
         let metadataWidth = expanded ? viewportWidth : min(requestedMetadataWidth, viewportWidth - 64)
         let diagnosticWidth = both ? min(requestedStatusWidth, metadataWidth - 44) : metadataWidth

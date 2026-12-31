@@ -25,7 +25,7 @@ public struct KeyboardLayout: Equatable, Sendable {
         inputState: KeyboardInputState = .init(), literalPolicy: KeyboardLiteralPolicySnapshot = .init(),
         textEnabled: Bool = true, revealHighlight: Bool = false, showsDiagnostic: Bool = false, showsPanelEcho: Bool = false,
         wideDiagnostic: Bool = false, candidateItems: [IOSCandidatePresentation]? = nil,
-        candidateItemWidths: [Double]? = nil, spaceLabel: String = "拼",
+        candidateItemWidths: [Double]? = nil, manualSupplements: Bool = false, spaceLabel: String = "拼",
         scheme: IOSInputScheme = .quanpin, pinyinScrollOffset: Double = 0
     ) -> KeyboardLayout {
         let bounds = traits.usableBounds ?? .zero
@@ -66,7 +66,7 @@ public struct KeyboardLayout: Equatable, Sendable {
         let strip = CandidateStripLayout.make(frame: frame, bounds: stripBounds, contentSize: traits.contentSize,
             expanded: expanded, measuredTextWidths: candidateTextWidths, scrollOffset: candidateScrollOffset,
             showsDiagnostic: showsDiagnostic, showsPanelEcho: showsPanelEcho, wideDiagnostic: wideDiagnostic,
-            items: candidateItems, itemTextWidths: candidateItemWidths, phone: phone)
+            items: candidateItems, itemTextWidths: candidateItemWidths, phone: phone, manualSupplements: manualSupplements)
         let revealed: CandidateStripLayout
         if revealHighlight, let cell = strip.cells.first(where: { $0.isHighlighted }) {
             let delta: Double
@@ -80,12 +80,12 @@ public struct KeyboardLayout: Equatable, Sendable {
             revealed = CandidateStripLayout.make(frame: frame, bounds: stripBounds, contentSize: traits.contentSize,
                 expanded: expanded, measuredTextWidths: candidateTextWidths, scrollOffset: strip.scrollOffset + delta,
                 showsDiagnostic: showsDiagnostic, showsPanelEcho: showsPanelEcho, wideDiagnostic: wideDiagnostic,
-                items: candidateItems, itemTextWidths: candidateItemWidths, phone: phone)
+                items: candidateItems, itemTextWidths: candidateItemWidths, phone: phone, manualSupplements: manualSupplements)
         } else { revealed = strip }
         return KeyboardLayout(mode: mode, traits: traits, usableBounds: bounds,
-            rows: rows.map { $0.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: candidateItems?.count, spaceLabel: spaceLabel, auxiliaryAdmissible: literalPolicy.engineKeys.contains(frame.auxiliary.trigger)) } },
-            bottomActions: bottom.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: candidateItems?.count, spaceLabel: spaceLabel, auxiliaryAdmissible: literalPolicy.engineKeys.contains(frame.auxiliary.trigger)) },
-            pinyinChoiceKeys: choiceKeys.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: candidateItems?.count, spaceLabel: spaceLabel, auxiliaryAdmissible: false) },
+            rows: rows.map { $0.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: revealed.cells.count, spaceLabel: spaceLabel, auxiliaryAdmissible: literalPolicy.engineKeys.contains(frame.auxiliary.trigger)) } },
+            bottomActions: bottom.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: revealed.cells.count, spaceLabel: spaceLabel, auxiliaryAdmissible: literalPolicy.engineKeys.contains(frame.auxiliary.trigger)) },
+            pinyinChoiceKeys: choiceKeys.map { KeyboardGeometry.decorate($0, state: inputState, frame: frame, textEnabled: textEnabled, mode: mode, candidateCount: revealed.cells.count, spaceLabel: spaceLabel, auxiliaryAdmissible: false) },
             candidateStrip: revealed)
     }
 

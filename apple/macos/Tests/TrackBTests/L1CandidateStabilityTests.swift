@@ -1,5 +1,6 @@
 import LearningTestSupport
 import AppKit
+@testable import CandidatePanelController
 import Foundation
 import HostSupport
 @testable import InputController
@@ -9,6 +10,36 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct L1CandidateStabilityTests {
+    @Test func repeatedManualLookupPreservesFocusedTokenAndSpace() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("fixture.tsv")
+        try "我倪\two ni\t8000\n你\tni\t9000\n".write(to: path, atomically: true, encoding: .utf8)
+        let h = try supplementHarness(dictionaryPath: path.path)
+        defer { cleanup(h) }
+        h.type("ni")
+        let before = try #require(h.panel.currentFrame)
+        try #require(before.candidates.map(\.text) == ["你"])
+        let frames = try #require(h.panel.listView.currentLayout()).cells.map(\.frame)
+        try #require(try h.coordinator.manualLookup())
+        await h.settle { h.panel.l2Supplements.count == 1 }
+        let payload = try #require(h.panel.l2SelectionPayload(at: 0))
+        #expect(h.panel.currentFrame?.candidates == before.candidates)
+        #expect(h.panel.listView.currentLayout()?.cells.map(\.frame) == frames)
+        let tab = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 1,
+            windowNumber: 0, context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
+        #expect(h.controller.handle(tab, client: h.client))
+        try #require(h.controller.supplementFocus == 0)
+        for _ in 0..<2 {
+            #expect(try h.coordinator.manualLookup())
+            #expect(h.controller.supplementFocus == 0)
+            #expect(h.panel.l2SelectionPayload(at: 0) == payload)
+        }
+        h.type(" ")
+        #expect(h.client.insertions == ["倪"])
+    }
+
     @Test func l1NavigationKeepsPublishedSupplementAndItsCanonicalIdentity() async throws {
         let h = try await published()
         defer { cleanup(h) }
@@ -144,14 +175,19 @@ struct L1CandidateStabilityTests {
         #expect(rows.isEmpty)
     }
 
-    private func published() async throws -> CloudL2HostHarness {
+    private func supplementHarness(dictionaryPath: String? = nil) throws -> CloudL2HostHarness {
         let response = #"{"schema_version":1,"words":[{"text":"倪","pinyin":"ni","type":"exact","confidence":0.9}]}"#
         let body = try JSONSerialization.data(withJSONObject: ["choices": [[
             "index": 0, "finish_reason": "stop", "message": ["role": "assistant", "content": response]
         ]]])
-        let h = try CloudL2HostHarness(settings: L2Settings(aiMasterEnabled: true, l2Enabled: true,
+        return try CloudL2HostHarness(settings: L2Settings(aiMasterEnabled: true, l2Enabled: true,
             provider: .cloud, l2AssociationEnabled: false, l2ReplacementSlots: 1),
-            consent: CloudL2Fixtures.consent, behavior: .respond(status: 200, body: body), seed: false, selectionThreshold: 2)
+            consent: CloudL2Fixtures.consent, behavior: .respond(status: 200, body: body), seed: false,
+            dictionaryPath: dictionaryPath, selectionThreshold: 2)
+    }
+
+    private func published() async throws -> CloudL2HostHarness {
+        let h = try supplementHarness()
         h.type("ni"); h.wake()
         await h.settle { h.panel.l2Supplements.count == 1 }
         #expect(h.panel.l2Supplements.count == 1)

@@ -141,6 +141,12 @@ def _eval_report(root, group, config, dataset, scheme, lingxi, corpus):
         raise ValueError(f"unexpected dataset in {report.name}")
     if value["scheme"] != scheme or bool(value["domain"]) != (config == "both"):
         raise ValueError(f"unexpected scheme or dictionary configuration in {report.name}")
+    expected = {"dict": directory / "out/base.lx"}
+    if config == "both":
+        expected["domain"] = directory / "out/domain.lx"
+    for key, path in expected.items():
+        if not isinstance(value.get(key), str) or Path(value[key]).resolve() != path.resolve():
+            raise ValueError(f"unexpected {key} dictionary path in {report}")
     return value
 
 

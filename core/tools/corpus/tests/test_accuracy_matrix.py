@@ -124,7 +124,7 @@ def test_ablation_matrix_runs_and_reuses_all_pairs(tmp_path, monkeypatch):
                    status="evaluated", exact=True, matched=1, ref_chars=1, reason=None)
         totals = dict(evaluated=1, skipped=0, exact=1, matched=1, ref_chars=1)
         result = dict(schema_version=1, scheme=scheme, set=str(source), set_sha256="b" * 64, learning_mode="none",
-                      engine_config={}, domain=str(arg("--domain")) if "--domain" in args else None,
+                      engine_config={}, dict=str(arg("--dict")), domain=str(arg("--domain")) if "--domain" in args else None,
                       passes=[dict(kind="eval", cases=[row], totals=totals)])
         calls[-1].write_text(json.dumps(result))
 
@@ -145,3 +145,16 @@ def test_ablation_matrix_runs_and_reuses_all_pairs(tmp_path, monkeypatch):
     calls[0].unlink()
     with pytest.raises(FileNotFoundError):
         accuracy_matrix.ablation(tmp_path)
+
+
+@pytest.mark.parametrize("key", ["dict", "domain"])
+def test_ablation_rejects_misplaced_group_report(tmp_path, key):
+    group = tmp_path / "name"
+    report = group / "eval/both-hand-quanpin.json"
+    report.parent.mkdir(parents=True)
+    value = {"set": "hand-200.tsv", "scheme": "quanpin", "dict": str(group / "out/base.lx"),
+             "domain": str(group / "out/domain.lx")}
+    value[key] = str(tmp_path / "control/out" / Path(value[key]).name)
+    report.write_text(json.dumps(value))
+    with pytest.raises(ValueError, match="dictionary path"):
+        accuracy_matrix._eval_report(tmp_path, "name", "both", "hand", "quanpin", None, None)

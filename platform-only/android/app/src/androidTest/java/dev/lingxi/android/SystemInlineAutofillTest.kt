@@ -1,11 +1,22 @@
 package dev.lingxi.android
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Rect
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.ResultReceiver
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
+import android.widget.TextView
 import android.widget.inline.InlineContentView
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
@@ -79,15 +90,59 @@ class SystemInlineAutofillTest {
 
     private fun openEditorWithSuggestion(reloadDuringRequest: Boolean = false): Rect {
         // Start a new Autofill session so each transition begins with a real, visible suggestion.
-        shell("am start -W -S -n $editor/.TestEditorActivity")
-        focus("First editor")
-        if (reloadDuringRequest) {
-            // Reproduce engine == null with a paired request even when the initial load was fast.
-            LingxiResources.store(instrumentation.targetContext.filesDir).resourcesChanged()
+        // Hold the real response in the separate test service until the IME is ready.
+        val context = instrumentation.targetContext
+        val pending = CompletableFuture<ResultReceiver>()
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra<ResultReceiver>(SyntheticAutofillService.RELEASE)?.let(pending::complete)
+            }
+        }
+        val filter = IntentFilter(SyntheticAutofillService.FILL_READY)
+        if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+        else context.registerReceiver(receiver, filter)
+        try {
+            shell("am start -W -S -n $editor/.TestEditorActivity")
+            focus("First editor")
+            val release = pending.get(5, TimeUnit.SECONDS)
+            if (reloadDuringRequest) reloadAndObserveLoading()
+            await("Dictionary not ready for inline response") {
+                var ready = false
+                instrumentation.runOnMainSync {
+                    ready = keyboardContainsLabel("") && !keyboardContainsLabel("正在加载词库…") &&
+                        !keyboardContainsLabel("打开设置安装基础词库")
+                }
+                ready
+            }
+            check(suggestionBounds() == null) { "Autofill response arrived before release" }
+            release.send(1, null)
+        } finally {
+            context.unregisterReceiver(receiver)
         }
         await("No system InlineContentView attached to Lingxi's keyboard") { suggestionBounds() != null }
         device.waitForIdle()
         return checkNotNull(suggestionBounds())
+    }
+
+    private fun keyboardContainsLabel(label: String): Boolean {
+        fun visit(view: View, keyboard: Boolean): Boolean {
+            if (keyboard && view is TextView && view.text.toString() == label) return true
+            return view is ViewGroup && (0 until view.childCount).any {
+                visit(view.getChildAt(it), keyboard || view is KeyboardView)
+            }
+        }
+        return WindowInspector.getGlobalWindowViews().any { visit(it, false) }
+    }
+
+    private fun reloadAndObserveLoading() {
+        val observed = CompletableFuture<Boolean>()
+        instrumentation.runOnMainSync {
+            // Queue the check immediately after settingsChanged, before its load can post completion.
+            LingxiResources.store(instrumentation.targetContext.filesDir).resourcesChanged()
+            Handler(Looper.getMainLooper()).post { observed.complete(keyboardContainsLabel("正在加载词库…")) }
+        }
+        check(observed.get(5, TimeUnit.SECONDS)) { "Reload was not observed" }
     }
 
     private fun focus(label: String) {

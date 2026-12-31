@@ -7,7 +7,9 @@ import android.app.slice.SliceSpec;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.CancellationSignal;
+import android.os.ResultReceiver;
 import android.os.Handler;
 import android.os.Looper;
 import android.service.autofill.AutofillService;
@@ -31,16 +33,31 @@ import java.util.List;
 @SuppressWarnings("deprecation")
 public final class SyntheticAutofillService extends AutofillService {
     static final String EDITOR = "dev.lingxi.testeditor";
+    static final String FILL_READY = "dev.lingxi.android.test.FILL_READY";
+    static final String RELEASE = "release";
     static final String VALUE = "lingxi-qa-42";
 
     @Override public void onFillRequest(FillRequest request, CancellationSignal cancellation,
                                         FillCallback callback) {
         if (cancellation.isCanceled()) return;
         FillResponse response = Build.VERSION.SDK_INT >= 30 ? responseFor(request) : null;
-        // Return after the cold dictionary load, without restarting the editor or requesting again.
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            if (!cancellation.isCanceled()) callback.onSuccess(response);
-        }, 1500);
+        if (response == null) {
+            callback.onSuccess(null);
+            return;
+        }
+        // The instrumentation and this service run in separate processes. Give the
+        // test one release handle for this request only, without sending field data.
+        ResultReceiver release = new ResultReceiver(new Handler(Looper.getMainLooper())) {
+            private boolean delivered;
+
+            @Override protected void onReceiveResult(int resultCode, Bundle data) {
+                if (delivered || cancellation.isCanceled()) return;
+                delivered = true;
+                callback.onSuccess(response);
+            }
+        };
+        sendBroadcast(new Intent(FILL_READY).setPackage("dev.lingxi.android")
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra(RELEASE, release));
     }
 
     private FillResponse responseFor(FillRequest request) {

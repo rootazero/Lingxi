@@ -1,4 +1,4 @@
-use crate::config::{Config, Tree};
+use crate::config::{Config, INVALID_TRIGGER, Tree, valid_trigger};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -84,6 +84,11 @@ impl Settings {
                 ));
             }
             values.insert(key.clone(), field.encode(value)?);
+        }
+        if self.value("AuxiliaryEnabled") == "True"
+            && !valid_trigger(&self.value("AuxiliaryTrigger"))
+        {
+            return Err(INVALID_TRIGGER.into());
         }
         Ok(values)
     }

@@ -71,6 +71,7 @@ fn malformed_descriptions_fail_closed() {
     groups[0].1[4].4.clear();
     let cfg = decode(&(values.clone(), groups.clone()).to_variant()).unwrap();
     assert!(!cfg.fields["AuxiliaryTable"].editable());
+    assert!(cfg.warning().unwrap().contains("无法确认码表"));
     groups[0].1[1].1 = "Unsupported".into();
     assert!(
         !decode(&(values.clone(), groups.clone()).to_variant())
@@ -80,6 +81,52 @@ fn malformed_descriptions_fail_closed() {
     );
     groups.clear();
     assert!(decode(&(values, groups).to_variant()).is_err());
+}
+
+#[test]
+fn unrecognized_voice_key_type_is_preserved_verbatim() {
+    let (values, mut groups) = reply().get::<Reply>().unwrap();
+    groups[0].1[0].1 = "FutureKeyType".into();
+    let mut values = values.get::<Tree>().unwrap();
+    values.insert("VoiceKey".into(), "opaque".to_variant());
+    let config = decode(&(values.to_variant(), groups).to_variant()).unwrap();
+    assert!(!config.fields["VoiceKey"].editable());
+    assert!(config.matches(&values));
+}
+
+#[test]
+fn malformed_config_trees_return_errors() {
+    let (values, groups) = reply().get::<Reply>().unwrap();
+    let wrong_type = ["Alt+V"].to_variant();
+    let mut tree = values.get::<Tree>().unwrap();
+    tree.insert("VoiceKey".into(), wrong_type.clone());
+    assert!(decode(&(tree.to_variant(), &groups).to_variant()).is_err());
+    assert!(decode(&(wrong_type.clone(), &groups).to_variant()).is_err());
+    assert!(decode(&(values.clone(), vec!["wrong group"]).to_variant()).is_err());
+    for name in ["Enum", "EnumI18n"] {
+        let mut bad = groups.clone();
+        bad[0].1[4].4.insert(name.into(), wrong_type.clone());
+        assert!(decode(&(values.clone(), bad).to_variant()).is_err());
+    }
+}
+
+#[test]
+fn shortcut_readback_uses_indices_instead_of_dictionary_order() {
+    use gio::glib::variant::DictEntry;
+    let expected = config().values;
+    let reversed = [
+        DictEntry::new("1", "Control+V".to_variant()),
+        DictEntry::new("0", "Alt+V".to_variant()),
+    ]
+    .to_variant();
+    assert_ne!(reversed, expected["VoiceKey"]);
+    let (_, groups) = reply().get::<Reply>().unwrap();
+    let mut actual = expected.clone();
+    actual.insert("VoiceKey".into(), reversed);
+    let after = decode(&(actual.to_variant(), groups).to_variant()).unwrap();
+    assert!(after.matches(&expected));
+    actual.insert("VoiceKey".into(), numbered(&["Control+V", "Alt+V"]));
+    assert!(!after.matches(&actual));
 }
 
 #[test]
@@ -100,7 +147,7 @@ fn shortcuts_keep_numeric_order_and_allow_empty_list() {
 }
 
 #[test]
-fn triggers_match_plugin_and_only_edits_are_validated() {
+fn triggers_match_plugin_and_enabled_settings_require_a_valid_key() {
     for c in 0u8..=127 {
         assert_eq!(
             valid_trigger(&(c as char).to_string()),
@@ -113,6 +160,8 @@ fn triggers_match_plugin_and_only_edits_are_validated() {
     let mut settings = Settings::default();
     settings.read(with("AuxiliaryTrigger", "a"));
     settings.edit("VoiceHelper", "/other");
+    assert!(!settings.can_save());
+    settings.edit("AuxiliaryEnabled", "False");
     assert_eq!(
         settings.plan().unwrap()["AuxiliaryTrigger"],
         "a".to_variant()
@@ -121,11 +170,94 @@ fn triggers_match_plugin_and_only_edits_are_validated() {
     assert!(settings.plan().is_err());
 }
 
+#[test]
+fn disabled_legacy_key_is_preserved_until_enabling() {
+    let (_, groups) = reply().get::<Reply>().unwrap();
+    let mut values = with("AuxiliaryTrigger", "a").values;
+    values.insert("AuxiliaryEnabled".into(), "False".to_variant());
+    let mut settings = Settings::default();
+    settings.read(decode(&(values.to_variant(), groups).to_variant()).unwrap());
+    settings.edit("VoiceHelper", "/other");
+    assert_eq!(
+        settings.plan().unwrap()["AuxiliaryTrigger"],
+        "a".to_variant()
+    );
+    settings.edit("AuxiliaryEnabled", "True");
+    assert!(settings.plan().is_err());
+    settings.edit("AuxiliaryTrigger", "!");
+    assert!(settings.can_save());
+}
+
 fn with(key: &str, value: &str) -> Config {
     let (values, groups) = reply().get::<Reply>().unwrap();
     let mut values = values.get::<Tree>().unwrap();
     values.insert(key.to_owned(), value.to_variant());
     decode(&(values.to_variant(), groups).to_variant()).unwrap()
+}
+
+#[test]
+fn settings_window_refocus_requests_a_read() {
+    use nsh_core::{
+        ApproxTextEngine, Bounds, Command, Core, EventKind, EventPayload, MountItem,
+        desktop::{DesktopCommand, WindowEvent, WindowMode, WindowPlacement, WindowState},
+        element::{Environment, Root},
+        geometry::point,
+        platform::Os,
+        prelude::*,
+    };
+    use std::cell::Cell;
+
+    thread_local! {
+        static READS: Cell<u32> = const { Cell::new(0) };
+    }
+    #[component]
+    fn TestSettings() -> impl IntoElement {
+        crate::ui::settings_app(|_, save| {
+            assert!(!save);
+            READS.set(READS.get() + 1);
+        })
+    }
+
+    let viewport = size(px(520.), px(640.));
+    let mut core = Core::new(ApproxTextEngine, viewport);
+    core.set_environment(Environment {
+        os: Os::Linux,
+        ..Default::default()
+    });
+    core.mount_root(&Root::of::<TestSettings>());
+    let batch = core.commit().unwrap();
+    let id = batch
+        .items
+        .iter()
+        .find_map(|item| match item {
+            MountItem::Command {
+                id,
+                command: Command::Desktop(command),
+            } if matches!(&**command, DesktopCommand::OpenWindow(open) if open.options.id == "main") => {
+                Some(*id)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let bounds = Bounds::new(point(px(0.), px(0.)), viewport);
+    let mut state = WindowState::new(bounds, WindowPlacement::new(WindowMode::Normal, bounds));
+    for (focused, reads) in [
+        (true, 1),
+        (false, 1),
+        (true, 2),
+        (true, 2),
+        (false, 2),
+        (true, 3),
+    ] {
+        state.focused = focused;
+        let event = WindowEvent::State(Box::new(state));
+        core.component_event(
+            id,
+            EventKind::Window,
+            &EventPayload::Window(Box::new(event)),
+        );
+        assert_eq!(READS.get(), reads);
+    }
 }
 
 #[test]
@@ -160,9 +292,13 @@ fn merge_preserves_unknown_subtrees_and_blocks_conflicts_until_cancel() {
 
 #[test]
 fn missing_and_unavailable_tables_are_kept_and_explained() {
-    for id in ["missing", "download", ""] {
+    for (id, warning) in [
+        ("missing", "码表缺失或未下载"),
+        ("download", "码表缺失或未下载"),
+        ("", "未选择码表"),
+    ] {
         let config = with("AuxiliaryTable", id);
-        assert!(config.warning().is_some());
+        assert!(config.warning().unwrap().contains(warning));
         assert!(
             config.fields["AuxiliaryTable"]
                 .choices
@@ -174,7 +310,8 @@ fn missing_and_unavailable_tables_are_kept_and_explained() {
         settings.edit("VoiceHelper", "/new");
         assert_eq!(settings.plan().unwrap()["AuxiliaryTable"], id.to_variant());
     }
-    assert!(config().warning().is_none());
+    assert!(config().warning().unwrap().contains("无法确认码表"));
+    assert!(with("AuxiliaryEnabled", "False").warning().is_none());
 }
 
 #[test]
@@ -335,14 +472,30 @@ fn isolated_gio_exchange_reads_merges_writes_and_checks_once() {
         assert_eq!(values.borrow()["AuxiliaryTrigger"], "-".to_variant());
         assert_eq!(values.borrow()["Future"], numbered(&["unknown"]));
         settings.edit("VoiceHelper", "/mine");
+        assert!(settings.can_save());
+        values
+            .borrow_mut()
+            .insert("AuxiliaryTrigger".into(), "a".to_variant());
+        assert!(sync_settings(&client, &mut settings, true).await.is_err());
+        assert_eq!(settings.value("VoiceHelper"), "/mine");
+        assert_eq!(values.borrow()["VoiceHelper"], "/new".to_variant());
+        values
+            .borrow_mut()
+            .insert("AuxiliaryTrigger".into(), "-".to_variant());
         values
             .borrow_mut()
             .insert("VoiceHelper".into(), "/theirs".to_variant());
         assert!(sync_settings(&client, &mut settings, true).await.is_err());
         assert_eq!(
             *calls.borrow(),
-            ["GetConfig", "SetConfig", "GetConfig", "GetConfig"]
-                .map(|method| (method.to_string(), CONFIG_URI.to_string()))
+            [
+                "GetConfig",
+                "SetConfig",
+                "GetConfig",
+                "GetConfig",
+                "GetConfig"
+            ]
+            .map(|method| (method.to_string(), CONFIG_URI.to_string()))
         );
         server.unregister_object(registration).unwrap();
         client.close_future().await.unwrap();

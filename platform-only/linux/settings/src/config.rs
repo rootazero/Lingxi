@@ -47,9 +47,7 @@ impl Field {
                 }
                 Ok(keys.to_variant())
             }
-            Kind::Trigger if !valid_trigger(value) => {
-                Err("触发键须是一个 ASCII 标点，且不能是 '".into())
-            }
+            Kind::Trigger if !valid_trigger(value) => Err(INVALID_TRIGGER.into()),
             Kind::Switch if !matches!(value, "True" | "False") => Err("启用状态无效".into()),
             Kind::Table if !self.choices.iter().any(|(id, _)| id == value) => {
                 Err("码表列表已变化，请重新选择".into())
@@ -60,29 +58,45 @@ impl Field {
     }
 }
 
+pub const INVALID_TRIGGER: &str = "触发键须是一个 ASCII 标点，且不能是 '";
+
 pub fn valid_trigger(value: &str) -> bool {
     matches!(value.as_bytes(), [byte] if byte.is_ascii_punctuation() && *byte != b'\'')
 }
 
+// GLib's map decoder assumes every child of a container is a dictionary entry.
+fn tree(value: &Variant) -> Option<Tree> {
+    if !value.is::<Tree>() {
+        return None;
+    }
+    value.get::<Tree>()
+}
+
 // RawConfig lists are dictionaries indexed by decimal strings, not arrays.
 fn numbered(value: &Variant) -> Option<Vec<String>> {
-    if value.str() == Some("") {
-        return Some(Vec::new());
-    }
-    let map = value.get::<Tree>()?;
+    let map = tree(value)?;
     (0..map.len())
         .map(|n| map.get(&n.to_string())?.get::<String>())
         .collect()
 }
 
-fn choices(properties: &Tree, selected: &str) -> Vec<(String, String)> {
-    let Some(ids) = properties.get("Enum").and_then(numbered) else {
-        return Vec::new();
+// An empty List|Key can come back as a RawConfig leaf.
+fn shortcuts(value: &Variant) -> Option<Vec<String>> {
+    if value.is::<String>() && value.str() == Some("") {
+        return Some(Vec::new());
+    }
+    numbered(value)
+}
+
+fn choices(properties: &Tree, selected: &str) -> Option<Vec<(String, String)>> {
+    let Some(ids) = properties.get("Enum") else {
+        return Some(Vec::new());
     };
-    let labels = properties
-        .get("EnumI18n")
-        .and_then(numbered)
-        .unwrap_or_default();
+    let ids = numbered(ids)?;
+    let labels = match properties.get("EnumI18n") {
+        Some(labels) => numbered(labels)?,
+        None => Vec::new(),
+    };
     let mut result = Vec::new();
     for (index, id) in ids.into_iter().enumerate() {
         let label = labels.get(index).unwrap_or(&id).clone();
@@ -91,13 +105,16 @@ fn choices(properties: &Tree, selected: &str) -> Vec<(String, String)> {
     if !result.is_empty() && !result.iter().any(|(id, _)| id == selected) {
         result.push((selected.to_owned(), format!("{selected}（缺失）")));
     }
-    result
+    Some(result)
 }
 
 pub fn decode(body: &Variant) -> Result<Config, String> {
     let invalid = "无法识别 fcitx5 的配置说明，请使用 fcitx5-configtool";
+    if !body.is::<Reply>() {
+        return Err(invalid.into());
+    }
     let (raw, groups) = body.get::<Reply>().ok_or(invalid)?;
-    let values = raw.get::<Tree>().ok_or(invalid)?;
+    let values = tree(&raw).ok_or(invalid)?;
     let (_, options) = groups
         .into_iter()
         .find(|(_, options)| options.iter().any(|option| option.0 == "VoiceKey"))
@@ -114,12 +131,12 @@ pub fn decode(body: &Variant) -> Result<Config, String> {
             _ => Kind::Unknown,
         };
         let value = match kind {
-            Kind::Shortcut => numbered(raw).ok_or(invalid)?.join("\n"),
+            Kind::Shortcut => shortcuts(raw).ok_or(invalid)?.join("\n"),
             Kind::Unknown => raw.str().unwrap_or("不支持的类型").to_owned(),
             _ => raw.get::<String>().ok_or(invalid)?,
         };
         let choices = if kind == Kind::Table {
-            choices(&properties, &value)
+            choices(&properties, &value).ok_or(invalid)?
         } else {
             Vec::new()
         };
@@ -154,16 +171,19 @@ pub fn decode(body: &Variant) -> Result<Config, String> {
 }
 
 impl Config {
-    // A RawConfig node with no children can come back as an empty string,
-    // even when the caller sent an empty dictionary for a List|Key.
     pub fn matches(&self, expected: &Tree) -> bool {
         self.values.len() == expected.len()
             && expected.iter().all(|(key, value)| {
                 self.values.get(key).is_some_and(|actual| {
-                    actual == value
-                        || (key == "VoiceKey"
-                            && numbered(value).is_some_and(|keys| keys.is_empty())
-                            && numbered(actual).is_some_and(|keys| keys.is_empty()))
+                    if self
+                        .fields
+                        .get(key)
+                        .is_some_and(|field| field.kind == Kind::Shortcut)
+                    {
+                        shortcuts(value).is_some_and(|keys| shortcuts(actual) == Some(keys))
+                    } else {
+                        actual == value
+                    }
                 })
             })
     }
@@ -179,9 +199,13 @@ impl Config {
         if table.value.is_empty() {
             return Some("未选择码表，辅助码无法使用");
         }
-        let available = table.choices.iter().any(|(id, label)| {
-            id == &table.value && !label.ends_with("（未下载）") && !label.ends_with("（缺失）")
+        let unavailable = table.choices.iter().any(|(id, label)| {
+            id == &table.value && (label.ends_with("（未下载）") || label.ends_with("（缺失）"))
         });
-        (!available).then_some("码表缺失或未下载，辅助码暂不可用")
+        if unavailable {
+            Some("码表缺失或未下载，辅助码暂不可用")
+        } else {
+            Some("这里只能核对配置，无法确认码表是否已生效")
+        }
     }
 }

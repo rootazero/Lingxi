@@ -5,20 +5,21 @@ use crate::{
 };
 use nsh_base::theme;
 use nsh_core::element::{
-    desktop::{main_window, window},
+    desktop::{current_window, window},
     input, scroll,
 };
 use nsh_core::prelude::*;
 
 #[component]
 pub fn App() -> impl IntoElement {
+    settings_app(refresh)
+}
+
+pub(super) fn settings_app(
+    refresh: impl Fn(Signal<Settings>, bool) + Copy + 'static,
+) -> impl IntoElement {
     let settings = signal(Settings::default());
     refresh(settings, false);
-    main_window().on_focus_change(move |focused| {
-        if focused {
-            refresh(settings, false);
-        }
-    });
     effect(move || {
         let state = settings.get();
         match &state.phase {
@@ -38,6 +39,11 @@ pub fn App() -> impl IntoElement {
         .title("灵犀设置")
         .default_size(size(px(520.), px(640.)))
         .content(move || {
+            current_window().on_focus_change(move |focused| {
+                if focused {
+                    refresh(settings, false);
+                }
+            });
             // Keep inputs mounted while typing, including multiline shortcuts.
             let config = computed(move || settings.get().latest);
             view()

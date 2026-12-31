@@ -262,16 +262,21 @@ struct SettingsTests {
         #expect(status.text == "地址已保存，请填写密钥。")
     }
 
-    @Test func cloudSelectionDoesNotRetryAfterFailedKeySaveEvenIfDraftMatchesDisk() async throws {
+    @Test(arguments: [false, true])
+    func cloudSelectionDoesNotRetryAfterFailedKeySaveEvenIfDraftMatchesDisk(paused: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = AppGroupStore(sharedDirectoryURL: directory)
         try store.save(IOSConfiguration().withCloudSettings(endpoint: "https://gateway.example/choices/v1", model: "m", apiKey: "draft"))
+        if paused {
+            let full = try store.load().withCloudSettings(endpoint: "https://gateway.example/choices/v1", model: "m", apiKey: "old")
+            try JSONEncoder().encode(full.withBehaviorRevision(.max)).write(to: directory.appendingPathComponent("config.json"))
+        }
         let before = try store.load()
         let owner = SettingsRuntimeOwner(configuration: before)
         owner.store = store
-        owner.shouldSave = false
+        owner.shouldSave = paused
         let model = SettingsModel(store: store, runtimeOwner: owner)
         let controller = SettingsCategoryViewController(category: .cloud, model: model)
         controller.checkTransport = IOSBoundedURLSessionTransport(protocolClasses: [CloudCheckProtocol.self])
@@ -300,6 +305,16 @@ struct SettingsTests {
         try await fetchAndChoose()
         #expect(owner.saveCount == 1)
         #expect(try store.load().cloudModel == "m")
+        if paused {
+            #expect(store.cloudChangePending)
+            #expect(try store.load() == before)
+            #expect(key.text == "draft")
+            #expect(status.text == "云端已暂停，请核对已保存的设置并恢复云端。")
+            list.sendActions(for: .touchUpInside)
+            #expect(controller.checkTask == nil)
+            #expect(status.text == "云端已暂停，请核对已保存的设置并恢复云端。")
+            return
+        }
         #expect(status.text == prompt)
         #expect(key.text == "draft" && key.window === window)
 

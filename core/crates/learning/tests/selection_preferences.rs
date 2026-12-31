@@ -137,58 +137,50 @@ fn recent_use_does_not_refresh_established_tick() {
 }
 
 #[test]
-fn calendar_expiry_keeps_evidence_and_expires_at_day_thirty() {
+fn repeated_head_keeps_history_and_challenger_votes() {
+    let choices = [
+        target("豪", "hao"),
+        target("好", "hao"),
+        target("号", "hao"),
+    ];
+    let mut prefs = SelectionPreferences::default();
+    for (tick, index, threshold) in [(1, 0, 1), (2, 1, 1), (3, 2, 2), (4, 1, 2)] {
+        vote(&mut prefs, &choices[index], &choices, tick, threshold);
+    }
+    assert_eq!(winner(&prefs, &choices).as_deref(), Some("好"));
+    assert_eq!(prefs.query(&[choices[0].syllables.clone()]).len(), 2);
+    vote(&mut prefs, &choices[2], &choices, 5, 2);
+    assert_eq!(winner(&prefs, &choices).as_deref(), Some("号"));
+}
+
+#[test]
+fn passive_intent_cannot_update_eviction_order() {
     let choice = target("豪", "hao");
     let choices = [choice.clone()];
     let mut prefs = SelectionPreferences::default();
     vote(&mut prefs, &choice, &choices, 1, 1);
-    prefs.set_day(0);
-    assert_eq!(winner(&prefs, &choices).as_deref(), Some("豪"));
-    prefs.set_day(29);
-    assert_eq!(winner(&prefs, &choices).as_deref(), Some("豪"));
-    prefs.set_day(30);
-    assert_eq!(winner(&prefs, &choices), None);
-    assert!(
-        prefs
-            .rows()
-            .iter()
-            .any(|row| row.role == PreferenceRole::Established && row.text == "豪")
+    let passive = ActiveSelection::for_intent(
+        SelectionIntent::Passive,
+        choice,
+        context(&prefs, &choices),
+        SelectionThreshold::default(),
     );
+    assert!(passive.is_none());
+    assert_eq!(prefs.rows()[0].last_explicit_tick, 1);
 }
 
 #[test]
-fn passive_refresh_does_not_revive_expired_preference() {
-    let choice = target("豪", "hao");
-    let choices = [choice.clone()];
+fn pending_vote_survives_a_changed_round_tick_without_a_competing_win() {
+    let choices = [target("先", "xian"), target("西安", "xi an")];
     let mut prefs = SelectionPreferences::default();
-    vote(&mut prefs, &choice, &choices, 1, 1);
-    prefs.set_day(0);
-    prefs.set_day(30);
-    assert_eq!(winner(&prefs, &choices), None);
-    prefs.refresh_passive(&choice.syllables, &choice.text, 31);
-    assert_eq!(winner(&prefs, &choices), None);
-    assert_eq!(prefs.rows().len(), 1);
+    vote(&mut prefs, &choices[0], &choices, 1, 1);
+    vote(&mut prefs, &choices[1], &choices, 2, 2);
+    vote(&mut prefs, &choices[1], &choices[1..], 3, 2);
+    assert_eq!(winner(&prefs, &choices).as_deref(), Some("西安"));
 }
 
 #[test]
-fn unknown_day_never_expires_and_day_rollback_is_clamped() {
-    let choice = target("豪", "hao");
-    let choices = [choice.clone()];
-    let mut unknown = SelectionPreferences::default();
-    vote(&mut unknown, &choice, &choices, 1, 1);
-    unknown.set_day(0);
-    unknown.set_day(30);
-    unknown.set_day(1);
-    assert_eq!(winner(&unknown, &choices), None);
-
-    let mut no_day = SelectionPreferences::default();
-    vote(&mut no_day, &choice, &choices, 1, 1);
-    assert_eq!(winner(&no_day, &choices).as_deref(), Some("豪"));
-    assert_eq!(no_day.rows().len(), 1);
-}
-
-#[test]
-fn loaded_preference_uses_first_valid_day_as_its_baseline() {
+fn undated_preference_is_eligible_on_load() {
     let choice = target("豪", "hao");
     let mut prefs = SelectionPreferences::default();
     prefs.load(PreferenceRow {
@@ -200,7 +192,6 @@ fn loaded_preference_uses_first_valid_day_as_its_baseline() {
         established_tick: 5,
         last_explicit_tick: 5,
     });
-    prefs.set_day(30);
     assert_eq!(winner(&prefs, &[choice]).as_deref(), Some("豪"));
 }
 #[test]

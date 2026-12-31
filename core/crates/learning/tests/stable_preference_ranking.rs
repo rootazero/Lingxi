@@ -160,7 +160,7 @@ fn xian_preferences_can_be_reclaimed_after_n_votes() {
 }
 
 #[test]
-fn one_different_target_vote_does_not_extend_incumbent_expiry() {
+fn one_different_target_vote_keeps_incumbent_across_day_thirty() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = engine(dir.path(), false);
     e.set_selection_threshold(SelectionThreshold::try_from(2).unwrap());
@@ -176,8 +176,11 @@ fn one_different_target_vote_does_not_extend_incumbent_expiry() {
     e.reset();
     e.set_learning_day(30);
     type_keys(&mut e, "haohao");
-    assert_eq!(head(&e), "好好");
-    assert_eq!(e.current_selection_preference(), None);
+    assert_eq!(head(&e), "豪豪");
+    assert_eq!(
+        e.current_selection_preference().unwrap().target.text,
+        "豪豪"
+    );
 }
 
 #[test]
@@ -285,12 +288,15 @@ fn active_composition_keeps_preference_and_candidate_identities_across_day_thirt
     assert_eq!(e.frame(), before);
     e.handle(KeyEvent::Escape);
     type_keys(&mut e, "haohao");
-    assert_eq!(head(&e), "好好");
-    assert_eq!(e.current_selection_preference(), None);
+    assert_eq!(head(&e), "豪豪");
+    assert_eq!(
+        e.current_selection_preference().unwrap().target.text,
+        "豪豪"
+    );
 }
 
 #[test]
-fn learning_disabled_does_not_lose_the_latest_host_date() {
+fn learning_pause_across_day_thirty_preserves_preference() {
     for date_first in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let mut e = calendar_engine(dir.path(), false);
@@ -308,13 +314,16 @@ fn learning_disabled_does_not_lose_the_latest_host_date() {
         }
         e.set_learning(true);
         type_keys(&mut e, "haohao");
-        assert_eq!(head(&e), "好好");
-        assert_eq!(e.current_selection_preference(), None);
+        assert_eq!(head(&e), "豪豪");
+        assert_eq!(
+            e.current_selection_preference().unwrap().target.text,
+            "豪豪"
+        );
     }
 }
 
 #[test]
-fn calendar_preference_expires_on_day_thirty_and_rollback_stays_expired() {
+fn calendar_preference_survives_day_thirty_and_rollback() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = calendar_engine(dir.path(), false);
     e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
@@ -332,13 +341,19 @@ fn calendar_preference_expires_on_day_thirty_and_rollback_stays_expired() {
     e.reset();
     e.set_learning_day(30);
     type_keys(&mut e, "haohao");
-    assert_eq!(head(&e), "好好");
-    assert_eq!(e.current_selection_preference(), None);
+    assert_eq!(head(&e), "豪豪");
+    assert_eq!(
+        e.current_selection_preference().unwrap().target.text,
+        "豪豪"
+    );
     e.reset();
     e.set_learning_day(1);
     type_keys(&mut e, "haohao");
-    assert_eq!(head(&e), "好好");
-    assert_eq!(e.current_selection_preference(), None);
+    assert_eq!(head(&e), "豪豪");
+    assert_eq!(
+        e.current_selection_preference().unwrap().target.text,
+        "豪豪"
+    );
 }
 
 #[test]
@@ -361,7 +376,7 @@ fn unknown_day_keeps_active_preference_without_calendar_expiry() {
 }
 
 #[test]
-fn legacy_preference_uses_first_calendar_day_as_baseline() {
+fn legacy_undated_preference_survives_first_calendar_day() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("selection-preferences-v1.tsv"),
@@ -635,5 +650,126 @@ fn ordinary_passive_and_pending_selections_do_not_create_expression_aliases() {
             );
             assert!(rows.expressions.is_empty(), "{kind:?} {intent:?}");
         }
+    }
+}
+
+#[test]
+fn ordered_promotions_survive_reload() {
+    fn open(dir: &Path) -> Engine {
+        let dict = engine::Dictionary::parse_tsv(
+            "好\thao\t1000\n号\thao\t500\n豪\thao\t200\n浩\thao\t100\n",
+        )
+        .unwrap();
+        Engine::new(
+            Base::from_dictionary(dict),
+            EngineConfig::new(InputScheme::QuanPin),
+        )
+        .with_learner(Box::new(FileLearner::open(dir, LearnerConfig::default())))
+    }
+    fn order(e: &mut Engine) -> Vec<usize> {
+        type_keys(e, "hao");
+        let result = e
+            .candidates(0, 4)
+            .iter()
+            .map(|candidate| {
+                ["好", "号", "豪", "浩"]
+                    .iter()
+                    .position(|&text| text == e.resolve(&candidate.text))
+                    .unwrap()
+            })
+            .collect();
+        e.reset();
+        result
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = open(dir.path());
+    assert_eq!(order(&mut e), [0, 1, 2, 3]);
+    for text in ["豪", "浩", "豪"] {
+        type_keys(&mut e, "hao");
+        choose(&mut e, text);
+    }
+    assert_eq!(order(&mut e), [2, 0, 1, 3]);
+    for text in ["浩", "豪"] {
+        type_keys(&mut e, "hao");
+        choose(&mut e, text);
+        assert_eq!(order(&mut e), [2, 0, 1, 3]);
+    }
+    type_keys(&mut e, "hao");
+    choose(&mut e, "浩");
+    let indices = order(&mut e);
+    assert_eq!(indices, [3, 2, 0, 1]);
+    e.persist().unwrap();
+    let reopened = order(&mut open(dir.path()));
+    assert_eq!(reopened, indices);
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    assert!(learner.clear_statistics().unwrap());
+    assert_eq!(order(&mut open(dir.path())), [0, 1, 2, 3]);
+}
+
+#[test]
+fn competing_readings_merge_in_commit_order_after_restart() {
+    fn open(dir: &Path) -> Engine {
+        let dict = engine::Dictionary::parse_tsv(
+            "先\txian\t1000\n现\txian\t500\n西安\txi an\t200\n喜安\txi an\t100\n",
+        )
+        .unwrap();
+        let mut e = Engine::new(
+            Base::from_dictionary(dict),
+            EngineConfig::new(InputScheme::QuanPin),
+        )
+        .with_learner(Box::new(FileLearner::open(dir, LearnerConfig::default())));
+        e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+        e
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = open(dir.path());
+    for (keys, text) in [
+        ("xian", "现"),
+        ("xi'an", "喜安"),
+        ("xian", "先"),
+        ("xi'an", "西安"),
+    ] {
+        type_keys(&mut e, keys);
+        choose(&mut e, text);
+    }
+    e.persist().unwrap();
+    for (keys, expected) in [
+        ("xian", vec!["西安", "先", "喜安", "现"]),
+        ("xi'an", vec!["西安", "喜安"]),
+    ] {
+        let mut reopened = open(dir.path());
+        type_keys(&mut reopened, keys);
+        let candidates = reopened.candidates(0, expected.len());
+        let actual: Vec<_> = candidates
+            .iter()
+            .map(|c| reopened.resolve(&c.text))
+            .collect();
+        assert_eq!(actual, expected);
+        assert_eq!(
+            reopened.current_selection_preference().unwrap().target.text,
+            expected[0]
+        );
+    }
+}
+
+#[test]
+fn a_current_sentence_keeps_an_older_word_in_competition() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::new(
+        Base::from_tsv("我爱\two ai\t1000\n我\two\t100\n哎\tai\t100\n").unwrap(),
+        EngineConfig::new(InputScheme::QuanPin),
+    )
+    .with_learner(Box::new(FileLearner::open(
+        dir.path(),
+        LearnerConfig::default(),
+    )));
+    e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+    for text in ["我爱", "我哎", "我爱"] {
+        type_keys(&mut e, "woai");
+        choose(&mut e, text);
+        type_keys(&mut e, "woai");
+        assert_eq!(head(&e), text);
+        assert_eq!(e.current_selection_preference().unwrap().target.text, text);
+        e.reset();
     }
 }

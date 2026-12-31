@@ -1,10 +1,18 @@
 //! Active preference facts share the versioned learning header and atomic write policy.
 use engine::{constants::MAX_SELECTION_THRESHOLD, syllable, syllable_id};
 
-use crate::constants::{MAX_SELECTION_SYLLABLES, MAX_SELECTION_TEXT_BYTES};
-use crate::preferences::{PreferenceRole, PreferenceRow};
+use crate::preferences::{PreferenceRole, PreferenceRow, valid_target};
 
 pub fn parse(line: &str) -> Option<PreferenceRow> {
+    let row = parse_current(line)?;
+    matches!(
+        row.role,
+        PreferenceRole::Established | PreferenceRole::Pending
+    )
+    .then_some(row)
+}
+
+pub(super) fn parse_current(line: &str) -> Option<PreferenceRow> {
     let mut columns = line.split('\t');
     let syllables = columns
         .next()?
@@ -15,6 +23,8 @@ pub fn parse(line: &str) -> Option<PreferenceRow> {
     let role = match columns.next()? {
         "P" => PreferenceRole::Established,
         "V" => PreferenceRole::Pending,
+        "H" => PreferenceRole::History,
+        "O" => PreferenceRole::Overflow,
         _ => return None,
     };
     let row = PreferenceRow {
@@ -41,6 +51,8 @@ pub fn line(row: &PreferenceRow) -> Option<String> {
     let role = match row.role {
         PreferenceRole::Established => "P",
         PreferenceRole::Pending => "V",
+        PreferenceRole::History => "H",
+        PreferenceRole::Overflow => "O",
     };
     Some(format!(
         "{}\t{}\t{role}\t{}\t{}\t{}\t{}\n",
@@ -54,19 +66,14 @@ pub fn line(row: &PreferenceRow) -> Option<String> {
 }
 
 fn valid(row: &PreferenceRow) -> bool {
-    let target_ok = (1..=MAX_SELECTION_SYLLABLES).contains(&row.syllables.len())
-        && row.text.len() <= MAX_SELECTION_TEXT_BYTES
-        && row.text.chars().count() == row.syllables.len()
-        && row.text.chars().all(format::ai_contract::is_han)
-        && row.syllables.iter().all(|&id| syllable(id).is_some());
-    target_ok
+    valid_target(&row.syllables, &row.text)
         && match row.role {
-            PreferenceRole::Established => {
+            PreferenceRole::Established | PreferenceRole::History => {
                 row.count == 0
                     && row.round_tick == 0
                     && row.established_tick <= row.last_explicit_tick
             }
-            PreferenceRole::Pending => {
+            PreferenceRole::Pending | PreferenceRole::Overflow => {
                 (1..=MAX_SELECTION_THRESHOLD).contains(&row.count)
                     && row.established_tick == 0
                     && row.round_tick <= row.last_explicit_tick

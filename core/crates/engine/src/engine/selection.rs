@@ -12,14 +12,13 @@ impl Engine {
     /// A read-only projection of the same legal candidate evidence used by the comparator.
     /// This never calls itself from candidate construction.
     pub fn current_selection_preference(&self) -> Option<crate::SelectionPreference> {
-        self.candidate_evidence().1.into_iter().find_map(|entry| {
-            Some(crate::SelectionPreference {
-                established_tick: entry.established_tick?,
-                target: SelectionTarget {
-                    syllables: entry.canonical_reading,
-                    text: entry.stable.text,
-                },
-            })
+        let entry = self.candidate_evidence().1.into_iter().next()?;
+        Some(crate::SelectionPreference {
+            established_tick: entry.established_tick?,
+            target: SelectionTarget {
+                syllables: entry.canonical_reading,
+                text: entry.stable.text,
+            },
         })
     }
 
@@ -29,19 +28,6 @@ impl Engine {
     ) -> Vec<crate::candidates::evidence::CandidateEvidence> {
         let mut entries = crate::candidates::evidence::merge_evidence(entries);
         let readings = self.exact_selection_readings(self.keys());
-        let eligible: Vec<_> = entries
-            .iter()
-            .filter(|e| {
-                e.coverage.full
-                    && e.coverage.complete
-                    && e.coverage.exact_reading
-                    && readings.contains(&e.canonical_reading)
-            })
-            .map(|e| SelectionTarget {
-                text: e.stable.text.clone(),
-                syllables: e.canonical_reading.clone(),
-            })
-            .collect();
         let promotion_off = self
             .composition
             .selection_threshold
@@ -51,7 +37,6 @@ impl Engine {
             Some(learner) if !promotion_off => learner.selection_preferences(&readings),
             _ => Vec::new(),
         };
-        let context = selection_context(readings, &stored, &eligible);
         for entry in &mut entries {
             if entry
                 .stable
@@ -61,14 +46,20 @@ impl Engine {
             {
                 entry.score.effective += self.config.whole_word_bonus;
             }
-            if let Some(preferred) = &context.winner
+            if !stored.is_empty()
                 && entry.coverage.full
                 && entry.coverage.complete
                 && entry.coverage.exact_reading
-                && entry.stable.text == preferred.target.text
-                && entry.canonical_reading == preferred.target.syllables
+                && readings.contains(&entry.canonical_reading)
             {
-                entry.established_tick = Some(preferred.established_tick);
+                entry.established_tick = stored
+                    .iter()
+                    .filter(|preferred| {
+                        entry.stable.text == preferred.target.text
+                            && entry.canonical_reading == preferred.target.syllables
+                    })
+                    .map(|p| p.established_tick)
+                    .max();
             }
         }
         entries
@@ -104,11 +95,18 @@ impl Engine {
         &self,
         readings: Vec<Vec<u16>>,
         selected: &SelectionTarget,
+        full_exact: bool,
     ) -> SelectionContext {
         let stored = self
             .learner
             .as_ref()
             .map_or_else(Vec::new, |l| l.selection_preferences(&readings));
+        // A competing sentence can be the displayed winner without a dictionary or
+        // personal-expression entry. Only the actual promoted head is then incumbent.
+        if full_exact && stored.len() > 1 {
+            let head = self.current_selection_preference().map(|p| p.target);
+            return selection_context(readings, &stored, head.as_slice());
+        }
         let lexicon = self.lexicon();
         let mut eligible: Vec<_> = stored
             .iter()
@@ -152,10 +150,15 @@ impl Engine {
             self.exact_selection_readings(self.keys().get(..span)?)
         };
         // Completion/correction chooses the normalized final word, not the raw prefix/misspelling.
-        if !readings.contains(&target.syllables) {
+        let exact = readings.contains(&target.syllables);
+        if !exact {
             readings = vec![target.syllables.clone()];
         }
-        let context = self.selection_context_for_readings(readings, &target);
+        let context = self.selection_context_for_readings(
+            readings,
+            &target,
+            exact && span == self.keys().len(),
+        );
         ActiveSelection::for_intent(
             intent,
             target,

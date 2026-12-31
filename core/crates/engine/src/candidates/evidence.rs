@@ -431,12 +431,15 @@ pub(crate) fn sort_and_place_resources(
     if !personal.is_empty() {
         insert_personal_expressions(&mut output, personal);
     }
-    // An explicit win moves only its own identity, after all static placement rules.
-    if let Some(index) = output
-        .iter()
-        .position(|entry| entry.established_tick.is_some())
-    {
-        output[..=index].rotate_right(1);
+    // Stable sorting the promoted prefix is equivalent to replaying each move to front.
+    if output.iter().any(|entry| entry.established_tick.is_some()) {
+        output.sort_by(|a, b| match (a.established_tick, b.established_tick) {
+            (Some(left), Some(right)) => right
+                .cmp(&left)
+                .then_with(|| a.canonical_reading.cmp(&b.canonical_reading))
+                .then_with(|| a.stable.text.cmp(&b.stable.text)),
+            (left, right) => right.cmp(&left),
+        });
     }
     output
 }

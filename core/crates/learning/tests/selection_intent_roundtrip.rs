@@ -546,3 +546,41 @@ fn non_chinese_and_overlength_choices_never_create_preference_rows() {
     );
     assert!(rows(&mut e, dir.path()).is_empty());
 }
+
+#[test]
+fn lowering_threshold_waits_for_next_active_vote_and_retains_only_four_previous_winners() {
+    let dir = tempfile::tempdir().unwrap();
+    let dict = engine::testkit::user_dictionary(&[
+        ("好", "hao"),
+        ("豪", "hao"),
+        ("浩", "hao"),
+        ("号", "hao"),
+        ("郝", "hao"),
+        ("皓", "hao"),
+    ]);
+    let mut e = Engine::new(
+        Base::from_dictionary(dict),
+        EngineConfig::new(InputScheme::QuanPin),
+    )
+    .with_learner(Box::new(FileLearner::open(
+        dir.path(),
+        LearnerConfig::default(),
+    )));
+    e.set_selection_threshold(SelectionThreshold::try_from(4).unwrap());
+    type_keys(&mut e, "hao");
+    select(&mut e, "好", 3, SelectionIntent::Explicit);
+    e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+    type_keys(&mut e, "hao");
+    assert_eq!(e.current_selection_preference(), None);
+    e.handle(KeyEvent::Space);
+    assert_eq!(rows(&mut e, dir.path())[0].role, PreferenceRole::Pending);
+    for text in ["好", "豪", "浩", "号", "郝", "皓", "号"] {
+        type_keys(&mut e, "hao");
+        select(&mut e, text, 3, SelectionIntent::Explicit);
+    }
+    e.persist().unwrap();
+    let learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    let saved = learner.selection_preferences(&[vec![engine::syllable_id("hao").unwrap()]]);
+    let texts: Vec<_> = saved.iter().map(|p| p.target.text.as_str()).collect();
+    assert_eq!(texts, ["号", "皓", "郝", "浩", "豪"]);
+}

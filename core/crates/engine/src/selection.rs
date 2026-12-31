@@ -65,6 +65,16 @@ pub struct SelectionPreference {
     pub established_tick: u32,
 }
 
+impl SelectionPreference {
+    /// Most recent promotion first. Equal legacy ticks use the canonical reading and text.
+    pub fn compare_rank(&self, other: &Self) -> std::cmp::Ordering {
+        other
+            .established_tick
+            .cmp(&self.established_tick)
+            .then_with(|| self.target.cmp(&other.target))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SelectionContext {
     pub readings: Vec<Vec<u16>>,
@@ -99,7 +109,7 @@ impl ActiveSelection {
 }
 
 /// Only the bounded exact paths and currently selectable targets compete.
-/// Ineligible stored targets still advance the round, so old votes cannot resurrect.
+/// Keep the latest known promotion tick as provenance for pending votes.
 pub fn selection_context(
     mut readings: Vec<Vec<u16>>,
     stored: &[SelectionPreference],
@@ -119,11 +129,7 @@ pub fn selection_context(
     let winner = matching
         .into_iter()
         .filter(|row| eligible.contains(&row.target))
-        .max_by(|a, b| {
-            a.established_tick
-                .cmp(&b.established_tick)
-                .then_with(|| b.target.cmp(&a.target))
-        })
+        .min_by(|a, b| a.compare_rank(b))
         .cloned();
     SelectionContext {
         readings,

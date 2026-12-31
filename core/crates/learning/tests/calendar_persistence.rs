@@ -132,7 +132,7 @@ fn restart_preserves_day_zero_and_thirty_day_heat() {
 }
 
 #[test]
-fn restart_does_not_rebaseline_an_expired_preference() {
+fn restart_keeps_preferences_through_day_thirty_one_and_rollback() {
     let dir = tempfile::tempdir().unwrap();
     committed(dir.path(), Some(100));
     let reading = vec![syllable_id("hao").unwrap()];
@@ -144,8 +144,15 @@ fn restart_does_not_rebaseline_an_expired_preference() {
             .len(),
         1
     );
-    reopened.set_day(130);
-    assert!(reopened.selection_preferences(&[reading]).is_empty());
+    for day in [130, 131, 1] {
+        reopened.set_day(day);
+        assert_eq!(
+            reopened.selection_preferences(std::slice::from_ref(&reading))[0]
+                .target
+                .text,
+            "号"
+        );
+    }
 }
 
 #[test]
@@ -246,4 +253,217 @@ fn failed_statistics_clear_is_durable_and_keeps_words_until_retry() {
         FileLearner::open(dir.path(), LearnerConfig::default()).weight("号"),
         0.0
     );
+}
+
+fn observe_choice(learner: &mut FileLearner, syllable: &str, text: &str, threshold: u32) {
+    let reading = vec![syllable_id(syllable).unwrap()];
+    let stored = learner.selection_preferences(std::slice::from_ref(&reading));
+    let target = engine::SelectionTarget {
+        syllables: reading.clone(),
+        text: text.into(),
+    };
+    let eligible: Vec<_> = stored.iter().map(|p| p.target.clone()).collect();
+    let context = engine::selection::selection_context(vec![reading], &stored, &eligible);
+    learner.on_active_selections(&[engine::ActiveSelection {
+        target,
+        context,
+        threshold: engine::SelectionThreshold::try_from(threshold).unwrap(),
+    }]);
+}
+
+fn fill_preference_buckets(dir: &Path) -> Vec<Vec<u16>> {
+    let mut data = String::from("# learning v1 tick=4096\n");
+    let mut readings = Vec::new();
+    for i in 0..4096 {
+        let syllables: Vec<_> = (0..12)
+            .map(|bit| if i & (1 << bit) == 0 { "jia" } else { "yi" })
+            .collect();
+        let text: String = syllables
+            .iter()
+            .map(|&s| if s == "jia" { '甲' } else { '乙' })
+            .collect();
+        readings.push(syllables.iter().map(|s| syllable_id(s).unwrap()).collect());
+        let tick = i + 1;
+        data.push_str(&format!(
+            "{}\t{text}\tP\t0\t0\t{tick}\t{tick}\n",
+            syllables.join(" ")
+        ));
+    }
+    std::fs::write(dir.join("selection-preferences-v1.tsv"), data).unwrap();
+    readings
+}
+
+#[test]
+fn overflow_vote_preserves_heads() {
+    let dir = tempfile::tempdir().unwrap();
+    let readings = fill_preference_buckets(dir.path());
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    let heads_before = learner.selection_preferences(&readings);
+    assert_eq!(heads_before.len(), 4096);
+    let key = vec![syllable_id("hao").unwrap()];
+    observe_choice(&mut learner, "hao", "好", 2);
+    learner.persist().unwrap();
+    let mut reopened = FileLearner::open(dir.path(), LearnerConfig::default());
+    let heads_after_one_overflow_vote = reopened.selection_preferences(&readings);
+    assert_eq!(heads_after_one_overflow_vote.len(), 4096);
+    assert_eq!(heads_after_one_overflow_vote, heads_before);
+    observe_choice(&mut reopened, "hao", "好", 2);
+    assert_eq!(reopened.selection_preferences(&[key])[0].target.text, "好");
+    assert_eq!(reopened.selection_preferences(&readings).len(), 4095);
+    assert!(reopened.selection_preferences(&readings[..1]).is_empty());
+}
+
+fn legacy_generation(dir: &Path, day: &str, preferences: &str) {
+    let generation = dir.join("learning-generation-1");
+    std::fs::create_dir(&generation).unwrap();
+    let mut manifest = format!("# learning current v2\ngeneration=1\ntick=8\nday={day}\n");
+    for name in [
+        "counts.tsv",
+        "words.tsv",
+        "ngram.tsv",
+        "expressions-v1.tsv",
+        "selection-preferences-v1.tsv",
+    ] {
+        let mut data = format!("# learning v2 tick=8 day={day} generation=1\n");
+        if name == "selection-preferences-v1.tsv" {
+            data.push_str(preferences);
+        }
+        manifest.push_str(&format!("{name}={}\n", data.len()));
+        std::fs::write(generation.join(name), data).unwrap();
+    }
+    std::fs::write(dir.join("learning-current"), manifest).unwrap();
+}
+
+#[test]
+fn legacy_day_migration() {
+    for (day, last, keep) in [
+        ("29", "0", true),
+        ("30", "0", false),
+        ("31", "0", false),
+        ("0", "31", true),
+        ("-", "0", true),
+        ("31", "-", true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let data = format!("hao\t好\tP\t0\t0\t3\t3\t{last}\nhao\t豪\tV\t1\t3\t0\t8\t-\nbad row\n");
+        legacy_generation(dir.path(), day, &data);
+        let backup = std::fs::read(dir.path().join("learning-current")).unwrap();
+        let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+        let reading = vec![syllable_id("hao").unwrap()];
+        assert!(learner.load_report().blocked_files.is_empty());
+        assert_eq!(learner.load_report().skipped_lines, 1);
+        learner.set_day(1000);
+        learner.persist().unwrap();
+        let mut reopened = FileLearner::open(dir.path(), LearnerConfig::default());
+        let stored = reopened.selection_preferences(std::slice::from_ref(&reading));
+        assert_eq!(stored.len(), usize::from(keep), "day={day}, last={last}");
+        observe_choice(&mut reopened, "hao", "豪", 2);
+        assert_eq!(
+            reopened.selection_preferences(&[reading])[0].target.text,
+            "豪"
+        );
+        std::fs::write(dir.path().join("learning-current"), backup).unwrap();
+        let (rows, report) = learning::tsv::read::load(dir.path());
+        assert!(report.blocked_files.is_empty());
+        assert_eq!(rows.preferences.len(), usize::from(keep) + 1);
+        assert!(
+            rows.preferences
+                .iter()
+                .any(|row| row.text == "豪" && row.count == 1)
+        );
+    }
+}
+
+#[test]
+fn standalone_selections_get_distinct_promotion_ticks_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = vec![syllable_id("hao").unwrap()];
+    for text in ["好", "豪"] {
+        let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+        observe_choice(&mut learner, "hao", text, 1);
+        learner.persist().unwrap();
+    }
+    let learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    let stored = learner.selection_preferences(&[key]);
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].target.text, "豪");
+    assert!(stored[0].established_tick > stored[1].established_tick);
+}
+
+#[test]
+fn overflow_retains_stronger_votes_then_more_recent_readings_and_clears_durably() {
+    let dir = tempfile::tempdir().unwrap();
+    fill_preference_buckets(dir.path());
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    for (name, text) in [
+        ("hao", "好"),
+        ("hao", "好"),
+        ("wo", "我"),
+        ("ni", "你"),
+        ("ta", "他"),
+        ("ai", "爱"),
+    ] {
+        observe_choice(&mut learner, name, text, 3);
+    }
+    learner.persist().unwrap();
+    let (rows, report) = learning::tsv::read::load(dir.path());
+    assert_eq!(report.skipped_lines, 0);
+    let mut overflow: Vec<_> = rows
+        .preferences
+        .iter()
+        .filter(|row| row.role == learning::preferences::PreferenceRole::Overflow)
+        .map(|row| (row.text.as_str(), row.count))
+        .collect();
+    overflow.sort();
+    assert_eq!(overflow, [("他", 1), ("你", 1), ("好", 2), ("爱", 1)]);
+    let mut reopened = FileLearner::open(dir.path(), LearnerConfig::default());
+    assert!(reopened.clear_statistics().unwrap());
+    assert!(
+        learning::tsv::read::load(dir.path())
+            .0
+            .preferences
+            .is_empty()
+    );
+}
+
+#[test]
+fn damaged_primary_does_not_resurrect_history_or_discard_an_independent_vote() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = vec![syllable_id("hao").unwrap()];
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    for (text, threshold) in [("好", 1), ("豪", 1), ("号", 2)] {
+        observe_choice(&mut learner, "hao", text, threshold);
+    }
+    learner.persist().unwrap();
+    let path = current_table(dir.path(), "selection-preferences-v1.tsv");
+    let body = std::fs::read_to_string(&path).unwrap();
+    assert!(body.contains("\tH\t"));
+    std::fs::write(&path, body.replace("\tP\t", "\t?\t")).unwrap();
+    let mut reopened = FileLearner::open(dir.path(), LearnerConfig::default());
+    assert_eq!(reopened.load_report().skipped_lines, 1);
+    assert!(reopened.selection_preferences(&[key]).is_empty());
+    reopened.persist().unwrap();
+    let (rows, report) = learning::tsv::read::load(dir.path());
+    assert_eq!(report.skipped_lines, 0);
+    assert_eq!(rows.preferences.len(), 1);
+    assert_eq!(rows.preferences[0].text, "号");
+    assert_eq!(rows.preferences[0].count, 1);
+}
+
+#[test]
+fn overflow_vote_survives_a_damaged_unrelated_head_and_reuses_the_vacancy() {
+    let dir = tempfile::tempdir().unwrap();
+    let readings = fill_preference_buckets(dir.path());
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    let key = vec![syllable_id("hao").unwrap()];
+    observe_choice(&mut learner, "hao", "好", 2);
+    learner.persist().unwrap();
+    let path = current_table(dir.path(), "selection-preferences-v1.tsv");
+    let body = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, body.replacen("\tP\t", "\t?\t", 1)).unwrap();
+    let mut reopened = FileLearner::open(dir.path(), LearnerConfig::default());
+    assert_eq!(reopened.load_report().skipped_lines, 1);
+    observe_choice(&mut reopened, "hao", "好", 2);
+    assert_eq!(reopened.selection_preferences(&readings).len(), 4095);
+    assert_eq!(reopened.selection_preferences(&[key]).len(), 1);
 }

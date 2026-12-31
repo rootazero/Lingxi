@@ -1,12 +1,13 @@
 from functools import cache
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
 
 import pytest
+
+from lx_build import LX_BUILD
 
 from corpus import accuracy_matrix
 from corpus.accuracy_matrix import freeze
@@ -163,12 +164,18 @@ def test_ablation_rejects_misplaced_group_report(tmp_path, key):
         accuracy_matrix._eval_report(tmp_path, "name", "both", "hand", "quanpin", None, None)
 
 
-LX_BUILD = Path(os.environ.get("LXB", Path(__file__).resolve().parents[4] / "target/debug/lx-build"))
+def require_lx_build():
+    if not LX_BUILD.is_file():
+        pytest.fail(
+            f"Missing {LX_BUILD}. Run from repository root: "
+            "bash apple/Scripts/cargo-guarded.sh cargo build --locked -p lx-build"
+        )
+    return LX_BUILD
 
 
 @cache
 def tables():
-    return accuracy_matrix.syllable_tables(LX_BUILD)
+    return accuracy_matrix.syllable_tables(require_lx_build())
 
 
 def dictionary_file(path):
@@ -380,7 +387,7 @@ def test_cli_assessment_keeps_regression_lines_private(tmp_path):
     command = [sys.executable, "-m", "corpus.accuracy_matrix", "--assess", *paths]
     missing = subprocess.run(command, capture_output=True)
     assert missing.returncode and b"--lx-build" in missing.stderr
-    output = subprocess.check_output([*command, "--lx-build", LX_BUILD])
+    output = subprocess.check_output([*command, "--lx-build", require_lx_build()])
     report = json.loads(output)
     assert not report["eligible"]
     assert not any(text in json.dumps(report, ensure_ascii=False) for text in ("一", "乙", "yi"))

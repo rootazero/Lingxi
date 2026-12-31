@@ -3,9 +3,13 @@
 语料流水线：下载（HF 数据集按 revision、git 仓库按 commit）、OpenCC 繁转简、切句、过滤、去重、留出。
 只产出纯文本；切词、统计、打包在 `tools/lx-build`。入口是仓库根的 `Makefile`。
 
+在仓库根目录先构建 `lx-build`，再运行测试。测试优先读取 `LXB` 指定的工具，其次读取
+`$CARGO_TARGET_DIR/debug/lx-build`，默认使用 `core/target/debug/lx-build`。覆盖路径时请使用绝对路径。
+
 ```bash
-uv run --directory tools/corpus pytest -q
-uv run --directory tools/corpus python -m corpus.cli download --sources sources.toml --raw ../../data/raw
+bash apple/Scripts/cargo-guarded.sh cargo build --locked -p lx-build
+uv run --directory core/tools/corpus pytest -q
+uv run --directory core/tools/corpus python -m corpus.cli download --sources sources.toml --raw ../../data/raw
 ```
 
 `sources.toml` 是唯一的版本来源；改它就是换数据。
@@ -17,9 +21,8 @@ uv run --directory tools/corpus python -m corpus.cli download --sources sources.
 独立验收样本和预定种子执行 `python -m corpus.accuracy_matrix rows.json --seed SEED`，将输出另存为新版清单。
 两侧均按该版本生成证据并用 `--assess` 配对，禁止回填旧清单、替换摘要或将开发样本转入验收。
 
-在仓库根目录通过 `lingxi_guarded_cargo build -p lx-build` 构建本机工具。语料测试默认读取
-`target/debug/lx-build`，可用 `LXB` 指定其他已构建的绝对路径。进入 `core/tools/corpus` 后执行
-`python -m corpus.accuracy_matrix --assess baseline.json candidate.json manifest.json --lx-build ../../../target/debug/lx-build`。
+使用默认构建路径时，在 `core/tools/corpus` 下执行
+`python -m corpus.accuracy_matrix --assess baseline.json candidate.json manifest.json --lx-build ../../target/debug/lx-build`。
 程序逐方案调用 `lx-build syllable-table --scheme 方案名`，命令失败、空表或格式错误均停止。
 直接调用 `assess(baseline, candidate, manifest, tables)` 时，用 `syllable_tables(lx_build)` 从独立工具取表，禁止从两侧报告取表。
 

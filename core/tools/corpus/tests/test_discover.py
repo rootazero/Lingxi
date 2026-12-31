@@ -1,7 +1,6 @@
 import gzip
 import hashlib
 import json
-import os
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -9,6 +8,8 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+
+from lx_build import LX_BUILD
 
 from corpus.accuracy_matrix import freeze
 from corpus.cli import main
@@ -405,7 +406,6 @@ def test_lccc_rejected_even_for_discovery():
 
 
 CORE = Path(__file__).resolve().parents[3]
-LXB = Path(os.environ.get("LXB", CORE.parent / "target/release/lx-build"))
 
 
 def dictionary_make(*args):
@@ -436,9 +436,9 @@ def test_approved_vocabulary_is_opt_in_and_isolated(monkeypatch):
             assert before == [line for line in enabled if flag in line]
 
 
-@pytest.mark.skipif(not LXB.is_file(), reason="requires a prebuilt lx-build via LXB")
+@pytest.mark.skipif(not LX_BUILD.is_file(), reason="requires a prebuilt lx-build via LXB")
 def test_approved_name_reaches_dictionary(tmp_path):
-    lxb = LXB.resolve(strict=True)
+    lxb = LX_BUILD.resolve(strict=True)
     name, expected = "青松云", "qing song yun"
     work = "青松云画集"
     generated, corpus = tmp_path / "generated", tmp_path / "corpus"

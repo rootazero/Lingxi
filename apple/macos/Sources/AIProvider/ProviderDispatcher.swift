@@ -11,6 +11,8 @@ public final class AIL2ProviderDispatcher {
     private enum Target {
         case provider(any AIL2LanguageModelProvider)
         case scorer(any AILocalContextScoring)
+        /// 本地通路：解码与上下文评分共用同一请求身份，先投递解码结果，再投递评分结果。
+        case local(decoder: any AILocalPinyinDecoding, scorer: (any AILocalContextScoring)?)
     }
 
     private struct Entry {
@@ -26,6 +28,7 @@ public final class AIL2ProviderDispatcher {
     private let local: (any AIL2LanguageModelProvider)?
     private let cloud: (any AIL2LanguageModelProvider)?
     private let localScorer: (any AILocalContextScoring)?
+    private let localDecoder: (any AILocalPinyinDecoding)?
     private let clock: Clock
     private let deliver: @MainActor (AIL2ResultDelivery) -> Void
     private let failed: @MainActor (AIRequestStamp, Error?) -> Void
@@ -36,13 +39,15 @@ public final class AIL2ProviderDispatcher {
 
     public init(handleEpoch: UInt64, local: (any AIL2LanguageModelProvider)? = nil,
                 cloud: (any AIL2LanguageModelProvider)? = nil,
-                localScorer: (any AILocalContextScoring)? = nil, clock: @escaping Clock,
+                localScorer: (any AILocalContextScoring)? = nil,
+                localDecoder: (any AILocalPinyinDecoding)? = nil, clock: @escaping Clock,
                 deliver: @escaping @MainActor (AIL2ResultDelivery) -> Void,
                 failed: @escaping @MainActor (AIRequestStamp, Error?) -> Void = { _, _ in }) {
         self.handleEpoch = handleEpoch
         self.local = local
         self.cloud = cloud
         self.localScorer = localScorer
+        self.localDecoder = localDecoder
         self.clock = clock
         self.deliver = deliver
         self.failed = failed
@@ -115,7 +120,9 @@ public final class AIL2ProviderDispatcher {
             }
         }
         let target: Target
-        if request.privacy == .local, let localScorer {
+        if request.privacy == .local, let localDecoder, local == nil {
+            target = .local(decoder: localDecoder, scorer: localScorer)
+        } else if request.privacy == .local, let localScorer {
             target = .scorer(localScorer)
         } else if let provider = request.privacy == .cloud ? cloud : local {
             target = .provider(provider)
@@ -123,23 +130,29 @@ public final class AIL2ProviderDispatcher {
         let token = UUID()
         let task = Task { [weak self] in
             do {
-                let delivery: AIL2ResultDelivery
+                var deliveries: [AIL2ResultDelivery] = []
                 switch target {
                 case let .scorer(scorer):
-                    delivery = try Self.localContextScoreDelivery(await scorer.score(request), owner: owner)
+                    deliveries = [try Self.localContextScoreDelivery(await scorer.score(request), owner: owner)]
+                case let .local(decoder, scorer):
+                    deliveries = try await Self.localDeliveries(request, owner: owner, decoder: decoder, scorer: scorer)
                 case let .provider(provider):
-                    delivery = try AIL2WireResultEncoder.delivery(await provider.run(request), owner: owner)
+                    deliveries = [try AIL2WireResultEncoder.delivery(await provider.run(request), owner: owner)]
                 }
                 guard let self, let entry = self.entries[s.request_id], entry.token == token else { return }
                 guard !Task.isCancelled, !self.revoked,
-                      self.generation == s.generation, delivery.stamp == s,
+                      self.generation == s.generation,
+                      deliveries.allSatisfy({ $0.stamp == s }),
                       request.deadline_ms > self.clock() else {
                     self.cancelEntry(s.request_id)
                     self.failed(owner, nil)
                     return
                 }
                 entry.timeout.cancel()
-                self.deliver(delivery)
+                for delivery in deliveries {
+                    guard self.entries[s.request_id]?.token == token, !Task.isCancelled else { return }
+                    self.deliver(delivery)
+                }
                 // Keep the original provider registered during the synchronous host gate.
                 // A coordinator-side stale/foreign rejection can still cancel that provider.
                 if self.entries[s.request_id]?.token == token { self.entries[s.request_id] = nil }
@@ -176,6 +189,37 @@ public final class AIL2ProviderDispatcher {
         invalidate()
     }
 
+    private static func localDeliveries(_ request: AIL2Request, owner: AIRequestStamp,
+                                        decoder: any AILocalPinyinDecoding,
+                                        scorer: (any AILocalContextScoring)?) async throws -> [AIL2ResultDelivery] {
+        var deliveries: [AIL2ResultDelivery] = []
+        do {
+            let decoded = try await decoder.decode(request)
+            if !decoded.candidates.isEmpty, decoded.request == request.stamp {
+                deliveries.append(try AIL2ResultDelivery(localDecodeResult: decoded, owner: owner))
+            }
+        } catch {
+            try Task.checkCancellation()
+            if scorer == nil { throw error }
+        }
+        try Task.checkCancellation()
+        if let scorer {
+            do {
+                deliveries.append(try localContextScoreDelivery(await scorer.score(request), owner: owner))
+                return deliveries
+            } catch {
+                try Task.checkCancellation()
+                if deliveries.isEmpty { throw error }
+            }
+        }
+        // If the scorer could not run, finish any staged supplements without a promotion.
+        if request.payload.context != nil || deliveries.isEmpty {
+            let empty = AIL2ProviderRawResult(stamp: request.stamp, words: [], associations: [])
+            deliveries.append(try AIL2WireResultEncoder.delivery(empty, owner: owner))
+        }
+        return deliveries
+    }
+
     private static func localContextScoreDelivery(_ scores: AILocalContextScores,
                                                    owner: AIRequestStamp) throws -> AIL2ResultDelivery {
         try AIL2ResultDelivery(localContextScores: scores, owner: owner)
@@ -193,6 +237,8 @@ public final class AIL2ProviderDispatcher {
             switch entry.target {
             case let .provider(provider): await provider.cancel(request_id: entry.request.request_id)
             case let .scorer(scorer): await scorer.cancel(request_id: entry.request.request_id)
+            case let .local(_, scorer):
+                await scorer?.cancel(request_id: entry.request.request_id)
             }
         }
     }

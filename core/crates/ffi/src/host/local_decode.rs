@@ -12,6 +12,11 @@ use format::ai_contract::{CandidateSource, L2CandidateClaim, ProofKind, Validate
 
 /// Policy version this host accepts from a local decoder.
 pub(crate) const LOCAL_DECODE_POLICY_VERSION: u32 = 1;
+// SHA-256 of decoder.onnx in the explicitly selected experimental package.
+pub(crate) const LOCAL_DECODE_MODEL_DIGEST: [u8; 32] = [
+    0xac, 0x6f, 0xd0, 0xfb, 0xd8, 0xf3, 0x26, 0x7e, 0xf2, 0xf1, 0x9b, 0x32, 0xfe, 0xdb, 0xdd, 0x01,
+    0x11, 0xda, 0x1e, 0xe8, 0x69, 0xad, 0xa4, 0xed, 0x52, 0x64, 0x4c, 0x8c, 0x03, 0xbb, 0xda, 0xbf,
+];
 /// Rank encoded confidence. Model scores of different models are never added,
 /// so the decoder only ranks its own candidates.
 const LOCAL_DECODE_RANK_BPS: u16 = 1000;
@@ -28,7 +33,7 @@ impl LxHostInner {
         now_ms: u64,
         out_batch: *mut *const LxAiBatch,
     ) -> LxStatus {
-        if !self.accepts_local_decode_origin(now_ms) {
+        if !self.accepts_local_decode_origin(result.identity, now_ms) {
             return LxStatus::StaleResult;
         }
         // SAFETY: payload_slice checks null/length/cap; readability and result lifetime
@@ -51,16 +56,25 @@ impl LxHostInner {
 
     /// The decode must answer the still pending local request of this frame.
     /// The gate runs before any native byte is decoded.
-    pub(crate) fn accepts_local_decode_origin(&self, now_ms: u64) -> bool {
+    fn accepts_local_decode_origin(&self, id: crate::ai_abi::LxAiIdentity, now_ms: u64) -> bool {
         self.l2_input.as_ref().is_some_and(|pending| {
-            pending.frame_generation == self.generation
-                && now_ms < pending.deadline_ms
+            let mut current = crate::ai_wire::identity(self.ai.last_identity());
+            current.request_id = pending.input.request().request_id;
+            pending.local_decode_identity == Some(current)
+                && current == crate::ai_wire::identity(id)
+                && self.accepts_l2_delivery(id, pending.input.request(), now_ms)
+                && self
+                    .ai
+                    .runtime
+                    .local_decode_request_is_current(&pending.input)
                 && !pending.input.payload().normalized_pinyin.is_empty()
         })
     }
 
     fn publish_local_decode(&mut self, decoded: L2DecodeResult) -> Result<(), LxStatus> {
-        if decoded.policy_version != LOCAL_DECODE_POLICY_VERSION {
+        if decoded.policy_version != LOCAL_DECODE_POLICY_VERSION
+            || decoded.model_digest != LOCAL_DECODE_MODEL_DIGEST
+        {
             return Err(LxStatus::InvalidArgument);
         }
         let pending = self.l2_input.clone().ok_or(LxStatus::StaleResult)?;
@@ -71,19 +85,15 @@ impl LxHostInner {
         let syllables = self.local_decode_syllables(&pending)?;
         let candidates =
             self.prove_local_decode_candidates(current, &syllables, &decoded.candidates);
-        if candidates.is_empty() {
-            // Nothing may be published. The pending request stays alive so the
-            // other local publisher of this request can still publish its result.
-            return Ok(());
-        }
         if pending.local_context.is_some() {
-            // Another local publisher owns the star slots of this request. The
-            // decoded candidates are staged and merged into that publication.
-            if let Some(current) = self.l2_input.as_mut() {
-                current.decode_candidates = candidates;
-            }
+            // Only the other publisher may complete this request. A second decode
+            // must not overwrite the candidates while the scorer is still running.
+            let slot = self.l2_input.as_mut().ok_or(LxStatus::StaleResult)?;
+            slot.local_decode_identity = None;
+            slot.decode_candidates = candidates;
             return Ok(());
         }
+        // Even an empty standalone reply must acknowledge completion to the host.
         let result = L2Result {
             schema_version: format::constants::AI_CONTRACT_SCHEMA,
             request: current.clone(),
@@ -92,7 +102,9 @@ impl LxHostInner {
             sentence_candidate: None,
             decision: None,
         };
-        self.publish_l2_result(result)
+        self.publish_l2_result(result)?;
+        let _ = self.ai.runtime.cancel_l2();
+        Ok(())
     }
 
     /// The engine owns the reading path of the unlocked keys. A decoder result

@@ -277,7 +277,7 @@ let package = Package(
         ),
         .testTarget(
             name: "TrackBTests",
-            dependencies: ["LearningTestSupport", "InputController", "AIHostBridge", "AIProvider", "RustHostBridge", "RustHostBridgeFFI",
+            dependencies: ["LearningTestSupport", "InputController", "AIHostBridge", "AIProvider", "LocalContextModel", "RustHostBridge", "RustHostBridgeFFI",
                            "CandidatePanelController", "HostSupport", "CloudAI",
                            .product(name: "LingxiDictionaryStorage", package: "shared"),
                            .product(name: "LingxiAIShared", package: "shared")]

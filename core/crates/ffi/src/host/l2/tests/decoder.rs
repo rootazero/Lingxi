@@ -16,7 +16,7 @@ fn decode_result(stamp: &L2RequestStamp, candidates: &[(&str, f32)]) -> L2Decode
     L2DecodeResult {
         schema_version: L2DecodeResult::SCHEMA_VERSION,
         request: stamp.clone(),
-        model_digest: digest(b"local-decode-model"),
+        model_digest: crate::host::local_decode::LOCAL_DECODE_MODEL_DIGEST,
         policy_version: 1,
         candidates: candidates
             .iter()
@@ -33,10 +33,20 @@ fn deliver_decode(
     result: &L2DecodeResult,
     now_ms: u64,
 ) -> (LxStatus, *const LxAiBatch) {
+    deliver_decode_with_identity(host, result, now_ms, |_| {})
+}
+
+fn deliver_decode_with_identity(
+    host: &Host,
+    result: &L2DecodeResult,
+    now_ms: u64,
+    change: impl FnOnce(&mut crate::ai_abi::LxAiIdentity),
+) -> (LxStatus, *const LxAiBatch) {
     let payload = encode_local_decode(result).unwrap();
     let mut identity = host.inner().ai.last_identity();
     identity.generation = result.request.generation;
     identity.request_id = result.request.request_id;
+    change(&mut identity);
     let native = LxAiResult {
         size: size_of::<LxAiResult>() as u32,
         version: 1,
@@ -111,4 +121,74 @@ fn decoder_rejects_stale_and_wrong_reading() {
     assert_eq!(status, LxStatus::StaleResult);
     let published_after_edit = published_supplements(batch).len();
     assert_eq!(published_after_edit, 0);
+}
+
+#[test]
+fn decoder_rejects_foreign_identity_before_consuming_the_request() {
+    let host = Host::new();
+    let stamp = host.prepare();
+    let result = decode_result(&stamp, &[(PROVEN_WORD, 0.5)]);
+    let (status, batch) =
+        deliver_decode_with_identity(&host, &result, 110, |id| id.client_token += 1);
+    assert_eq!(status, LxStatus::StaleResult);
+    assert!(batch.is_null());
+    assert_eq!(deliver_decode(&host, &result, 111).0, LxStatus::Ok);
+    assert_eq!(deliver_decode(&host, &result, 112).0, LxStatus::StaleResult);
+}
+
+#[test]
+fn decoder_rejects_unapproved_weights_and_changed_prefix() {
+    let host = Host::new();
+    let stamp = host.prepare();
+    let mut result = decode_result(&stamp, &[(PROVEN_WORD, 0.5)]);
+    result.request.selected_prefix_digest[0] ^= 1;
+    assert_eq!(deliver_decode(&host, &result, 110).0, LxStatus::StaleResult);
+    result.request = stamp;
+    result.model_digest[0] ^= 1;
+    assert_eq!(
+        deliver_decode(&host, &result, 111).0,
+        LxStatus::InvalidArgument
+    );
+}
+
+#[test]
+fn decoder_rejects_cloud_dispatch() {
+    let host = Host::new();
+    let mut envelope = host.envelope();
+    envelope.privacy = crate::ai_wire::l2_codec::PRIVACY_CLOUD;
+    let input = host.inner().bind_l2_dispatch(envelope).unwrap();
+    host.inner().record_l2_request(&input, 650);
+    let generation = host.inner().generation;
+    host.inner().set_first_row_count(generation, 2).unwrap();
+    let result = decode_result(input.request(), &[(PROVEN_WORD, 0.5)]);
+    assert_eq!(deliver_decode(&host, &result, 110).0, LxStatus::StaleResult);
+}
+
+#[test]
+fn decoder_unproven_text_does_not_replay_dispatch() {
+    let host = Host::new();
+    let stamp = host.prepare();
+    let result = decode_result(&stamp, &[("龘", 0.5)]);
+    let (status, batch) = deliver_decode(&host, &result, 110);
+    assert_eq!(status, LxStatus::Ok);
+    assert!(!batch.is_null());
+    // SAFETY: successful delivery returns a live batch until the next host operation.
+    assert_eq!(unsafe { (*batch).effect_count }, 1);
+    assert!(published_supplements(batch).is_empty());
+    assert!(host.inner().l2_input.is_none());
+    assert!(host.inner().overlay_token_ids().is_empty());
+}
+
+#[test]
+fn decoder_rejects_cancelled_or_expired_slot() {
+    let host = Host::new();
+    let stamp = host.prepare();
+    let result = decode_result(&stamp, &[(PROVEN_WORD, 0.5)]);
+    let deadline = host.inner().l2_input.as_ref().unwrap().deadline_ms;
+    assert_eq!(
+        deliver_decode(&host, &result, deadline).0,
+        LxStatus::StaleResult
+    );
+    let _ = host.inner().ai.runtime.cancel_l2();
+    assert_eq!(deliver_decode(&host, &result, 110).0, LxStatus::StaleResult);
 }

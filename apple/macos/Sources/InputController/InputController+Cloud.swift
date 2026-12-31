@@ -97,6 +97,15 @@ extension InputController {
     private static let localContextScorer = LocalContextModel(resourceDirectory:
         Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/LocalContextModel", isDirectory: true))
 
+    // 独立拼音解码包默认不启用：只有用户显式选择并逐文件校验通过的包才会被加载。
+    // 校验失败或包缺失时解码保持关闭，传统候选路径不变。
+    private static func makeLocalPinyinDecoder() -> (any AILocalPinyinDecoding)? {
+        guard let directory = PinyinDecoderPackageStore.selectedDirectory() else { return nil }
+        let decoder = PinyinDecoder(resourceDirectory: directory)
+        Task.detached { await decoder.prepare() } // 后台校验与预热，不阻塞按键路径。
+        return decoder
+    }
+
     static var localContextModelIdentity: L2ModelIdentity { LocalContextModel.identity }
 
     /// Current owning-boundary facts only; no disk/model I/O on readiness/key handling.
@@ -125,6 +134,7 @@ extension InputController {
             deliver: { result in await MainActor.run { box.value?.deliver(result) } })
         let l2Dispatcher = AIL2ProviderDispatcher(handleEpoch: handleEpoch, local: localL2, cloud: cloud,
             localScorer: localL2 == nil ? Self.localContextScorer : nil,
+            localDecoder: localL2 == nil ? Self.makeLocalPinyinDecoder() : nil,
             clock: clock, deliver: { result in
                 os_log(.debug, log: OSLog(subsystem: "com.lingxi.inputmethod", category: "L2Dispatch"),
                        "[Dispatch] deliver closure called, box.value=%{public}@",

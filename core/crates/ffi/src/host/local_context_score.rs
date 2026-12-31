@@ -210,9 +210,11 @@ impl LxHostInner {
         if let Some(pending) = self.l2_input.as_mut() {
             if privacy != L2Privacy::Local {
                 pending.local_context = None;
+                pending.local_decode_identity = None;
                 return;
             }
             identity.request_id = pending.input.request().request_id;
+            pending.local_decode_identity = Some(identity);
             if let Some(local) = pending.local_context.as_mut() {
                 local.identity = Some(identity);
             }

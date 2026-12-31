@@ -38,6 +38,7 @@ pub(crate) struct L2Input {
     pub(super) frame_generation: u64,
     pub(super) deadline_ms: u64,
     pub(super) local_context: Option<super::local_context_score::PendingLocalContext>,
+    pub(super) local_decode_identity: Option<ai::TrackBCIdentity>,
     /// Whole-sentence candidates of the local pinyin decoder that arrived
     /// before the publication of this request. They are merged as supplements
     /// and never decide a promotion.
@@ -496,6 +497,7 @@ impl LxHostInner {
             frame_generation: self.generation,
             deadline_ms: 0,
             local_context,
+            local_decode_identity: None,
             decode_candidates: Vec::new(),
         });
         Ok(input)

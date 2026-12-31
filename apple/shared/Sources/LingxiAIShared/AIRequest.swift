@@ -390,6 +390,8 @@ public enum AIL2WireTag {
     public static let eventTimer: UInt32 = 28
     /// `LxAiResult.kind` = 6：local-only numeric context scores。
     public static let localContextScore: UInt32 = 6
+    /// `LxAiResult.kind` = 7：local-only whole-sentence pinyin decode candidates。
+    public static let localPinyinDecode: UInt32 = 7
     /// PRIVACY_LOCAL/CLOUD 数值。
     public static let privacyLocal: UInt32 = 0
     public static let privacyCloud: UInt32 = 1

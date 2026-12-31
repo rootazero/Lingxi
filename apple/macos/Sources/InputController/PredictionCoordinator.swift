@@ -601,9 +601,14 @@ public final class TrackBCoordinator {
     /// Typed provider delivery. No stale callback may refresh facts or re-open a gate.
     public func deliverL2(_ result: AIL2ResultDelivery) {
         defer {
-            if historyRequestOwner == result.owner { historyRequestOwner = nil }
+            if historyRequestOwner == result.owner,
+               result.kind != AIL2WireTag.localPinyinDecode || pendingL2?.owner != result.owner {
+                historyRequestOwner = nil
+            }
         }
-        guard (result.kind != AIL2WireTag.localContextScore && currentL2Config?.mode != .local)
+        guard (result.kind != AIL2WireTag.localContextScore
+                && result.kind != AIL2WireTag.localPinyinDecode
+                && currentL2Config?.mode != .local)
                 || localAIAllowed else {
             rejectL2(result.owner)
             return
@@ -627,6 +632,9 @@ public final class TrackBCoordinator {
         do {
             let batch = try bridge.deliverL2(result, now_ms: now)
             Self.log.info("[Coordinator] deliverL2 BRIDGE_RETURN effects=\(batch.effects.count, privacy: .public)")
+            // A staged decode has no effects. Keep the pending history and wake until
+            // the context score or terminal L2 publication consumes the same stamp.
+            if result.kind == AIL2WireTag.localPinyinDecode, batch.effects.isEmpty { return }
             let followUp = deferredL2FollowUp
             deferredL2FollowUp = nil
             handle(batch, now: now, trusted: false)

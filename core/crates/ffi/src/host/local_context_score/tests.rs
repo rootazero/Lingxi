@@ -1098,3 +1098,59 @@ fn stale_timer_preserves_local_score_request_identity() {
     assert_eq!(status, LxStatus::Ok);
     assert_eq!(unsafe { (*batch).effect_count }, 1);
 }
+
+#[test]
+fn decoder_stages_until_score_and_deduplicates_visible_l1() {
+    use crate::ai_wire::local_decode::{LOCAL_DECODE_RESULT_KIND, encode_local_decode};
+    use ai::l2_contract::{L2DecodeCandidate, L2DecodeResult};
+    let mut f = Fixture::new();
+    let mut scores = f.request();
+    scores.scores[0].with_context = 0.0;
+    let decoded = L2DecodeResult {
+        schema_version: L2DecodeResult::SCHEMA_VERSION,
+        request: scores.request.clone(),
+        model_digest: local_decode::LOCAL_DECODE_MODEL_DIGEST,
+        policy_version: local_decode::LOCAL_DECODE_POLICY_VERSION,
+        candidates: vec![
+            L2DecodeCandidate {
+                text: "好".into(),
+                score: 0.8,
+            },
+            L2DecodeCandidate {
+                text: "浩".into(),
+                score: 0.6,
+            },
+        ],
+    };
+    let bytes = encode_local_decode(&decoded).unwrap();
+    let (status, batch) = f.deliver_bytes(&scores, &bytes, LOCAL_DECODE_RESULT_KIND, 205);
+    assert_eq!(status, LxStatus::Ok);
+    // SAFETY: the successful delivery owns the batch until the next host call.
+    assert_eq!(unsafe { (*batch).effect_count }, 0);
+    assert!(f.inner().overlay_token_ids().is_empty());
+    assert_eq!(
+        f.deliver_bytes(&scores, &bytes, LOCAL_DECODE_RESULT_KIND, 206)
+            .0,
+        LxStatus::StaleResult
+    );
+    let (status, batch) = f.deliver(&scores);
+    assert_eq!(status, LxStatus::Ok);
+    // SAFETY: the terminal batch and its one effect live until the next host call.
+    let effect = unsafe {
+        assert_eq!((*batch).effect_count, 1);
+        &*(*batch).effects.ptr.cast::<crate::ai_abi::LxAiEffect>()
+    };
+    // SAFETY: effect is backed by the current batch's host-owned payload.
+    let payload =
+        unsafe { core::slice::from_raw_parts(effect.payload.ptr, effect.payload.len as usize) };
+    let overlay = crate::ai_wire::l2_overlay::decode_l2_overlay(payload).unwrap();
+    let words: Vec<_> = overlay
+        .result
+        .replacement_candidates
+        .iter()
+        .map(|c| c.text.as_str())
+        .collect();
+    assert_eq!(words, ["浩"]);
+    assert!(!f.inner().promotion_pending());
+    assert_eq!(f.inner().overlay_token_ids().len(), 1);
+}

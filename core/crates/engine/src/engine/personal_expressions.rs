@@ -1,5 +1,7 @@
 //! Bounded canonical-key recall and engine-private selection identities for local expressions.
 use std::cell::RefCell;
+mod window;
+pub(super) use window::Window;
 
 use super::Engine;
 use crate::candidates::evidence::{
@@ -72,6 +74,11 @@ fn canonical_owner_evidence(
 }
 
 impl Engine {
+    #[cfg(feature = "testkit")]
+    pub fn registered_expression_count(&self) -> usize {
+        self.personal_expressions.borrow().entries.len()
+    }
+
     pub(super) fn expression_registry() -> RefCell<Registry> {
         RefCell::default()
     }
@@ -80,6 +87,7 @@ impl Engine {
         &self,
         mut candidates: Vec<CandidateEvidence>,
         ranked: &[Ranked],
+        window: &mut Window,
     ) -> Vec<CandidateEvidence> {
         let Some(learner) = self.learner.as_deref() else {
             return candidates;
@@ -100,34 +108,44 @@ impl Engine {
             })
             .filter_map(|(word_id, _)| lexicon.key_of(word_id).map(|key| key.len()))
             .min();
-        let mut recalled = self.short_aliases(learner, ranked);
-        // Exact recall is independent of the bounded short-word view.
-        for key in self.exact_selection_readings(self.keys()) {
-            recalled.retain(|row| row.expression.syllables != key);
-            for (admission, expression) in learner
-                .ordered_personal_expressions(&key)
-                .into_iter()
-                .chain(
-                    self.expression_memory
-                        .matching(&key)
-                        .into_iter()
-                        .map(|row| (u64::MAX, row)),
-                )
-            {
-                recalled.push(Recalled {
-                    expression,
-                    span: self.keys().len() as u16,
-                    exact: true,
-                    admission,
-                });
-            }
+        let keys = self.exact_selection_readings(self.keys());
+        let index = learner.personal_expression_index();
+        let mut recalled = Vec::new();
+        for key in &keys {
+            recalled.extend(
+                self.expression_memory
+                    .matching(key)
+                    .into_iter()
+                    .map(|expression| Recalled {
+                        expression,
+                        span: self.keys().len() as u16,
+                        exact: true,
+                        admission: u64::MAX,
+                    }),
+            );
+        }
+        if let Some(index) = index {
+            recalled.extend(self.short_aliases(index, ranked, &keys));
+            window.recall(
+                self,
+                index,
+                keys,
+                &candidates,
+                &mut recalled,
+                standard_syllables,
+            );
         }
         self.restore_alias_owners(&mut recalled, ranked, &mut candidates);
-        self.append_personal(recalled, standard_syllables, &mut candidates);
+        self.append_personal(recalled, standard_syllables, &mut candidates, window);
         candidates
     }
 
-    fn short_aliases(&self, learner: &dyn crate::Learner, ranked: &[Ranked]) -> Vec<Recalled> {
+    fn short_aliases(
+        &self,
+        index: &dyn crate::PersonalExpressionIndex,
+        ranked: &[Ranked],
+        exact_keys: &[Vec<u16>],
+    ) -> Vec<Recalled> {
         let lexicon = self.lexicon();
         let mut recalled = Vec::<Recalled>::new();
         // The derived short-expression view also supports full-span abbreviations.
@@ -139,11 +157,15 @@ impl Engine {
             let Some(key) = lexicon.key_of(word_id) else {
                 continue;
             };
-            if let Some(expression) = learner
-                .personal_expressions(&key)
-                .into_iter()
-                .find(|row| Some(row.text.as_str()) == lexicon.text(word_id))
+            if exact_keys.contains(&key) {
+                continue;
+            }
+            if let Some((_, expression)) = lexicon
+                .text(word_id)
+                .and_then(|text| index.position(&key, text))
+                .and_then(|at| index.entry(&key, at))
             {
+                let expression = expression.clone();
                 if let Some(row) = recalled
                     .iter_mut()
                     .find(|row| row.expression == expression && usize::from(row.span) == span)
@@ -212,6 +234,7 @@ impl Engine {
         mut recalled: Vec<Recalled>,
         standard_syllables: Option<usize>,
         candidates: &mut Vec<CandidateEvidence>,
+        window: &mut Window,
     ) {
         recalled.sort_by(|a, b| {
             b.exact
@@ -237,9 +260,7 @@ impl Engine {
             }) {
                 continue;
             }
-            if let Some(evidence) = self.personal_evidence(row, order, standard_syllables) {
-                candidates.push(evidence);
-            }
+            candidates.push(self.personal_evidence(row, order, standard_syllables, window));
         }
     }
 
@@ -248,18 +269,19 @@ impl Engine {
         row: Recalled,
         order: usize,
         standard_syllables: Option<usize>,
-    ) -> Option<CandidateEvidence> {
+        window: &mut Window,
+    ) -> CandidateEvidence {
         let text = row.expression.text.clone();
         let standard_reading = !row.exact
             || standard_syllables.is_none_or(|count| row.expression.syllables.len() <= count);
         let reading = row.expression.syllables.clone();
-        let token_id = self.register_expression(row.expression, row.span)?;
+        let token_id = window.defer(row.expression);
         let candidate = Candidate {
             text: TextRef::Owned(text.clone()),
             key_span: row.span,
             kind: CandidateKind::PersonalExpression { token_id },
         };
-        let evidence = CandidateEvidence::new(
+        CandidateEvidence::new(
             candidate,
             CoverageEvidence::new(row.span, true, row.exact, false, false, true)
                 .with_standard_reading(standard_reading),
@@ -271,8 +293,7 @@ impl Engine {
             ScoreEvidence::new(self.config.user_unigram_floor, 0.0, 0.0, 0),
             StableEvidence::new(None, text, order),
         )
-        .with_reading(reading);
-        Some(evidence)
+        .with_reading(reading)
     }
 
     fn register_expression(&self, expression: PersonalExpression, span: u16) -> Option<u64> {

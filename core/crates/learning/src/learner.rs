@@ -32,6 +32,11 @@ pub struct FileLearner {
 }
 
 impl FileLearner {
+    /// Bounded four-row view shared with short alias lookup.
+    pub fn personal_expressions(&self, syllables: &[u16]) -> Vec<engine::PersonalExpression> {
+        self.tables.personal_expressions(syllables)
+    }
+
     /// 加载入口：读活动代（兼容旧版根目录 TSV）；坏行、坏文件、超容量都只记进 `load_report`。
     /// `persist_every_commits` 夹到 ≥ 1：为 0 时打开即提示落盘、每次上屏都提示，没有意义。
     pub fn open(dir: &Path, config: LearnerConfig) -> FileLearner {
@@ -163,15 +168,8 @@ impl Learner for FileLearner {
         self.tables.on_active_selections(selections);
     }
 
-    fn personal_expressions(&self, syllables: &[u16]) -> Vec<engine::PersonalExpression> {
-        self.tables.personal_expressions(syllables)
-    }
-
-    fn ordered_personal_expressions(
-        &self,
-        syllables: &[u16],
-    ) -> Vec<(u64, engine::PersonalExpression)> {
-        self.tables.ordered_personal_expressions(syllables)
+    fn personal_expression_index(&self) -> Option<&dyn engine::PersonalExpressionIndex> {
+        Some(self.tables.personal_expression_index())
     }
 
     fn clear_personal_expressions(&mut self) -> Result<bool, LearnError> {

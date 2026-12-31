@@ -22,17 +22,9 @@ pub trait Learner {
     }
     /// Applied immediately after on_commit, using that commit's tick without advancing it.
     fn on_active_selections(&mut self, _selections: &[crate::ActiveSelection]) {}
-    /// 按完整规范音节键查询已确认表达，最多四条。
-    fn personal_expressions(&self, _syllables: &[u16]) -> Vec<PersonalExpression> {
-        Vec::new()
-    }
-    /// Global first-admission sequence for merging alternate canonical readings.
-    fn ordered_personal_expressions(&self, syllables: &[u16]) -> Vec<(u64, PersonalExpression)> {
-        self.personal_expressions(syllables)
-            .into_iter()
-            .enumerate()
-            .map(|(i, row)| (i as u64, row))
-            .collect()
+    /// One source for exact windows, short aliases and membership checks.
+    fn personal_expression_index(&self) -> Option<&dyn PersonalExpressionIndex> {
+        None
     }
 
     /// 仅清空新增个人表达及派生索引；旧用户词所有权不变。
@@ -257,6 +249,14 @@ impl Learner for NoLearner {
     fn clear_statistics(&mut self) -> Result<bool, LearnError> {
         Ok(false)
     }
+}
+
+/// Entries within each reading are dense and sorted by the same global admission sequence.
+/// Position and size queries do not materialize expression rows.
+pub trait PersonalExpressionIndex {
+    fn count(&self, reading: &[u16]) -> usize;
+    fn position(&self, reading: &[u16], text: &str) -> Option<usize>;
+    fn entry(&self, reading: &[u16], position: usize) -> Option<(u64, &PersonalExpression)>;
 }
 
 #[cfg(test)]

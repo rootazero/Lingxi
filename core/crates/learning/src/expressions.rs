@@ -16,8 +16,8 @@ pub struct Expressions {
     slots: Vec<Option<PersonalExpression>>,
     masses: Vec<Option<DatedMass>>,
     free: Vec<u32>,
-    identities: HashMap<(Vec<u16>, String), u32>,
-    buckets: HashMap<Vec<u16>, BTreeSet<Admission>>,
+    identities: HashMap<(Vec<u16>, String), Admission>,
+    buckets: HashMap<Vec<u16>, Vec<Admission>>,
     // Derived short-word ranges visit only indexed keys of the requested length/first syllable.
     short_keys: HashMap<(usize, u16), BTreeSet<Vec<u16>>>,
     admissions: BTreeSet<Admission>,
@@ -80,7 +80,7 @@ impl Expressions {
         if !self.insert(row.expression) {
             return false;
         }
-        if let Some(&slot) = self.identities.get(&identity) {
+        if let Some(&(_, slot)) = self.identities.get(&identity) {
             self.masses[slot as usize] = Some(mass);
         }
         true
@@ -96,7 +96,7 @@ impl Expressions {
     }
 
     pub fn find(&self, syllables: &[u16], text: &str) -> Option<PersonalExpression> {
-        let slot = self
+        let (_, slot) = self
             .identities
             .get(&(syllables.to_vec(), text.to_string()))?;
         self.slots.get(*slot as usize)?.clone()
@@ -132,7 +132,7 @@ impl Expressions {
             return None;
         }
         let identity = (syllables.to_vec(), text.to_string());
-        if let Some(&slot) = self.identities.get(&identity) {
+        if let Some(&(_, slot)) = self.identities.get(&identity) {
             let row = self.slots[slot as usize].as_mut()?;
             if self.masses[slot as usize].as_mut()?.add(1.0, day) {
                 row.uses = row.uses.saturating_add(1);
@@ -187,9 +187,9 @@ impl Expressions {
         self.buckets
             .entry(row.syllables.clone())
             .or_default()
-            .insert(order);
+            .push(order);
         self.admissions.insert(order);
-        self.identities.insert(identity, slot);
+        self.identities.insert(identity, order);
         let uses = row.uses;
         self.slots[slot as usize] = Some(row);
         self.masses[slot as usize] = DatedMass::new(f64::from(uses), self.day);
@@ -215,7 +215,9 @@ impl Expressions {
         self.identities
             .remove(&(row.syllables.clone(), row.text.clone()));
         if let Some(bucket) = self.buckets.get_mut(&row.syllables) {
-            bucket.remove(&order);
+            if let Ok(at) = bucket.binary_search(&order) {
+                bucket.remove(at);
+            }
             if bucket.is_empty() {
                 self.buckets.remove(&row.syllables);
                 let key = (row.syllables.len(), row.syllables[0]);
@@ -301,5 +303,24 @@ impl Expressions {
             return None;
         }
         self.slots.get((id & !DERIVED_TAG) as usize)?.as_ref()
+    }
+}
+
+impl engine::PersonalExpressionIndex for Expressions {
+    fn count(&self, reading: &[u16]) -> usize {
+        self.buckets.get(reading).map_or(0, Vec::len)
+    }
+
+    fn position(&self, reading: &[u16], text: &str) -> Option<usize> {
+        let order = self.identities.get(&(reading.to_vec(), text.to_owned()))?;
+        self.buckets.get(reading)?.binary_search(order).ok()
+    }
+
+    fn entry(&self, reading: &[u16], position: usize) -> Option<(u64, &PersonalExpression)> {
+        let &(order, slot) = self.buckets.get(reading)?.get(position)?;
+        let row = self.slots.get(slot as usize)?.as_ref()?;
+        #[cfg(feature = "testkit")]
+        crate::testkit::EXPRESSION_ROWS.with(|c| c.set(c.get() + 1));
+        Some((order, row))
     }
 }

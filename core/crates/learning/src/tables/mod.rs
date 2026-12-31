@@ -49,11 +49,8 @@ impl Tables {
         self.expressions.query(syllables)
     }
 
-    pub(crate) fn ordered_personal_expressions(
-        &self,
-        syllables: &[u16],
-    ) -> Vec<(u64, engine::PersonalExpression)> {
-        self.expressions.ordered(syllables).collect()
+    pub(crate) fn personal_expression_index(&self) -> &Expressions {
+        &self.expressions
     }
 
     pub fn has_statistics(&self) -> bool {

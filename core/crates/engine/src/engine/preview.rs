@@ -66,10 +66,10 @@ impl Engine {
             return None;
         }
         let candidate = self
-            .candidate_list()
+            .candidate_list(usize::try_from(index).ok()?, 1)
             .1
             .into_iter()
-            .nth(usize::try_from(index).ok()?)?;
+            .next()?;
         let stamp = self.l2_registration_stamp();
         let text = self.resolve(&candidate.text).to_owned();
         let mut binding = stamp.engine_instance.to_le_bytes().to_vec();
@@ -130,10 +130,10 @@ impl Engine {
         if self.l1_candidate_identity(index).as_ref() != Some(&identity) {
             return Err(CommitPreviewError::StaleComposition);
         }
-        let (sentences, candidates) = self.candidate_list();
+        let (sentences, candidates) = self.candidate_list(index as usize, 1);
         let candidate = candidates
             .into_iter()
-            .nth(index as usize)
+            .next()
             .ok_or(CommitPreviewError::NoDefaultCandidate)?;
         if usize::from(candidate.key_span) < self.keys().len() {
             return Err(CommitPreviewError::NoDefaultCandidate);

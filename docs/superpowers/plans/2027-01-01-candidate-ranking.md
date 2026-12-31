@@ -59,7 +59,9 @@
 
 ### Task 3  分段造词与 AI 收录
 
-**Files**  修改 `engine/src/{composition,commit}.rs`、`engine/src/engine/{learning,preview,personal_expressions,selection}.rs`、`learning/src/{expressions,tables/mod,tsv/generation}.rs`。测试 `learning/tests/personal_expression_candidates.rs`、`engine/tests/learning.rs`、`ffi/src/host/l2/tests/selection_intent_tests.rs`。
+**Files**  修改 `engine/src/composition.rs`、`engine/src/engine/{learning,preview,personal_expressions,selection}.rs`、`learning/src/{expressions,tables/mod}.rs`。测试 `learning/tests/personal_expression_candidates.rs`、`engine/tests/learning.rs`、`ffi/src/host/l2/tests/selection_intent_tests.rs`。
+
+**仅核验（2027-01-01 修订）** `engine/src/commit.rs` 已逐字核验汉字、规范音节和长度，个人表达收录另设两音节下限。`learning/src/tsv/generation.rs` 已按传入行序读写 v3，首次收录顺序由上游表维护。两处复用现有实现，以选择及重开回归核验。
 
 **Interfaces**  使用任务 2 的 `observe` 与 `query`。现有 `Engine::confirm_commit_with_intent(&mut self, prepared: PreparedCommit, receipt: AtomicCommitReceipt, intent: crate::SelectionIntent) -> Result<CommitOutcome, CommitError>` 与直接提交共用 `finish_commit_gated` 的最终结算。
 

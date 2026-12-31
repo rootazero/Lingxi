@@ -600,7 +600,7 @@ impl Engine {
     /// Temporary full-span L1 preview, including already selected composition segments.
     /// Never accepts a raw fallback as a completed Chinese source.
     pub fn complete_draft_preview(&self) -> Option<String> {
-        let (_, candidates) = self.candidate_list();
+        let (_, candidates) = self.candidate_list(0, 1);
         let candidate = candidates.first()?;
         if usize::from(candidate.key_span) != self.composition.keys.len()
             || matches!(
@@ -770,7 +770,7 @@ impl Engine {
                 .to_owned();
         }
         if self.config.scheme == InputScheme::NineKey && self.composition.pinyin_pins.is_empty() {
-            let (sentences, candidates) = self.candidate_list();
+            let (sentences, candidates) = self.candidate_list(0, 1);
             if let Some(sentence) = candidates.first().and_then(|candidate| {
                 sentences.iter().find(|s| {
                     s.text == self.resolve(&candidate.text)
@@ -877,8 +877,8 @@ impl Engine {
         if self.config.scheme != InputScheme::NineKey {
             return true;
         }
-        let (sentences, candidates) = self.candidate_list();
-        candidates.get(index as usize).is_some_and(|c| {
+        let (sentences, candidates) = self.candidate_list(index as usize, 1);
+        candidates.first().is_some_and(|c| {
             usize::from(c.key_span) == self.composition.keys.len()
                 && !matches!(c.kind, CandidateKind::English)
                 && (!matches!(c.kind, CandidateKind::Raw)
@@ -895,7 +895,7 @@ impl Engine {
     }
 
     fn frame_with_candidate_limit(&self, limit: usize) -> Frame {
-        let (sentences, candidates) = self.candidate_list();
+        let (sentences, candidates) = self.candidate_list(0, limit.saturating_add(1));
         // Sorting/filtering can move English or a word ahead of the original best sentence.
         let sentence = candidates
             .first()
@@ -940,14 +940,9 @@ impl Engine {
         }
     }
 
-    /// 展开面板分页：每次重算全表再切片（缓存留给分期 5）。
+    /// All pages use the same logical order; only requested personal identities are registered.
     pub fn candidates(&self, offset: usize, limit: usize) -> Vec<Candidate> {
-        self.candidate_list()
-            .1
-            .into_iter()
-            .skip(offset)
-            .take(limit)
-            .collect()
+        self.candidate_list(offset, limit).1
     }
 
     /// Read-only full-pinyin lookup for utility catalogs. This never touches composition,
@@ -1033,6 +1028,7 @@ impl Engine {
 
     fn candidate_evidence(
         &self,
+        window: &mut personal_expressions::Window,
     ) -> (
         Vec<Sentence>,
         Vec<crate::candidates::evidence::CandidateEvidence>,
@@ -1041,7 +1037,7 @@ impl Engine {
             .auxiliary_candidates
             .clone()
             .unwrap_or_else(|| self.base_candidate_evidence());
-        let candidates = self.personal_candidates(frozen.candidates, &frozen.pool);
+        let candidates = self.personal_candidates(frozen.candidates, &frozen.pool, window);
         let candidates = self.apply_selection_evidence(candidates);
         (
             frozen.sentences,
@@ -1092,22 +1088,36 @@ impl Engine {
         }
     }
 
-    fn candidate_list(&self) -> (Vec<Sentence>, Vec<Candidate>) {
+    fn candidate_list(&self, offset: usize, limit: usize) -> (Vec<Sentence>, Vec<Candidate>) {
+        if limit == 0 {
+            return Default::default();
+        }
         if self.is_wubi86() {
             return (
                 Vec::new(),
                 self.wubi86
                     .candidates
                     .iter()
+                    .skip(offset)
+                    .take(limit)
                     .map(|hit| hit.candidate.clone())
                     .collect(),
             );
         }
-        let (mut sentences, evidence) = self.candidate_evidence();
-        let mut candidates: Vec<_> = evidence.into_iter().map(|entry| entry.candidate).collect();
         if self.utility_raw.is_some() {
-            return (Vec::new(), self.utility_candidates.clone());
+            return (
+                Vec::new(),
+                self.utility_candidates
+                    .iter()
+                    .skip(offset)
+                    .take(limit)
+                    .cloned()
+                    .collect(),
+            );
         }
+        let mut window = personal_expressions::Window::new(offset, limit);
+        let (mut sentences, evidence) = self.candidate_evidence(&mut window);
+        let mut candidates: Vec<_> = evidence.into_iter().map(|entry| entry.candidate).collect();
         let at = candidates.len().min(1);
         candidates.splice(at..at, self.utility_candidates.clone());
         let scorer = self.scorer();
@@ -1122,7 +1132,8 @@ impl Engine {
                     | CandidateKind::Char
                     | CandidateKind::Completion
             )
-        }) && let Some(fallback) = self.shuangpin_fallback_candidates(&scorer, &lexicon, keys)
+        }) && let Some(fallback) =
+            self.shuangpin_fallback_candidates(&scorer, &lexicon, keys, &mut window)
         {
             sentences.clear();
             candidates = fallback;
@@ -1137,7 +1148,7 @@ impl Engine {
                     && index.any_code_starts_with(self.resolve(&candidate.text), code)
             });
         }
-        (sentences, candidates)
+        (sentences, window.finish(self, candidates))
     }
 
     fn shuangpin_fallback_candidates(
@@ -1145,6 +1156,7 @@ impl Engine {
         scorer: &Scorer<'_>,
         lexicon: &Lexicon<'_>,
         keys: &[u8],
+        window: &mut personal_expressions::Window,
     ) -> Option<Vec<Candidate>> {
         // The native behavior being matched is the single-key-pair fallback (`ap`, `in`, …).
         // Keeping the retry to one pair prevents ordinary multi-key English completions such as
@@ -1167,7 +1179,7 @@ impl Engine {
             self.config.emoji_candidates_enabled,
             CandidatePolicy::ShuangpinFallback,
         );
-        let candidates = self.personal_candidates(candidates, &fallback);
+        let candidates = self.personal_candidates(candidates, &fallback, window);
         Some(
             sort_and_place_resources(candidates, ResourcePolicy::ShuangpinFallback)
                 .into_iter()
@@ -1327,9 +1339,8 @@ impl Engine {
     /// 越界回显；全覆盖候选上屏（补全按「覆盖全部剩余键」处理，spec §7.4）；部分候选追加成段并以
     /// 其为上下文重放。部分候选只会是前缀词（整句总是全覆盖），展开后恰为一段。
     fn select(&mut self, index: u32, intent: crate::SelectionIntent) -> Option<String> {
-        let (sentences, candidates) = self.candidate_list();
-        let at = checked_index(index, candidates.len())?;
-        let candidate = candidates.into_iter().nth(at)?;
+        let (sentences, candidates) = self.candidate_list(usize::try_from(index).ok()?, 1);
+        let candidate = candidates.into_iter().next()?;
         self.composition.pinyin_pins.clear();
         let was_aux = self.auxiliary.is_active();
         let commit = self.select_candidate(candidate, &sentences, intent);
@@ -1452,9 +1463,9 @@ fn kind_of(lexicon: &Lexicon<'_>, word_id: WordId) -> CandidateKind {
     }
 }
 
-/// 绝对候选下标：u32 → usize 受检转换且必须落在真实全表内；越界为 `None`（回显）。
-fn checked_index(index: u32, total: usize) -> Option<usize> {
-    usize::try_from(index).ok().filter(|&at| at < total)
+/// 选词和分页都在最终过滤后校验目标位置，越界回显。
+fn checked_index(index: impl TryInto<usize>, total: usize) -> Option<usize> {
+    index.try_into().ok().filter(|&at| at < total)
 }
 
 #[cfg(test)]

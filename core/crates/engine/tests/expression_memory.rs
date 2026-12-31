@@ -44,9 +44,32 @@ struct ExpressionLearner {
     expressions: Vec<PersonalExpression>,
 }
 
+impl engine::PersonalExpressionIndex for ExpressionLearner {
+    fn count(&self, reading: &[u16]) -> usize {
+        self.expressions
+            .iter()
+            .filter(|r| r.syllables == reading)
+            .count()
+    }
+    fn position(&self, reading: &[u16], text: &str) -> Option<usize> {
+        self.expressions
+            .iter()
+            .filter(|r| r.syllables == reading)
+            .position(|r| r.text == text)
+    }
+    fn entry(&self, reading: &[u16], position: usize) -> Option<(u64, &PersonalExpression)> {
+        self.expressions
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.syllables == reading)
+            .nth(position)
+            .map(|(i, r)| (i as u64, r))
+    }
+}
+
 impl Learner for ExpressionLearner {
-    fn personal_expressions(&self, _syllables: &[u16]) -> Vec<PersonalExpression> {
-        self.expressions.clone()
+    fn personal_expression_index(&self) -> Option<&dyn engine::PersonalExpressionIndex> {
+        Some(self)
     }
 
     fn user_words(&self) -> Option<&dyn UserLexicon> {

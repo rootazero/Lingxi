@@ -101,9 +101,9 @@ impl engine::Learner for RecallProbe {
     fn weight(&self, _text: &str) -> f32 {
         0.0
     }
-    fn personal_expressions(&self, _syllables: &[u16]) -> Vec<engine::learner::PersonalExpression> {
+    fn personal_expression_index(&self) -> Option<&dyn engine::PersonalExpressionIndex> {
         self.0.set(self.0.get() + 1);
-        Vec::new()
+        None
     }
     fn personal_log_prob(&self, _context: &[&str], _word: &str) -> Option<(f32, f32)> {
         None

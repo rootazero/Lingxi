@@ -100,15 +100,8 @@ struct MeasuredLearner {
 }
 
 impl Learner for MeasuredLearner {
-    fn personal_expressions(&self, syllables: &[u16]) -> Vec<engine::PersonalExpression> {
-        self.inner.personal_expressions(syllables)
-    }
-
-    fn ordered_personal_expressions(
-        &self,
-        syllables: &[u16],
-    ) -> Vec<(u64, engine::PersonalExpression)> {
-        self.inner.ordered_personal_expressions(syllables)
+    fn personal_expression_index(&self) -> Option<&dyn engine::PersonalExpressionIndex> {
+        self.inner.personal_expression_index()
     }
 
     fn on_expression_commit(

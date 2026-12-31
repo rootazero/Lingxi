@@ -11,7 +11,11 @@ impl Engine {
     /// A read-only projection of the same legal candidate evidence used by the comparator.
     /// This never calls itself from candidate construction.
     pub fn current_selection_preference(&self) -> Option<crate::SelectionPreference> {
-        let entry = self.candidate_evidence().1.into_iter().next()?;
+        let entry = self
+            .candidate_evidence(&mut super::personal_expressions::Window::new(0, 1))
+            .1
+            .into_iter()
+            .next()?;
         Some(crate::SelectionPreference {
             established_tick: entry.established_tick?,
             target: SelectionTarget {
@@ -111,13 +115,12 @@ impl Engine {
             .iter()
             .filter(|p| {
                 lexicon.find(&p.target.syllables, &p.target.text).is_some()
-                    || self.learner.as_ref().is_some_and(|l| {
-                        l.ordered_personal_expressions(&p.target.syllables)
-                            .iter()
-                            .any(|(_, e)| {
-                                e.text == p.target.text && e.syllables == p.target.syllables
-                            })
-                    })
+                    || self
+                        .learner
+                        .as_ref()
+                        .and_then(|l| l.personal_expression_index())
+                        .and_then(|index| index.position(&p.target.syllables, &p.target.text))
+                        .is_some()
             })
             .map(|p| p.target.clone())
             .collect();
@@ -156,10 +159,10 @@ impl Engine {
             // A new AI item consumes its first explicit confirmation on admission alone.
             if ai
                 && !existing
-                && !learner
-                    .ordered_personal_expressions(&fact.syllables)
-                    .iter()
-                    .any(|(_, row)| row.text == fact.text)
+                && learner
+                    .personal_expression_index()
+                    .and_then(|index| index.position(&fact.syllables, &fact.text))
+                    .is_none()
             {
                 return (admit, None);
             }

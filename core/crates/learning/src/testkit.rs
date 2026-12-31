@@ -75,3 +75,11 @@ mod tests {
         assert!(learner.user_words().is_some());
     }
 }
+
+thread_local! {
+    pub(crate) static EXPRESSION_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub fn take_expression_rows() -> usize {
+    EXPRESSION_ROWS.with(|count| count.replace(0))
+}

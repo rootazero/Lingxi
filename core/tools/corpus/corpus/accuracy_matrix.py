@@ -241,7 +241,10 @@ def _protection(rows, scheme, dictionary, protected):
         if key in ranks or row["scheme"] != scheme or row["dictionary"] != dictionary:
             raise ValueError("invalid protection pair")
         rank = row["initial_rank"]
-        if rank is not None and (type(rank) is not int or rank < 1):
+        if any(value is not None and type(value) is not int
+               for value in (rank, row["retyped_rank"], row.get("selected_rank"))):
+            raise ValueError("invalid rank type")
+        if rank is not None and rank < 1:
             raise ValueError("invalid rank")
         if row["retyped_rank"] != rank or row["retype_matches"] is not True:
             raise ValueError("retype mismatch")
@@ -325,6 +328,8 @@ def assess(baseline: dict, candidate: dict, manifest: dict) -> dict:
     [scheme][dictionary][acceptance|wiki|lccc|focus]. Acceptance cases
     retain the manifest's global data_row numbers, omitting all development rows.
     """
+    if not all(isinstance(value, dict) for value in (baseline, candidate, manifest)):
+        return dict(eligible=False, reasons=["invalid assessment inputs"], matrix=[], performance={})
     reasons = []
     dictionaries = []
     for label, side in (("baseline", baseline), ("candidate", candidate)):
@@ -352,7 +357,10 @@ def assess(baseline: dict, candidate: dict, manifest: dict) -> dict:
                       if row["split"] == "development" and row["bucket"] == "homophone"})
     results = []
     for scheme, dictionary in product(SCHEMES, DICTIONARIES):
-        left, right = (side.get("reports", {}).get(scheme, {}).get(dictionary, {}) for side in (baseline, candidate))
+        try:
+            left, right = (side["reports"][scheme][dictionary] for side in (baseline, candidate))
+        except (KeyError, TypeError):
+            left = right = {}
         identities = [side.get(dictionary) for side in dictionaries]
         results.append(_assess_cell(left, right, scheme, dictionary, mapping, protected, manifest["seed"], reasons, identities))
     performance = _performance(baseline, candidate, reasons)

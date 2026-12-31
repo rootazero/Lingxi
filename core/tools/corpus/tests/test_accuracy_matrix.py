@@ -514,3 +514,76 @@ def test_holdout_counts_unicode_scalars_and_matches_by_position():
         evaluation["cases"][0].update(reference="𠀀月星", hypothesis="𠀀星", exact=False, matched=1, ref_chars=3)
         evaluation["totals"].update(exact=0, matched=1, ref_chars=3)
     assert accuracy_matrix.assess(baseline, candidate, manifest)["eligible"]
+
+
+@pytest.mark.parametrize("value", [None, [], 0])
+@pytest.mark.parametrize("level", ["reports", "scheme", "dictionary", "dataset"])
+def test_bad_report_containers_are_rejected(level, value):
+    baseline, candidate, manifest = gate_fixture()
+    reports = candidate["reports"]
+    if level == "reports":
+        candidate["reports"] = value
+    elif level == "scheme":
+        reports["abc"] = value
+    elif level == "dictionary":
+        reports["abc"]["base"] = value
+    else:
+        reports["abc"]["base"]["wiki"] = value
+    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not result["eligible"]
+    assert "abc/base/wiki: missing or invalid paired results" in result["reasons"]
+
+
+@pytest.mark.parametrize("field", ["initial_rank", "retyped_rank", "selected_rank"])
+def test_boolean_rank_cannot_stand_for_first_place(field):
+    baseline, candidate, manifest = gate_fixture()
+    row = candidate["reports"]["abc"]["base"]["focus"][0]
+    row.update(initial_rank=1, retyped_rank=1, selected_rank=1)
+    row[field] = True
+    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not result["eligible"]
+    assert result["reasons"] == ["abc/base/focus: missing or invalid protection results"]
+
+
+@pytest.mark.parametrize("key", ["evaluated", "skipped", "exact", "matched", "ref_chars"])
+def test_boolean_total_cannot_stand_for_zero_or_one(key):
+    baseline, candidate, manifest = gate_fixture()
+    totals = candidate["reports"]["abc"]["base"]["wiki"]["passes"][0]["totals"]
+    totals[key] = bool(totals[key])
+    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not result["eligible"]
+    assert result["reasons"] == ["abc/base/wiki: missing or invalid paired results"]
+
+
+def test_mean_and_totals_cannot_replace_only_missing_cases():
+    baseline, candidate, manifest = gate_fixture()
+    evaluation = candidate["reports"]["abc"]["base"]["wiki"]["passes"][0]
+    evaluation["top1"] = 1.0
+    del evaluation["cases"]
+    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not result["eligible"]
+    assert result["reasons"] == ["abc/base/wiki: missing or invalid paired results"]
+
+
+def test_three_against_four_performance_rounds_cannot_pass():
+    baseline, candidate, manifest = gate_fixture()
+    candidate["performance"].append(candidate["performance"][0].copy())
+    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not result["eligible"]
+    assert result["reasons"] == ["unpaired performance rounds"]
+
+
+@pytest.mark.parametrize("value", [None, []])
+def test_invalid_side_returns_a_reason(value):
+    baseline, _, manifest = gate_fixture()
+    result = accuracy_matrix.assess(baseline, value, manifest)
+    assert not result["eligible"] and result["reasons"]
+
+
+def test_mean_cannot_replace_one_missing_percentile():
+    baseline, candidate, manifest = gate_fixture()
+    run = candidate["performance"][1]
+    run["mean"] = run.pop("key_p95_ms")
+    result = accuracy_matrix.assess(baseline, candidate, manifest)
+    assert not result["eligible"]
+    assert result["reasons"] == ["candidate/2/key_p95_ms: missing measurement"]

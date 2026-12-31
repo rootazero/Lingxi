@@ -123,7 +123,9 @@ def _check_totals(report):
         counts["exact"] += _score(row, None, "top1")
         counts["matched"] += row["matched"]
         counts["ref_chars"] += row["ref_chars"]
-    if not counts["evaluated"] or any(totals[key] != value for key, value in counts.items()):
+    if not counts["evaluated"] or any(
+        type(totals[key]) is not int or totals[key] != value for key, value in counts.items()
+    ):
         raise ValueError("empty evaluation or totals differ from cases")
     return counts
 

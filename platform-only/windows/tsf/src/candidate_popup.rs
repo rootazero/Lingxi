@@ -2057,6 +2057,39 @@ fn candidate_popup_shows_starred_supplements_and_retires_their_hit_tokens() {
     assert!(retired.supplements.is_none());
     assert_eq!(retired.validate_hit(hit), None);
     assert_eq!(popup.state.hit(bounds.left, bounds.top), None);
+
+    let mut expanded = (*draft).clone();
+    expanded.candidates = (0..20).map(|i| format!("候选{i}")).collect();
+    popup
+        .present(
+            &Rc::new(expanded),
+            &[SupplementCandidate {
+                token: 42,
+                text: "补充词".into(),
+            }],
+            Selection {
+                index: 0,
+                expanded: true,
+            },
+            anchor,
+            work,
+            96,
+            || 4,
+            || true,
+        )
+        .unwrap();
+    let frame = popup.state.frame.borrow().clone().unwrap();
+    let frame = frame.borrow();
+    let supplement = popup
+        .view()
+        .unwrap()
+        .supplements
+        .as_ref()
+        .unwrap()
+        .layout
+        .cells[0]
+        .bounds;
+    assert!(frame.divider().unwrap().bottom <= supplement.top);
 }
 
 #[cfg(test)]
@@ -2334,6 +2367,12 @@ fn candidate_popup_says_when_a_code_matches_nothing_without_offering_a_choice() 
     }
     assert_eq!(publish(3, empty_code), (false, String::new()));
     assert_eq!(publish(4, nothing).1, "无匹配候选");
+    assert_eq!(popup.state.reflow_timer.get(), 0);
+    popup.state.painting.set(true);
+    unsafe { SendMessageW(hwnd, WM_PAINT, Some(WPARAM(0)), Some(LPARAM(0))) };
+    popup.state.painting.set(false);
+    assert!(popup.view().is_none());
+    assert_ne!(popup.state.reflow_timer.get(), 0);
     assert_eq!(publish(5, found), (true, "1 你".to_owned()));
     assert!(popup.view().is_some());
 }

@@ -524,6 +524,22 @@
  */
 #define LOCAL_CONTEXT_SCORE_ITEM_BYTES 40
 
+/**
+ * Dedicated local decode result kind. Legacy L2 results remain kind 5 and the
+ * local context scores remain kind 6.
+ */
+#define LOCAL_DECODE_RESULT_KIND 7
+
+/**
+ * Maximum bytes for any local decode envelope.
+ */
+#define LOCAL_DECODE_WIRE_BYTES (16 * 1024)
+
+/**
+ * Smallest possible candidate record: a length field plus one f32 score.
+ */
+#define LOCAL_DECODE_ITEM_MIN_BYTES 8
+
 #define LX_AUXILIARY_VERSION 1
 
 #define LX_AUXILIARY_ENABLED 1
@@ -1533,6 +1549,19 @@ LxStatus lx_host_select_l2_candidate_with_intent(struct lx_host *host,
                                                  const struct LxFrame **out);
 
 /**
+ * Deferred counterpart of `lx_host_select_l2_candidate_with_intent`. Finish a nonzero
+ * write token exactly once with `lx_host_finish_selection`.
+ * # Safety
+ * Same handle and inputs as the synchronous entry, plus disjoint writable outputs.
+ */
+LxStatus lx_host_select_l2_candidate_deferred(struct lx_host *host,
+                                              uint64_t token_id,
+                                              uint64_t expected_generation,
+                                              uint32_t intent,
+                                              const struct LxFrame **out,
+                                              uint64_t *out_token);
+
+/**
  * `lx_host_promoted_l2`：读取当前 generation 的 promoted 视图。
  *
  * 失败闭合语义：promotion 只在本地策略放行时才存在（见 `ai::l2_promotion`）。
@@ -1643,6 +1672,20 @@ LxStatus lx_host_select_l2_promotion_target_with_intent(struct lx_host *host,
                                                         uint64_t stable_id,
                                                         uint32_t intent,
                                                         const struct LxFrame **out_frame);
+
+/**
+ * Deferred counterpart of `lx_host_select_l2_promotion_target_with_intent`. Finish a nonzero
+ * write token exactly once with `lx_host_finish_selection`.
+ * # Safety
+ * Same handle and inputs as the synchronous entry, plus disjoint writable outputs.
+ */
+LxStatus lx_host_select_l2_promotion_target_deferred(struct lx_host *host,
+                                                     uint64_t expected_generation,
+                                                     uint64_t display_revision,
+                                                     uint64_t stable_id,
+                                                     uint32_t intent,
+                                                     const struct LxFrame **out_frame,
+                                                     uint64_t *out_token);
 
 /**
  * 建立宿主。成功时写入 `*out_host`（唯一写入点）并返回 [`LxStatus::Ok`]。
@@ -2243,6 +2286,45 @@ LxStatus lx_host_process_with_selection_intent(struct lx_host *host,
  * A non-null host must be a live serially owned keyboard handle from create.
  */
 LxStatus lx_host_set_selection_threshold(struct lx_host *host, uint32_t threshold);
+
+/**
+ * Process one event with deferred learning. Use intent 0 for plain processing and
+ * 1 only for explicit selection. A nonzero token requires one finish call after
+ * verifying this write. A zero token needs no acknowledgement (e.g. a prefix
+ * or a commit while learning is disabled).
+ * Another deferred call supersedes an unanswered token. The old process APIs
+ * keep their synchronous contract and cannot issue receipts.
+ * # Safety
+ * Same requirements as `lx_host_process`, with a separate writable token output.
+ */
+LxStatus lx_host_process_deferred(struct lx_host *host,
+                                  const struct LxEvent *event,
+                                  uint32_t intent,
+                                  const struct LxFrame **out_frame,
+                                  uint64_t *out_token);
+
+/**
+ * Select an identity-checked Wubi candidate, retaining the per-selection privacy gate.
+ * # Safety
+ * Same as `lx_host_select_wubi_checked_learnable`, plus a disjoint writable token.
+ */
+LxStatus lx_host_select_wubi_checked_deferred(struct lx_host *host,
+                                              uint64_t session_id,
+                                              uint64_t generation,
+                                              uint32_t index,
+                                              uint32_t allow_learning,
+                                              const struct LxFrame **out_frame,
+                                              uint64_t *out_token);
+
+/**
+ * Consume a nonzero deferred selection token on the issuing host and generation.
+ * Use 1 only after independently verifying the current document write, otherwise
+ * 0 (also for cancellation). Finish before observing expression output. No text
+ * is inserted here. Stale or already consumed tokens return StaleResult.
+ * # Safety
+ * The host must be a live, serially owned keyboard handle.
+ */
+LxStatus lx_host_finish_selection(struct lx_host *host, uint64_t token, uint32_t accepted);
 
 #ifdef __cplusplus
 }  // extern "C"

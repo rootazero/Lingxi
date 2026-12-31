@@ -244,39 +244,23 @@ impl Engine {
         let confirmed = allow_learning
             .then(|| confirmed_expression(&segments))
             .flatten();
-        if confirmed.is_none() {
-            self.clear_expression_memory();
-        }
-        self.expression_memory.pending = confirmed.clone();
-        let context = self.last_commit.as_ref().map(|w| w.text.clone());
         let (record_expression, active_selection) =
             confirmed.as_ref().map_or((false, None), |fact| {
                 self.commit_selection(fact, &segments, intent, normalized_only)
             });
-        self.composition.clear();
-        self.last_commit = last;
-        if allow_learning && self.learner.is_some() {
-            let joined = joined_word(&segments, &self.lexicon());
-            let commit = Commit {
-                segments,
-                context,
-                joined,
-                confirmed: confirmed.clone(),
-            };
-            if let Some(learner) = self.learner.as_mut() {
-                if record_expression {
-                    learner.on_expression_commit(&commit, &|row| {
-                        super::selection::has_static_source(&self.base, &self.config, row)
-                    });
-                } else {
-                    learner.on_ordinary_commit(&commit);
-                }
-                learner.on_active_selections(active_selection.as_slice());
-            }
-            self.dirty = true;
-        }
-        self.settle();
-        confirmed
+        let commit = (allow_learning && self.learner.is_some()).then(|| Commit {
+            context: self.last_commit.as_ref().map(|w| w.text.clone()),
+            joined: joined_word(&segments, &self.lexicon()),
+            segments,
+            confirmed: confirmed.clone(),
+        });
+        self.complete_output(super::deferred::Output::Phonetic {
+            last,
+            confirmed,
+            commit,
+            record_expression,
+            active_selection,
+        })
     }
 
     /// 合成刚清空后的收尾：应用 learner 推迟的轻量可见性变更，epoch 变了就重解析末词 id，

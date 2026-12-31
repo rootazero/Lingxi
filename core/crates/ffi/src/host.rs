@@ -263,6 +263,7 @@ pub(crate) struct LxHostInner {
     pub(crate) statistics: statistics::StatisticsStore,
     pub(crate) statistics_day: statistics::DayKey,
     deferred_statistics: Option<DeferredStatistics>,
+    selection_usage: Option<DeferredStatistics>,
     pub(crate) exposure_generation: u64,
     pub(crate) exposed_words: std::collections::BTreeSet<String>,
     store: FrameStore,
@@ -340,7 +341,8 @@ mod local_decode;
 pub mod resources;
 pub(crate) mod selection_intent;
 pub use selection_intent::{
-    lx_host_process_with_selection_intent, lx_host_set_selection_threshold,
+    lx_host_finish_selection, lx_host_process_deferred, lx_host_process_with_selection_intent,
+    lx_host_select_wubi_checked_deferred, lx_host_set_selection_threshold,
 };
 pub(crate) mod l2_promotion;
 pub(crate) mod l2_promotion_apply;
@@ -362,6 +364,7 @@ impl LxHostInner {
     /// 丢弃当前候选快照。调用任何会触碰 engine / learner 的 mutator 前必须执行。
     /// 同时推进 host 所有的完整候选集身份（Task 4 切片 4b）。
     fn invalidate_candidates(&mut self) {
+        self.cancel_pending_selection();
         self.invalidate_l2();
         // 首行是“本 frame 的展示度量”，与候选表同寿命：新 frame/失效即清空。
         self.reported_first_row = None;
@@ -1542,6 +1545,7 @@ unsafe fn create_impl_with_domain(
         ),
         statistics_day: 0,
         deferred_statistics: None,
+        selection_usage: None,
         exposure_generation: u64::MAX,
         exposed_words: std::collections::BTreeSet::new(),
         store: FrameStore::new(),
@@ -1894,6 +1898,7 @@ fn process_decoded(
     {
         return Err(LxStatus::InvalidArgument);
     }
+    inner.cancel_pending_selection();
     // 宿主注入的时间仅供投影超时判定；Rust 层不读时钟。
     inner.last_event_ms = event_now_ms(&decoded);
     inner.engine.advance_expression_time(inner.last_event_ms);
@@ -2550,6 +2555,9 @@ pub unsafe extern "C" fn lx_host_set_learning_enabled(host: *mut LxHost, enabled
             let refresh = inner.is_wubi86()
                 && !inner.preedit.is_empty()
                 && inner.engine.learning_enabled() != enabled;
+            if !enabled {
+                inner.cancel_pending_selection();
+            }
             inner.engine.set_learning(enabled);
             inner.statistics.set_enabled(enabled);
             if refresh {
@@ -4067,6 +4075,55 @@ mod tests {
             last = unsafe { process(host, &event(LX_EV_CHAR, u64::from(b))) };
         }
         last
+    }
+
+    #[test]
+    fn deferred_checked_wubi_requires_privacy_and_verified_output() {
+        let (dir, dict) = sample_dict();
+        let learn = dir.path().join("learning");
+        std::fs::create_dir(&learn).unwrap();
+        let row = dict::wubi::Wubi86Row {
+            code: "abcd".into(),
+            text: "示例".into(),
+            weight: 1,
+        };
+        let bytes = dict::wubi::Wubi86Table::encode(&[row], 1).unwrap();
+        let table = dict::wubi::Wubi86Table::from_bytes(bytes).unwrap();
+        // SAFETY: The fixture owns the handle and all output buffers, with no outstanding
+        // borrows during host calls. Each iteration snapshots the current frame identity.
+        unsafe {
+            let host = create_host(&config(&dict, Some(&learn)));
+            let inner = &mut *host.cast::<LxHostInner>();
+            inner
+                .engine
+                .replace_wubi86_table(Some(std::sync::Arc::new(table)));
+            inner.engine.set_wubi86().unwrap();
+            for (allow, accepted) in [(1, 0), (0, 1), (1, 1)] {
+                let frame = *feed(host, "abcd");
+                let mut out = ptr::null();
+                let mut token = 0;
+                let status = lx_host_select_wubi_checked_deferred(
+                    host,
+                    frame.session_id,
+                    frame.generation,
+                    0,
+                    allow,
+                    &mut out,
+                    &mut token,
+                );
+                assert_eq!(status, LxStatus::Ok);
+                assert_ne!(token, 0);
+                assert_eq!(
+                    lx_host_finish_selection(host, token, accepted),
+                    LxStatus::Ok
+                );
+                assert_eq!(lx_host_persist(host), LxStatus::Ok);
+                let rows = learning::tsv::read::load(&learn).0;
+                assert_eq!(rows.wubi86.len(), (allow * accepted) as usize);
+                assert!(rows.preferences.is_empty());
+            }
+            lx_host_destroy(host);
+        }
     }
 
     /// 构造 v1（48 字节）config 视图；`dict` 的生命期必须覆盖创建调用。

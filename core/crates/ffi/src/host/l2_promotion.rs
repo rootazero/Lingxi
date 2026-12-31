@@ -2,10 +2,10 @@
 //!
 //! 设计约束（不可放宽）：
 //!
-//! * 投影表是**唯一**展示顺序权威。frame/count/window/highlight/导航/Space/数字/鼠标
-//!   选择全部读它；不允许宿主本地再排一次序。
-//! * 投影自带 opaque stable id、槽位目标域（`L1 { base_index }` / `L2Token { token_id }`）、
-//!   原位星标、非零单调递增的 `display_revision` 和**完整原始 L2 stamp**。
+//! * L1 基线决定编号、分页、导航和空格目标。投影只标记原位候选，补充项经独立
+//!   token 或显式目标选择；宿主不得据此调整基线顺序。
+//! * 投影保留 stable id、目标域、原位星标、非零递增的 `display_revision`
+//!   和完整原始 L2 stamp，供显式选择时核验身份。
 //! * 它**不**设置 `display_to_base` / `mixed_v2_active`：`l2_snapshot()` 的
 //!   `has_installed_order()` 闸门与 `lx_host_select_l2_candidate` 的互斥语义保持不变。
 //! * 投影自身不授予执行权：只读 snapshot 只描述现状；真正选择前必须重新校验

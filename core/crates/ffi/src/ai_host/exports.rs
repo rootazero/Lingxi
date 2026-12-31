@@ -498,8 +498,7 @@ fn run_event(
     };
     let revoke_order = matches!(&event.payload, TrackBCEventPayload::Reset { .. })
         && inner.ai.runtime.accepts_track_bc_event(&event, now_ms);
-    let revoke_v2 = inner.ai.runtime.track_b_v2_config().is_some()
-        && inner.ai.runtime.accepts_track_bc_event(&event, now_ms)
+    let revoke_selection = inner.ai.runtime.accepts_track_bc_event(&event, now_ms)
         && matches!(
             event.payload,
             TrackBCEventPayload::Reset { .. }
@@ -508,6 +507,10 @@ fn run_event(
                 | TrackBCEventPayload::SecureChanged { secure: true }
                 | TrackBCEventPayload::ContextChanged { .. }
         );
+    if revoke_selection {
+        inner.cancel_pending_selection();
+    }
+    let revoke_v2 = revoke_selection && inner.ai.runtime.track_b_v2_config().is_some();
     let timer = match event.payload {
         TrackBCEventPayload::Timer { timer_kind, .. } => Some(timer_kind),
         _ => None,

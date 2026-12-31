@@ -154,15 +154,19 @@ fn projection_selection_carries_intent_for_l1_and_l2_targets() {
 const DICTIONARY: &str = "好\thao\t100000\n号\thao\t500\n浩\thao\t10\n豪\thao\t5\n耗\thao\t1\n";
 
 fn publish_new_word(host: &Host) -> u64 {
+    publish_supplement(host, "hao hao", "浩耗")
+}
+
+fn publish_supplement(host: &Host, reading: &str, word: &str) -> u64 {
     let mut request = host.envelope();
-    request.payload.normalized_pinyin = "hao hao".into();
+    request.payload.normalized_pinyin = reading.into();
     let stamp = host.dispatch(request).stamp;
     let generation = host.inner().generation;
     host.inner().set_first_row_count(generation, 2).unwrap();
     let raw = L2ProviderResponse {
         words: vec![L2ProviderWord {
-            text: "浩耗".into(),
-            pinyin: "hao hao".into(),
+            text: word.into(),
+            pinyin: reading.into(),
             model_confidence_bps: 0,
             evidence: None,
         }],
@@ -282,4 +286,203 @@ fn new_ai_entry_requires_explicit_learning_even_when_promotion_is_paused() {
             );
         }
     }
+}
+
+#[test]
+fn deferred_l2_token_is_consumed_before_learning_and_cannot_authorize_the_write() {
+    for accepted in [0, 1] {
+        let (host, _dir) = Host::with_learning("hao");
+        let stamp = host.prepare();
+        assert_eq!(
+            host.deliver(&host.result(&stamp, L2_ONLY_WORD)).0,
+            LxStatus::Ok
+        );
+        let token = host.inner().overlay_token_ids()[0];
+        let generation = host.inner().generation;
+        let mut out = ptr::null();
+        let mut receipt = 0;
+        // SAFETY: The fixture owns the live handle and both disjoint outputs.
+        assert_eq!(
+            unsafe {
+                crate::ai_abi::lx_host_select_l2_candidate_deferred(
+                    host.0,
+                    token,
+                    generation,
+                    1,
+                    &mut out,
+                    &mut receipt,
+                )
+            },
+            LxStatus::Ok
+        );
+        assert_ne!(receipt, 0);
+        assert_eq!(host.inner().engine.learning_statistics().counts, 0);
+        assert!(host.inner().engine.last_commit().is_none());
+        assert!(host.inner().engine.preview_l2_candidate(token).is_err());
+        let finish = |id| unsafe { crate::host::lx_host_finish_selection(host.0, id, accepted) };
+        assert_eq!(finish(token), LxStatus::StaleResult);
+        assert_eq!(finish(receipt), LxStatus::Ok);
+        assert_eq!(finish(receipt), LxStatus::StaleResult);
+        assert_eq!(host.inner().engine.learning_statistics().counts, accepted);
+        assert_eq!(host.inner().engine.last_commit().is_some(), accepted == 1);
+    }
+}
+
+fn write_new_supplement(
+    keys: &str,
+    reading: &str,
+    word: &str,
+    accepted: u32,
+) -> learning::tsv::Rows {
+    let (host, dir) = Host::with_learning(keys);
+    let candidate = publish_supplement(&host, reading, word);
+    let generation = host.inner().generation;
+    let mut frame = ptr::null();
+    let mut receipt = 0;
+    // SAFETY: The fixture owns the live handle and both disjoint outputs.
+    assert_eq!(
+        unsafe {
+            crate::lx_host_select_l2_candidate_deferred(
+                host.0,
+                candidate,
+                generation,
+                1,
+                &mut frame,
+                &mut receipt,
+            )
+        },
+        LxStatus::Ok
+    );
+    // A locally proven character can be absent from the fixture lexicon, so its text
+    // must be checked on the frame, independently of the engine's last dictionary word.
+    let commit = unsafe { (*frame).commit };
+    assert_eq!(
+        unsafe { std::slice::from_raw_parts(commit.ptr, commit.len as usize) },
+        word.as_bytes()
+    );
+    assert_eq!(
+        unsafe { crate::host::lx_host_finish_selection(host.0, receipt, accepted) },
+        LxStatus::Ok
+    );
+    assert_eq!(
+        unsafe { crate::host::lx_host_persist(host.0) },
+        LxStatus::Ok
+    );
+    learning::tsv::read::load(&dir.path().join("learning")).0
+}
+
+#[test]
+fn new_single_character_supplement_has_no_first_vote_or_personal_phrase() {
+    let rows = write_new_supplement("ni", "ni", "倪", 1);
+    assert_eq!(rows.tick, 1);
+    assert!(rows.counts.iter().any(|row| row.text == "倪"));
+    assert!(rows.words.is_empty());
+    assert!(rows.preferences.is_empty());
+    assert!(rows.expressions.is_empty());
+    assert!(rows.dated_expressions.is_empty());
+}
+
+#[test]
+fn new_ai_phrase_is_admitted_only_after_a_verified_write_and_does_not_vote() {
+    for accepted in [0, 1] {
+        let rows = write_new_supplement("nihao", "ni hao", "倪浩", accepted);
+        assert_eq!(rows.tick, accepted);
+        assert!(rows.preferences.is_empty());
+        assert_eq!(rows.expressions.len(), accepted as usize);
+        if accepted == 1 {
+            assert_eq!(rows.expressions[0].text, "倪浩");
+        }
+    }
+}
+
+#[test]
+fn deactivation_and_secure_input_revoke_a_pending_write_without_another_key() {
+    for secure in [false, true] {
+        let (host, _dir) = Host::with_learning("hao");
+        let identity = activate_local_l2(&host, 2);
+        let (key_identity, _, _) = dispatch_local_l2_follow_up(&host, identity);
+        let event = crate::LxEvent {
+            size: size_of::<crate::LxEvent>() as u32,
+            version: crate::LX_ABI_VERSION,
+            kind: crate::LX_EV_SPACE,
+            flags: 0,
+            now_ms: 1300,
+            arg0: 0,
+            arg1: 0,
+        };
+        let mut out = ptr::null();
+        let mut token = 0;
+        // SAFETY: The live fixture and local ABI outputs are exclusively owned here.
+        assert_eq!(
+            unsafe {
+                crate::host::lx_host_process_deferred(host.0, &event, 1, &mut out, &mut token)
+            },
+            LxStatus::Ok
+        );
+        assert_ne!(token, 0);
+        let mut deactivate = 1u32.to_le_bytes().to_vec();
+        deactivate.extend_from_slice(&key_identity.activation_token.to_le_bytes());
+        deactivate.extend_from_slice(&4u32.to_le_bytes());
+        let (kind, payload) = if secure {
+            (11, wire_secure_payload())
+        } else {
+            (10, deactivate)
+        };
+        assert_eq!(
+            process_wire_effects(
+                &host,
+                crate::ai_host::to_lx_identity(key_identity),
+                kind,
+                1350,
+                &payload
+            )
+            .0,
+            LxStatus::Ok
+        );
+        assert_eq!(
+            unsafe { crate::host::lx_host_finish_selection(host.0, token, 1) },
+            LxStatus::StaleResult
+        );
+        assert_eq!(host.inner().engine.learning_statistics().tick, 0);
+    }
+}
+
+#[test]
+fn deferred_starred_l1_selection_still_votes_as_an_ordinary_candidate() {
+    let (host, dir) = Host::with_learning("hao");
+    let target = second_l1_text(&host);
+    kick_promotion(&host, &target);
+    apply_pending(&host);
+    let generation = host.inner().generation;
+    let (revision, stable) = {
+        let projection = host.inner().l2_projection.as_ref().unwrap();
+        let slot = projection.slots.iter().find(|s| s.ai_promoted).unwrap();
+        (projection.display_revision, slot.stable_id)
+    };
+    let mut frame = ptr::null();
+    let mut receipt = 0;
+    // SAFETY: No projection borrow crosses this call, and the outputs are disjoint.
+    let status = unsafe {
+        crate::lx_host_select_l2_promotion_target_deferred(
+            host.0,
+            generation,
+            revision,
+            stable,
+            1,
+            &mut frame,
+            &mut receipt,
+        )
+    };
+    assert_eq!(status, LxStatus::Ok);
+    // kick_promotion committed one source word to establish context.
+    assert_eq!(host.inner().engine.learning_statistics().tick, 1);
+    assert_eq!(
+        unsafe { crate::lx_host_finish_selection(host.0, receipt, 1) },
+        LxStatus::Ok
+    );
+    assert_eq!(host.inner().engine.learning_statistics().tick, 2);
+    let rows = saved_preferences(&host, dir.path());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text, target);
+    assert_eq!(rows[0].count, 1);
 }

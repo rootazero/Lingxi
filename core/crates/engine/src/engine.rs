@@ -2,6 +2,7 @@
 //! 返回错误：非法键忽略，越界选择回显，上下文变化整体重放。学习接线（挂 learner、上屏回调、
 //! 落盘委托）在 `engine/learning.rs`。
 mod auxiliary;
+mod deferred;
 mod l2;
 mod learning;
 mod parse_proof;
@@ -80,6 +81,7 @@ pub struct Engine {
     /// 纠错登记表（≤ `CORRECTION_MAX_PROPOSALS` 项）：状态变化只推进 revision 使登记项失效，
     /// 堆内存由 install / maintain 回收，键入路径不打批释放。
     corrections: Vec<RegisteredCorrection>,
+    deferred_selection: deferred::DeferredSelection,
     pending_usage: Option<statistics::UsageDelta>,
     pending_confirmed_expression: Option<crate::ConfirmedExpression>,
     pub(crate) ai_commits: crate::l2_token::CommitRegistry,
@@ -161,6 +163,7 @@ impl Engine {
             revision: 0,
             correction_identity: Arc::new(()),
             corrections: Vec::new(),
+            deferred_selection: deferred::DeferredSelection::Idle,
             pending_usage: None,
             pending_confirmed_expression: None,
             ai_commits: crate::l2_token::CommitRegistry::new(),
@@ -428,6 +431,7 @@ impl Engine {
 
     /// 输入状态每变一次推进 revision。
     fn advance_revision(&mut self) {
+        self.cancel_pending_selection();
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -576,6 +580,7 @@ impl Engine {
     }
 
     pub fn clear_expression_memory(&mut self) {
+        self.cancel_pending_selection();
         if self.expression_memory.clear() {
             self.advance_revision();
         }
@@ -1426,13 +1431,12 @@ impl Engine {
             &segments,
             statistics::EnglishCommitKind::Direct,
         ));
-        self.last_commit = if self.composition.keys.is_empty() {
+        let last = if self.composition.keys.is_empty() {
             self.composition.last_segment().and_then(segment_last_word)
         } else {
             None
         };
-        self.composition.clear();
-        self.settle();
+        self.complete_output(deferred::Output::Raw(last));
         Some(commit)
     }
 }

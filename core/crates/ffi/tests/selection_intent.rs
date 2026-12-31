@@ -8,9 +8,10 @@ use ffi::ai_abi::{
     lx_host_select_candidate_v2_with_intent, lx_host_select_l2_candidate_with_intent,
     lx_host_select_l2_promotion_target_with_intent,
 };
-use ffi::host::{
-    LxHost, lx_host_current_frame, lx_host_destroy, lx_host_persist, lx_host_process,
-    lx_host_process_with_selection_intent, lx_host_set_selection_threshold,
+use ffi::{
+    LxHost, lx_host_current_frame, lx_host_destroy, lx_host_finish_selection, lx_host_persist,
+    lx_host_process, lx_host_process_deferred, lx_host_process_with_selection_intent,
+    lx_host_set_selection_threshold,
 };
 use std::{mem::size_of, ptr};
 
@@ -33,7 +34,7 @@ impl Host {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let dict = dir.path().join("fixture.tsv");
-        std::fs::write(&dict, "好\thao\t1000\n豪\thao\t1\n").unwrap();
+        std::fs::write(&dict, "好\thao\t1000\n豪\thao\t1\n你\tni\t1000\n").unwrap();
         let learn = dir.path().join("learn");
         std::fs::create_dir(&learn).unwrap();
         Self {
@@ -78,10 +79,11 @@ impl Host {
             .unwrap() as u64
     }
     fn preferences(&self) -> Vec<learning::preferences::PreferenceRow> {
+        self.rows().preferences
+    }
+    fn rows(&self) -> learning::tsv::Rows {
         assert_eq!(unsafe { lx_host_persist(self.raw) }, LxStatus::Ok);
-        learning::tsv::read::load(&self.dir.path().join("learn"))
-            .0
-            .preferences
+        learning::tsv::read::load(&self.dir.path().join("learn")).0
     }
 }
 impl Drop for Host {
@@ -275,4 +277,258 @@ fn rejected_ai_entries_cannot_commit_or_leak_intent_to_later_legacy_space() {
     assert_eq!(host.current().generation, generation);
     host.process(event(LX_EV_SPACE, 0));
     assert!(host.preferences().is_empty());
+}
+
+impl Host {
+    fn deferred(&self, ev: LxEvent, intent: u32, expected: &str) -> u64 {
+        let mut frame = ptr::null();
+        let mut token = u64::MAX;
+        assert_eq!(
+            unsafe { lx_host_process_deferred(self.raw, &ev, intent, &mut frame, &mut token) },
+            LxStatus::Ok
+        );
+        let commit = unsafe { (*frame).commit };
+        assert_eq!(commit.len as usize, expected.len());
+        if !expected.is_empty() {
+            assert_eq!(
+                unsafe { std::slice::from_raw_parts(commit.ptr, commit.len as usize) },
+                expected.as_bytes()
+            );
+        }
+        token
+    }
+    fn choose_hao(&self) -> u64 {
+        self.feed("hao");
+        self.deferred(event(LX_EV_SELECT, self.choice("豪")), 1, "豪")
+    }
+    fn finish(&self, token: u64, accepted: u32) -> LxStatus {
+        unsafe { lx_host_finish_selection(self.raw, token, accepted) }
+    }
+    fn tick(&self) -> u32 {
+        // SAFETY: All fields are u32. Supply the required header for the read-only query.
+        let mut stats: LxLearningStatistics = unsafe { std::mem::zeroed() };
+        stats.size = size_of::<LxLearningStatistics>() as u32;
+        stats.version = LX_LEARNING_STATISTICS_VERSION;
+        assert_eq!(
+            unsafe { ffi::host::lx_host_learning_statistics(self.raw, &mut stats) },
+            LxStatus::Ok
+        );
+        stats.tick
+    }
+    fn votes(&self) -> u8 {
+        self.preferences().iter().map(|row| row.count).sum()
+    }
+}
+
+#[test]
+fn only_verified_write_learns_once() {
+    let host = Host::new();
+    let token = host.choose_hao();
+    // Persist advances generation. Observe the first unverified output in memory and
+    // use a separate host to check that persisting it also leaves the vote file empty.
+    assert_eq!(host.tick(), 0);
+    let unverified = Host::new();
+    let stale = unverified.choose_hao();
+    let mut vote_counts = vec![unverified.votes()];
+    assert_eq!(unverified.finish(stale, 1), LxStatus::StaleResult);
+    assert_ne!(token, 0);
+    assert_eq!(host.finish(token, 0), LxStatus::Ok);
+    vote_counts.push(host.votes());
+    assert_eq!(host.finish(token, 1), LxStatus::StaleResult);
+    let retry = host.choose_hao();
+    assert_ne!(token, retry);
+    assert_eq!(host.finish(retry, 1), LxStatus::Ok);
+    vote_counts.push(host.votes());
+    assert_eq!(host.finish(retry, 1), LxStatus::StaleResult);
+    vote_counts.push(host.votes());
+    assert_eq!(vote_counts, [0, 0, 1, 1]);
+    let refused = host.choose_hao();
+    assert_eq!(host.finish(refused, 0), LxStatus::Ok);
+    assert_eq!(host.rows().tick, 1);
+    assert_eq!(host.votes(), 1);
+    assert_eq!(host.preferences()[0].text, "豪");
+}
+
+#[test]
+fn receipt_cannot_cross_hosts_or_replace_another_commit() {
+    let a = Host::new();
+    let b = Host::new();
+    let old = a.choose_hao();
+    let other = b.choose_hao();
+    assert_eq!(a.finish(other, 1), LxStatus::StaleResult);
+    assert_eq!(b.finish(old, 1), LxStatus::StaleResult);
+    let new = a.choose_hao();
+    assert_eq!(a.finish(old, 1), LxStatus::StaleResult);
+    assert_eq!(a.finish(0, 1), LxStatus::InvalidArgument);
+    assert_eq!(a.finish(new, 2), LxStatus::InvalidArgument);
+    assert_eq!(a.tick(), 0);
+    assert_eq!(a.finish(new, 1), LxStatus::Ok);
+    assert_eq!(b.finish(other, 0), LxStatus::Ok);
+    assert_eq!((a.rows().tick, b.rows().tick), (1, 0));
+}
+
+#[test]
+fn reset_focus_privacy_clear_and_next_key_revoke_unverified_output() {
+    use ffi::host::*;
+    for reason in [
+        "reset",
+        "focus",
+        "privacy",
+        "expressions",
+        "statistics",
+        "key",
+        "escape",
+    ] {
+        let host = Host::new();
+        let token = host.choose_hao();
+        let mut frame = ptr::null();
+        match reason {
+            "reset" => {
+                host.process(event(LX_EV_RESET, 0));
+            }
+            "focus" => assert_eq!(
+                unsafe { ffi::ai_abi::lx_host_clear_expression_memory(host.raw) },
+                LxStatus::Ok
+            ),
+            "privacy" => {
+                for enabled in [0, 1] {
+                    assert_eq!(
+                        unsafe { lx_host_set_learning_enabled(host.raw, enabled) },
+                        LxStatus::Ok
+                    );
+                }
+            }
+            "expressions" => assert_eq!(
+                unsafe { lx_host_clear_personal_expressions(host.raw, &mut frame) },
+                LxStatus::Ok
+            ),
+            "statistics" => assert_eq!(
+                unsafe { lx_host_clear_learning_statistics(host.raw, &mut frame) },
+                LxStatus::Ok
+            ),
+            "key" => {
+                host.feed("n");
+            }
+            _ => {
+                host.process(event(LX_EV_ESCAPE, 0));
+            }
+        }
+        assert_eq!(host.finish(token, 1), LxStatus::StaleResult, "{reason}");
+        assert_eq!(host.rows().tick, 0);
+    }
+}
+
+#[test]
+fn deferred_navigation_space_and_locked_prefix_preserve_selection_facts() {
+    let host = Host::new();
+    host.feed("hao");
+    let passive = host.deferred(event(LX_EV_SPACE, 0), 0, "好");
+    assert_eq!(host.finish(passive, 1), LxStatus::Ok);
+    assert_eq!(host.rows().tick, 1);
+    assert_eq!(host.votes(), 0);
+    host.feed("hao");
+    assert_eq!(
+        host.deferred(
+            LxEvent {
+                arg1: 1,
+                ..event(LX_EV_MOVE_SELECTION, 0)
+            },
+            0,
+            ""
+        ),
+        0
+    );
+    let moved = host.deferred(event(LX_EV_SPACE, 0), 1, "豪");
+    assert_eq!(host.finish(moved, 1), LxStatus::Ok);
+    assert_eq!(host.votes(), 1);
+    for accepted in [0, 1] {
+        host.feed("nihao");
+        assert_eq!(
+            host.deferred(event(LX_EV_SELECT, host.choice("你")), 1, ""),
+            0
+        );
+        let token = host.deferred(event(LX_EV_SPACE, 0), 0, "你好");
+        assert_eq!(host.tick(), 2);
+        assert_eq!(host.finish(token, accepted), LxStatus::Ok);
+        assert_eq!(host.rows().tick, 2 + accepted);
+    }
+    assert!(
+        host.preferences().iter().any(|row| row.text == "你好"
+            && row.role == learning::preferences::PreferenceRole::Established)
+    );
+}
+
+#[test]
+fn invalid_deferred_call_does_not_select_or_leave_a_token() {
+    let host = Host::new();
+    host.feed("hao");
+    let ev = event(LX_EV_SELECT, host.choice("豪"));
+    let before = host.current().generation;
+    let mut frame = ptr::null();
+    let mut token = 123;
+    assert_eq!(
+        unsafe { lx_host_process_deferred(host.raw, &ev, 1, &mut frame, ptr::null_mut()) },
+        LxStatus::InvalidArgument
+    );
+    assert_eq!(
+        unsafe { lx_host_process_deferred(host.raw, &ev, 1, ptr::null_mut(), &mut token) },
+        LxStatus::InvalidArgument
+    );
+    assert_eq!(token, 0);
+    token = 123;
+    assert_eq!(
+        unsafe { lx_host_process_deferred(host.raw, &ev, 5, &mut frame, &mut token) },
+        LxStatus::InvalidArgument
+    );
+    assert!(frame.is_null());
+    assert_eq!(token, 0);
+    assert_eq!(host.current().generation, before);
+    assert_eq!(
+        unsafe { lx_host_process_with_selection_intent(host.raw, &ev, 1, &mut frame) },
+        LxStatus::Ok
+    );
+    assert_eq!(host.votes(), 1);
+}
+
+#[test]
+fn usage_waits_for_write_and_privacy_never_stages_a_receipt() {
+    use ffi::host::{lx_host_set_learning_enabled, lx_host_set_statistics_day, lx_host_statistics};
+    let host = Host::new();
+    assert_eq!(
+        unsafe { lx_host_set_statistics_day(host.raw, 20270101) },
+        LxStatus::Ok
+    );
+    let commits = || {
+        let mut summary = LxStatisticsSummary {
+            size: size_of::<LxStatisticsSummary>() as u32,
+            version: LX_STATISTICS_VERSION,
+            ..Default::default()
+        };
+        assert_eq!(
+            unsafe { lx_host_statistics(host.raw, &mut summary) },
+            LxStatus::Ok
+        );
+        summary.usage.total.commits
+    };
+    for accepted in [0, 1] {
+        let token = host.choose_hao();
+        assert_eq!(commits(), 0);
+        assert_eq!(host.finish(token, accepted), LxStatus::Ok);
+        assert_eq!(commits(), u64::from(accepted));
+    }
+    host.feed("hao");
+    let raw = host.deferred(event(LX_EV_ENTER, 0), 0, "hao");
+    assert_eq!(host.finish(raw, 0), LxStatus::Ok);
+    assert_eq!(commits(), 1);
+    assert_eq!(
+        unsafe { lx_host_set_learning_enabled(host.raw, 0) },
+        LxStatus::Ok
+    );
+    assert_eq!(host.choose_hao(), 0);
+    assert_eq!(
+        unsafe { lx_host_set_learning_enabled(host.raw, 1) },
+        LxStatus::Ok
+    );
+    assert_eq!(commits(), 1);
+    assert_eq!(host.tick(), 1);
 }

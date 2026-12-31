@@ -4,7 +4,13 @@ use super::*;
 #[test]
 fn v2_selection_intent_reaches_both_trusted_target_domains_once() {
     for correction in [false, true] {
-        for mode in [0, 1, 2] {
+        for (mode, accepted, votes) in [
+            (0, None, 0),
+            (1, None, 1),
+            (2, None, 0),
+            (1, Some(0), 0),
+            (1, Some(1), 1),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let (host, _log) = setup();
             {
@@ -37,7 +43,30 @@ fn v2_selection_intent_reaches_both_trusted_target_domains_once() {
                 unsafe { (*host.cast::<LxHostInner>()).generation },
                 generation
             );
-            if mode == 2 {
+            if let Some(accepted) = accepted {
+                let mut token = 0;
+                // SAFETY: The fixture owns the handle, event payload and disjoint outputs.
+                let status = unsafe {
+                    crate::lx_host_select_candidate_v2_deferred(
+                        host, &ev, mode, &mut frame, &mut token,
+                    )
+                };
+                assert_eq!(status, LxStatus::Ok);
+                assert!(!frame.is_null());
+                assert_eq!(
+                    unsafe {
+                        (*host.cast::<LxHostInner>())
+                            .engine
+                            .learning_statistics()
+                            .tick
+                    },
+                    0
+                );
+                assert_eq!(
+                    unsafe { crate::lx_host_finish_selection(host, token, accepted) },
+                    LxStatus::Ok
+                );
+            } else if mode == 2 {
                 let mut copied = output(host);
                 assert_eq!(
                     unsafe { lx_host_select_candidate_v2(host, &ev, &mut copied) },
@@ -64,8 +93,8 @@ fn v2_selection_intent_reaches_both_trusted_target_domains_once() {
             inner.engine.persist().unwrap();
             let (rows, report) = learning::tsv::read::load(dir.path());
             assert!(report.blocked_files.is_empty());
-            assert_eq!(rows.preferences.len(), usize::from(mode == 1));
-            if mode == 1 {
+            assert_eq!(rows.preferences.len(), votes);
+            if votes == 1 {
                 assert_eq!(rows.preferences[0].text, "你好");
                 assert_eq!(rows.preferences[0].count, 1);
                 assert_eq!(

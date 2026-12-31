@@ -214,23 +214,17 @@ impl Engine {
         debug_assert!(commit.matched_code.starts_with(&commit.typed_code));
         debug_assert!(!commit.learnable || commit.matched_code == commit.typed_code);
         // Do not create a phonetic segment or feed the phonetic learner.
-        if commit.learnable
-            && let Some(learner) = self.learner.as_mut()
-            && learner
-                .record_wubi86(&commit.matched_code, &commit.text)
-                .is_ok()
-        {
-            self.dirty = true;
-        }
         self.advance_revision();
         self.wubi86.candidates.clear();
-        self.finish_commit_gated(
-            Vec::new(),
-            None,
-            false,
-            crate::SelectionIntent::Passive,
-            false,
-        );
+        if self.draft_destination {
+            self.composition.clear();
+            self.relattice();
+        } else {
+            let selection = commit
+                .learnable
+                .then(|| (commit.matched_code, commit.text.clone()));
+            self.complete_output(super::deferred::Output::Wubi(selection));
+        }
         commit.text
     }
 }

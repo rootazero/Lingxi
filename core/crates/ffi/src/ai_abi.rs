@@ -290,6 +290,26 @@ pub unsafe extern "C" fn lx_host_select_candidate_v2_with_intent(
     }
 }
 
+/// Deferred counterpart of `lx_host_select_candidate_v2_with_intent`. Finish a nonzero
+/// write token exactly once with `lx_host_finish_selection`.
+/// # Safety
+/// Same handle and inputs as the synchronous entry, plus disjoint writable outputs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_select_candidate_v2_deferred(
+    host: *mut LxHost,
+    event: *const LxAiEvent,
+    intent: u32,
+    out_frame: *mut *const LxFrame,
+    out_token: *mut u64,
+) -> LxStatus {
+    // SAFETY: Both calls share the documented host and pointer contract.
+    unsafe {
+        crate::host::selection_intent::deferred_entry(host, out_frame, out_token, || {
+            lx_host_select_candidate_v2_with_intent(host, event, intent, out_frame)
+        })
+    }
+}
+
 /// `lx_host_ai_deliver`：收一条物理 Provider 返回，发布一个 borrowed batch。
 /// # Safety
 /// 同上；`now_ms` 由宿主单调时钟注入（spec：时间由宿主注入）。
@@ -371,6 +391,33 @@ pub unsafe extern "C" fn lx_host_select_l2_candidate_with_intent(
         promotion_frame_entry(host, out, |inner| {
             let intent = crate::host::selection_intent::decode_intent(intent)?;
             inner.select_l2_candidate_with_intent(token_id, expected_generation, intent)
+        })
+    }
+}
+
+/// Deferred counterpart of `lx_host_select_l2_candidate_with_intent`. Finish a nonzero
+/// write token exactly once with `lx_host_finish_selection`.
+/// # Safety
+/// Same handle and inputs as the synchronous entry, plus disjoint writable outputs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_select_l2_candidate_deferred(
+    host: *mut LxHost,
+    token_id: u64,
+    expected_generation: u64,
+    intent: u32,
+    out: *mut *const LxFrame,
+    out_token: *mut u64,
+) -> LxStatus {
+    // SAFETY: Both calls share the documented host and pointer contract.
+    unsafe {
+        crate::host::selection_intent::deferred_entry(host, out, out_token, || {
+            lx_host_select_l2_candidate_with_intent(
+                host,
+                token_id,
+                expected_generation,
+                intent,
+                out,
+            )
         })
     }
 }
@@ -631,6 +678,35 @@ pub unsafe extern "C" fn lx_host_select_l2_promotion_target_with_intent(
                 display_revision,
                 stable_id,
                 intent,
+            )
+        })
+    }
+}
+
+/// Deferred counterpart of `lx_host_select_l2_promotion_target_with_intent`. Finish a nonzero
+/// write token exactly once with `lx_host_finish_selection`.
+/// # Safety
+/// Same handle and inputs as the synchronous entry, plus disjoint writable outputs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_select_l2_promotion_target_deferred(
+    host: *mut LxHost,
+    expected_generation: u64,
+    display_revision: u64,
+    stable_id: u64,
+    intent: u32,
+    out_frame: *mut *const LxFrame,
+    out_token: *mut u64,
+) -> LxStatus {
+    // SAFETY: Both calls share the documented host and pointer contract.
+    unsafe {
+        crate::host::selection_intent::deferred_entry(host, out_frame, out_token, || {
+            lx_host_select_l2_promotion_target_with_intent(
+                host,
+                expected_generation,
+                display_revision,
+                stable_id,
+                intent,
+                out_frame,
             )
         })
     }

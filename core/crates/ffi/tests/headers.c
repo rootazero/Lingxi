@@ -18,3 +18,14 @@ static LxStatus (*threshold)(lx_host *, uint32_t) = lx_host_set_selection_thresh
 static LxStatus (*create_distribution)(const LxHostConfig *, const LxHostDistributionV1 *,
                                        lx_host **) = lx_host_create_v1;
 static LxStatus (*reload_distribution)(lx_host *, const LxHostDistributionV1 *) = lx_host_reload_v1;
+static LxStatus (*process_deferred)(lx_host *, const LxEvent *, uint32_t, const LxFrame **,
+                                    uint64_t *) = lx_host_process_deferred;
+static LxStatus (*finish_selection)(lx_host *, uint64_t, uint32_t) = lx_host_finish_selection;
+static LxStatus (*select_deferred)(lx_host *, const struct LxAiEvent *, uint32_t,
+                                   const LxFrame **, uint64_t *) = lx_host_select_candidate_v2_deferred;
+static LxStatus (*supplement_deferred)(lx_host *, uint64_t, uint64_t, uint32_t,
+                                       const LxFrame **, uint64_t *) = lx_host_select_l2_candidate_deferred;
+static LxStatus (*projection_deferred)(lx_host *, uint64_t, uint64_t, uint64_t, uint32_t,
+                                      const LxFrame **, uint64_t *) = lx_host_select_l2_promotion_target_deferred;
+static LxStatus (*wubi_deferred)(lx_host *, uint64_t, uint64_t, uint32_t, uint32_t,
+                                 const LxFrame **, uint64_t *) = lx_host_select_wubi_checked_deferred;

@@ -815,6 +815,13 @@ final class KeyboardSchemeMenu: UIView {
         setNeedsDisplay()
     }
 
+    func optionFont(for label: String, width: CGFloat) -> UIFont {
+        let font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: .systemFont(ofSize: 15), compatibleWith: traitCollection)
+        let measured = (label as NSString).size(withAttributes: [.font: font]).width
+        guard measured > width, width > 0 else { return font }
+        return font.withSize(floor(font.pointSize * width / measured))
+    }
+
     override func draw(_ rect: CGRect) {
         UIColor.systemBackground.withAlphaComponent(0.98).setFill()
         UIBezierPath(rect: bounds).fill()
@@ -827,7 +834,7 @@ final class KeyboardSchemeMenu: UIView {
         for (index, frame) in optionFrames.enumerated() {
             UIColor.secondarySystemBackground.setFill()
             UIBezierPath(roundedRect: frame, cornerRadius: 8).fill()
-            let font = UIFont.systemFont(ofSize: 15)
+            let font = optionFont(for: labels[index], width: frame.width - 4)
             (labels[index] as NSString).draw(in: frame.insetBy(dx: 2, dy: max(0, (frame.height - font.lineHeight) / 2)),
                 withAttributes: [.font: font, .foregroundColor: index == 9 && !lookupEnabled ? UIColor.tertiaryLabel : UIColor.label, .paragraphStyle: paragraph])
         }

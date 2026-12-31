@@ -373,7 +373,7 @@ struct SettingsTests {
         #expect(address.window === window && address.text == target)
         #expect(name.window === window && name.text == "pending")
         #expect(key.window === window && key.text == "draft")
-        let prompt = active === name ? "密钥尚未保存。请点入密钥框确认后，再重新获取模型。" : "请先核对地址和密钥，再重新获取模型。"
+        let prompt = active === key ? "请先核对地址和密钥，再重新获取模型。" : "请先完成当前编辑，再填写密钥并获取模型。"
         #expect(status.window === window && status.text == prompt)
 
         if active === key {

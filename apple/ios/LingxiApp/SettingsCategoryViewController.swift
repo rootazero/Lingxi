@@ -928,12 +928,13 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
                     UIAction(title: id) { [weak self] _ in
                         guard let self else { return }
                         let warning = "请先核对地址和密钥，再重新获取模型。"
-                        let unsavedKey = "密钥尚未保存。请点入密钥框确认后，再重新获取模型。"
+                        let editing = self.modelField?.isFirstResponder == true || self.endpointField?.isFirstResponder == true
+                        let unsavedKey = editing ? "请先完成当前编辑，再填写密钥并获取模型。" : "密钥尚未保存。请点入密钥框确认后，再重新获取模型。"
                         guard self.model.cloudSettingsAreCurrent(saved),
                               (try? CloudEndpoint(self.endpointField?.text ?? "")) == endpoint,
                               self.keyField?.text == draft, self.modelField?.text == name,
                               draft.isEmpty || self.model.displayedCloudTarget == endpoint.consentTarget else {
-                            self.checkStatus.text = warning
+                            self.checkStatus.text = editing && !draft.isEmpty ? unsavedKey : warning
                             return
                         }
                         // Ending another edit can rebuild the form and discard the pending key.

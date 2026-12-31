@@ -4,7 +4,7 @@ use windows::Win32::UI::HiDpi::{
     GetWindowDpiAwarenessContext, SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetWindowRect, GA_ROOT};
 use windows_core::Result;
 
 /// Restores the host thread's awareness on drop. Never hold it across a call into the host.
@@ -50,8 +50,10 @@ impl Drop for ThreadDpi {
 /// Converts a rectangle reported by the host of `hwnd` into physical screen pixels.
 ///
 /// `LogicalToPhysicalPointForPerMonitorDPI` rejects points outside the window, but a caret may
-/// stick out of it, so scale by the window's own rectangle in both coordinate spaces instead.
+/// stick out of it, so scale by the top-level window's rectangle in both coordinate spaces instead.
+/// `hwnd` itself may be an empty input window, as in Windows Terminal.
 pub(crate) fn physical_rect(hwnd: HWND, rect: RECT) -> Result<RECT> {
+    let hwnd = unsafe { GetAncestor(hwnd, GA_ROOT) };
     let logical = window_rect(hwnd)?;
     let _awareness = ThreadDpi::per_monitor()?;
     map_rect(rect, logical, window_rect(hwnd)?).ok_or_else(|| E_FAIL.into())
@@ -94,7 +96,7 @@ mod tests {
     use super::*;
     use windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_UNAWARE;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP,
+        CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_CHILD, WS_POPUP,
     };
     use windows_core::w;
 
@@ -137,6 +139,47 @@ mod tests {
             unsafe { DestroyWindow(hwnd) }.unwrap();
             drop(host);
             assert!(converted.is_ok(), "the candidate window would be hidden");
+        }
+    }
+
+    #[test]
+    fn caret_of_an_empty_child_window_uses_the_top_level_window() {
+        // Windows Terminal reports a zero-size XAML input window as the owner of its text.
+        for awareness in [
+            DPI_AWARENESS_CONTEXT_UNAWARE,
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        ] {
+            let host = ThreadDpi::switch(awareness).unwrap();
+            let window = |style, size: (i32, i32), parent| unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("STATIC"),
+                    w!(""),
+                    style,
+                    0,
+                    0,
+                    size.0,
+                    size.1,
+                    parent,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+            };
+            let top = window(WS_POPUP, (300, 200), None);
+            let input = window(WS_CHILD, (0, 0), Some(top));
+            let caret = RECT {
+                left: 40,
+                top: 60,
+                right: 48,
+                bottom: 80,
+            };
+            let expected = physical_rect(top, caret);
+            let converted = physical_rect(input, caret);
+            unsafe { DestroyWindow(top) }.unwrap();
+            drop(host);
+            assert_eq!(converted.unwrap(), expected.unwrap());
         }
     }
 

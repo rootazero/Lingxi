@@ -65,6 +65,7 @@ private final class SettingsRuntimeOwner: SettingsConfigurationOwner {
     func cloudDidResume(_ confirmed: IOSConfiguration) { configuration = confirmed }
     var saveCount = 0
     var shouldSave = true
+    var onRejectedSave: (() throws -> Void)?
     var store: AppGroupStore?
 
     init(configuration: IOSConfiguration = IOSConfiguration()) {
@@ -73,11 +74,12 @@ private final class SettingsRuntimeOwner: SettingsConfigurationOwner {
 
     func persist(_ mutation: (IOSConfiguration) throws -> IOSConfiguration) -> Bool {
         saveCount += 1
-        guard shouldSave else {
-            diagnostic = "owner rejected"
-            return false
-        }
         do {
+            guard shouldSave else {
+                try onRejectedSave?()
+                diagnostic = "owner rejected"
+                return false
+            }
             configuration = try store?.mutate(mutation) ?? mutation(configuration)
             return true
         } catch {
@@ -264,19 +266,32 @@ struct SettingsTests {
 
     @Test(arguments: [false, true])
     func cloudSelectionDoesNotRetryAfterFailedKeySaveEvenIfDraftMatchesDisk(paused: Bool) async throws {
+        try await checkFailedSelection(paused: paused, recoverable: false)
+    }
+
+    @Test func cloudSelectionCanResumeAfterInterruptedKeySave() async throws {
+        try await checkFailedSelection(paused: true, recoverable: true)
+    }
+
+    private func checkFailedSelection(paused: Bool, recoverable: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = AppGroupStore(sharedDirectoryURL: directory)
-        try store.save(IOSConfiguration().withCloudSettings(endpoint: "https://gateway.example/choices/v1", model: "m", apiKey: "draft"))
-        if paused {
+        try store.save(IOSConfiguration().withCloudSettings(endpoint: "https://gateway.example/choices/v1", model: "m",
+                                                              apiKey: recoverable ? "old" : "draft"))
+        if paused && !recoverable {
             let full = try store.load().withCloudSettings(endpoint: "https://gateway.example/choices/v1", model: "m", apiKey: "old")
             try JSONEncoder().encode(full.withBehaviorRevision(.max)).write(to: directory.appendingPathComponent("config.json"))
         }
         let before = try store.load()
         let owner = SettingsRuntimeOwner(configuration: before)
         owner.store = store
-        owner.shouldSave = paused
+        owner.shouldSave = paused && !recoverable
+        if recoverable {
+            // Simulate an interrupted write just after the store creates the marker.
+            owner.onRejectedSave = { try Data().write(to: directory.appendingPathComponent(".lingxi-cloud-changing")) }
+        }
         let model = SettingsModel(store: store, runtimeOwner: owner)
         let controller = SettingsCategoryViewController(category: .cloud, model: model)
         controller.checkTransport = IOSBoundedURLSessionTransport(protocolClasses: [CloudCheckProtocol.self])
@@ -302,6 +317,7 @@ struct SettingsTests {
             UIButton(primaryAction: action).sendActions(for: .primaryActionTriggered)
         }
         let prompt = "密钥尚未保存。请点入密钥框确认后，再重新获取模型。"
+        #expect(!views.contains { $0.accessibilityIdentifier == "cloud.resume" && !$0.isHidden })
         try await fetchAndChoose()
         #expect(owner.saveCount == 1)
         #expect(try store.load().cloudModel == "m")
@@ -310,9 +326,23 @@ struct SettingsTests {
             #expect(try store.load() == before)
             #expect(key.text == "draft")
             #expect(status.text == "云端已暂停，请核对已保存的设置并恢复云端。")
+            let resume = try #require(allSubviews(of: controller.view).compactMap { $0 as? UIButton }
+                .first { $0.accessibilityIdentifier == "cloud.resume" && !$0.isHidden })
+            #expect(resume.window === window && resume.isEnabled)
+            #expect(key.window === window && key.text == "draft")
             list.sendActions(for: .touchUpInside)
             #expect(controller.checkTask == nil)
             #expect(status.text == "云端已暂停，请核对已保存的设置并恢复云端。")
+            if recoverable {
+                var accept: (() -> Void)?
+                controller.dictionaryConfirmationPresenter = { _, _, agreed in accept = agreed }
+                resume.sendActions(for: .touchUpInside)
+                let confirm = try #require(accept)
+                #expect(store.cloudChangePending)
+                confirm()
+                #expect(!store.cloudChangePending)
+                #expect(try store.load() == before)
+            }
             return
         }
         #expect(status.text == prompt)

@@ -38,6 +38,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     private static let pausedCloudPrompt = "云端已暂停，请核对已保存的设置并恢复云端。"
     private let checkStatus = UILabel()
     private let modelChoices = UIButton(type: .system)
+    private lazy var resumeCloudButton = actionButton("恢复云端", id: "cloud.resume", action: #selector(confirmCloudRecovery))
     // Non-nil only during the synchronous editingDidEnd callbacks triggered by selection.
     private var selectionEditSaved: Bool?
     var checkTransport = IOSBoundedURLSessionTransport()
@@ -165,9 +166,8 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             stack.addArrangedSubview(row(title: "服务检查", controls: [checkDestination,
                 actionButton("获取模型", id: "cloud.models", action: #selector(fetchModels)),
                 modelChoices, actionButton("测试连接", id: "cloud.test", action: #selector(testConnection)), checkStatus]))
-            if model.cloudChangePending {
-                stack.addArrangedSubview(actionButton("恢复云端", id: "cloud.resume", action: #selector(confirmCloudRecovery)))
-            }
+            resumeCloudButton.isHidden = !model.cloudChangePending
+            stack.addArrangedSubview(resumeCloudButton)
             let consented = model.configuration.l2Consent?.granted == true
             let consentButton = actionButton(
                 consented ? "撤销云端 L2 授权" : "确认云端 L2 授权",
@@ -535,6 +535,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
     private func finishCloudEdit(_ saved: Bool) {
         if selectionEditSaved != nil && !saved {
             selectionEditSaved = false
+            resumeCloudButton.isHidden = !model.cloudChangePending
             cancelCheck()
             statusLabel.text = model.diagnostic
             return

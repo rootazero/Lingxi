@@ -522,7 +522,7 @@ final class SettingsCategoryViewController: UIViewController, UIDocumentPickerDe
             let saved = model.updateCloudEndpoint(sender.text ?? "")
             finishCloudEdit(saved)
             if saved, model.displayedCloudTarget != previous, model.configuration.cloudApiKey == nil {
-                checkStatus.text = "地址已保存，请重新填写密钥。"
+                checkStatus.text = "地址已保存，请填写密钥。"
             }
         case "cloudModel": finishCloudEdit(model.updateCloudModel(sender.text ?? ""))
         default: return

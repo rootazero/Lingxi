@@ -246,6 +246,22 @@ struct SettingsTests {
         #expect(key.text == "draft")
     }
 
+    @Test func firstEndpointChangeAsksForAKey() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = AppGroupStore(sharedDirectoryURL: directory)
+        try store.save(IOSConfiguration().withCloudSettings(endpoint: "https://gateway.example", model: "m", apiKey: nil))
+        let controller = SettingsCategoryViewController(category: .cloud, model: SettingsModel(store: store))
+        let views = allSubviews(of: controller.view)
+        let address = try #require(views.first { $0.accessibilityIdentifier == "cloudEndpoint" } as? UITextField)
+        let status = try #require(views.first { $0.accessibilityIdentifier == "cloud.checkStatus" } as? UILabel)
+        address.text = "https://new.example"
+        address.sendActions(for: .editingDidEnd)
+        #expect(try store.load().cloudApiKey == nil)
+        #expect(status.text == "地址已保存，请填写密钥。")
+    }
+
     @Test func cloudSelectionDoesNotRetryAfterFailedKeySaveEvenIfDraftMatchesDisk() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -383,7 +399,7 @@ struct SettingsTests {
                 #expect(saved.behaviorRevision == before.behaviorRevision + 1)
                 let refreshed = try #require(allSubviews(of: controller.view).first { $0.accessibilityIdentifier == "cloudAPIKey" } as? UITextField)
                 #expect(refreshed !== key && refreshed.text == "")
-                #expect(status.window === window && status.text == "地址已保存，请重新填写密钥。")
+                #expect(status.window === window && status.text == "地址已保存，请填写密钥。")
             }
         } else {
             // Discard the key explicitly, then exercise the real save or injected failure.

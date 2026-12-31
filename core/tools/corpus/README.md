@@ -1,7 +1,7 @@
 # corpus
 
 语料流水线：下载（HF 数据集按 revision、git 仓库按 commit）、OpenCC 繁转简、切句、过滤、去重、留出。
-只产出纯文本；切词、统计、打包在 `tools/lx-build`。入口是仓库根的 `Makefile`。
+语料清洗产出纯文本，离线发现另产出待审词表和审计清单。切词、统计、打包见 `core/tools/lx-build`，构建入口为 [core/Makefile](../../Makefile)。
 
 在仓库根目录先构建 `lx-build`，再运行测试。测试优先读取 `LXB` 指定的工具，其次读取
 `$CARGO_TARGET_DIR/debug/lx-build`，默认使用 `core/target/debug/lx-build`。覆盖路径时请使用绝对路径。
@@ -30,6 +30,14 @@ uv run --directory core/tools/corpus python -m corpus.cli download --sources sou
 小鹤还须核对小鹤规范键。缺表、缺音节、跳过的验收行均拒绝。留出集没有相应的冻结音节，沿用配对和分数检查。
 验收只核对正向编码，不反解同键音节（如小鹤的 `lo` 与 `luo`），无法验证报告中的「已评测」状态是否属实。
 评测报告不含加载时的词库摘要，评测后同时替换文件和声明无法发现。`focus` 回放行不含词库文件身份。
+
+### 离线发现与词库对照
+
+`lexicon discover` 使用同版评分脚本、样本和冻结清单，要求全新的输出目录。来源、版本、权限及摘要须符合
+[用途清单](sources.toml)。发现结果不自动进入词库。审核后才可在隔离的 `DATA` 目录下通过 `APPROVED_VOCAB`
+显式加入相对路径。`python -m corpus.accuracy_matrix --ablation ROOT` 可核对 `control`、`name`、`work`、`both`
+四组已生成的评测报告。机器上的文件和统计不能代替独立验收样本。
+参见[开发实验、逐项分母和复算命令](../../../docs/eval/2026-12-29-dictionary-accuracy.md)。
 
 ## 词表转换（lexicon）
 

@@ -29,12 +29,16 @@ function Confirm-Dictionaries($directory) {
     }
 }
 function Remove-Fixtures($logs) {
+    $failures = @()
     foreach ($line in Get-Content $logs -Encoding UTF8 -ErrorAction SilentlyContinue) {
         if ($line -match 'DesktopFixture=(ai-component-\d+-\d+)\b') {
             $path = Join-Path "$desktop\.nsh\test-data" $Matches[1]
-            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+            try {
+                if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force }
+            } catch { $failures += $_ }
         }
     }
+    if ($failures) { throw ($failures -join [Environment]::NewLine) }
 }
 function Invoke-Regression {
     $files = 'CandidateView.test.tsx','candidate/candidate-layout.test.ts','Preferences.test.tsx','NativeUi.test.tsx'
@@ -141,8 +145,8 @@ test("desktop parity native preview", async () => {
         }
         if (!$complete) { throw "Preview incomplete. See $log.err" }
     } finally {
-        Remove-Item -LiteralPath $path -Force
-        Remove-Fixtures @($log,"$log.err")
+        try { Remove-Item -LiteralPath $path -Force }
+        finally { Remove-Fixtures @($log,"$log.err") }
     }
 }
 $temporaryRoot = (New-Item -ItemType Directory -Path "$root\.parity-$([guid]::NewGuid())").FullName
@@ -170,7 +174,15 @@ try {
     Invoke-Regression
     Measure-Preview | Tee-Object -FilePath "$outputDir\summary.txt"
 } finally {
-    if ($outputDir) { Remove-Fixtures @("$outputDir\native.log","$outputDir\native.log.err") }
-    foreach ($path in $copied) { Remove-Item -LiteralPath $path -Force }
-    Remove-Item -LiteralPath $temporaryRoot -Recurse -Force
+    $failures = @()
+    try {
+        if ($outputDir) { Remove-Fixtures @("$outputDir\native.log","$outputDir\native.log.err") }
+    } catch { $failures += $_ }
+    foreach ($path in $copied) {
+        try { Remove-Item -LiteralPath $path -Force }
+        catch { $failures += $_ }
+    }
+    try { Remove-Item -LiteralPath $temporaryRoot -Recurse -Force }
+    catch { $failures += $_ }
+    if ($failures) { throw ($failures -join [Environment]::NewLine) }
 }

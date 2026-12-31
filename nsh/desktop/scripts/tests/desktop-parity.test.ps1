@@ -21,6 +21,41 @@ function CleanupOnFailure {
     Assert-True (!(Test-Path $temporaryRoot)) 'CleanupOnFailure: temporary directory survived'
     'PASS CleanupOnFailure'
 }
+function LockedCleanup {
+    # Exercise the real finally block in a private tree with two empty resources.
+    $sandbox = Join-Path $temporaryRoot 'locked'
+    $scripts = New-Item -ItemType Directory -Path "$sandbox\nsh\desktop\scripts\tests" -Force
+    $copy = Join-Path $scripts.FullName 'desktop-parity.ps1'
+    $emptyHash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+    (Get-Content $entry -Raw -Encoding UTF8) -replace '[a-f0-9]{64}', $emptyHash | Set-Content $copy -Encoding UTF8
+    foreach ($name in 'base.lx','domain.lx') { [IO.File]::WriteAllBytes("$sandbox\$name", @()) }
+    $state = @{}
+    function Start-Process {
+        $state.temp = $env:TEMP
+        $state.fixtures = "$desktop\.nsh\test-data"
+        foreach ($id in 'ai-component-1-1','ai-component-1-2') {
+            New-Item -ItemType Directory -Path "$($state.fixtures)\$id" -Force | Out-Null
+            Add-Content "$outputDir\native.log" "DesktopFixture=$id"
+        }
+        $state.fixture = [IO.File]::Create("$($state.fixtures)\ai-component-1-1\busy")
+        $state.dictionary = [IO.File]::Open("$development\base.lx", 'Open', 'Read', 'None')
+        throw 'Stop after obtaining exclusive handles'
+    }
+    $saved = $env:TEMP, $env:TMP, $env:APPDATA, $env:CARGO_TARGET_DIR, $env:CARGO_BUILD_JOBS
+    try {
+        try { & $copy -Phase Baseline -DictionaryRoot $sandbox | Out-Null } catch { $failure = $_ }
+        Assert-True ($state.fixture -and $state.dictionary -and $failure) 'LockedCleanup: expected deletion failure'
+        Assert-True ("$failure" -match 'busy' -and "$failure" -match 'base\.lx') 'LockedCleanup: both deletion errors must be reported'
+        Assert-True (!(Test-Path $state.temp)) 'LockedCleanup: temporary root survived'
+        Assert-True (!(Test-Path "$sandbox\core\data\out\domain.lx")) 'LockedCleanup: unlocked dictionary survived'
+        Assert-True (!(Test-Path "$($state.fixtures)\ai-component-1-2")) 'LockedCleanup: unlocked fixture survived'
+        'PASS LockedCleanup'
+    } finally {
+        if ($state.fixture) { $state.fixture.Dispose() }
+        if ($state.dictionary) { $state.dictionary.Dispose() }
+        $env:TEMP, $env:TMP, $env:APPDATA, $env:CARGO_TARGET_DIR, $env:CARGO_BUILD_JOBS = $saved
+    }
+}
 function StableCases {
     $cases = Get-Content "$PSScriptRoot\candidate-parity.json" -Raw -Encoding UTF8 | ConvertFrom-Json
     $six = $cases | Where-Object id -eq width398Six
@@ -48,6 +83,7 @@ try {
     $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path $temporaryRoot).FullName
     MissingDictionary
     CleanupOnFailure
+    LockedCleanup
     StableCases
 } finally {
     $env:TEMP, $env:TMP = $oldTemp, $oldTmp

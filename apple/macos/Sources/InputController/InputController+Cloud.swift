@@ -280,7 +280,7 @@ extension InputController {
         config = updated
         currentCloudSettings = CloudAISettings(updated)
         currentL2Consent = updated.candidateConsent
-        reconcileWubiScheme(updated, client: nil)
+        reconcileWubiScheme(updated, client: nil, settingsLoaded: true)
         guard !cloudSettingsFault else { return }
         l2ConfigRevision = configRevision
         l2CapabilityRevision = capabilityRevision

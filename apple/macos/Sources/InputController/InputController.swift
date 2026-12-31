@@ -445,8 +445,8 @@ public final class InputController: IMKInputController {
         bridgeError = nil
         navigation = bridge.map { CandidateNavigationCoordinator(bridge: $0) }
         if let bridge, let navigation { installTrackB(bridge: bridge, handleEpoch: navigation.handleIdentity) }
-        syncPersistedInputSettingsToBridge()
-        reconcileWubiScheme(config, client: nil)
+        let settingsLoaded = syncPersistedInputSettingsToBridge()
+        reconcileWubiScheme(config, client: nil, settingsLoaded: settingsLoaded)
         appliedDictionaryGeneration = DictionaryUpdateCoordinator.shared.generation
         NotificationCenter.default.post(name: Self.dictionaryHostDidAdopt, object: self)
     }
@@ -580,7 +580,8 @@ public final class InputController: IMKInputController {
         }
     }
 
-    func reconcileWubiScheme(_ stored: LingxiConfiguration, client: (any IMKTextInput)?, fromKeyDown: Bool = false) {
+    func reconcileWubiScheme(_ stored: LingxiConfiguration, client: (any IMKTextInput)?,
+                             settingsLoaded: Bool, fromKeyDown: Bool = false) {
         let preferred = stored.inputMethod == .wubi
         guard preferred || isWubiActive, let bridge else { return }
         nonisolated(unsafe) let controller = self
@@ -641,7 +642,7 @@ public final class InputController: IMKInputController {
         }
         if !isWubiActive {
             if !preferred {
-                if fromKeyDown && !configMirrorLoaded {
+                if !settingsLoaded {
                     lastSuccessfulPhoneticScheme = stored.inputScheme
                 } else {
                     var updated = stored
@@ -660,8 +661,8 @@ public final class InputController: IMKInputController {
         }
     }
 
-    private func syncPersistedInputSettingsToBridge() {
-        guard let bridge else { return }
+    private func syncPersistedInputSettingsToBridge() -> Bool {
+        guard let bridge else { return false }
         // 文件缺失或损坏时的临时全拼不能覆盖待重试的成功记录。
         let loaded = try? configStore.loadIfPresent(migratingAuxiliaryTablesWith: auxiliaryTableLibrary())
         var stored = loaded ?? .default
@@ -682,6 +683,7 @@ public final class InputController: IMKInputController {
                    "[Config] Failed to push persisted input settings on activation: %{public}@",
                    String(describing: error))
         }
+        return loaded != nil
     }
 
     /// 加载配置（启动时调用）
@@ -2099,7 +2101,7 @@ public final class InputController: IMKInputController {
         // Inject learning day before first engine process
         updateLearningDayIfNeeded()
         // 先同步持久化方案/简拼：必须在 `resetEngineOnHostQueue` 之前，让新引擎以新设置建状态。
-        syncPersistedInputSettingsToBridge()
+        let settingsLoaded = syncPersistedInputSettingsToBridge()
         hostContext.sync {
             // 新会话开始前复位 Rust 侧状态；用 Reset 返回帧的 generation 建基线（I1）。
             resetEngineOnHostQueue(nowMs: nowMs)
@@ -2126,7 +2128,7 @@ public final class InputController: IMKInputController {
         MainActor.assumeIsolated { panel.setClientBundleIdentifier(bundleIdentifier) }
         // 未知 bundle / 隐私限制在这里先判定，AI 激活时 facts 已经是收紧后的结果。
         refreshPrivacyPolicy(client: client)
-        reconcileWubiScheme(config, client: client)
+        reconcileWubiScheme(config, client: client, settingsLoaded: settingsLoaded)
         activatePrediction(client: client)
     }
 
@@ -2524,7 +2526,7 @@ public final class InputController: IMKInputController {
         guard event.type == .keyDown else { return false }
         let senderClient = sender as? any IMKTextInput
         if let senderClient, hostContext.sync({ session?.client === senderClient }) {
-            reconcileWubiScheme(config, client: senderClient, fromKeyDown: true)
+            reconcileWubiScheme(config, client: senderClient, settingsLoaded: configMirrorLoaded, fromKeyDown: true)
         }
         if !isWubiActive, auxiliaryActive, event.modifierFlags.isDisjoint(with: Self.handedBackModifiers),
            let text = event.characters, text.utf8.count == 1, let key = text.utf8.first,

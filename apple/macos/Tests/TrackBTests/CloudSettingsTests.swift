@@ -418,6 +418,40 @@ final class CloudL2SettingsTests: XCTestCase {
         }
     }
 
+    func testWubiTemporaryQuanpinPreservesAnotherControllersPendingScheme() throws {
+        for missing in [false, true] {
+            var attempts = 0
+            let store = try wubiFallbackStore { config in
+                guard config.lastSuccessfulNonWubiScheme == "ziranma" else { return }
+                attempts += 1
+                if attempts == 1 { throw CocoaError(.fileWriteNoPermission) }
+            }
+            let first = try wubiHost(store)
+            let second = try CloudL2HostHarness(test: self, settings: CloudL2Fixtures.local, consent: nil,
+                                                seed: false, existingStore: store)
+            try second.controller.applySettings(scheme: "ziranma", jianpin: false)
+            XCTAssertEqual(attempts, 1)
+            var external = try store.load()
+            external.cloudModel = "outside-editor"
+            let file = store.directoryURL.appendingPathComponent("config.json")
+            if missing { try FileManager.default.removeItem(at: file) }
+            else { try Data("{".utf8).write(to: file) }
+            XCTAssertTrue(first.controller.isWubiActive)
+            first.controller.activateServer(first.client)
+            XCTAssertFalse(first.controller.isWubiActive)
+            first.type("ni")
+            XCTAssertFalse(first.client.markedText.isEmpty)
+            XCTAssertNotNil(first.panel.visibleSnapshot)
+            if missing { XCTAssertFalse(FileManager.default.fileExists(atPath: file.path)) }
+            else { XCTAssertThrowsError(try store.load()) }
+            try JSONEncoder().encode(external).write(to: file)
+            first.controller.deactivateServer(first.client)
+            external.lastSuccessfulNonWubiScheme = "ziranma"
+            XCTAssertEqual(try store.load(), external)
+            XCTAssertEqual(attempts, 2)
+        }
+    }
+
     func testWubiMatchingDiskRecordClearsPendingWithoutWriting() throws {
         var writes = 0
         let store = try wubiFallbackStore { _ in writes += 1 }

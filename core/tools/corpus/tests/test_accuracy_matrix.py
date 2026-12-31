@@ -654,3 +654,21 @@ def test_acceptance_joins_syllables_in_each_layout():
                 evaluation["totals"]["matched"] += 1
                 evaluation["totals"]["ref_chars"] += 1
     assert accuracy_matrix.assess(baseline, candidate, manifest, tables())["eligible"]
+
+
+@pytest.mark.parametrize("label, fault", [("baseline", "scheme"), ("candidate", "dictionary"), ("candidate", "null")])
+def test_missing_reports_identify_only_the_affected_side(label, fault):
+    baseline, candidate, manifest = gate_fixture()
+    reports = (baseline if label == "baseline" else candidate)["reports"]
+    if fault == "scheme":
+        del reports["abc"]
+    elif fault == "dictionary":
+        del reports["abc"]["base"]
+    else:
+        reports["abc"] = None
+    result = accuracy_matrix.assess(baseline, candidate, manifest, tables())
+    assert not result["eligible"]
+    layers = ("base",) if fault == "dictionary" else accuracy_matrix.DICTIONARIES
+    assert [reason for reason in result["reasons"] if reason.startswith(("baseline/", "candidate/"))] == [
+        f"{label}/abc/{layer}: missing or invalid reports" for layer in layers
+    ]

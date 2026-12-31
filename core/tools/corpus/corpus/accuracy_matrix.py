@@ -357,7 +357,8 @@ def assess(baseline: dict, candidate: dict, manifest: dict, tables: dict[str, di
         return dict(eligible=False, reasons=["invalid assessment inputs"], matrix=[], performance={})
     reasons = []
     dictionaries = []
-    for label, side in (("baseline", baseline), ("candidate", candidate)):
+    sides = (("baseline", baseline), ("candidate", candidate))
+    for label, side in sides:
         try:
             dictionaries.append(_dictionary_identities(side["dictionaries"]))
         except (KeyError, OSError, TypeError, ValueError):
@@ -382,10 +383,17 @@ def assess(baseline: dict, candidate: dict, manifest: dict, tables: dict[str, di
                       if row["split"] == "development" and row["bucket"] == "homophone"})
     results = []
     for scheme, dictionary in product(SCHEMES, DICTIONARIES):
-        try:
-            left, right = (side["reports"][scheme][dictionary] for side in (baseline, candidate))
-        except (KeyError, TypeError):
-            left = right = {}
+        reports = []
+        for label, side in sides:
+            try:
+                cell = side["reports"][scheme][dictionary]
+            except (KeyError, TypeError):
+                cell = None
+            if not isinstance(cell, dict):
+                reasons.append(f"{label}/{scheme}/{dictionary}: missing or invalid reports")
+                cell = {}
+            reports.append(cell)
+        left, right = reports
         identities = [side.get(dictionary) for side in dictionaries]
         results.append(_assess_cell(left, right, scheme, dictionary, mapping, protected, manifest["seed"],
                                     reasons, identities, tables.get(scheme)))

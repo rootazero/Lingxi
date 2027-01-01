@@ -6,7 +6,6 @@ import LingxiIOSLayout
 import LingxiIOSShared
 import Testing
 @testable import LingxiIOSAI
-import XCTest
 
 @MainActor private final class ControlledLocal: IOSAILocalBackend {
     var availability: IOSAIAvailability = .available
@@ -1154,7 +1153,6 @@ import XCTest
                 selectionIntent: .explicit)
             oldTouchCommits += 1
         } catch { #expect(error == .staleSelection) }
-        XCTAssertEqual(oldTouchCommits, 0)
         #expect(oldTouchCommits == 0)
 
         let late = try CoordinatorRig(promote: true)

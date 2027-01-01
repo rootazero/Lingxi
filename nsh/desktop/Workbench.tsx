@@ -205,15 +205,16 @@ export function Workbench(props: {
   }
 
   const heldChoices = new Set<string>();
-  function releaseNativeCapture() {
+  function releaseNativeCapture(keepLocalExpansion = false) {
     heldChoices.clear();
     lookupFeedback.set(null);
-    resetGrid();
+    if (!keepLocalExpansion) resetGrid();
     captureGeneration += 1;
     releaseKeymap();
     captureEnabled.set(false);
     captureRequested.set(false);
     controller.focusLost();
+    if (keepLocalExpansion && grid()?.frame.generation !== controller.state.snapshot.generation) resetGrid();
   }
 
   const voiceShortcut = () => settings().voice?.windowsPreviewKey === "F9" ? "F9" : "F8";
@@ -322,7 +323,10 @@ export function Workbench(props: {
       return;
     }
     captureError.set(status.error);
-    releaseNativeCapture();
+    // Retrying fallback capture after a click does not mean the preview lost focus.
+    const keepLocalExpansion = status.error === "owned_window_not_foreground" && !captureEnabled()
+      && inputPreviewOpen() && inputPreviewFocused() && expanded();
+    releaseNativeCapture(keepLocalExpansion);
   }
 
   const inputState = signal(controller.inputState());

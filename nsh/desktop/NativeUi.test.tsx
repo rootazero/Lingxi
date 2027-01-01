@@ -230,3 +230,29 @@ test("native candidate disclosure keeps original words reachable", async () => {
   expect(app.shows("展开更多候选")).toBe(true);
   app.dispose();
 });
+
+test("native preview keeps expanded L1 on capture retry and clears it on focus loss", async () => {
+  const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
+  try {
+    await app.press("加载真实原生宿主");
+    await app.waitFor("设置分类：中文输入", { timeout: 20000 });
+    await app.keyboard.press("ctrl+shift+p");
+    await app.waitFor("拼音输入框");
+    await app.press("拼音输入框");
+    for (const letter of "nihao") await app.keyboard.press(letter);
+    await app.waitFor("第 1 项 · 快捷键 1 · 你好");
+    await app.press("展开更多候选");
+    await app.waitFor("收起候选");
+    await app.press("拼音输入框");
+    await app.keyboard.press("Tab");
+    expect(app.accessibility("第 2 项 · 快捷键 2 · 你号")?.selected).toBe(true);
+    expect(app.shows("收起候选")).toBe(true);
+    await app.press("设置");
+    await app.waitFor("设置分类：中文输入");
+    await app.keyboard.press("ctrl+shift+p");
+    await app.waitFor("拼音输入框");
+    expect(app.shows("收起候选")).toBe(false);
+  } finally {
+    app.dispose();
+  }
+});

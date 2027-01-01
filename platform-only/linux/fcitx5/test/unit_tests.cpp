@@ -34,6 +34,24 @@ constexpr Composition composing{true, 8, 3};
 
 KeyPress key(uint32_t s) { return {s}; }
 
+void selectionIdentity() {
+    using enum EngineEvent;
+    Composition page{true, 8, 3};
+    page.publication = 2;
+    const auto first = decide(key('1'), page);
+    CHECK(first.arg0 == 8 && page.acceptsCandidate(2, first.arg0));
+    CHECK(!page.acceptsCandidate(1, first.arg0));
+    CHECK(!page.acceptsCandidate(2, 7));
+    CHECK(!page.acceptsCandidate(2, 11));
+    CHECK(page.explicitSelection(first.event));
+    CHECK(!page.explicitSelection(MovePage));
+    CHECK(!page.explicitSelection(Space));
+    page.navigated = true;
+    CHECK(page.explicitSelection(Space));
+    CHECK(!page.explicitSelection(Enter));
+    CHECK(!idle.acceptsCandidate(0, 0));
+}
+
 void keymap() {
     using enum EngineEvent;
     // Composition only starts on plain lowercase letters.
@@ -501,6 +519,7 @@ void configApply() {
 
 int main() {
     keymap();
+    selectionIdentity();
     auxiliaryKeys();
     auxiliaryScan();
     auxiliarySettings();

@@ -221,6 +221,9 @@ pub unsafe extern "C" fn lx_host_finish_selection(
                 return LxStatus::StaleResult;
             };
             inner.expression_output_generation = confirmed.then_some(inner.generation);
+            if accepted == 1 {
+                inner.store.set_persist_hint(inner.engine.persist_hint());
+            }
             if let Some(super::DeferredStatistics {
                 day,
                 usage: Some((generation, usage)),

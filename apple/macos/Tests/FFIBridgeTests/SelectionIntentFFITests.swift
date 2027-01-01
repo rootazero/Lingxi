@@ -8,6 +8,26 @@ import Testing
 struct SelectionIntentFFITests {
     @Test(arguments: [SelectionIntent.passive, .explicit])
     func realBackendPersistsOnlyExplicitVotes(intent: SelectionIntent) throws {
+        try withLearningBackend { backend, dir in
+            try checkVotes(intent, backend: backend, dir: dir)
+        }
+    }
+
+    @Test
+    func confirmedWriteReturnsTheCurrentPersistHint() throws {
+        try withLearningBackend { backend, _ in
+            for count in 1...11 {
+                for byte in "hao".utf8 { _ = try backend.process(.char(byte, nowMs: 1)) }
+                let commit = try backend.process(.select(index: 0, nowMs: 2), selectionIntent: .explicit)
+                #expect(commit.persistHint == 0)
+                let hint = try backend.finishSelection(token: commit.selectionToken, accepted: true)
+                #expect(hint == (count == 10 ? 1 : 0))
+                if hint != 0 { try backend.persist() }
+            }
+        }
+    }
+
+    private func withLearningBackend(_ body: (RustFFIBackend, URL) throws -> Void) throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lingxi-intent-\(UUID())")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -18,6 +38,10 @@ struct SelectionIntentFFITests {
             englishPath: dir.appendingPathComponent("missing-english.tsv").path,
             emojiPath: dir.appendingPathComponent("missing-emoji.tsv").path)
         defer { backend.destroy() }
+        try body(backend, dir)
+    }
+
+    private func checkVotes(_ intent: SelectionIntent, backend: RustFFIBackend, dir: URL) throws {
         try backend.setSelectionThreshold(2)
         var firstFrame: FrameSnapshot?
         for _ in 0..<2 {

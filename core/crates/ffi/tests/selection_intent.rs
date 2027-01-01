@@ -333,6 +333,32 @@ impl Host {
 }
 
 #[test]
+fn successful_deferred_commit_refreshes_the_hint_without_republishing() {
+    let host = Host::new();
+    for count in 1..=11 {
+        if count == 10 {
+            let rejected = host.choose_hao();
+            assert_eq!(host.finish(rejected, 0), LxStatus::Ok);
+            assert_eq!(host.current().persist_hint, 0);
+        }
+        let token = host.choose_hao();
+        let before = host.current();
+        assert_eq!(before.persist_hint, 0);
+        assert_eq!(host.finish(token, 1), LxStatus::Ok);
+        let current = host.current();
+        assert_eq!(current.generation, before.generation);
+        assert_eq!(
+            current.persist_hint,
+            u32::from(count == 10),
+            "commit {count}"
+        );
+        if count == 10 {
+            assert_eq!(host.rows().tick, 10);
+        }
+    }
+}
+
+#[test]
 fn only_verified_write_learns_once() {
     let host = Host::new();
     let token = host.choose_hao();

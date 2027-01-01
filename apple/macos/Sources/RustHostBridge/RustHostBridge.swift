@@ -58,7 +58,9 @@ public struct HostRuntimeCapabilities: Equatable, Sendable {
 ///   帧内 `error != nil` 表示「入口成功但帧级错误」，不抛异常。
 /// - 返回的 ``FrameSnapshot`` 必须已经**深拷贝**全部借用字节，调用后可安全跨界。
 public protocol HostBackend: AnyObject {
-    func finishSelection(token: UInt64, accepted: Bool) throws
+    /// Return the live persist hint after the host acknowledges a deferred write.
+    @discardableResult
+    func finishSelection(token: UInt64, accepted: Bool) throws -> UInt32
     func utilities(_ command: UtilityCommand, context: UtilityContext) throws -> UtilityUpdateSnapshot
     func process(_ event: SemanticEvent, selectionIntent: SelectionIntent) throws -> FrameSnapshot
     func setSelectionThreshold(_ threshold: UInt32) throws
@@ -220,7 +222,7 @@ public protocol HostBackend: AnyObject {
 
 /// 旧 fake backend 无需实现 AI 方法：默认一律抛 `internalError` + `abi`。
 public extension HostBackend {
-    func finishSelection(token: UInt64, accepted: Bool) throws {
+    func finishSelection(token: UInt64, accepted: Bool) throws -> UInt32 {
         throw BridgeError.from(status: BridgeStatus.internalError, stage: BridgeStage.abi)
     }
 
@@ -450,7 +452,8 @@ public final class RustHostBridge {
         return performOnQueue { try? backend.process(event, selectionIntent: selectionIntent) }
     }
 
-    public func finishSelection(token: UInt64, accepted: Bool) throws {
+    @discardableResult
+    public func finishSelection(token: UInt64, accepted: Bool) throws -> UInt32 {
         try performOnQueue { try backend.finishSelection(token: token, accepted: accepted) }
     }
 

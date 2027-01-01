@@ -17,9 +17,10 @@ private final class LearningDayMockBackend: HostBackend {
     var observations: [Bool] = []
     var persistCount = 0
 
-    func finishSelection(token: UInt64, accepted: Bool) throws {
+    func finishSelection(token: UInt64, accepted: Bool) throws -> UInt32 {
         confirmations.append((token, accepted))
         if let confirmationFailure { throw confirmationFailure }
+        return accepted && confirmations.count == 10 ? 1 : 0
     }
 
     func observeExpressionOutput(receiptID: UInt64, generation: UInt64, fieldScope: UInt64,
@@ -79,6 +80,19 @@ private final class ThrowingLearningBackend: HostBackend {
 @MainActor
 final class LearningDayRefreshTests: XCTestCase {
     
+    func testTenthConfirmedSelectionPersistsBeforeTheNextKey() throws {
+        let backend = LearningDayMockBackend()
+        let harness = try InputControllerTestHarness(test: self, backend: backend)
+        for count: UInt64 in 1...11 {
+            let frame = FrameSnapshot(generation: count, sessionId: 0, preedit: [], candidates: [], commit: "你",
+                                      selectionToken: count, hasMore: false, truncated: false, persistHint: 0, error: nil)
+            _ = harness.controller.apply(frame: frame, client: harness.client)
+            XCTAssertEqual(backend.confirmations.count, Int(count))
+            XCTAssertEqual(backend.confirmations.last?.1, true)
+            XCTAssertEqual(backend.persistCount, count < 10 ? 0 : 1, "commit \(count)")
+        }
+    }
+
     func testFailedSelectionConfirmationDoesNotObserveOrPersistTheWrite() throws {
         for status in [BridgeStatus.staleResult, BridgeStatus.internalError] {
             let backend = LearningDayMockBackend()

@@ -307,12 +307,18 @@ public final class RustFFIBackend: HostBackend {
         return try Self.snapshot(handle, frame, selectionToken: token)
     }
 
-    public func finishSelection(token: UInt64, accepted: Bool) throws {
+    @discardableResult
+    public func finishSelection(token: UInt64, accepted: Bool) throws -> UInt32 {
         guard let handle else { throw Self.destroyed() }
         let status = UInt32(lx_host_finish_selection(handle, token, accepted ? 1 : 0))
         guard status == LXStatusCode.ok else {
             throw BridgeError.from(status: status, stage: BridgeStage.event)
         }
+        // The write is already acknowledged. Read only the scalar before the next host call.
+        var current: UnsafePointer<LxFrame>?
+        guard accepted, UInt32(lx_host_current_frame(handle, &current)) == LXStatusCode.ok,
+              let current else { return 0 }
+        return current.pointee.persist_hint
     }
 
     public func utilities(_ command: UtilityCommand, context: UtilityContext) throws -> UtilityUpdateSnapshot {

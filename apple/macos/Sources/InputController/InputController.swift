@@ -4329,12 +4329,13 @@ public final class InputController: IMKInputController {
         let selectionHost = bridge
         var pendingToken = frame.selectionToken
         var canLearnFromFrame = pendingToken == 0
+        var persistHint = frame.persistHint
         func finishSelection(accepted: Bool) -> Bool {
             let token = pendingToken
             pendingToken = 0
             guard let selectionHost else { return false }
             do {
-                try selectionHost.finishSelection(token: token, accepted: accepted)
+                persistHint = try selectionHost.finishSelection(token: token, accepted: accepted)
                 return accepted
             } catch let error as BridgeError where error.status == BridgeStatus.staleResult {
                 return false
@@ -4454,7 +4455,7 @@ public final class InputController: IMKInputController {
         // 4) 落盘提示：persist 会推进 host generation 并使候选失效，组成中落盘会让已发出的
         //    Track B frame_generation 过期（复核 M3）。故组成中只记下提示，组成结束（或停用）再落一次。
         hostContext.sync {
-            if canLearnFromFrame && frame.persistHint != 0 { persistPending = true }
+            if canLearnFromFrame && persistHint != 0 { persistPending = true }
             if persistPending, frame.preedit.isEmpty {
                 persistPending = false
                 try? bridge?.persist()

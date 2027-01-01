@@ -66,7 +66,10 @@ SHA
 bash apple/Scripts/test-candidate-latency.sh
 bash apple/Scripts/cargo-guarded.sh cargo build --locked --offline --release -p ffi
 export HOME="$CFFIXED_USER_HOME" CLANG_MODULE_CACHE_PATH="$XDG_CACHE_HOME/clang" SWIFTPM_MODULECACHE_OVERRIDE="$XDG_CACHE_HOME/swift"
-export LINGXI_FFI_ARCHIVE="$CARGO_TARGET_DIR/release/libffi.a"
+# SwiftPM sees the archive as a linker argument, not a build input.
+# Use a unique regular file so an incremental run relinks the Rust code under test.
+export LINGXI_FFI_ARCHIVE="$TMPDIR/libffi.a"
+cp "$CARGO_TARGET_DIR/release/libffi.a" "$LINGXI_FFI_ARCHIVE"
 export LINGXI_UI_PERF=1 LINGXI_UI_PERF_DICT="$LINGXI_ACCURACY_DICT/base.lx" LINGXI_UI_PERF_DOMAIN="$LINGXI_ACCURACY_DICT/domain.lx" LINGXI_UI_PERF_ENGLISH="$LINGXI_ACCURACY_DICT/english-words.tsv" LINGXI_UI_PERF_EMOJI="$LINGXI_ACCURACY_DICT/emoji-annotations.tsv" LINGXI_UI_PERF_REPORT="$logs/host.json" LINGXI_UI_PERF_SAMPLES=100
 unset LINGXI_UI_VISIBLE LINGXI_UI_PERF_EXPECT_SHORT_COVERAGE
 suite() {

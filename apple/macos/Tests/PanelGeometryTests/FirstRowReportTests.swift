@@ -217,6 +217,7 @@ final class FirstRowPanelReportTests: XCTestCase {
         let cursor = NSRect(x: 100, y: 100, width: 1, height: 20)
         panel.show(frame: frame(generation: 2, count: 4), cursorRect: cursor, targetScreen: NSScreen.main)
         let window = try XCTUnwrap(panel.listView.window)
+        XCTAssertEqual(window.animationBehavior, .none)
         let origin = window.frame.origin
         XCTAssertLessThan(origin.x, 0)
         let move = expectation(forNotification: NSWindow.didMoveNotification, object: window)

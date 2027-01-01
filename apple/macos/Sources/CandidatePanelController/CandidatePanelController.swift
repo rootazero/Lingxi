@@ -1082,6 +1082,7 @@ public final class CandidatePanelController {
             defer: true
         )
         panel.isFloatingPanel = true
+        panel.animationBehavior = .none
         panel.level = .popUpMenu
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = true

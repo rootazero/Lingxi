@@ -2,7 +2,7 @@ import { computed, effect, linkedSignal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import {
   appendCandidateSupplements, CANDIDATE_CELL_RESERVED_WIDTH, HORIZONTAL_CELL_SPACING,
-  layoutCandidates,
+  layoutCandidates, measureCandidateItems,
 } from "./candidate/candidate-layout";
 import { activeTheme, candidateMetrics } from "./theme";
 import { measureCandidateText } from "./native";
@@ -54,11 +54,12 @@ export function CandidateView(props: {
       : candidate.text;
   };
   const extra = () => props.addedFirst && !expanded() && props.snapshot.windowStart === 0 ? 1 : 0;
-  const baseItems = computed(() => props.snapshot.candidates.map((candidate, offset) => ({
-    absoluteIndex: props.snapshot.windowStart + offset,
-    measuredWidth: measureCandidateText(candidateLabel(candidate)),
-    highlighted: props.snapshot.windowStart + offset === props.snapshot.highlight,
-  })).slice(extra()));
+  const baseItems = computed(() => {
+    const skip = extra();
+    const { candidates, windowStart } = props.snapshot;
+    return measureCandidateItems(skip ? candidates.slice(skip) : candidates, windowStart + skip,
+      candidate => measureCandidateText(candidateLabel(candidate)));
+  });
   // The native L2 slot baseline never includes AI text or local expansion state.
   const baseline = computed(() => layoutCandidates({ ...options(), expanded: false, items: baseItems() }));
   const words = () => !expanded() && props.snapshot.windowStart === 0

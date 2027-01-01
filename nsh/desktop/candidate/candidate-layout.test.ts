@@ -6,7 +6,7 @@ import {
   MAX_HORIZONTAL_PANEL_WIDTH,
   MIN_HORIZONTAL_PANEL_WIDTH,
   appendCandidateSupplements,
-  layoutCandidates,
+  layoutCandidates, measureCandidateItems,
 } from "./candidate-layout";
 import type { CandidateLayoutItem } from "./candidate-layout";
 import { candidateMetrics } from "../theme";
@@ -292,4 +292,14 @@ test("workspace can exceed 800 and supplements add their full widths even with s
   expect(wide.panelWidth).toBeGreaterThan(800);
   expect(wide.panelWidth).toBe(890);
   expect(wide.supplementRow?.cells.length).toBe(1);
+});
+
+test("measureCandidateItems bounds native measurements and retains every local index", () => {
+  const words = Array.from({ length: 40 }, (_, i) => i);
+  const calls: number[] = [];
+  const items = measureCandidateItems(words, 20, word => { calls.push(word); return 20; });
+  const layout = layoutCandidates({ items, expanded: true, orientation: "horizontal", panelWidth: 800 });
+  expect(calls).toEqual(words.slice(0, 8));
+  expect(layout.expandedRows?.flatMap(row => row.cells.map(cell => cell.absoluteIndex))).toEqual(words.map(i => i + 20));
+  expect(layout.expandedRows?.[4]?.cells[7]?.availableTextWidth).toBe(layout.rows[0].cells[7].availableTextWidth);
 });

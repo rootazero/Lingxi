@@ -21,6 +21,17 @@ export interface CandidateLayoutItem {
   readonly highlighted?: boolean;
 }
 
+export function measureCandidateItems<T>(
+  candidates: readonly T[], windowStart: number, measure: (candidate: T) => number,
+): CandidateLayoutItem[] {
+  // Later horizontal rows reuse the first row’s columns. Vertical layout stops at its visible cap.
+  const limit = Math.max(MAX_HORIZONTAL_ITEMS_PER_ROW, MAX_VERTICAL_VISIBLE_ROWS);
+  return candidates.map((candidate, offset) => ({
+    absoluteIndex: windowStart + offset,
+    measuredWidth: offset < limit ? measure(candidate) : 0,
+  }));
+}
+
 export interface CandidateLayoutInput {
   readonly items: readonly CandidateLayoutItem[];
   readonly orientation: CandidateOrientation;

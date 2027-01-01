@@ -1,3 +1,4 @@
+import XCTest
 import LingxiIOSLayout
 import LingxiIOSShared
 import Testing
@@ -200,4 +201,33 @@ func candidateScrollGeometry() {
 @Test("Invalid measured widths cannot poison geometry", arguments: [-1.0, Double.nan, Double.infinity])
 func invalidWidths(_ width: Double) {
     #expect(CandidateStripLayout.make(frame: layoutFrame(), bounds: stripBounds, measuredTextWidths: [7: width]).cells.isEmpty)
+}
+
+final class CandidateStripLayoutTests: XCTestCase {
+    func testExpandedRestoresLocalOrder() {
+        let frame = layoutFrame()
+        let local = frame.candidates.map(IOSCandidatePresentation.init)
+        let localIDs = local.map(\.target)
+        let overlay = [IOSCandidatePresentation(text: "泥", target: .promotion(stableID: 3,
+            displayRevision: 2, generation: 4), isAI: true), local[0], local[2],
+            IOSCandidatePresentation(text: "拟", target: .l2(tokenID: 1, generation: 4), isAI: true)]
+        let bounds = KeyboardRect(x: 0, y: 0, width: 220, height: 88)
+        let expanded = CandidateStripLayout.make(frame: frame, bounds: bounds, expanded: true,
+            scrollOffset: 44, items: overlay, itemTextWidths: [1, 1, 1, 1], phone: true)
+        let scrolledIDs = expanded.cells.filter { $0.hitFrame.height > 0 }.map(\.candidate.target)
+        let scrolledAccessibilityIDs = expanded.cells.filter { $0.accessibilityFrame.height > 0 }.map(\.candidate.target)
+        XCTAssertEqual(scrolledIDs, Array(localIDs.suffix(2)))
+        XCTAssertEqual(scrolledAccessibilityIDs, scrolledIDs)
+        XCTAssertEqual(expanded.scrollOffset, 44)
+        XCTAssertTrue(expanded.cells[2].candidate.isEmoji)
+        XCTAssertEqual(expanded.cells[2].hitFrame.height, 44)
+        let full = CandidateStripLayout.make(frame: frame, bounds: KeyboardRect(x: 0, y: 0, width: 480, height: 132),
+            expanded: true, items: overlay)
+        let visibleIDs = full.cells.filter { $0.hitFrame.height > 0 }.map(\.candidate.target)
+        let accessibilityIDs = full.cells.filter { $0.accessibilityFrame.height > 0 }.map(\.candidate.target)
+        XCTAssertEqual(visibleIDs, localIDs)
+        XCTAssertEqual(accessibilityIDs, visibleIDs)
+        let collapsed = CandidateStripLayout.make(frame: frame, bounds: stripBounds, items: overlay)
+        XCTAssertEqual(collapsed.cells.map(\.candidate), overlay)
+    }
 }

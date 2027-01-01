@@ -27,14 +27,17 @@ enum KeyboardAccessibility {
                              router: KeyboardInteractionRouter, tokens: [KeyboardCandidateToken],
                              statusMessage: String? = nil, panelEchoText: String = "",
                              notice: String? = nil) -> [UIAccessibilityElement] {
+        let candidateRevision = router.candidateRevision
         let candidates: [UIAccessibilityElement] = layout.candidateStrip.cells.compactMap { cell in
             guard cell.accessibilityFrame.width > 0 && cell.accessibilityFrame.height > 0,
-                  let binding = KeyboardActivation.bind(cell.candidate, tokens: tokens, epoch: router.engineEpoch) else { return nil }
+                  let binding = KeyboardActivation.bind(cell.candidate, tokens: tokens, epoch: router.engineEpoch, revision: candidateRevision) else { return nil }
             let label = cell.candidate.text + (cell.candidate.isAI ? "，AI 建议" : "")
             let identifier = cell.candidate.absoluteIndex.map { "candidate-\($0)" } ?? "candidate-ai-\(cell.candidate.target)"
             let element = KeyboardAccessibilityElement(container: canvas, label: label,
                 identifier: identifier, frame: cell.accessibilityFrame,
-                enabled: router.acceptsText, selected: cell.isHighlighted) { router.activate(binding) }
+                enabled: router.acceptsText, selected: cell.isHighlighted) {
+                    candidateRevision == router.candidateRevision && router.activate(binding)
+                }
             element.accessibilityValue = cell.isHighlighted ? "当前候选" : "候选"
             element.accessibilityCustomActions = pageActions(router: router)
             return element
@@ -44,7 +47,7 @@ enum KeyboardAccessibility {
         } + layout.candidateStrip.pageControls.map { controlElement($0, canvas: canvas, router: router) }
         let keys: [UIAccessibilityElement] = layout.keys.map { key in
             let binding = KeyboardActivation.bind(key.action, tokens: tokens,
-                items: layout.candidateStrip.cells.map(\.candidate), epoch: router.engineEpoch)
+                items: layout.candidateStrip.cells.map(\.candidate), epoch: router.engineEpoch, revision: candidateRevision)
             let selected: Bool
             if case .emojiCategory(let rawValue) = key.action {
                 selected = router.inputState.emojiCategory.rawValue == Int(rawValue)
@@ -55,6 +58,7 @@ enum KeyboardAccessibility {
                 identifier: key.accessibilityIdentifier, frame: key.accessibilityFrame,
                 enabled: key.isEnabled && binding != nil, selected: selected) {
                     guard let binding else { return false }
+                    if case .candidateSlot = key.action, candidateRevision != router.candidateRevision { return false }
                     return router.activate(binding)
                 }
             if case .width = key.action { element.accessibilityValue = key.label }
@@ -105,16 +109,18 @@ enum KeyboardAccessibility {
 
     private static func controlElement(_ control: CandidateStripLayout.Toggle, canvas: UIView,
                                        router: KeyboardInteractionRouter) -> UIAccessibilityElement {
+        let candidateRevision = router.candidateRevision
         let action = CandidateStripView.activation(control.action)
         let element = KeyboardAccessibilityElement(container: canvas, label: CandidateStripView.label(control.action),
             identifier: "candidate-control-\(control.action)", frame: control.accessibilityFrame,
-            enabled: router.acceptsText) { router.activate(action) }
+            enabled: router.acceptsText) { candidateRevision == router.candidateRevision && router.activate(action) }
         element.accessibilityCustomActions = pageActions(router: router)
         return element
     }
 
     private static func pageActions(router: KeyboardInteractionRouter) -> [UIAccessibilityCustomAction] {
-        [UIAccessibilityCustomAction(name: "上一页") { _ in router.activate(.key(.page(-1))) },
-         UIAccessibilityCustomAction(name: "下一页") { _ in router.activate(.key(.page(1))) }]
+        let candidateRevision = router.candidateRevision
+        return [UIAccessibilityCustomAction(name: "上一页") { _ in candidateRevision == router.candidateRevision && router.activate(.key(.page(-1))) },
+         UIAccessibilityCustomAction(name: "下一页") { _ in candidateRevision == router.candidateRevision && router.activate(.key(.page(1))) }]
     }
 }

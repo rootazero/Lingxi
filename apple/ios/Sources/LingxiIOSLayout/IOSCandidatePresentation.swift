@@ -22,6 +22,10 @@ public struct IOSCandidatePresentation: Equatable, Sendable {
         self.isAI = isAI
         self.isEmoji = isEmoji
     }
+    public static func localItems(in frame: IOSFrame) -> [Self] {
+        frame.candidates.map(Self.init)
+    }
+
     public init(_ candidate: IOSCandidate) {
         self.init(text: candidate.displayText, target: .l1(candidate.identity), isEmoji: candidate.isEmoji)
     }

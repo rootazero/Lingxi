@@ -64,6 +64,7 @@ import LingxiIOSShared
                         generation: session.frame?.generation ?? 0, secureInput: facts.secure, fullAccess: facts.fullAccess)
                 }, runtime: runtime)
             coordinator = owner
+            owner.candidatesExpanded = candidatesExpanded
             owner.publicationDidChange = { [weak self, weak owner] in
                 guard let self, let owner, self.coordinator === owner, !self.isUpdating else { return }
                 self.session?.onPresentationChange()
@@ -196,10 +197,23 @@ import LingxiIOSShared
         do { try owner.deactivate() } catch { lastError = error }
     }
 
+    private var candidatesExpanded = false
+
+    func setCandidatesExpanded(_ expanded: Bool) {
+        candidatesExpanded = expanded
+        coordinator?.candidatesExpanded = expanded
+        // A native projection also governs Space and paging. Retire it before exposing L1 tokens.
+        if expanded, coordinator?.promotion != nil {
+            do { try withdrawForContext() }
+            catch { return } // Restoration failure already closes candidate acceptance.
+            reschedule()
+        }
+    }
+
     var items: [IOSCandidatePresentation] {
         guard acceptsCandidates, let frame = session?.frame else { return [] }
-        guard let owner = coordinator, let overlay = owner.publication,
-              overlay.frameGeneration == frame.generation else { return frame.candidates.map(IOSCandidatePresentation.init) }
+        guard !candidatesExpanded, let owner = coordinator, let overlay = owner.publication,
+              overlay.frameGeneration == frame.generation else { return IOSCandidatePresentation.localItems(in: frame) }
         let projectedTokens = owner.promotion?.slots.compactMap { slot -> UInt64? in
             if case .l2Token(let id) = slot.target { return id }
             return nil

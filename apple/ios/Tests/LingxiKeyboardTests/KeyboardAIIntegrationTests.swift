@@ -1248,4 +1248,56 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
             rig.root.keyboardLayout?.candidateStrip.cells.contains { $0.candidate.identity == candidate.identity } == true
         } == true)
     }
+
+    @Test func expandedRetiresInstalledPromotionBeforeLocalSelection() async throws {
+        let rig = try AIRig(); defer { rig.close() }
+        rig.local.response = reviewedPromotionResponse
+        rig.type()
+        let local = try #require(rig.session.frame).candidates
+        try await rig.publish()
+        let owner = try #require(rig.session.aiCoordinator)
+        _ = try #require(owner.promotion)
+        let calls = rig.local.calls
+        #expect(rig.router.activate(.toggle))
+        rig.render()
+        #expect(owner.promotion == nil && !owner.canLookup)
+        let cells = try #require(rig.root.keyboardLayout).candidateStrip.cells
+        #expect(cells.map(\.candidate.text) == local.map(\.displayText))
+        #expect(!cells.contains { $0.candidate.isAI })
+        let first = try #require(cells.first)
+        let point = CGPoint(x: first.hitFrame.x + 2, y: first.hitFrame.y + 2)
+        rig.root.beginTouch(id: 1, at: point)
+        rig.root.endTouch(id: 1, at: point)
+        #expect(rig.controller.host.writes.filter { $0 == "insert" }.count == 1)
+        #expect(rig.controller.host.textView.text == local.first?.text)
+        #expect(rig.local.calls == calls)
+    }
+
+    @Test func expandedRoundTripRejectsOldTouchAndVoiceOver() async throws {
+        let rig = try AIRig(); defer { rig.close() }
+        rig.type()
+        let local = try #require(rig.session.frame).candidates.map(IOSCandidatePresentation.init)
+        try await rig.publish()
+        let old = try rig.aiCell()
+        let binding = try #require(KeyboardActivation.bind(old.candidate, tokens: rig.session.candidateTokens,
+            epoch: rig.router.engineEpoch, revision: rig.router.candidateRevision))
+        let point = CGPoint(x: old.hitFrame.x + 2, y: old.hitFrame.y + 2)
+        let element = try #require((rig.root.accessibilityElements as? [UIAccessibilityElement])?.first {
+            $0.accessibilityLabel == old.candidate.text + "，AI 建议"
+        })
+        rig.root.beginTouch(id: 7, at: point)
+        rig.router.activate(.toggle); rig.render()
+        #expect(rig.root.keyboardLayout?.candidateStrip.cells.map(\.candidate) == local)
+        rig.router.activate(.toggle); rig.render()
+        #expect(try rig.aiCell().candidate == old.candidate)
+        #expect(!rig.router.activate(binding))
+        #expect(!element.accessibilityActivate())
+        rig.root.endTouch(id: 7, at: point)
+        #expect(!rig.controller.host.writes.contains("insert"))
+        let current = try #require((rig.root.accessibilityElements as? [UIAccessibilityElement])?.first {
+            $0.accessibilityLabel == old.candidate.text + "，AI 建议"
+        })
+        #expect(current.accessibilityActivate())
+        #expect(rig.controller.host.writes.filter { $0 == "insert" }.count == 1)
+    }
 }

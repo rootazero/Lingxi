@@ -51,7 +51,8 @@ pub fn rank(scorer: &Scorer<'_>, config: &EngineConfig, keys: &[u8], ctx: Contex
 }
 
 /// Reuse correction words already admitted by the endpoint's shared search budget.
-pub(crate) fn rank_with_lattice(
+/// The caller merges these proofs with completions in a single stable sort.
+pub(crate) fn prefixes_with_lattice(
     scorer: &Scorer<'_>,
     config: &EngineConfig,
     keys: &[u8],
@@ -86,7 +87,7 @@ pub(crate) fn rank_with_lattice(
             score: scorer.prefix_score(ctx, word_id, &arc.spelling),
         })
     }));
-    merge(ranked, &scorer.lexicon())
+    ranked
 }
 
 /// 双拼零中文候选后的单键简拼查询；复用正常前缀候选的查词、评分和归并。
@@ -133,7 +134,12 @@ fn rank_paths(
         } else {
             usize::MAX
         };
-        for word_id in lexicon.lookup(&path.specs, limit) {
+        let hits = if limit == usize::MAX {
+            lexicon.unranked_hits(&path.specs)
+        } else {
+            lexicon.lookup(&path.specs, limit)
+        };
+        for word_id in hits {
             ranked.push(Ranked {
                 correction: path.spelling.correction,
                 word_id,

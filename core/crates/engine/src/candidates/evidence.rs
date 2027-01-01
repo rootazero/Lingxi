@@ -311,7 +311,7 @@ fn wins_same_text(entry: &CandidateEvidence, previous: &CandidateEvidence) -> bo
 }
 
 pub(crate) fn sort_and_dedupe(entries: Vec<CandidateEvidence>) -> Vec<CandidateEvidence> {
-    let entries = merge_evidence(entries);
+    let mut entries = merge_evidence(entries);
     let mut best = HashMap::<&str, usize>::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
         best.entry(entry.text())
@@ -326,11 +326,8 @@ pub(crate) fn sort_and_dedupe(entries: Vec<CandidateEvidence>) -> Vec<CandidateE
     let mut keep = vec![false; entries.len()];
     best.values().for_each(|&index| keep[index] = true);
     drop(best);
-    let mut entries = entries
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, entry)| keep[index].then_some(entry))
-        .collect::<Vec<_>>();
+    let mut keep = keep.into_iter();
+    entries.retain(|_| keep.next() == Some(true));
     sort_evidence(&mut entries);
     prefer_reliable_phrase(&mut entries);
     expose_leading_prefix(&mut entries);
@@ -372,29 +369,29 @@ fn is_leading_prefix(prefix: &CandidateEvidence, leader: &CandidateEvidence) -> 
 }
 
 pub(crate) fn sort_and_place_resources(
-    entries: Vec<CandidateEvidence>,
+    mut entries: Vec<CandidateEvidence>,
     policy: ResourcePolicy,
 ) -> Vec<CandidateEvidence> {
     let mut raw = Vec::new();
     let mut english = Vec::new();
     let mut emoji = Vec::new();
-    let mut core = Vec::new();
     let mut personal = Vec::new();
-    for entry in entries {
+    for entry in entries.extract_if(.., |entry| match entry.candidate.kind {
+        CandidateKind::Raw | CandidateKind::English | CandidateKind::Emoji => true,
+        CandidateKind::PersonalExpression { .. } => {
+            entry.coverage.full && entry.coverage.exact_reading
+        }
+        _ => false,
+    }) {
         match entry.candidate.kind {
             CandidateKind::Raw => raw.push(entry),
             CandidateKind::English => english.push(entry),
             CandidateKind::Emoji => emoji.push(entry),
-            CandidateKind::PersonalExpression { .. }
-                if entry.coverage.full && entry.coverage.exact_reading =>
-            {
-                personal.push(entry)
-            }
-            _ => core.push(entry),
+            _ => personal.push(entry),
         }
     }
 
-    let mut output = sort_and_dedupe(core);
+    let mut output = sort_and_dedupe(entries);
     let converted = output
         .iter()
         .any(|entry| entry.coverage.full && entry.coverage.complete);
@@ -582,6 +579,34 @@ mod tests {
 
     fn complete(span: u16) -> CoverageEvidence {
         CoverageEvidence::new(span, true, true, false, false, true)
+    }
+
+    #[test]
+    fn placement_reuses_the_core_table_even_with_a_raw_resource() {
+        let mut entries = Vec::with_capacity(12);
+        entries.push(entry(
+            "好",
+            CandidateKind::Char,
+            complete(3),
+            SourceTier::Primary,
+            0.0,
+            Some(1),
+            0,
+        ));
+        entries.push(entry(
+            "hao",
+            CandidateKind::Raw,
+            complete(3),
+            SourceTier::Raw,
+            0.0,
+            None,
+            1,
+        ));
+        let table = entries.as_ptr();
+        let result = sort_and_place_resources(entries, ResourcePolicy::Normal);
+        assert_eq!(result.as_ptr(), table);
+        assert_eq!(result[0].text(), "好");
+        assert_eq!(result[1].text(), "hao");
     }
 
     #[test]

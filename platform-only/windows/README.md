@@ -221,6 +221,29 @@ nsh run
 
 If `nsh` is not on `PATH`, use `& "$env:LOCALAPPDATA\nsh\bin\nsh.exe" run` instead. Development resolves the official core dictionaries directly. Packaged builds resolve independently installed dictionaries from the configuration directory's `dict` folder; see the [distribution rules](../../docs/architecture/platform-boundary.md).
 
+## Explorer acceptance on Windows
+
+Daily NSH tests use the settings fixture to record the requested target. The Rust test
+`preferences_location_dispatch_validates_paths_and_propagates_opener_result` checks real
+paths and error propagation with a recording opener. Neither test launches Explorer.
+
+Only for an explicit interactive check, use a disposable checkout with the development
+dictionaries staged. From `nsh/desktop`, run the following in PowerShell. This opens
+Explorer to the fixture's configuration file and data directory. Close only those
+windows and discard the disposable checkout after inspection. Never stage the interactive
+cases in a tree used for unattended testing.
+
+```powershell
+$test = "Explorer-$([guid]::NewGuid().ToString('N')).test.tsx"
+Copy-Item -LiteralPath Explorer.acceptance.tsx -Destination $test -ErrorAction Stop
+try {
+    nsh test --offline $test
+    if ($LASTEXITCODE -ne 0) { throw "Explorer acceptance failed" }
+} finally {
+    Remove-Item -LiteralPath $test
+}
+```
+
 ## Isolated APPDATA testing
 
 Launch the packaged exe with an override on the child process only. From the repository root:

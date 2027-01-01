@@ -372,6 +372,11 @@ const auxiliaryBindings: Partial<WorkbenchHost> = {
 
 let resolveCloudCheck: (() => void) | undefined;
 const fakeHost: WorkbenchHost = {
+  openPreferencesLocation: host.params.observeLocations === true ? (target) => {
+    host.post("persist", { location: target });
+    const missing = target === "file" && applyCount === 0;
+    return { opened: !missing, error: missing ? "配置文件不存在" : "" };
+  } : undefined,
   openMicrophoneSettings: () => ({
     opened: false,
     error: "测试：Windows 麦克风设置不可用",

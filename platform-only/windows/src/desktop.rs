@@ -12,8 +12,29 @@ use std::path::{Component, Path, PathBuf};
 #[path = "desktop_tests.rs"]
 mod dictionary_adoption_tests;
 
+#[cfg(any(windows, test))]
+fn dispatch_preferences_location(
+    host: &NativeHost,
+    target: &str,
+    open: impl FnOnce(&Path, bool) -> Result<(), String>,
+) -> Result<(), String> {
+    let path = host.preferences_location(target).map_err(|error| match &error {
+        crate::ConfigError::Io(source) if target == "file" && source.kind() == std::io::ErrorKind::NotFound => {
+            "配置文件不存在".to_owned()
+        }
+        _ => error.to_string(),
+    })?;
+    let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+    open(&path, target == "file")
+}
+
 #[cfg(windows)]
 pub fn open_preferences_location(host: &NativeHost, target: &str) -> Result<(), String> {
+    dispatch_preferences_location(host, target, open_in_explorer)
+}
+
+#[cfg(windows)]
+fn open_in_explorer(path: &Path, select_file: bool) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
@@ -26,13 +47,6 @@ pub fn open_preferences_location(host: &NativeHost, target: &str) -> Result<(), 
     };
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    let path = host.preferences_location(target).map_err(|error| match &error {
-        crate::ConfigError::Io(source) if target == "file" && source.kind() == std::io::ErrorKind::NotFound => {
-            "配置文件不存在".to_owned()
-        }
-        _ => error.to_string(),
-    })?;
-    let path = std::path::absolute(path).map_err(|error| error.to_string())?;
     let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // The path comes only from the host's configured store. The wide string remains
     // alive throughout the shell calls; any shell-owned ID list is freed here.
@@ -41,7 +55,7 @@ pub fn open_preferences_location(host: &NativeHost, target: &str) -> Result<(), 
         if com.is_err() && com != RPC_E_CHANGED_MODE {
             return Err(windows::core::Error::from_hresult(com).to_string());
         }
-        let result = if target == "file" {
+        let result = if select_file {
             let mut item = std::ptr::null_mut();
             let parsed = SHParseDisplayName(PCWSTR(path.as_ptr()), None, &mut item, 0, None);
             let result = match parsed {

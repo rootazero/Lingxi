@@ -9,6 +9,7 @@ async function openPreferences(params: Record<string, unknown> = {}) {
     host: {
       params: hostParams,
       handlers: {
+        persist: null,
         applySettings: null,
         reloadConfig: null,
         clearLearningStatistics: null,
@@ -26,6 +27,38 @@ async function openPreferences(params: Record<string, unknown> = {}) {
 function calls(app: Awaited<ReturnType<typeof openPreferences>>, name: string) {
   return app.host.posts().filter((post) => post.name === name);
 }
+
+test("preferences location reports a missing file, then requests the saved file", async () => {
+  const app = await openPreferences({ observeLocations: true });
+  try {
+    await app.press("设置分类：高级");
+    await app.press("打开配置文件");
+    await app.waitFor("无法打开位置：配置文件不存在");
+    await app.press("设置分类：中文输入");
+    await app.press("输入方式：双拼");
+    await app.press("小鹤双拼 · xiaohe");
+    await app.press("应用输入设置");
+    await app.waitFor("输入设置已应用并保存。");
+    await app.press("设置分类：高级");
+    await app.press("打开配置文件");
+    await app.waitFor("已在资源管理器中定位配置文件。");
+    expect(calls(app, "persist").map(p => p.data)).toEqual([{ location: "file" }, { location: "file" }]);
+  } finally {
+    app.dispose();
+  }
+});
+
+test("preferences location requests only the data directory and reports the result", async () => {
+  const app = await openPreferences({ observeLocations: true });
+  try {
+    await app.press("设置分类：高级");
+    await app.press("打开数据目录");
+    await app.waitFor("已打开数据目录。");
+    expect(calls(app, "persist").map(p => p.data)).toEqual([{ location: "directory" }]);
+  } finally {
+    app.dispose();
+  }
+});
 
 test("settings pages expose only existing capabilities", async () => {
   const app = await openPreferences();

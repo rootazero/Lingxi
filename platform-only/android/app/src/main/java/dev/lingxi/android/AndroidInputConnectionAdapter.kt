@@ -104,13 +104,19 @@ internal class AndroidInputConnectionAdapter(
         if (before == null || before.first != cursor || !current() || !canLearn()) return SelectionWrite.Unverified
         val after = cursorForReceipt() ?: return SelectionWrite.Unverified
         if (!current() || !canLearn() || start < 0 || text.isEmpty() || text.length > 128 ||
-            start > Int.MAX_VALUE - text.length || after.first != start + text.length || after == before) {
+            start > Int.MAX_VALUE - text.length || after.first != start + text.length ||
+            !after.second.endsWith(text)) {
             return SelectionWrite.Unverified
         }
         val replaced = cursor - start
         if (replaced !in 0..before.second.length) return SelectionWrite.Unverified
-        val expected = (before.second.dropLast(replaced) + text).takeLast(128)
-        return if (after.second.endsWith(expected)) SelectionWrite.Verified else SelectionWrite.Unverified
+        // ExtractedText can change its startOffset without any edit. Compare only the
+        // common prefix ending at the absolute replacement start, then the replaced range.
+        val shared = minOf(before.second.length - replaced, after.second.length - text.length)
+        if (!before.second.regionMatches(before.second.length - replaced - shared,
+                after.second, after.second.length - text.length - shared, shared)) return SelectionWrite.Unverified
+        if (cursor == after.first && before.second.endsWith(text)) return SelectionWrite.Unverified
+        return SelectionWrite.Verified
     }
 
     private fun cursorForReceipt(): Pair<Int, String>? = try { liveCursor() } catch (_: RuntimeException) { null }

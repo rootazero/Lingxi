@@ -85,6 +85,23 @@ class GestureEditorTest {
         assertEquals(listOf("commitText"), calls)
     }
 
+    @Test fun expandedReadbackWindowDoesNotProveReplacementAtUnchangedCursor() {
+        // Same document and absolute cursor, startOffset moves from 1 to 0.
+        val snapshots = ArrayDeque(listOf(2 to "你", 2 to "前你"))
+        val editor = AndroidInputConnectionAdapter(connection, 1, 1) { snapshots.removeFirst() }
+        assertTrue(editor.compose("你"))
+        calls.clear()
+        assertEquals(SelectionWrite.Unverified, editor.commitSelection("你", { true }) { true })
+        assertEquals(listOf("commitText你, 1"), calls)
+    }
+
+    @Test fun unchangedCursorCanProveReplacementInsideSharedReadbackRange() {
+        val snapshots = ArrayDeque(listOf(2 to "前n", 2 to "你"))
+        val editor = AndroidInputConnectionAdapter(connection, 1, 1) { snapshots.removeFirst() }
+        assertTrue(editor.compose("n"))
+        assertEquals(SelectionWrite.Verified, editor.commitSelection("你", { true }) { true })
+    }
+
     @Test fun verifiedCommitReplacesPreeditAtUtf16Start() {
         val snapshots = ArrayDeque(listOf(5 to "前🙂ni", 4 to "前🙂你"))
         val editor = AndroidInputConnectionAdapter(connection, 3, 3) { snapshots.removeFirst() }

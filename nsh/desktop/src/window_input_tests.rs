@@ -530,3 +530,18 @@ mod capture_target {
         assert!(select_target("input-preview", &nested_settings, 42, 7, 20).is_err());
     }
 }
+
+#[test]
+fn candidate_key_release_identifies_only_its_digit_or_space() {
+    let mut input = Normalizer::default();
+    for (vk, text) in [(0x31, "1"), (0x69, "9"), (0x30, "0"), (0x20, " ")] {
+        let (_, down) = input.message(DOWN, vk, 1, Modifiers::default());
+        assert_eq!(down[0].logical_key, "Unidentified");
+        let (consumed, chars) = input.message(CHAR, text.as_bytes()[0] as usize, 3, Modifiers::default());
+        assert!(consumed);
+        assert_eq!(chars.iter().map(|event| event.repeat).collect::<Vec<_>>(), [false, true, true]);
+        let (_, up) = input.message(UP, vk, 1 << 30, Modifiers::default());
+        assert_eq!(up[0].logical_key, text);
+        assert!(!up[0].repeat);
+    }
+}

@@ -976,6 +976,7 @@ impl DesktopHost {
 
     /// Selects an absolute candidate index.
     pub fn select(&mut self, index: u32) -> DesktopSnapshotObject {
+        if index == 0 && self.host.l2_promotion_installed() { return self.host.snapshot().into(); }
         if window_input::verified_workbench_target(None) {
             self.host.select_verified_workbench_candidate(index).into()
         } else {
@@ -1173,6 +1174,12 @@ impl DesktopHost {
     pub fn set_ai_first_row(&mut self, generation: u64, count: u32) {
         let _ = self.host.set_l2_first_row_count(generation, count);
     }
+    /// Confirm only the promoted first choice published for this preview view.
+    pub fn select_promoted(&mut self, token: String, generation: u64) -> DesktopSnapshotObject {
+        self.revalidate_workbench_target();
+        self.host.select_promoted_candidate(&token, generation).into()
+    }
+
     /// Selects the current native L2 token once, never a client L1 index.
     pub fn select_ai(&mut self, token: String, generation: u64) -> DesktopSnapshotObject {
         self.revalidate_workbench_target();

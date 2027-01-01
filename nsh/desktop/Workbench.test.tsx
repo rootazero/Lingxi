@@ -823,3 +823,43 @@ test("late manual reply cannot reset the active row or restore expanded targets"
   expect(app.texts()).toContain("已提交：完整候选文本第42项");
   app.dispose();
 });
+
+for (const [action, repeated, expected, expand] of [
+  ["digit1", "repeat1", "你好", false],
+  ["digit9", "repeat9", "妮你", false],
+  ["confirm-word", "repeatSpace", "你好", true],
+] as const) {
+  test(`held preview choice consumes repeats until release: ${action}`, async () => {
+    const app = await previewGrid();
+    if (expand) await app.press("展开更多候选");
+    await app.press(action);
+    await app.press(repeated);
+    await app.press("releaseOther");
+    await app.press(repeated);
+    expect(app.texts()).toContain(`已提交：${expected}`);
+    expect(app.texts()).toContain("consumed 3 text 0 promoted 0");
+    await app.press(repeated.replace("repeat", "release"));
+    await app.press(action);
+    expect(app.texts()).toContain("consumed 3 text 1 promoted 0");
+    app.dispose();
+  });
+}
+
+test("focus loss releases a held preview selection", async () => {
+  const app = await previewGrid();
+  await app.press("digit1");
+  await app.press("blur");
+  await app.press("repeat1");
+  expect(app.texts()).toContain("consumed 1 text 1 promoted 0");
+  app.dispose();
+});
+
+test("promoted first choice uses its publication for click, digit and space", async () => {
+  for (const action of ["AI 推荐 · 第 1 项 · 快捷键 1 · 新增", "digit1", "confirm-word"]) {
+    const app = await previewGrid({ addedFirst: true });
+    await app.press(action);
+    expect(app.texts()).toContain("已提交：新增");
+    expect(app.texts().some(text => text.endsWith("promoted 1"))).toBe(true);
+    app.dispose();
+  }
+});

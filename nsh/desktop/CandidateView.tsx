@@ -23,6 +23,8 @@ export function CandidateView(props: {
   replacementSlots?: number;
   aiWords?: AiWord[];
   aiPromoted?: boolean;
+  promotionToken?: string | null;
+  onSelectPromoted?: (token: string, generation: number) => void;
   addedFirst?: boolean;
   highlightedAi?: AiWord | null;
   onNavigation?: (lastL1: number, supplements: AiWord[]) => void;
@@ -88,6 +90,8 @@ export function CandidateView(props: {
       standaloneAi: row === supplementRow,
       cells: row.cells.map((cell, column) => ({ ...cell,
         number: expanded() ? (firstRow() + rows.indexOf(row) === activeRow() ? column + 1 : 0) : ++position,
+        promotion: !expanded() && props.aiPromoted && cell.absoluteIndex === 0
+          ? { token: props.promotionToken, generation: generation() } : undefined,
         word: cell.absoluteIndex < 0 ? ai[-cell.absoluteIndex - 1] : undefined })),
     }));
   });
@@ -154,13 +158,15 @@ export function CandidateView(props: {
       <Each of={displayedRows()} key="index">{(row, rowIndex) =>
         <View testID={row().standaloneAi ? "candidate-supplements" : undefined}
           style={{ flexDirection: "row", alignItems: "center", gap: HORIZONTAL_CELL_SPACING, minHeight: candidateMetrics.rowHeight }}>
-          <Each of={row().cells} key={cell => cell.word ? `ai:${cell.word.generation}:${cell.word.token}` : `l1:${generation()}:${expanded()}:${cell.absoluteIndex}`}>{cell =>
+          <Each of={row().cells} key={cell => cell.promotion ? `promotion:${cell.promotion.generation}:${cell.promotion.token}` : cell.word ? `ai:${cell.word.generation}:${cell.word.token}` : `l1:${generation()}:${expanded()}:${cell.absoluteIndex}`}>{cell =>
             <Button accessibilityLabel={accessibilityLabel(cell())}
               testID={cell().word ? `candidate-ai-${-cell().absoluteIndex}` : undefined}
               selected={selected(cell().absoluteIndex, cell().word)}
               onPress={() => {
-                const { absoluteIndex, word } = cell();
-                if (absoluteIndex < 0) {
+                const { absoluteIndex, word, promotion } = cell();
+                if (promotion && props.onSelectPromoted) {
+                  if (promotion.token) props.onSelectPromoted(promotion.token, promotion.generation);
+                } else if (absoluteIndex < 0) {
                   if (word && visibleSupplements().some(current => current.token === word.token && current.generation === word.generation)) {
                     props.onSelectAi?.(word.token, word.generation);
                   }

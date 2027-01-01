@@ -481,5 +481,7 @@ fn press_expand_collapse_release() {
     active.set_candidates_expanded(generation, false);
     assert_ne!(before, active.candidate_view_epoch());
     assert!(active.select_l2_candidate(42, generation).is_err());
+    assert!(active.promoted_candidate_token().is_none());
+    assert!(active.select_promoted_candidate("", generation).commit.is_empty());
     assert!(active.output_snapshot().text.is_empty());
 }

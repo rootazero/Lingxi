@@ -58,7 +58,13 @@ impl Normalizer {
             if slash && !repeat {
                 self.lookup_held = message == 0x100 && lookup;
             }
+            // WM_CHAR owns text on press. On release there is no WM_CHAR, so
+            // identify the corresponding choice without dispatching a second press.
+            const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
             let logical = match key {
+                0x30..=0x39 if !down => DIGITS[key - 0x30],
+                0x60..=0x69 if !down => DIGITS[key - 0x60],
+                0x20 if !down => " ",
                 _ if lookup => "Slash",
                 0x10 => {
                     if (bits >> 16) & 0xff == 0x36 {

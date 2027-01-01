@@ -65,6 +65,7 @@ export type WorkbenchHost = {
   beginManualL2(generation: number): number | null;
   manualL2(generation: number, request: string): Promise<AiState>;
   setCloudConsent(scope: string, granted: boolean, target: string): AiSettingsResult;
+  selectPromoted?(token: string, generation: number): DesktopSnapshot;
   selectAi(token: string, generation: number): DesktopSnapshot;
   startRewrite(): Promise<AiState>;
   confirmRewrite(field: string, request: string): AiState;

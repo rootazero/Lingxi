@@ -317,7 +317,7 @@ export type RewritePreview = { original: string; replacement: string; field: str
 export type AiState = {
   availability: string; cloudTarget: string; l2Status: string; l3Status: string; rewriteStatus: string;
   lookupAvailable?: boolean; lookupRequest: string; lookupOutcome: string;
-  addedFirst?: boolean; promoted: boolean; words: AiWord[]; preview?: RewritePreview | null;
+  addedFirst?: boolean; promoted: boolean; promotionToken?: string | null; words: AiWord[]; preview?: RewritePreview | null;
 };
 export const cloudScopes = {
   l2: "cloud-l2-v1:composition.keys,composition.candidates,context",

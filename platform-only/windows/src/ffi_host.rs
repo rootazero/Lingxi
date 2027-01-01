@@ -506,8 +506,11 @@ impl FfiHost {
     }
 
     pub(crate) fn l2_promotion_installed(&self) -> bool {
-        self.current_frame()
-            .is_ok_and(|frame| l2::promotion_installed(self.handle.as_ptr(), frame.generation))
+        self.current_frame().is_ok_and(|frame| self.promotion_identity(frame.generation).is_some())
+    }
+
+    pub(crate) fn promotion_identity(&self, generation: u64) -> Option<(u64, u64)> {
+        l2::promotion_identity(self.handle.as_ptr(), generation)
     }
 
     #[cfg(test)]

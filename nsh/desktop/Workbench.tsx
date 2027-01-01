@@ -204,7 +204,9 @@ export function Workbench(props: {
     }
   }
 
+  const heldChoices = new Set<string>();
   function releaseNativeCapture() {
+    heldChoices.clear();
     lookupFeedback.set(null);
     resetGrid();
     captureGeneration += 1;
@@ -389,9 +391,19 @@ export function Workbench(props: {
     focusPreviewInput();
   }
 
+  function choosePromoted(token: string, generation: number) {
+    if (localView() || !host.selectPromoted || !visibleIndices.includes(0)
+      || generation !== snapshot().generation || token !== aiState().promotionToken) return;
+    highlightedAi.set(null);
+    controller.adoptSnapshot(host.selectPromoted(token, generation));
+    synchronize();
+    focusPreviewInput();
+  }
+
   function chooseLocal(index: number) {
     const frame = candidateFrame();
-    if (!visibleIndices.includes(index) || frame.status === "resourceError") return;
+    if (!visibleIndices.includes(index) || frame.status === "resourceError"
+      || (!localView() && index === 0 && aiState().promoted)) return;
     highlightedAi.set(null);
     if (localView() && host.selectLocalCandidate) {
       controller.adoptSnapshot(host.selectLocalCandidate(frame.generation, index));
@@ -424,15 +436,26 @@ export function Workbench(props: {
     if (!visibleIndices.length || !columns || candidateFrame().status === "resourceError") return false;
     let current = localView();
     const acknowledge = () => !input || !host.acknowledgeCandidateInput || host.acknowledgeCandidateInput(input);
+    const confirmChoice = () => {
+      if (!acknowledge() || input?.repeat) return false;
+      if (input?.phase === "text") heldChoices.add(input.decodedText);
+      return true;
+    };
+    const chooseIndex = (index: number) => {
+      if (!current && index === 0 && aiState().promoted) {
+        const token = aiState().promotionToken;
+        if (token) choosePromoted(token, snapshot().generation);
+      } else chooseLocal(index);
+    };
     if (/^[0-9]$/.test(key)) {
-      if (!acknowledge() || input?.repeat) return true;
+      if (!confirmChoice()) return true;
       const frame = candidateFrame();
       const start = frame.windowStart + Math.floor((frame.highlight - frame.windowStart) / columns) * columns;
       const targets: (number | AiWord)[] = expanded()
         ? visibleIndices.filter(index => index >= start && index < start + columns)
         : [...visibleIndices, ...visibleSupplements];
       const target = candidateDigit(targets, key);
-      if (typeof target === "number") chooseLocal(target);
+      if (typeof target === "number") chooseIndex(target);
       else if (target) chooseAi(target);
       return true;
     }
@@ -442,11 +465,11 @@ export function Workbench(props: {
       const frame = host.localCandidates(snapshot().generation, snapshot().windowStart, 40);
       if (frame && frame.candidates.length > columns) current = { frame, expanded: false, navigated: false, firstRow: 0 };
     }
-    if (!current) return false;
-    if (key === "space") {
-      if (acknowledge() && !input?.repeat) chooseLocal(current.frame.highlight);
+    if (key === "space" && (current || (aiState().promoted && !highlightedAi() && snapshot().highlight === 0))) {
+      if (confirmChoice()) chooseIndex(candidateFrame().highlight);
       return true;
     }
+    if (!current) return false;
     if (!["down", "up", "left", "right", "tab", "shift+tab", "pageup", "pagedown"].includes(key)) return false;
     if (!acknowledge()) return true;
     const delta = ["up", "left", "shift+tab", "pageup"].includes(key) ? -1 : 1;
@@ -678,6 +701,16 @@ export function Workbench(props: {
       return;
     }
     const nativeInput = { ...input, phase: input.phase as WindowInput["phase"] };
+    // A direct selection clears the preedit before Win32 delivers the next repeated WM_CHAR.
+    if (input.phase === "focus_lost") heldChoices.clear();
+    if (input.phase === "key_up") heldChoices.delete(input.logicalKey);
+    if (input.phase === "text" && heldChoices.has(input.decodedText)) {
+      if (input.repeat) {
+        host.acknowledgeCandidateInput?.(nativeInput);
+        return;
+      }
+      heldChoices.delete(input.decodedText);
+    }
     if (input.phase === "key_down" && input.logicalKey === "Slash" && input.ctrl && !input.shift && !input.alt && !input.meta) {
       controller.input(nativeInput);
       if (!input.repeat) manualLookup();
@@ -1117,6 +1150,8 @@ export function Workbench(props: {
               onGrid={(count, start, indices) => { columns = count; firstRow = start; visibleIndices = indices; }}
               aiWords={localView() ? [] : aiState().words}
               aiPromoted={!localView() && aiState().promoted}
+              promotionToken={aiState().promotionToken}
+              onSelectPromoted={choosePromoted}
               addedFirst={!localView() && aiState().addedFirst}
               highlightedAi={highlightedAi()}
               onNavigation={reportCandidateNavigation}

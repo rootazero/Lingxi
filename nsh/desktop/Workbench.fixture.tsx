@@ -67,6 +67,9 @@ type ControlledCaptureProps = {
 
 let failAutomatic: (() => void) | undefined;
 const manualRequests = signal(0);
+const acknowledgements = signal(0);
+const textEvents = signal(0);
+const promotedSelections = signal(0);
 const followUps = signal(0);
 let finishManual: (() => void) | undefined;
 let poll: (() => void) | undefined;
@@ -132,6 +135,15 @@ function ControlledCapture(props: ControlledCaptureProps) {
         <Button onPress={() => emit("key_down", false, "Tab")}><Text>next-word</Text></Button>
         <Button onPress={() => emit("text", false, " ")}><Text>confirm-word</Text></Button>
         <If when={host.params.grid === true}>
+          <Text>{`consumed ${acknowledgements()} text ${textEvents()} promoted ${promotedSelections()}`}</Text>
+          <Button onPress={() => emit("text", false, "1")}><Text>digit1</Text></Button>
+          <Button onPress={() => emit("text", true, "1")}><Text>repeat1</Text></Button>
+          <Button onPress={() => emit("text", true, "9")}><Text>repeat9</Text></Button>
+          <Button onPress={() => emit("text", true, " ")}><Text>repeatSpace</Text></Button>
+          <Button onPress={() => emit("key_up", false, "Unidentified")}><Text>releaseOther</Text></Button>
+          <Button onPress={() => emit("key_up", false, "1")}><Text>release1</Text></Button>
+          <Button onPress={() => emit("key_up", false, "9")}><Text>release9</Text></Button>
+          <Button onPress={() => emit("key_up", false, " ")}><Text>releaseSpace</Text></Button>
           <Button onPress={() => emit("text", false, "0")}><Text>digit0</Text></Button>
           <Button onPress={() => emit("text", false, "8")}><Text>digit8</Text></Button>
           <Button onPress={() => emit("text", false, "9")}><Text>digit9</Text></Button>
@@ -317,7 +329,7 @@ if (host.params.addedFirst) {
 }
 const fixtureAiState = () => {
   if (fixtureAi.preview && previewRevision !== outputRevision) fixtureAi = { ...fixtureAi, preview: null, rewriteStatus: "预览已失效；请重新请求" };
-  return { ...fixtureAi };
+  return { ...fixtureAi, promotionToken: fixtureAi.promoted ? "fixture-promotion" : null };
 };
 async function publishLookupWord() {
   await new Promise<void>(resolve => { finishManual = resolve; });
@@ -513,6 +525,12 @@ const fakeHost: WorkbenchHost = {
     aiPreferencesState = { ...aiPreferencesState, cloudConsent: { origin, target, policyRevision: 1, fieldScope: scope, granted } };
     return { preferences: { ...aiPreferencesState }, saved: true, error: "" };
   },
+  selectPromoted: (token, generation) => {
+    if (generation !== frame.generation || !fixtureAi.promoted || token !== "fixture-promotion") return frame;
+    promotedSelections.update(count => count + 1);
+    fixtureAi = { ...fixtureAi, promoted: false, addedFirst: false, words: [] };
+    return commitFrame(frame.candidates[0].text);
+  },
   selectAi: (token, generation) => {
     const word = fixtureAi.words.find((word) => word.token === token && word.generation === generation);
     if (!word || generation !== frame.generation) return { ...frame };
@@ -665,7 +683,9 @@ const fakeHost: WorkbenchHost = {
   },
   selectLocalCandidate: (generation, index) => generation === frame.generation ? commitFrame(candidates[index].text) : frame,
   select: (index) => commitFrame(frame.candidates[index - frame.windowStart]?.text ?? ""),
+  acknowledgeCandidateInput: () => { acknowledgements.update(count => count + 1); return true; },
   processInput: (input) => {
+    if (input.phase === "text") textEvents.update(count => count + 1);
     if (input.phase === "key_up" || (input.phase === "key_down" && !input.decodedText && input.logicalKey === "Unidentified")) return { ...frame };
     if (input.phase === "focus_lost") {
       if (host.params.observeFocusLost === true) focusLostCount.update((count) => count + 1);

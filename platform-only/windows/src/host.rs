@@ -1990,6 +1990,23 @@ impl WindowsHost {
             .set_l2_first_row_count(generation, count)
     }
 
+    /// Bind slot zero to the installed projection and this preview presentation.
+    pub fn promoted_candidate_token(&self) -> Option<String> {
+        if self.local_only() || !self.ai_workbench_allowed() || self.frame.window_start != 0 {
+            return None;
+        }
+        let (revision, stable_id) = self.engine.as_ref()?.promotion_identity(self.frame.generation)?;
+        Some(format!("promotion:{}:{}:{revision}:{stable_id}", self.engine_epoch, self.candidate_view_epoch))
+    }
+
+    pub fn select_promoted_candidate(&mut self, token: &str, generation: u64) -> DesktopSnapshot {
+        if generation != self.frame.generation || self.promoted_candidate_token().as_deref() != Some(token) {
+            return self.snapshot();
+        }
+        // The serial host validates the projection again in the ordinary commit path.
+        self.select_verified_workbench_candidate(0)
+    }
+
     /// Presentation-only marker from the actual installed native projection.
     pub fn l2_promotion_installed(&self) -> bool {
         !self.local_only() && self.engine.as_ref().is_some_and(FfiHost::l2_promotion_installed)
@@ -4309,6 +4326,33 @@ mod tests {
         assert_eq!(selected.commit, tail.candidates[0].text);
         host.select_local_candidate(baseline.generation, 40, true);
         assert_eq!(host.output_snapshot().text, tail.candidates[0].text);
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn promoted_first_rejects_old_view_and_wrong_publication_before_current_commit() {
+        let rows = "好\thao\t8000\n号\thao\t2000\n好好好\thao hao hao\t9000\n好好号\thao hao hao\t8000\n";
+        let (mut host, root) = lookup_host_with_input("promoted-release", "haohaohao", Some(rows), DesktopConfig::default());
+        let generation = host.snapshot().generation;
+        host.set_l2_first_row_count(generation, 2).unwrap();
+        let (_, deadline, _) = host.pending_l2_wake().unwrap();
+        host.engine.as_mut().unwrap().advance_clock(deadline);
+        host.fire_l2_wake(host.ai_now_ms()).unwrap();
+        install_test_promotion(&mut host, "号号号", ["hao"; 3]);
+        let pressed = host.promoted_candidate_token().unwrap();
+        host.set_candidates_expanded(generation, true);
+        assert!(host.promoted_candidate_token().is_none());
+        host.set_candidates_expanded(generation, false);
+        let current = host.promoted_candidate_token().unwrap();
+        assert_ne!(pressed, current);
+        assert!(host.select_promoted_candidate(&pressed, generation).commit.is_empty());
+        assert!(host.select_promoted_candidate(&format!("{current}0"), generation).commit.is_empty());
+        assert!(host.select_promoted_candidate(&current, generation + 1).commit.is_empty());
+        assert!(host.output_snapshot().text.is_empty());
+        assert_eq!(host.select_promoted_candidate(&current, generation).commit, "号号号");
+        assert!(host.select_promoted_candidate(&current, generation).commit.is_empty());
+        assert_eq!(host.output_snapshot().text, "号号号");
         drop(host);
         fs::remove_dir_all(root).unwrap();
     }

@@ -33,6 +33,7 @@ pub struct AiStateObject {
     pub l3_status: String,
     pub rewrite_status: String,
     pub promoted: bool,
+    pub promotion_token: Option<String>,
     pub added_first: bool,
     pub words: Vec<AiWordObject>,
     pub preview: Option<RewritePreviewObject>,
@@ -174,6 +175,7 @@ impl AiBridge {
             l3_status: self.l3_status.clone(),
             rewrite_status: self.rewrite_status.clone(),
             promoted: host.l2_promotion_installed(),
+            promotion_token: host.promoted_candidate_token(),
             added_first: host.l2_added_first(),
             words,
             preview: self.preview.as_ref().map(|p| RewritePreviewObject {
@@ -300,6 +302,7 @@ fn disposed() -> AiStateObject {
         l3_status: String::new(),
         rewrite_status: String::new(),
         promoted: false,
+        promotion_token: None,
         added_first: false,
         words: Vec::new(),
         preview: None,

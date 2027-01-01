@@ -324,7 +324,9 @@ public final class CandidatePanelController {
     public private(set) var isExpanded = false {
         didSet {
             listView.expanded = isExpanded
-            refreshIfVisible()
+            // hide() has already cleared the content. Do not resize the window to an
+            // empty layout just before withdrawing it from the window server.
+            if listView.snapshot != nil || listView.message != nil { refreshIfVisible() }
         }
     }
 

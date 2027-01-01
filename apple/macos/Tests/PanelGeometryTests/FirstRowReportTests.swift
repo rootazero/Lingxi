@@ -177,8 +177,8 @@ final class FirstRowPanelReportTests: XCTestCase {
         try await super.setUp()
         _ = NSApplication.shared
         preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
-        panel = CandidatePanelController(preferences: preferences, readPreferences: { [preferences] in
-            preferences ?? CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
+        panel = CandidatePanelController(preferences: preferences, readPreferences: { [weak self] in
+            self?.preferences ?? CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
         }, presentation: .offscreen)
     }
 
@@ -226,6 +226,23 @@ final class FirstRowPanelReportTests: XCTestCase {
         wait(for: [move], timeout: 0.04)
         XCTAssertEqual(window.frame.origin, origin)
         XCTAssertEqual(panel.listView.frame.size, window.frame.size)
+    }
+
+    func testHideWithdrawsPanelWithoutResizingItToEmptyContent() throws {
+        preferences = CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 398)
+        show(generation: 9, count: 5)
+        let window = try XCTUnwrap(panel.listView.window)
+        XCTAssertTrue(window.isVisible)
+        let original = window.frame
+        panel.hide()
+        XCTAssertFalse(window.isVisible)
+        XCTAssertNil(panel.listView.snapshot)
+        XCTAssertNil(panel.visibleSnapshot)
+        XCTAssertEqual(window.frame, original)
+        show(generation: 10, count: 2)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertEqual(panel.listView.currentLayout()?.cells.count, 2)
+        XCTAssertLessThan(window.frame.height, original.height)
     }
 
     func testRepeatedLayoutSharesGeometryUntilInputsChange() throws {

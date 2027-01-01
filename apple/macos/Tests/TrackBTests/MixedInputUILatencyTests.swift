@@ -160,6 +160,17 @@ final class MixedInputUILatencyTests: XCTestCase {
     }
 
     @MainActor
+    func testFirstDisplayTimeSurvivesAnotherFrameBeforePolling() async throws {
+        let frames = OwnedWindowFrames()
+        frames.record(.complete, at: 10)
+        frames.record(.suspended, at: 11)
+        frames.record(.complete, at: 14)
+        frames.record(.complete, at: 19)
+        let first = try await frames.wait(for: .complete, after: 12)
+        XCTAssertEqual(first, 14)
+    }
+
+    @MainActor
     func testWindowServerFirstCandidate() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["LINGXI_UI_VISIBLE"] == "1" else { throw XCTSkip("Opt-in visible panel measurement") }
@@ -260,7 +271,7 @@ final class MixedInputUILatencyTests: XCTestCase {
 /// Only the test process's own panel is streamed. Keep timestamps, never pixels.
 private final class OwnedWindowFrames: NSObject, SCStreamOutput, @unchecked Sendable {
     private let lock = NSLock()
-    private var times: [Int: UInt64] = [:]
+    private var times: [Int: [UInt64]] = [:]
 
     @MainActor static func checkDesktop() throws {
         let state = CGSessionCopyCurrentDictionary() as? [String: Any]
@@ -275,7 +286,11 @@ private final class OwnedWindowFrames: NSObject, SCStreamOutput, @unchecked Send
               let time = info[.displayTime] as? UInt64, let status = info[.status] as? Int,
               status == SCFrameStatus.suspended.rawValue ||
                 (status == SCFrameStatus.complete.rawValue && sample.imageBuffer != nil) else { return }
-        lock.withLock { times[status] = time }
+        if let state = SCFrameStatus(rawValue: status) { record(state, at: time) }
+    }
+
+    func record(_ status: SCFrameStatus, at time: UInt64) {
+        lock.withLock { times[status.rawValue, default: []].append(time) }
     }
 
     enum ProbeError: Error { case inactiveDesktop, missingFrame(Int) }
@@ -283,7 +298,11 @@ private final class OwnedWindowFrames: NSObject, SCStreamOutput, @unchecked Send
     func wait(for status: SCFrameStatus, after start: UInt64) async throws -> UInt64 {
         let deadline = ContinuousClock.now + .seconds(2)
         while ContinuousClock.now < deadline {
-            if let time = lock.withLock({ times[status.rawValue] }), time > start { return time }
+            let first = lock.withLock {
+                let pending = times.removeValue(forKey: status.rawValue)
+                return pending?.first { $0 > start }
+            }
+            if let first { return first }
             try await Task.sleep(for: .milliseconds(1))
         }
         throw ProbeError.missingFrame(status.rawValue)

@@ -704,13 +704,14 @@ test("selection threshold defaults to two and preserves each reloaded value", as
   }
 });
 
-test("selection threshold resets to two without an extra write", async () => {
+test("selection threshold adopts the reloaded value without an extra write", async () => {
   const app = await openPreferences({ reloadSettings: { selectionThreshold: 2 } });
   await app.press("id:settings-selection-threshold");
   await app.press("1 次");
   expect(app.shows("label:主动选词调频次数：1 次")).toBe(true);
   await app.keyboard.press("ctrl+r");
   expect(app.shows("label:主动选词调频次数：2 次")).toBe(true);
+  expect(calls(app, "reloadConfig")).toHaveLength(1);
   expect(calls(app, "applySettings")).toHaveLength(1);
   app.dispose();
 });

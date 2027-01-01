@@ -41,20 +41,27 @@ Windows 11、200% DPI、浅色、NSH 0.12.0。主管在 `24b3883c` 逐页查看�
 | macOS 展开、iOS 触摸和辅助功能 | 本地顺序、提交和读屏一致，旧选择无效 | 已安装的 V2 排序改变 Rust 下标，仅隐藏标记会选错。macOS 撤销并重取 L1，iOS 还须恢复空格、翻页语义。撤销的提升不复活，普通补充收起后重验。Windows 缺 Swift 与 Xcode，前序仅静态检查；AppKit、UIKit、Swift 测试、真机 VoiceOver、系统上屏均未验证 |
 | Android、Linux Fcitx5 | 核对已有本地选择范围 | 未发现等价 AI 展开入口。前序仅 Android 提取原定义的隔离 JUnit 2 例和 Fcitx5 4 个编译期断言，未运行完整应用、Gradle、插件会话或设备测试 |
 
+### 组合期间更改本地候选数
+
+Windows 宿主在组合期间立即保存 `pageSize`，快照通过 `livePageSize` 返回引擎当前使用的容量。普通预览、展开切片和 AI 首位新增时的本地补齐均使用当前容量，避免设置值提前截断高亮。候选组件接收缺少该字段的旧快照时沿用设置。既有按键、失焦处理和上屏路径保持不变。
+
+- 实窗复现见 `visual-live-page-before/{seven,changed}.png`。真实宿主夹具输入 `ni`，Tab 六次选中「倪」，切到设置把 8 改为 5，再回到预览。修复前只剩五项，第七项的选中状态为 `undefined`（`final/red.log`）。修复后仍选中「倪」，按一次空格输出「倪」，再输入 `ni` 只显示 1–5。下一组合允许重排，不固定首词。
+- 默认 `ni` 实际只有七项。另用宽度 800 的组件验证八项中第七项仍可见和反向 5 → 8 不提前增加列数。Rust 用九词词库验证八项首页、反复保存 5 → 7 → 8 → 5、保存失败回滚、切片、空格只消费一次、下一组合五项、反向延迟及空闲立即生效。`final/focus.log` 26/26，`final/rust-focus.log` 1/1。
+
 ## 回归入口
 
-在工作树根将 `CARGO_TARGET_DIR` 设为本工作树 `target` 的 Windows 绝对路径，`CARGO_BUILD_JOBS=2`，`TEMP`、`TMP` 放入本工作树新建目录。NSH 命令在 `nsh/desktop` 串行执行。测试完成后核对 `.nsh/test-data`，只清理本轮生成的隔离夹具。保留独立验收宿主，禁止把它加入生产许可。
+在工作树根将 `CARGO_TARGET_DIR` 设为本工作树 `target` 的 Windows 绝对路径，`CARGO_BUILD_JOBS=2`，清空 `RUSTC_WRAPPER`，将 `TEMP`、`TMP`、`APPDATA`、`LOCALAPPDATA` 放入本工作树新建目录。NSH 命令在 `nsh/desktop` 串行执行。测试完成后核对 `.nsh/test-data`，只清理本轮生成的隔离夹具。保留独立验收宿主，禁止把它加入生产许可。
 
 | 命令 | 断言与结果 |
 |---|---|
 | `powershell.exe -NoProfile -File nsh/desktop/scripts/tests/desktop-parity.test.ps1` | 两个定位入口的路径、两项数量唯一归属、词库缺失、失败清理、文件占用、共享用例与诊断副本失败清理共 7 组通过 |
-| `cargo test --manifest-path platform-only/windows/Cargo.toml --lib --test host_ai -- --test-threads=1` | 库 147 通过，原有中文 SAPI 合成测试 1 忽略，host_ai 13 通过 |
+| `cargo test --offline --manifest-path platform-only/windows/Cargo.toml --lib --test host_ai -- --test-threads=1` | 库 148 通过，原有中文 SAPI 合成测试 1 忽略，host_ai 13 通过 |
 | `cargo test --manifest-path platform-only/windows/tsf/Cargo.toml` | 108 单测、1 COM 测试通过，0 忽略 |
-| `cargo test --offline --manifest-path nsh/desktop/Cargo.toml --lib` | 主管独立运行 34/34，首编 19 分 15 秒。本次复用根目录缓存 |
+| `cargo test --offline --manifest-path nsh/desktop/Cargo.toml --lib` | 本轮 38/38，复用根目录缓存（`final/bridge.log`） |
 | `pwsh -NoProfile -File platform-only/windows/tsf/tests/fixtures/run-l2-candidate-host.ps1` | 主管独立运行 7 组通过，测试身份和回包只在隔离宿主有效 |
-| `nsh test --offline` | 普通目标 303/303（`task9-perf/retry-all.log`），含捕获会话、单击回退与测量次数测试。需要真实窗口的分支仍受宿主能力限制 |
-| `nsh check --offline -v` | 类型检查通过。既有清单告警 `unused dependency nsh-base` 仍在。本次隔离缓存下工具仍自动下载 TypeScript 7.1.2，详见 `task9/check9.log`；离屏预览仍有菜单为空的警告 |
-| `nsh test --offline --target windows --headless -v NativeUi.test.tsx` | Win32 离屏 8/10 → 10/10。见 `task9/green.log`、`task9/diagnose9.log`、`task9/colors9.log` 和移除诊断后的 `task9/win9.log`。未验证前台捕获 |
+| `nsh test --offline` | 普通目标 305/305（`final/all.log`），含捕获会话、单击回退与测量次数测试。需要真实窗口的分支仍受宿主能力限制 |
+| `nsh check --offline -v` | 类型检查通过。既有清单告警 `unused dependency nsh-base` 仍在。本轮使用已预热的 TypeScript 7.1.2，未见下载日志（`final/check.log`）；离屏预览仍有菜单为空的警告 |
+| `nsh test --offline --target windows --headless -v NativeUi.test.tsx` | 本轮 Win32 离屏 11/11（`final/win.log`），包括切回预览、空格提交和下一组合。前轮 8/10 → 10/10 见 `task9/green.log`、`task9/diagnose9.log`、`task9/colors9.log` 和移除诊断后的 `task9/win9.log`。未验证前台捕获 |
 | `powershell.exe -NoProfile -File nsh/desktop/scripts/tests/desktop-parity.ps1 -Phase After` | 测量调整前两批均 111/111，调整后两批均 112/112。单独的离屏探针各 1/1、18 个完整操作。见下表 |
 
 ## 同条件离屏复测
@@ -133,12 +140,12 @@ Windows 11、NSH 0.12.0、Win32 `--headless --fps` 开发构建、真实 `Deskto
 
 ## 分支差异与清理
 
-用 `git diff --numstat 5619a1e1` 按路径拆分，仅比较变动文件，合计 109 个文件，新增 7,907 行、删除 1,220 行。Markdown 归文档，测试目录、`_tests.rs`、`Tests.swift`、`.test.*`、`.fixture.*` 及脚本用例归测试，其他为产品文件（含清单、锁文件）。文件口径另列内联测试修正，避免把 Rust 测试模块都算作产品。
+用 `git diff --numstat 5619a1e1` 按路径拆分，仅比较变动文件，合计 109 个文件，新增 8,022 行、删除 1,221 行。Markdown 归文档，测试目录、`_tests.rs`、`Tests.swift`、`.test.*`、`.fixture.*` 及脚本用例归测试，其他为产品文件（含清单、锁文件）。文件口径另列内联测试修正，避免把 Rust 测试模块都算作产品。
 
 | 分组 | 文件 | 新增 | 删除 | 净变化 |
 |---|---:|---:|---:|---:|
-| 产品文件 | 61 | 3126 | 948 | +2178 |
-| 测试、夹具和脚本 | 40 | 4235 | 266 | +3969 |
-| 文档 | 8 | 546 | 6 | +540 |
+| 产品文件 | 61 | 3186 | 948 | +2238 |
+| 测试、夹具和脚本 | 40 | 4283 | 267 | +4016 |
+| 文档 | 8 | 553 | 6 | +547 |
 
-按 `git diff -U0` 将产品文件中独立 `#[cfg(test)] mod tests` 及 `*_tests` 模块的 +220/-25 行转归测试，产品约 41,176 → 43,159 行（+1,983，+4.8%），测试净增 4,164 行。与减半至 20,588 行相比仍多 22,571 行。此估计保留散落的测试辅助函数和条件编译分支，不代表发布二进制体积。分支未提交词库、个人配置、缓存、图谱或截图。未执行打包或安装，不能据此证明安装包内容。
+按 `git diff -U0` 将产品文件中独立 `#[cfg(test)] mod tests` 及 `*_tests` 模块的 +273/-25 行转归测试，产品约 41,176 → 43,166 行（+1,990，+4.8%），测试净增 4,264 行。与减半至 20,588 行相比仍多 22,578 行。此估计保留散落的测试辅助函数和条件编译分支，不代表发布二进制体积。分支未提交词库、个人配置、缓存、图谱或截图。未执行打包或安装，不能据此证明安装包内容。

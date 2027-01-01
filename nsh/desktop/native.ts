@@ -59,6 +59,7 @@ export type DesktopSnapshot = {
   displayPinyin: string;
   rawInput: string;
   candidates: CandidateItem[];
+  livePageSize?: number;
   windowStart: number;
   highlight: number;
   hasMore: boolean;

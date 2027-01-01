@@ -2018,7 +2018,7 @@ impl WindowsHost {
         let mut frame = self.snapshot();
         if frame.has_more && self.l2_added_first() {
             if let Some((items, more)) = self.engine.as_ref().and_then(|engine| {
-                engine.candidate_slice(frame.generation, 0, u32::from(self.config.page_size) + 1)
+                engine.candidate_slice(frame.generation, 0, u32::from(frame.live_page_size) + 1)
             }) {
                 frame.candidates = items;
                 frame.has_more = more;
@@ -4215,6 +4215,7 @@ impl WindowsHost {
 
     fn current_snapshot(&self) -> DesktopSnapshot {
         let mut snapshot = self.frame.clone();
+        snapshot.live_page_size = self.deferred_live_page_size.unwrap_or(self.config.page_size);
         if let Some(message) = &self.error {
             snapshot.status = self.error_status.to_owned();
             snapshot.error = message.clone();
@@ -4374,6 +4375,59 @@ mod tests {
         assert_eq!(local.candidates[0].text, baseline.candidates[0].text);
         let selected = host.select_local_candidate(baseline.generation, 0, true);
         assert_eq!(selected.commit, baseline.candidates[0].text);
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn live_page_size_follows_the_engine_through_saves_slices_and_space() {
+        let rows = "你尼拟泥逆倪妮腻昵".chars().enumerate()
+            .map(|(i, ch)| format!("{ch}\tni\t{}\n", 9000 - i)).collect::<String>();
+        let (mut host, root) = lookup_host_with_input("live-page", "ni", Some(&rows), DesktopConfig::default());
+        let before = host.move_selection(6);
+        assert_eq!(before.candidates.len(), 8);
+        assert_eq!(before.highlight, 6);
+        for size in [5, 7, 8, 5] {
+            let mut settings = host.settings();
+            settings.page_size = size;
+            let saved = host.apply_settings(settings);
+            assert_eq!(saved.persistence_error, "");
+            assert_eq!(saved.settings.page_size, size);
+            assert_eq!(saved.snapshot, before);
+            let slice = host.local_candidates(before.generation, 0, 40).unwrap();
+            assert_eq!(slice.live_page_size, 8);
+            assert_eq!(slice.candidates.len(), 9);
+        }
+        let mut settings = host.settings();
+        settings.page_size = 6;
+        let store = host.config_store.take();
+        let failed = host.apply_settings(settings);
+        host.config_store = store;
+        assert!(failed.persistence_error.starts_with("保存失败"));
+        assert_eq!(failed.settings.page_size, 5);
+        assert_eq!(failed.snapshot, before);
+
+        let press = |host: &mut WindowsHost, key: &str| host.process_key(crate::types::DesktopKey {
+            key: key.into(), text: key.into(), shift: false, ctrl: false, alt: false,
+        });
+        let committed = press(&mut host, "Space");
+        assert_eq!(committed.commit, before.candidates[6].text);
+        assert_eq!(host.consume_commit(), committed.commit);
+        assert!(host.consume_commit().is_empty());
+        assert_eq!(committed.live_page_size, 5);
+        press(&mut host, "n");
+        let next = press(&mut host, "i");
+        assert_eq!(next.candidates.len(), 5);
+        let mut settings = host.settings();
+        settings.page_size = 8;
+        assert_eq!(host.apply_settings(settings).snapshot, next);
+        assert_eq!(host.local_candidates(next.generation, 0, 40).unwrap().live_page_size, 5);
+        assert_eq!(press(&mut host, "Escape").live_page_size, 8);
+        let mut settings = host.settings();
+        settings.page_size = 6;
+        assert_eq!(host.apply_settings(settings).snapshot.live_page_size, 6);
+        press(&mut host, "n");
+        assert_eq!(press(&mut host, "i").candidates.len(), 6);
         drop(host);
         fs::remove_dir_all(root).unwrap();
     }

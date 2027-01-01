@@ -265,3 +265,36 @@ test("native preview keeps expanded L1 on capture retry and clears it on focus l
     app.dispose();
   }
 });
+
+test("collapsed preview keeps the live page and commits the visible seventh word once", async () => {
+  const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
+  const seventh = "第 7 项 · 快捷键 7 · 倪";
+  const preview = async () => {
+    await app.keyboard.press("ctrl+shift+p");
+    await app.waitFor("拼音输入框");
+    await app.press("拼音输入框");
+  };
+  try {
+    await app.press("加载真实原生宿主");
+    await app.waitFor("设置分类：中文输入", { timeout: 20000 });
+    await preview();
+    for (const letter of "ni") await app.keyboard.press(letter);
+    await app.waitFor(seventh);
+    for (let index = 0; index < 6; index++) await app.keyboard.press("Tab");
+    expect(app.accessibility(seventh)?.selected).toBe(true);
+    await app.press("设置");
+    await app.press("设置分类：候选窗口");
+    await app.press("id:settings-page-size");
+    await app.press("5 个");
+    await app.waitFor("label:本地候选数：5 个");
+    await preview();
+    expect(app.accessibility(seventh)?.selected).toBe(true);
+    await app.keyboard.press("space");
+    expect(app.texts()).toContain("已提交：倪");
+    for (const letter of "ni") await app.keyboard.press(letter);
+    await app.waitFor("编码：ni");
+    expect(app.texts().filter(text => /^[1-8]$/.test(text))).toEqual(["1", "2", "3", "4", "5"]);
+  } finally {
+    app.dispose();
+  }
+});

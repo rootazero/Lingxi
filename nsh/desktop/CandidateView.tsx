@@ -42,7 +42,7 @@ export function CandidateView(props: {
   }
   const options = () => ({
     orientation: horizontal() ? "horizontal" as const : "vertical" as const,
-    pageSize: props.settings.pageSize,
+    pageSize: props.snapshot.livePageSize ?? props.settings.pageSize,
     panelWidth: props.settings.candidateHorizontalWidth,
     availablePanelWidth: props.availablePanelWidth,
     firstRowTrailingWidth: candidateMetrics.tailControlWidth,

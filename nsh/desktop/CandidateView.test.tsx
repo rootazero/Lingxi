@@ -134,6 +134,19 @@ test("mounted candidate theme changes without losing expansion", async () => {
   app.dispose();
 });
 
+test("collapsed local row follows the live page size in both directions", async () => {
+  const texts = ["一", "二", "三", "四", "五", "六", "七", "八"];
+  for (const [livePageSize, pageSize, highlight] of [[8, 5, 6], [5, 8, 4]]) {
+    const app = await candidateApp({ texts, width: 800, livePageSize, pageSize, highlight });
+    try {
+      expect(app.texts().filter(text => texts.includes(text))).toEqual(texts.slice(0, livePageSize));
+      expect(app.accessibility(`候选 ${highlight + 1} ${texts[highlight]}`)?.selected).toBe(true);
+    } finally {
+      app.dispose();
+    }
+  }
+});
+
 test("preview uses saved page and supplement counts and clears AI while expanded", async () => {
   const app = await candidateApp({ texts: ["一", "二", "三", "四", "五", "六"], width: 800, pageSize: 5,
     replacementSlots: 1, aiTexts: ["甲", "乙"] });

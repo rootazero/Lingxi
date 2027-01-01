@@ -8,7 +8,8 @@ const texts = (host.params.texts ?? ["你好", "你号", "尼好", "尼号", "�
 const snapshot = signal<DesktopSnapshot>({
   status: "ready", generation: 1, preedit: [{ text: "nihao", kind: 1 }], displayPinyin: "ni hao", rawInput: "nihao",
   candidates: texts.map(text => ({ text, keySpan: 5, kind: 0, source: 0, flags: 0 })),
-  windowStart: Number(host.params.windowStart ?? 0), highlight: Number(host.params.windowStart ?? 0),
+  livePageSize: host.params.livePageSize as number | undefined,
+  windowStart: Number(host.params.windowStart ?? 0), highlight: Number(host.params.highlight ?? host.params.windowStart ?? 0),
   hasMore: host.params.hasMore !== false, commit: "", error: "",
   ...(typeof host.params.auxiliaryCode === "string" ? { auxiliaryActive: true, auxiliaryCode: host.params.auxiliaryCode } : {}),
 });

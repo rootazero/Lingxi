@@ -621,6 +621,7 @@ pub struct DesktopSnapshotObject {
     pub display_pinyin: String,
     pub raw_input: String,
     pub candidates: Vec<CandidateObject>,
+    pub live_page_size: u32,
     pub window_start: u32,
     pub highlight: u32,
     pub has_more: bool,
@@ -1641,6 +1642,7 @@ impl From<DesktopSnapshot> for DesktopSnapshotObject {
                     flags: candidate.flags,
                 })
                 .collect(),
+            live_page_size: u32::from(snapshot.live_page_size),
             window_start: snapshot.window_start,
             highlight: snapshot.highlight,
             has_more: snapshot.has_more,

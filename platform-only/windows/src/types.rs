@@ -435,6 +435,8 @@ pub struct DesktopSnapshot {
     pub display_pinyin: String,
     pub raw_input: String,
     pub candidates: Vec<CandidateItem>,
+    /// Engine capacity for this frame, including while a saved change is pending.
+    pub live_page_size: u8,
     pub window_start: u32,
     pub highlight: u32,
     pub has_more: bool,
@@ -452,6 +454,7 @@ impl Default for DesktopSnapshot {
             display_pinyin: String::new(),
             raw_input: String::new(),
             candidates: Vec::new(),
+            live_page_size: default_page_size(),
             window_start: 0,
             highlight: 0,
             has_more: false,

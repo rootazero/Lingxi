@@ -456,6 +456,14 @@ final class GeneralExpressionQualityTests: XCTestCase {
     }
 
     func testSameTextPersonalCandidateAndAISupplementUseProductionDedup() async throws {
+        try await checkSupplementDedup(dictionaryText: "号\thao\t90\n", expected: .personalExpression)
+    }
+
+    func testStaticSentenceRetainsOwnershipWhenPersonalAndAITextMatch() async throws {
+        try await checkSupplementDedup(dictionaryText: "好\thao\t100\n号\thao\t90\n", expected: .sentence)
+    }
+
+    private func checkSupplementDedup(dictionaryText: String, expected: CandidateItem.Kind) async throws {
         try XCTSkipIf(
             SecureInputState.isSecure(),
             "production candidate panels are intentionally hidden while macOS secure input is enabled"
@@ -464,7 +472,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let dictionary = directory.appendingPathComponent("dict.tsv")
-        try "好\thao\t100\n号\thao\t90\n".write(to: dictionary, atomically: true, encoding: .utf8)
+        try dictionaryText.write(to: dictionary, atomically: true, encoding: .utf8)
         let inner = try JSONSerialization.data(withJSONObject: ["schema_version": 1,
             "words": [["text": "好好", "pinyin": "hao hao", "type": "exact", "confidence": 0.9],
                       ["text": "浩浩", "pinyin": "hao hao", "type": "exact", "confidence": 0.9]], "associations": [] as [String]])
@@ -480,7 +488,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
         await h.quiesce()
         let frame = try XCTUnwrap(h.panel.currentFrame)
         let personal = try XCTUnwrap(frame.candidates.firstIndex { $0.text == "好好" })
-        XCTAssertEqual(frame.candidates[personal].kind.rawValue, 6)
+        XCTAssertEqual(frame.candidates[personal].kind, expected)
         XCTAssertEqual(frame.candidates.filter { $0.text == "好好" }.count + h.panel.l2Supplements.filter { $0.text == "好好" }.count, 1)
         XCTAssertFalse(h.panel.l2Supplements.contains { $0.text == "好好" })
         XCTAssertTrue(h.panel.l2Supplements.contains { $0.text == "浩浩" && $0.tokenID > 0 },
@@ -490,7 +498,7 @@ final class GeneralExpressionQualityTests: XCTestCase {
         XCTAssertEqual(h.client.insertions.last, "好好")
         try h.host.persist()
         XCTAssertTrue(try String(contentsOf: currentLearningTable("expressions-v1.tsv", in: h.learningDirectory), encoding: .utf8)
-            .contains("hao hao\t好好\t2\t2"))
+            .contains(expected == .personalExpression ? "hao hao\t好好\t2\t2" : "hao hao\t好好\t1\t1"))
     }
 
     private func resetSyntheticHistory() throws {

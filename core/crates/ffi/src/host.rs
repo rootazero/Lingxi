@@ -3893,10 +3893,34 @@ unsafe fn utilities_process_impl(
             inner.invalidate_candidates();
             inner.generation = inner.generation.wrapping_add(1);
         }
-        let candidates_before = inner.engine.candidates(0, usize::MAX);
-        let update = inner
-            .utilities
-            .process(&mut inner.engine, decoded.event, context);
+        // Only the clock path can prove an unchanged projection without L1 recall.
+        // Focus and secure transitions still take the full utility transaction.
+        let clock_changed = match &decoded.event {
+            UtilityEvent::DateTime(snapshot) => {
+                inner
+                    .utilities
+                    .process_host_clock(&mut inner.engine, snapshot, context)
+            }
+            _ => None,
+        };
+        let (update, changed) = if let Some(changed) = clock_changed {
+            (
+                engine::utilities::UtilityUpdate {
+                    utility: inner.utilities.frame_snapshot(),
+                    ..Default::default()
+                },
+                changed,
+            )
+        } else {
+            let before = (!is_input).then(|| inner.engine.candidates(0, usize::MAX));
+            let update = inner
+                .utilities
+                .process(&mut inner.engine, decoded.event, context);
+            (
+                update,
+                before.is_some_and(|old| old != inner.engine.candidates(0, usize::MAX)),
+            )
+        };
         let frame = if is_input {
             inner
                 .finish_key_transaction(
@@ -3907,7 +3931,7 @@ unsafe fn utilities_process_impl(
                     false,
                 )?
                 .0
-        } else if candidates_before != inner.engine.candidates(0, usize::MAX) {
+        } else if changed {
             inner.invalidate_candidates();
             inner.generation = inner.generation.wrapping_add(1);
             inner

@@ -736,11 +736,20 @@ impl Engine {
     }
 
     pub fn set_utility_candidates(&mut self, candidates: Vec<Candidate>, raw: Option<String>) {
-        if self.is_wubi86() {
-            return;
+        self.replace_utility_candidates(candidates, raw);
+    }
+
+    pub(crate) fn replace_utility_candidates(
+        &mut self,
+        candidates: Vec<Candidate>,
+        raw: Option<String>,
+    ) -> bool {
+        if self.is_wubi86() || (self.utility_candidates == candidates && self.utility_raw == raw) {
+            return false;
         }
         self.utility_candidates = candidates;
         self.utility_raw = raw;
+        true
     }
 
     pub fn take_selected_utility(&mut self) -> Option<u64> {

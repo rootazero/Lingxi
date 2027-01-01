@@ -31,7 +31,7 @@ for row in handler:
     check(n >= 100 and row["warmup_compositions"] == 25
           and len(wall) == len(cpu) == row["handler_ms"]["count"] == n * len(row["keys"])
           and all(map(valid, wall)) and all(map(valid, cpu))
-          and math.isclose(sorted(wall)[math.ceil(.95*len(wall))-1], row["handler_ms"]["p95"], rel_tol=1e-12),
+          and sorted(wall)[math.ceil(.95*len(wall))-1] == row["handler_ms"]["p95"],
           "Invalid host samples")
     slow_cpu.extend(c for w, c in zip(wall, cpu) if w > 5)
 print(f"Keys over 5 ms: {len(slow_cpu)}, including {sum(c > 5 for c in slow_cpu)} with main-thread CPU over 5 ms")
@@ -39,12 +39,12 @@ for row in visible:
     values = sorted(row["samples_ms"])
     check(row["key"] == "n" and row["first"] and len(values) >= 100 and all(map(valid, values))
           and len(values) == row["window_server_ms"]["count"]
-          and math.isclose(values[math.ceil(.95*len(values))-1], row["window_server_ms"]["p95"], rel_tol=1e-12), "Invalid visible samples")
+          and values[math.ceil(.95*len(values))-1] == row["window_server_ms"]["p95"], "Invalid visible samples")
 failed = False
 for dataset, metric, limit in [(handler, "handler_ms", 5), (visible, "window_server_ms", 20)]:
     p95 = [r[metric]["p95"] for r in dataset]
     over = sum(v > limit for v in p95)
-    print(f"{metric} P95 median={statistics.median(p95):.3f} max={max(p95):.3f} over={over}/{len(p95)}")
+    print(f"{metric} P95 median={statistics.median(p95):.3f} max={max(p95)} over={over}/{len(p95)}")
     for row, value in zip(dataset, p95):
         if value > limit:
             key = row.get("keys", row.get("key"))

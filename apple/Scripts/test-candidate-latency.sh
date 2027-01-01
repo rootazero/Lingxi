@@ -22,7 +22,7 @@ for s in range(2):
         visible.append(dict(orientation=o, scheme=s, key="n", first="年", samples_ms=[20]*100,
                             window_server_ms=dict(count=100, p95=20)))
 
-def verify(expected):
+def verify(expected, reason=None):
     a, b = directory / "host", directory / "visible"
     a.write_text(json.dumps(dict(records=host)))
     b.write_text(json.dumps(visible))
@@ -30,21 +30,29 @@ def verify(expected):
                        capture_output=True, text=True)
     if (r.returncode == 0) != expected:
         raise SystemExit("Unexpected gate result " + r.stdout + r.stderr)
+    if reason and reason not in r.stderr:
+        raise SystemExit("Wrong validation error " + r.stdout + r.stderr)
     return r.stdout
 
 verify(True)
+host[0]["handler_samples_ms"] = [5.000000000001]*200
+verify(False, "Invalid host samples")
+host[0]["handler_samples_ms"] = [5]*200
 host[0]["handler_ms"]["p95"] = 5.000167
-verify(False)
+verify(False, "Invalid host samples")
 host[0]["handler_samples_ms"] = [5.000167]*200
-if "0/horizontal/an 5.000167" not in verify(False):
+report = verify(False)
+if "0/horizontal/an 5.000167" not in report or "max=5.000167 over=1/40" not in report:
     raise SystemExit("Missing over-budget group or rounded to the threshold")
 host[0]["handler_samples_ms"] = [5]*200
 host[0]["handler_ms"]["p95"] = 5
-visible[1]["window_server_ms"]["p95"] = 20.001
-visible[1]["samples_ms"] = [20.001]*100
-verify(False)
+visible[1]["window_server_ms"]["p95"] = 20.000167
+visible[1]["samples_ms"] = [20.000167]*100
+report = verify(False)
+if "window_server_ms 0/vertical/n 20.000167" not in report or "max=20.000167 over=1/4" not in report:
+    raise SystemExit("Missing visible overrun or rounded to the threshold")
 visible[1]["window_server_ms"]["p95"] = 20
-verify(False)
+verify(False, "Invalid visible samples")
 visible[1]["samples_ms"] = [20]*100
 host[0]["handler_ms"]["count"] -= 1
 verify(False)

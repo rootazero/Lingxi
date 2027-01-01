@@ -363,8 +363,8 @@ fn write_new_supplement(
         },
         LxStatus::Ok
     );
-    // A locally proven character can be absent from the fixture lexicon, so its text
-    // must be checked on the frame, independently of the engine's last dictionary word.
+    // Compatibility admission can display unknown characters. Check the actual write
+    // independently of both the last dictionary word and eligibility for learning.
     let commit = unsafe { (*frame).commit };
     assert_eq!(
         unsafe { std::slice::from_raw_parts(commit.ptr, commit.len as usize) },

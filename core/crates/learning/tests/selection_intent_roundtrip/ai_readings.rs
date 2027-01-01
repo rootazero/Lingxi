@@ -13,6 +13,34 @@ fn exact_keys_with_an_unknown_character_cannot_teach_a_reading() {
     check_non_learning_tail(ProofKind::Exact, "浩倪", "haohao", &["hao"; 2]);
 }
 
+#[test]
+fn deferred_continuation_never_authorizes_expression_observation() {
+    for accepted in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut e = ai_tail_engine(dir.path());
+        type_keys(&mut e, "hao");
+        let token = l2_token(
+            &mut e,
+            "浩耗",
+            &["hao"; 2],
+            ProofKind::BoundedContinuation,
+            &["hao"],
+        );
+        e.begin_deferred_selection();
+        let frame = e
+            .select_l2_candidate_with_intent(token, true, SelectionIntent::Explicit)
+            .unwrap();
+        assert_eq!(frame.commit.as_deref(), Some("浩耗"));
+        assert!(frame.confirmed_expression.is_none());
+        let receipt = e.end_deferred_selection(Some(1));
+        assert!(!e.finish_deferred_selection(receipt, 1, accepted).unwrap());
+        assert!(rows(&mut e, dir.path()).is_empty());
+        let saved = learning::tsv::read::load(dir.path()).0;
+        assert_eq!(saved.tick, u32::from(accepted));
+        assert!(saved.expressions.is_empty());
+    }
+}
+
 fn commit_tail(e: &mut Engine, token: u64, preview: bool, expected: &str) {
     if preview {
         let p = e.preview_l2_candidate(token).unwrap();
@@ -121,12 +149,10 @@ fn corrected_and_completed_entries_use_the_locally_proved_final_reading() {
         let saved = learning::tsv::read::load(dir.path()).0;
         assert_eq!(saved.expressions.len(), 1);
         assert_eq!(saved.expressions[0].text, text);
-        assert_eq!(
-            saved.expressions[0].syllables,
-            reading
-                .iter()
-                .map(|s| engine::syllable_id(s).unwrap())
-                .collect::<Vec<_>>()
-        );
+        let expected: Vec<_> = reading
+            .iter()
+            .map(|s| engine::syllable_id(s).unwrap())
+            .collect();
+        assert_eq!(saved.expressions[0].syllables, expected);
     }
 }

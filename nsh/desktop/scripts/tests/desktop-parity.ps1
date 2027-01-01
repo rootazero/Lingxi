@@ -1,7 +1,7 @@
 ﻿param(
     [Parameter(Mandatory)][ValidateSet('Baseline','After','Test','Diagnose')][string]$Phase,
     [string]$DictionaryRoot,
-    [ValidateSet('Full','Eight','NoRetry')][string]$Variant = 'Full'
+    [ValidateSet('Full','Eight','Retry')][string]$Variant = 'Full'
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath("$PSScriptRoot\..\..\..\..")
@@ -81,16 +81,16 @@ let traceStart = 0;
     $workbench = Replace-Once $workbench 'const retained = lastLocal?' 'mark("afterLocal", slice?.candidates.length); const retained = lastLocal?'
     $workbench = Replace-Once $workbench '=> host.setAiFirstRow(generation, count)' '=> { mark("firstRow", count); host.setAiFirstRow(generation, count); }'
     $workbench = Replace-Once $workbench 'visibleIndices = indices;' 'visibleIndices = indices; mark("grid", indices.length);'
-    if ($Variant -eq 'NoRetry') {
+    if ($Variant -ne 'Retry') {
         $workbench = Replace-Once $workbench 'mark("grid", indices.length);' 'mark("grid", indices.length); traceStart = 0;'
     }
     $workbench = Replace-Once $workbench 'releaseNativeCapture(keepLocalExpansion);' 'mark("retryFailed"); releaseNativeCapture(keepLocalExpansion); mark("released"); traceStart = 0;'
-    $focus = if ($Variant -eq 'NoRetry') { 'focusCompositionInput(); // diagnostic' } else { 'focusPreviewInput();' }
+    $focus = if ($Variant -eq 'Retry') { 'focusPreviewInput(); // diagnostic' } else { 'focusCompositionInput();' }
     $workbench = Replace-Once $workbench 'host.setCandidatesExpanded?.(frame.generation, open);' 'host.setCandidatesExpanded?.(frame.generation, open); mark("expanded");'
     $start = $workbench.IndexOf('function toggleGrid(')
-    $end = $workbench.IndexOf('focusPreviewInput();', $start)
+    $end = $workbench.IndexOf('focusCompositionInput();', $start)
     if ($end -lt 0) { throw 'Missing expansion focus call' }
-    $workbench = $workbench.Substring(0, $end) + 'mark("beforeFocus"); ' + $focus + "`n    mark(`"return`");" + $workbench.Substring($end + 'focusPreviewInput();'.Length)
+    $workbench = $workbench.Substring(0, $end) + 'mark("beforeFocus"); ' + $focus + "`n    mark(`"return`");" + $workbench.Substring($end + 'focusCompositionInput();'.Length)
     if ($Variant -eq 'Eight') {
         # nihao has five columns. Limit mounted cells without changing navigation or host calls.
         $view = Replace-Once $view 'of={displayedRows()}' 'of={expanded() ? displayedRows().slice(0, 2) : displayedRows()}'

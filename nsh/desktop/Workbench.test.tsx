@@ -390,6 +390,32 @@ test("capture release sends a typed focus boundary before Preferences remount", 
   expect(app.texts()).toContain("focusLost calls: 2");
 });
 
+test("disclosure restores input focus without retrying capture until the input is clicked", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 820, height: 720,
+    host: { params: { controlledCapture: true, backgroundCapture: true, unavailableCaptureSessions: [1, 3], observeKeys: true, observeFocusLost: true } },
+  });
+  try {
+    await app.waitFor("展开更多候选");
+    expect(app.texts()).toContain("focusLost calls: 1");
+    await app.press("展开更多候选");
+    await app.waitFor("收起候选");
+    expect(app.texts()).toContain("capture session: 1 active: false");
+    await app.press("收起候选");
+    await app.waitFor("展开更多候选");
+    expect(app.texts()).toContain("focusLost calls: 1");
+    await app.press("展开更多候选");
+    await app.press("拼音输入框");
+    expect(app.texts()).toContain("capture session: 3 active: false");
+    expect(app.texts()).toContain("focusLost calls: 2");
+    expect(app.shows("收起候选")).toBe(true);
+    await app.keyboard.press("Tab");
+    expect(app.accessibility("第 2 项 · 快捷键 2 · 你号")?.selected).toBe(true);
+  } finally {
+    app.dispose();
+  }
+});
+
 test("Workbench captures on the first reported preview focus and after close/reopen", async () => {
   const app = await open("./Workbench.fixture.tsx", {
     platform: "windows", width: 700,

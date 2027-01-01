@@ -417,7 +417,8 @@ export function Workbench(props: {
       snapshot.set(controller.state.snapshot);
     }
     aiState.set(host.aiState());
-    focusPreviewInput();
+    // Disclosure restores text focus. Only an explicit input click should retry failed capture here.
+    focusCompositionInput();
   }
 
   function choosePromoted(token: string, generation: number) {

@@ -102,7 +102,7 @@ function ControlledCapture(props: ControlledCaptureProps) {
     props.onStatus({ status: {
       session: props.session,
       available: !unavailable,
-      error: unavailable ? "fixture_capture_unavailable" : "",
+      error: unavailable ? (host.params.backgroundCapture ? "owned_window_not_foreground" : "fixture_capture_unavailable") : "",
     } });
     observedCaptureSession.set(props.session);
     observedCaptureActive.set(props.active);

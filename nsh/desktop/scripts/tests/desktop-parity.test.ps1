@@ -101,12 +101,12 @@ function ExpansionDiagnostics {
         Assert-True ($sources.Contains("mounted !== $expected")) 'missing accessible cell count'
         Assert-True ($sources.Contains('app.accessibility(second)?.selected === true') -and $sources.Contains('!app.shows(first)')) 'missing navigation or dismissal assertion'
         Assert-True ($sources.Contains('row().cells.slice(') -eq ($Variant -eq 'Eight')) 'incorrect cell limit'
-        Assert-True ($sources.Contains('focusCompositionInput(); // diagnostic') -eq ($Variant -eq 'NoRetry')) 'incorrect capture control'
+        Assert-True ($sources.Contains('focusPreviewInput(); // diagnostic') -eq ($Variant -eq 'Retry')) 'incorrect capture control'
         throw 'diagnostic driver stopped'
     }
     $saved = $env:TEMP, $env:TMP, $env:APPDATA, $env:CARGO_TARGET_DIR, $env:CARGO_BUILD_JOBS
     try {
-        foreach ($variant in 'Full','Eight','NoRetry') {
+        foreach ($variant in 'Full','Eight','Retry') {
             $failure = $null
             try { & $copy -Phase Diagnose -Variant $variant -DictionaryRoot $sandbox | Out-Null } catch { $failure = $_ }
             Assert-True ("$failure" -eq 'diagnostic driver stopped') "ExpansionDiagnostics: $variant $failure"

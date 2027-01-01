@@ -5,11 +5,11 @@ use crate::preferences::{PreferenceRole, PreferenceRow, valid_target};
 
 pub fn parse(line: &str) -> Option<PreferenceRow> {
     let row = parse_current(line)?;
-    matches!(
-        row.role,
-        PreferenceRole::Established | PreferenceRole::Pending
-    )
-    .then_some(row)
+    v1_role(row.role).then_some(row)
+}
+
+fn v1_role(role: PreferenceRole) -> bool {
+    matches!(role, PreferenceRole::Established | PreferenceRole::Pending)
 }
 
 pub(super) fn parse_current(line: &str) -> Option<PreferenceRow> {
@@ -40,6 +40,13 @@ pub(super) fn parse_current(line: &str) -> Option<PreferenceRow> {
 }
 
 pub fn line(row: &PreferenceRow) -> Option<String> {
+    if !v1_role(row.role) {
+        return None;
+    }
+    line_current(row)
+}
+
+pub(super) fn line_current(row: &PreferenceRow) -> Option<String> {
     if !valid(row) {
         return None;
     }

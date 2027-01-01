@@ -421,7 +421,7 @@ fn render(rows: &Rows, generation: u64) -> ([String; 5], u32) {
         }
     }
     for row in &rows.preferences {
-        if let Some(line) = super::preferences::line(row) {
+        if let Some(line) = super::preferences::line_current(row) {
             files[4].push_str(&line);
         } else {
             dropped = dropped.saturating_add(1);

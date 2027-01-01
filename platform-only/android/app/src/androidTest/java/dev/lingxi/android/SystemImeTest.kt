@@ -62,6 +62,37 @@ class SystemImeTest {
         }
     }
 
+    @Test fun secondExplicitCommitPromotesAndSurvivesEditorChange() {
+        withEditor(InputScheme.Quanpin, learning = true) {
+            fun compose(): List<String> {
+                "hao".forEach { click(it.toString()) }
+                val row = device.findObjects(By.descStartsWith("候选 "))
+                    .sortedBy { it.visibleCenter.x }
+                    .map { it.contentDescription.removePrefix("候选 ") }
+                assertTrue("Need two visible candidates, got $row", row.size >= 2)
+                return row
+            }
+
+            find("First editor").click()
+            awaitKeyboard()
+            val original = compose()
+            val chosen = original[1]
+            click("候选 $chosen")
+            awaitText("First editor", chosen)
+            assertEquals(original, compose())
+            click("候选 $chosen")
+            awaitText("First editor", chosen + chosen)
+
+            find("Second editor").click()
+            awaitKeyboard()
+            val promoted = compose()
+            assertEquals(chosen, promoted.first())
+            assertEquals(original.first(), promoted[1])
+            click("空格")
+            awaitText("Second editor", chosen)
+        }
+    }
+
     @Test fun nineKeySoftKeysPinPinyinAndCommitChinese() {
         withEditor(InputScheme.NineKey) {
             click("First editor")

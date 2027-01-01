@@ -26,3 +26,11 @@ test("automatic checks color the switch track only and actions retain hit areas"
   expect((app.layout("label:立即检查")?.height ?? 0) >= 24).toBe(true);
   app.dispose();
 });
+
+test("dictionary update policy rows have eight points between controls", async () => {
+  const app = await open("./DictionaryUpdates.fixture.tsx", { platform: "windows", width: 520 });
+  const checks = app.layout("label:自动检查并提醒")!;
+  const install = app.layout("label:自动下载，在输入结束后生效")!;
+  expect(install.y - checks.y - checks.height).toBe(8);
+  app.dispose();
+});

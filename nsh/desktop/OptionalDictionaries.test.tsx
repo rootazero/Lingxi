@@ -133,3 +133,14 @@ test("nothing is said to be reading once the optional list is known", async () =
   const app = await openView();
   expect(app.texts()).not.toContain("正在读取…");
 });
+
+test("a missing selected table allows fallback and an explicit replacement", async () => {
+  const app = await openView({ moqiMissing: true });
+  expect(app.texts()).toContain("文件缺失或损坏，请重新下载");
+  expect(app.enabled("选择辅助词库 墨奇辅助码")).toBe(false);
+  await app.press("不使用辅助词库");
+  await app.press("选择辅助词库 万象辅助码");
+  expect(actions(app)).toBe("select: select:released-auxiliary-wanxiang");
+  expect(posted(app, "dictionaryResourceCommand")).toEqual([]);
+  app.dispose();
+});

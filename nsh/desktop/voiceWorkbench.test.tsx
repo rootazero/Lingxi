@@ -54,3 +54,30 @@ test("modified voice shortcut reports conflict without starting capture", async 
   expect(JSON.stringify(app.host.posts())).not.toContain('"voiceOperation":"start"');
   app.dispose();
 });
+
+test("losing preview focus during F8 capture cancels before key release", async () => {
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", host: {
+    params: { observeVoice: true, controlledCapture: true, controlVoiceKey: true }, handlers: { persist: null },
+  } });
+  const operations = () => app.host.posts().map(post => (post.data as { voiceOperation?: string }).voiceOperation).filter(Boolean);
+  await app.press("fixture-other-control");
+  await app.keyboard.press("ctrl+shift+8");
+  expect(app.window("input-preview").state()?.focused).toBe(true);
+  expect(operations()).toEqual([]);
+  await app.press("拼音输入框");
+  await app.keyboard.press("ctrl+shift+8");
+  expect(app.window("input-preview").state()?.focused).toBe(true);
+  expect(operations()).toEqual(["start"]);
+  expect(app.texts()).toContain("语音临时预览：本地临时文本");
+  await app.keyboard.press("ctrl+,");
+  expect(app.window("input-preview").state()?.focused).toBe(false);
+  expect(app.window("main").state()?.focused).toBe(true);
+  expect(operations()).toEqual(["start", "cancel"]);
+  expect(app.texts()).toContain("按住说话已取消，请重新按键。");
+  await app.press("fixture-stale-F8-down");
+  await app.press("fixture-F8-up");
+  expect(operations()).toEqual(["start", "cancel"]);
+  expect(app.texts()).toContain("语音最终预览：—");
+  expect(app.texts()).toContain("已提交：—");
+  app.dispose();
+});

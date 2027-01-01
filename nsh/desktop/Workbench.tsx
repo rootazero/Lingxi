@@ -209,6 +209,14 @@ export function Workbench(props: {
   const voiceShortcut = () => settings().voice?.windowsPreviewKey === "F9" ? "F9" : "F8";
   const shortcutFeedback = signal("");
   let heldVoiceKey = "";
+  let voiceTargetFocused = false;
+  function enterVoiceTarget() {
+    voiceTargetFocused = true;
+  }
+  function leaveVoiceTarget() {
+    voiceTargetFocused = false;
+    cancelHeldVoice();
+  }
   function cancelHeldVoice() {
     if (!heldVoiceKey) return;
     heldVoiceKey = "";
@@ -216,7 +224,8 @@ export function Workbench(props: {
     shortcutFeedback.set("按住说话已取消，请重新按键。");
     if (alive) synchronize(false);
   }
-  function pressVoiceKey(event: KeyEvent) {
+  function pressVoiceKey(event: Pick<KeyEvent, "key" | "modifiers" | "repeat" | "isComposing">) {
+    if (!inputPreviewFocused() || !inputPreviewOpen() || !voiceTargetFocused) return;
     if (event.key !== voiceShortcut() || event.repeat || heldVoiceKey || event.isComposing) return;
     if (Object.values(event.modifiers).some(Boolean) || keys.includes(event.key.toLowerCase())) {
       shortcutFeedback.set("快捷键冲突，请单独按下语音快捷键或改用手动录音。");
@@ -234,7 +243,7 @@ export function Workbench(props: {
     heldVoiceKey = event.key;
     void controller.startVoice(() => { if (alive) synchronize(false); });
   }
-  function releaseVoiceKey(event: KeyEvent) {
+  function releaseVoiceKey(event: Pick<KeyEvent, "key" | "cancelled">) {
     if (!heldVoiceKey || event.key !== heldVoiceKey) return;
     if (event.cancelled || event.key !== voiceShortcut()) { cancelHeldVoice(); return; }
     heldVoiceKey = "";
@@ -505,6 +514,14 @@ export function Workbench(props: {
   }
 
   function handleInput(input: { phase: string; logicalKey: string; decodedText: string; shift: boolean; ctrl: boolean; alt: boolean; meta: boolean; capsLock: boolean; altGr: boolean; repeat: boolean }) {
+    if (input.logicalKey === voiceShortcut() && inputPreviewFocused()) {
+      if (input.phase === "key_down") pressVoiceKey({
+        key: input.logicalKey, repeat: input.repeat, isComposing: false,
+        modifiers: { control: input.ctrl, shift: input.shift, alt: input.alt, platform: input.meta, altGraph: input.altGr },
+      });
+      if (input.phase === "key_up") releaseVoiceKey({ key: input.logicalKey, cancelled: false });
+      return;
+    }
     const nativeInput = { ...input, phase: input.phase as WindowInput["phase"] };
     if (input.phase === "key_down" && input.logicalKey === "Slash" && input.ctrl && !input.shift && !input.alt && !input.meta) {
       controller.input(nativeInput);
@@ -872,7 +889,8 @@ export function Workbench(props: {
             />
           </If>
           <View
-            captureKeys={[voiceShortcut()]} onKeyDown={pressVoiceKey} onKeyUp={releaseVoiceKey} onFocusOut={cancelHeldVoice}
+            captureKeys={[voiceShortcut()]} onKeyDown={pressVoiceKey} onKeyUp={releaseVoiceKey}
+            onFocusIn={enterVoiceTarget} onFocusOut={leaveVoiceTarget}
             onPress={focusPreviewInput}
             focusWithinStyle={{ borderColor: theme().selectionBackground }}
             style={{ minHeight: 42, justifyContent: "center", borderWidth: 1, borderColor: theme().divider, paddingHorizontal: 10 }}
@@ -962,7 +980,8 @@ export function Workbench(props: {
               <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>录音状态：{voiceStatus(voice())}</Text>
               <Text style={{ fontSize: 12, color: theme().errorText }}>{voice().error}</Text>
               <View focusable accessibilityLabel="按住说话" captureKeys={[voiceShortcut()]}
-                onKeyDown={pressVoiceKey} onKeyUp={releaseVoiceKey} onFocusOut={cancelHeldVoice}
+                onKeyDown={pressVoiceKey} onKeyUp={releaseVoiceKey}
+                onFocusIn={enterVoiceTarget} onFocusOut={leaveVoiceTarget}
                 style={{ minHeight: 24, justifyContent: "center", borderWidth: 1, borderColor: theme().divider, paddingHorizontal: 8 }}
                 focusStyle={{ borderColor: theme().focusRing }}>
                 <Text style={{ fontSize: 13, color: theme().candidateText }}>按住 {voiceShortcut()} 说话，松开结束</Text>

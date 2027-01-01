@@ -663,6 +663,7 @@ export function Preferences(props: {
     source: SupplementalSources["english"] | SupplementalSources["emoji"],
     onChange: (checked: boolean) => void,
   ) {
+    const missing = !source.available && source.error.endsWith("resource is missing");
     return (
       <View style={{ flexDirection: "column", gap: 4 }}>
         <SettingsSwitch
@@ -675,8 +676,11 @@ export function Preferences(props: {
         <Text style={secondaryStyle()}>
           {label}：{source.available ? "可用" : "不可用"} · {source.enabled ? "已启用" : "已停用"}
         </Text>
-        <If when={source.error.length > 0}>
-          <Text style={secondaryStyle()}>{source.error}</Text>
+        <If when={missing} else={
+          <If when={source.error.length > 0}><Text style={secondaryStyle()}>{source.error}</Text></If>
+        }>
+          <Text style={secondaryStyle()}>{label === "英文候选" ? "缺少英文词库，请在词库页检查更新。" : "缺少 Emoji 词库，请在词库页检查更新。"}</Text>
+          {choiceButton("管理词库", label === "英文候选" ? "管理英文候选词库" : "管理 Emoji 候选词库", false, () => selectCategory("dictionary"))}
         </If>
         <If when={props.supplementalSources.pending && props.supplementalSources.pendingMessage.length > 0}>
           <Text style={secondaryStyle()}>{props.supplementalSources.pendingMessage}</Text>
@@ -1026,43 +1030,47 @@ export function Preferences(props: {
       );
     }
     return (
-      <View style={{ flexDirection: "column", gap: 6 }}>
+      <View style={{ flexDirection: "column", gap: preferenceLayout.sectionGap }}>
         <DictionaryUpdatesView state={props.dictionaryUpdates ?? null} onCommand={props.onDictionaryCommand ?? (() => {})}
           onInstall={(confirmedDropped) => props.onDictionaryInstall?.(confirmedDropped)} />
-        <Text style={{ fontSize: 13, fontWeight: "bold", color: theme().settingsText }}>词库与方案</Text>
-        <If when={props.dictionary !== null}>
-          <Text style={secondaryStyle()}>词库路径：{props.dictionary?.dictionaryPath ?? ""}</Text>
-          <Text style={secondaryStyle()}>输入方案：{schemes.find(item => item.code === props.dictionary?.scheme)?.label ?? "未知方案"}</Text>
-          <Text style={secondaryStyle()}>词条：{props.dictionary?.entryCount ?? 0} · 键数：{props.dictionary?.keyCount ?? 0}</Text>
-          <Text style={secondaryStyle()}>语言模型：{props.dictionary?.hasLanguageModel ? "有" : "无"} · 学习器：{props.dictionary?.hasLearner ? "有" : "无"}</Text>
-        </If>
+        <PreferenceSection title="词库与方案">
+          <If when={props.dictionary !== null}>
+            <Text style={secondaryStyle()}>词库路径：{props.dictionary?.dictionaryPath ?? ""}</Text>
+            <Text style={secondaryStyle()}>输入方案：{schemes.find(item => item.code === props.dictionary?.scheme)?.label ?? "未知方案"}</Text>
+            <Text style={secondaryStyle()}>词条：{props.dictionary?.entryCount ?? 0} · 键数：{props.dictionary?.keyCount ?? 0}</Text>
+            <Text style={secondaryStyle()}>语言模型：{props.dictionary?.hasLanguageModel ? "有" : "无"} · 学习器：{props.dictionary?.hasLearner ? "有" : "无"}</Text>
+          </If>
 
-        <Text style={secondaryStyle()}>当前基础词库：{dictionaryName(props.dictionaryLibrary.effectiveBaseId ?? "无")}</Text>
-        <Text style={secondaryStyle()}>当前扩展词库：{activeExtensions.length ? activeExtensions.map(dictionaryName).join("、") : "无"}</Text>
+          <Text style={secondaryStyle()}>当前基础词库：{dictionaryName(props.dictionaryLibrary.effectiveBaseId ?? "无")}</Text>
+          <Text style={secondaryStyle()}>当前扩展词库：{activeExtensions.length ? activeExtensions.map(dictionaryName).join("、") : "无"}</Text>
 
-        {choiceButton(showDictionaryDiagnostics() ? "收起诊断信息" : "显示诊断信息", "词库诊断信息", showDictionaryDiagnostics(), () => showDictionaryDiagnostics.set(!showDictionaryDiagnostics()))}
-        <If when={showDictionaryDiagnostics()}>
-          <Text style={secondaryStyle()}>方案信息：{props.dictionary?.scheme ?? "—"} ({props.dictionary?.schemeCode ?? "—"})</Text>
-          <Each of={props.dictionaryLibrary.entries} key={entry => entry.id}>
-            {entry => <Text style={secondaryStyle()}>{entry().displayName} · {entry().role} · {entry().id}</Text>}
+          {choiceButton(showDictionaryDiagnostics() ? "收起诊断信息" : "显示诊断信息", "词库诊断信息", showDictionaryDiagnostics(), () => showDictionaryDiagnostics.set(!showDictionaryDiagnostics()))}
+          <If when={showDictionaryDiagnostics()}>
+            <Text style={secondaryStyle()}>方案信息：{props.dictionary?.scheme ?? "—"} ({props.dictionary?.schemeCode ?? "—"})</Text>
+            <Each of={props.dictionaryLibrary.entries} key={entry => entry.id}>
+              {entry => <Text style={secondaryStyle()}>{entry().displayName} · {entry().role} · {entry().id}</Text>}
+            </Each>
+          </If>
+          <If when={(pendingBase !== null && pendingBase !== undefined) || pendingExtensions.length > 0 || Boolean(props.dictionaryLibrary.pendingMessage)}>
+            <Text style={secondaryStyle()}>待应用：基础 {dictionaryName(pendingBase ?? "—")} · 扩展 {pendingExtensions.map(dictionaryName).join("、") || "无"} · {props.dictionaryLibrary.pendingMessage ?? "等待空闲应用"}</Text>
+          </If>
+          <If when={props.dictionaryOperation !== null}>
+            <Text style={secondaryStyle()}>{dictionaryOperationText()}</Text>
+          </If>
+          <If when={Boolean(props.dictionaryLibrary.libraryError)}>
+            <Text style={secondaryStyle()}>{props.dictionaryLibrary.libraryError ?? ""}</Text>
+          </If>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: preferenceLayout.rowGap }}>
+            <Button style={preferenceButtonStyle()} accessibilityLabel="导入基础词库" onPress={() => importDictionary("base")}><Text style={textStyle()}>导入基础词库</Text></Button>
+            <Button style={preferenceButtonStyle()} accessibilityLabel="导入扩展词库" onPress={() => importDictionary("extension")}><Text style={textStyle()}>导入扩展词库</Text></Button>
+          </View>
+          <Each of={props.dictionaryLibrary.entries.filter(entry => entry.role !== "auxiliary")} key={(entry) => entry.id}>
+            {(entry) => entryLine(entry())}
           </Each>
-        </If>
-        <If when={(pendingBase !== null && pendingBase !== undefined) || pendingExtensions.length > 0 || Boolean(props.dictionaryLibrary.pendingMessage)}>
-          <Text style={secondaryStyle()}>待应用：基础 {dictionaryName(pendingBase ?? "—")} · 扩展 {pendingExtensions.map(dictionaryName).join("、") || "无"} · {props.dictionaryLibrary.pendingMessage ?? "等待空闲应用"}</Text>
-        </If>
-        <If when={props.dictionaryOperation !== null}>
-          <Text style={secondaryStyle()}>{dictionaryOperationText()}</Text>
-        </If>
-        <If when={Boolean(props.dictionaryLibrary.libraryError)}>
-          <Text style={secondaryStyle()}>{props.dictionaryLibrary.libraryError ?? ""}</Text>
-        </If>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          <Button style={preferenceButtonStyle()} accessibilityLabel="导入基础词库" onPress={() => importDictionary("base")}><Text style={textStyle()}>导入基础词库</Text></Button>
-          <Button style={preferenceButtonStyle()} accessibilityLabel="导入扩展词库" onPress={() => importDictionary("extension")}><Text style={textStyle()}>导入扩展词库</Text></Button>
-        </View>
-        <Each of={props.dictionaryLibrary.entries.filter(entry => entry.role !== "auxiliary")} key={(entry) => entry.id}>
-          {(entry) => entryLine(entry())}
-        </Each>
+          <If when={props.dictionary === null}>
+            <Text style={secondaryStyle()}>词库信息不可用</Text>
+          </If>
+        </PreferenceSection>
         <OptionalExtensionsView library={props.dictionaryLibrary} updates={props.dictionaryUpdates ?? null}
           onDisable={(id) => toggleExtension(id, false)}
           onResource={(action, id) => props.onDictionaryResource?.(action, id)}
@@ -1075,9 +1083,6 @@ export function Preferences(props: {
             onResource={(action, id) => props.onDictionaryResource?.(action, id)}
             onLicense={(id) => props.onDictionaryLicense?.(id) ?? ""}
             onBeforeAction={invalidateConfirmations} />
-        </If>
-        <If when={props.dictionary === null}>
-          <Text style={secondaryStyle()}>词库信息不可用</Text>
         </If>
       </View>
     );

@@ -1,5 +1,5 @@
 import { signal, Text, View } from "nsh";
-import { preferenceButtonStyle, SettingsSwitch, preferenceLayout } from "./PreferenceLayout";
+import { preferenceButtonStyle, SettingsSwitch, PreferenceSection } from "./PreferenceLayout";
 import { Button } from "nsh/base";
 import { activeTheme } from "./theme";
 import type { DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
@@ -28,8 +28,7 @@ export function DictionaryUpdatesView(props: {
   const text = { fontSize: 13, color: theme.settingsText };
   const secondary = { fontSize: 13, color: theme.settingsSecondaryText };
   return (
-    <View style={{ flexDirection: "column", gap: 8 }}>
-      <Text style={{ fontSize: preferenceLayout.sectionTitleSize, fontWeight: "bold", color: theme.settingsText }}>词库初始化与更新</Text>
+    <PreferenceSection title="词库初始化与更新">
       <Text style={text}>{labels[props.state?.phase ?? "idle"] ?? "正在读取词库状态"}</Text>
       <Text style={secondary}>当前版本：{props.state?.activeReleaseId ?? "尚未初始化"} · 可用版本：{props.state?.availableReleaseId ?? "无"}</Text>
       <If when={props.state?.activeWithdrawn}><Text style={{ color: theme.errorText }}>当前词库已撤回，请更新或回退。</Text></If>
@@ -67,6 +66,6 @@ export function DictionaryUpdatesView(props: {
         </View>
       </If>
       <Text style={secondary}>首次使用自动初始化。词库按基础、扩展和辅助码分类保存在配置目录的 dict 文件夹，可随配置一起备份。</Text>
-    </View>
+    </PreferenceSection>
   );
 }

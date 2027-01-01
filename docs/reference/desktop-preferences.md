@@ -11,7 +11,7 @@
 |候选 · 翻页键|`pagingKeys` 默认两组，可只用 `- =`、`[ ]` 或仅方向及 Page Up/Down|组合翻页，系统和预览消费，见 `Workbench.test.tsx`|
 |隐私与按应用控制 · 隐私模式、暂停学习|`privacyMode`、`learning_paused` 默认关|前者阻止 AI、录音和历史等，后者暂停学习，离线输入保留|
 |主动选词调频次数|`selection_threshold` 关闭或 1–4 次，默认 2|下一次组合按主动选词计数，未保存有提示|
-|灵犀输入预览 · 禁用 AI、禁用学习、禁用输入历史|`workbenchDisableAI`、`workbenchDisableLearning`、`workbenchDisableHistory` 默认关|仅预览，Windows 无 macOS 应用标识列表，不收集其他应用记录|
+|灵犀输入预览 · 禁用 AI、禁用学习、禁用输入历史|`workbenchDisableAi`、`workbenchDisableLearning`、`workbenchDisableHistory` 默认关。禁用 AI 的 TypeScript 字段 `workbenchDisableAi` 绑定 Rust `workbench_disable_ai`，持久化 JSON 键为 `workbenchDisableAI`|仅预览，Windows 无 macOS 应用标识列表，不收集其他应用记录|
 |历史记录 · 记录输入历史、保留期限、条数上限、容量上限|`workbenchHistory` 下 `enabled` 默认关，`ttlDays` 7/14/30/60/90 默认 30，`maxRecords` 100/500/1000/2000/5000 默认 1000，`maxMib` 1/5/10/25/50 默认 10|只保留允许记录的预览原始候选，隐私时提示暂停。刷新历史计数读取条数和字节，存储失败显示错误|
 |清空输入历史、清除学习统计、清除个人表达|独立确认或取消，无默认破坏动作|分别调用历史清理、`clearLearningStatistics`、`clearPersonalExpressions`。切页、宿主状态变化撤销意图，见 `switchPageClearsConfirmation` 和外部刷新测试|
 
@@ -29,7 +29,7 @@
 |分组与控件|值域、默认与字段|生效、反馈与验证|
 |---|---|---|
 |输入方案 · 输入方式、双拼方案、简拼、应用输入设置|`inputScheme` 默认全拼，双拼可选小鹤、自然码、微软、搜狗、智能 ABC、拼音加加、紫光。`jianpinEnabled` 默认开|三者为草稿，应用后进入本地解码，显示实际方案。失败保留宿主状态，见 `chinese_input_draft_applies_only_on_apply`|
-|候选类型 · 英文候选、Emoji 候选|`english_candidates_enabled`、`emoji_candidates_enabled` 默认开|补充源不可用时显示源状态和错误，保留基础候选|
+|候选类型 · 英文候选、Emoji 候选|`english_candidates_enabled`、`emoji_candidates_enabled` 默认开|缺库时点「管理词库」进入词库页检查更新，其他错误保留详情，基础候选可用|
 |模式与标点 · 中英文切换键|`inputModeSwitchKey` 默认 Shift，可选 Control、Caps Lock、已禁用|物理键切换，大小写由 Windows 保持，失败按返回状态显示选中项|
 |中文标点、英文标点、智能标点|`chinesePunctuationMode` 默认全角，`englishPunctuationMode` 默认半角，均可切换。`smartPunctuationEnabled` 默认开|本地标点处理。Windows 未提供独立的按应用半角例外编辑器|
 |输入工具与空格 · 汉字与拉丁字母、汉字与数字间空格，日期与时间候选，全拼 v 快捷入口|`spacingHanLatin`、`spacingHanDigit` 默认关，`dateTimeCandidatesEnabled`、`vShortcutsEnabled` 默认开|本地排版、日期及 v 工具，目录缺失显示原因。自动剪贴板历史仅限 macOS|

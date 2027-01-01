@@ -1,4 +1,4 @@
-import { host, mount, signal, Text, View } from "nsh";
+import { cleanup, host, keymap, mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { SettingsWindow } from "./SettingsWindow";
 import { Workbench } from "./Workbench";
@@ -77,6 +77,7 @@ if (host.params.controlLookup) {
     return 0;
   }) as typeof setTimeout;
 }
+let emitVoiceKey: (phase: "key_down" | "key_up") => void;
 let controlledCaptureSession: number | null = null;
 const observedCaptureSession = signal(-1);
 const observedCaptureActive = signal(false);
@@ -102,6 +103,16 @@ function ControlledCapture(props: ControlledCaptureProps) {
     observedCaptureSession.set(props.session);
     observedCaptureActive.set(props.active);
     controlledCaptureSession = props.session;
+  }
+  if (host.params.controlVoiceKey === true) {
+    const { session, onInput } = props;
+    emitVoiceKey = phase => onInput({ input: { session, input: {
+      phase, logicalKey: "F8", decodedText: "", shift: false, ctrl: false, alt: false,
+      meta: false, capsLock: false, altGr: false, repeat: false,
+    } } });
+    // Inject the down transition without moving focus off the composition input.
+    cleanup(keymap.bind("ctrl+shift+8", () => emitVoiceKey("key_down"), { when: "always" }));
+    return <Button onPress={() => {}}><Text>fixture-other-control</Text></Button>;
   }
   if (host.params.injectLookup === true) {
     const emit = (phase: WindowInput["phase"], repeat = false, logicalKey = "Slash") => props.onInput({
@@ -786,6 +797,10 @@ mount(() => host.params.appRoot === true ? (
     <If when={host.params.observeDictionaryOperations === true}>
       <Text>dictionary import calls: {dictionaryImportCount()}</Text>
       <Text>dictionary export calls: {dictionaryExportCount()}</Text>
+    </If>
+    <If when={host.params.controlVoiceKey === true}>
+      <Button onPress={() => emitVoiceKey("key_down")}><Text>fixture-stale-F8-down</Text></Button>
+      <Button onPress={() => emitVoiceKey("key_up")}><Text>fixture-F8-up</Text></Button>
     </If>
     <If when={host.params.observeFocusLost === true}><Text>focusLost calls: {focusLostCount()}</Text></If>
     <If when={host.params.observeKeys === true}><Text>processKey calls: {processKeyCount()}</Text></If>

@@ -542,7 +542,7 @@ test("Chinese input exposes host-returned English and Emoji availability and sou
   await app.press("设置分类：中文输入");
   expect(app.texts()).toContain("英文候选");
   expect(app.texts()).toContain("英文候选：不可用 · 已停用");
-  expect(app.texts()).toContain("English resource is missing");
+  expect(app.texts()).toContain("缺少英文词库，请在词库页检查更新。");
   expect(app.texts()).toContain("Emoji 候选：可用 · 已启用");
   await app.press("Emoji 候选");
   const applied = calls(app, "applySettings");
@@ -1262,5 +1262,33 @@ test("retry shortcut focuses the preview and uses the selected key", async () =>
   expect(app.texts()).toContain("语音最终预览：—");
   await app.keyboard.press("F9");
   expect(app.texts()).toContain("语音最终预览：本地最终文本");
+  app.dispose();
+});
+
+test("dictionary groups and rows use the preference layout at minimum width", async () => {
+  const app = await openPreferences({ width: 780, height: 540 });
+  await app.press("设置分类：词库");
+  const end = app.layout("首次使用自动初始化。词库按基础、扩展和辅助码分类保存在配置目录的 dict 文件夹，可随配置一起备份。")!;
+  const title = app.layout("词库与方案")!;
+  const path = app.layout("词库路径：fixture.lx")!;
+  expect(title.y - end.y - end.height).toBe(16);
+  expect(path.y - title.y - title.height).toBe(8);
+  app.dispose();
+});
+
+test("missing English and Emoji resources offer local recovery without a download", async () => {
+  const missing = { available: false, enabled: false, path: "", error: "resource is missing" };
+  const app = await openPreferences({ supplementalSources: { english: missing, emoji: missing, pending: false, pendingMessage: "" } });
+  await app.press("设置分类：中文输入");
+  expect(app.texts().join(" ")).not.toContain("resource is missing");
+  expect(app.texts()).toContain("缺少英文词库，请在词库页检查更新。");
+  expect(app.texts()).toContain("缺少 Emoji 词库，请在词库页检查更新。");
+  const before = app.host.posts();
+  await app.press("管理英文候选词库");
+  expect(app.shows("立即检查")).toBe(true);
+  await app.press("设置分类：中文输入");
+  await app.press("管理 Emoji 候选词库");
+  expect(app.shows("立即检查")).toBe(true);
+  expect(app.host.posts()).toEqual(before);
   app.dispose();
 });

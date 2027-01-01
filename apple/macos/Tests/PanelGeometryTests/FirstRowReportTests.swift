@@ -264,6 +264,30 @@ final class FirstRowPanelReportTests: XCTestCase {
         XCTAssertLessThan(window.frame.height, original.height)
     }
 
+    func testVerticalBindingReusesMeasuredGeometryUnlessCorrectionSpaceChanges() throws {
+        preferences = CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 398)
+        show(generation: 1, count: 2)
+        XCTAssertEqual(panel.prepareVertical(frame: frame(generation: 2, count: 2)), [0, 1])
+        let view = panel.listView
+        let measured = try XCTUnwrap(view.currentLayout())
+        panel.presentVertical(visible: visible(generation: 2), cursorRect: .zero,
+                              targetScreen: nil, visibleFrame: nil)
+        let bound = try XCTUnwrap(view.currentLayout())
+        measured.cells.withUnsafeBufferPointer { a in
+            bound.cells.withUnsafeBufferPointer { b in
+                XCTAssertEqual(a.baseAddress, b.baseAddress)
+            }
+        }
+        view.visibleSnapshot = try XCTUnwrap(VisibleCandidateSnapshot(
+            activation: 1, handleIdentity: 42, generation: 2, candidateRevision: 1,
+            layoutRevision: 2, displayRevision: 2, absoluteIndices: [0, 1],
+            highlight: 0, stableIDs: [0: 1, 1: 2], correctionIndices: [1]))
+        let corrected = try XCTUnwrap(view.currentLayout())
+        XCTAssertGreaterThan(corrected.size.width, bound.size.width)
+        view.visibleSnapshot = visible(generation: 2)
+        XCTAssertEqual(view.currentLayout()?.size.width, bound.size.width)
+    }
+
     func testRepeatedLayoutSharesGeometryUntilInputsChange() throws {
         preferences = CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 398)
         show(generation: 8, count: 4)

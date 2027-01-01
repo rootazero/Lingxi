@@ -1224,7 +1224,14 @@ final class CandidateListView: NSView {
     }
     /// 当帧可见集合（Task 8）。
     var visibleSnapshot: VisibleCandidateSnapshot? {
-        didSet { invalidateCandidateLayout() }
+        didSet {
+            // Binding click targets changes drawing, but only corrections reserve extra width.
+            if oldValue?.containsCorrections == true || visibleSnapshot?.containsCorrections == true {
+                invalidateCandidateLayout()
+            } else {
+                needsDisplay = true
+            }
+        }
     }
     /// 导航与绘制共享的行内 / 页内单数字编号度量。
     var numberMetrics: StableNumberMetrics? {

@@ -45,6 +45,9 @@ test("tail expansion stays local and resets only for a new generation", async ()
   await app.press("缩窄候选宽度");
   await app.setColorScheme("dark");
   expect(app.shows("收起候选")).toBe(true);
+  await app.press("重新绑定当前候选");
+  expect(app.shows("收起候选")).toBe(true);
+  expect(app.texts()).toContain("妮好");
   await app.press("更新候选代次");
   expect(app.shows("展开更多候选")).toBe(true);
   app.dispose();

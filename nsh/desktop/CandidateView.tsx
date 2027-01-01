@@ -25,7 +25,9 @@ export function CandidateView(props: {
 }) {
   const theme = computed(activeTheme);
   const expanded = signal(false);
-  effect(() => { props.snapshot.generation; expanded.set(false); });
+  // Navigation may rebind a new snapshot object for the same composition.
+  const generation = computed(() => props.snapshot.generation);
+  effect(() => { generation(); expanded.set(false); });
   const horizontal = () => props.settings.candidateOrientation !== "vertical";
   const options = () => ({
     orientation: horizontal() ? "horizontal" as const : "vertical" as const,

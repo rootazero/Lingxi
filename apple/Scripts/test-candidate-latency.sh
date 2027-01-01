@@ -16,7 +16,9 @@ for s in range(2):
         for key in ["an", "can", "app", "net", "application", "wall", "ok", "haha"] + (
                 ["nihao", "shuiguo"] if s == 0 else ["nihc", "uvgo"]):
             host.append(dict(orientation=o, scheme=s, keys=key, warmup_compositions=25, compositions=100,
-                             handler_ms=dict(count=100*len(key), p95=5)))
+                             handler_ms=dict(count=100*len(key), p95=5),
+                             handler_samples_ms=[5]*(100*len(key)),
+                             handler_thread_cpu_samples_ms=[3]*(100*len(key))))
         visible.append(dict(orientation=o, scheme=s, key="n", first="年", samples_ms=[20]*100,
                             window_server_ms=dict(count=100, p95=20)))
 
@@ -42,6 +44,13 @@ visible[1]["samples_ms"] = [20]*100
 host[0]["handler_ms"]["count"] -= 1
 verify(False)
 host[0]["handler_ms"]["count"] += 1
+host[0]["handler_samples_ms"] = [5.001]*200
+verify(False)
+host[0]["handler_samples_ms"] = [5]*200
+host[0]["handler_thread_cpu_samples_ms"].pop()
+verify(False)
+host[0]["handler_thread_cpu_samples_ms"].append(3)
+verify(True)
 visible.pop()
 verify(False)
 PY

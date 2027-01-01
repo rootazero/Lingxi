@@ -60,6 +60,7 @@ final class MixedInputUILatencyTests: XCTestCase {
                     : [quanpin ? "nihao" : "nihc", shortCoverageKeys]
                 for word in keys {
                     var handler: [Double] = []
+                    var cpu: [Double] = []
                     var drawn: [Double] = []
                     var first: [Double] = []
                     var terminal: [Double] = []
@@ -71,9 +72,11 @@ final class MixedInputUILatencyTests: XCTestCase {
                         _ = controller.handle(escape, client: client)
                         var firstCandidate = true
                         for (index, event) in events.enumerated() {
+                            let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
                             let start = DispatchTime.now().uptimeNanoseconds
                             let consumed = controller.handle(event, client: client)
                             let handled = DispatchTime.now().uptimeNanoseconds
+                            let cpuEnd = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
                             let window = try XCTUnwrap(panel.listView.window)
                             window.displayIfNeeded()
                             CATransaction.flush()
@@ -83,6 +86,7 @@ final class MixedInputUILatencyTests: XCTestCase {
                             XCTAssertNotNil(panel.currentFrame)
                             if round >= 25 {
                                 handler.append(Double(handled - start) / 1_000_000)
+                                cpu.append(Double(cpuEnd - cpuStart) / 1_000_000)
                                 drawn.append(Double(end - start) / 1_000_000)
                                 if index == events.count - 1 { terminal.append(Double(end - start) / 1_000_000) }
                                 if firstCandidate, panel.currentFrame?.candidates.isEmpty == false {
@@ -138,7 +142,11 @@ final class MixedInputUILatencyTests: XCTestCase {
                         "candidates": candidates, "warmup_compositions": 25, "compositions": iterations,
                         "handler_ms": quantiles(handler), "appkit_draw_submit_ms": quantiles(drawn),
                         "first_candidate_draw_submit_ms": quantiles(first), "terminal_draw_submit_ms": quantiles(terminal)]
-                    records.append(record)
+                    // Pair CPU and elapsed time in event order without changing the wall-time gate.
+                    var samples = record
+                    samples["handler_samples_ms"] = handler
+                    samples["handler_thread_cpu_samples_ms"] = cpu
+                    records.append(samples)
                     print("UI_LATENCY " + String(decoding: try JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]), as: UTF8.self))
                 }
             }

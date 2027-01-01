@@ -23,10 +23,18 @@ check(len(handler) == 40 and {(r["scheme"],r["orientation"],r["keys"]) for r in 
       "Incomplete host coverage")
 check(len(visible) == 4 and {(r["scheme"], r["orientation"]) for r in visible} == pairs,
       "Incomplete visible coverage")
+slow_cpu = []
 for row in handler:
     n = row["compositions"]
-    check(n >= 100 and row["warmup_compositions"] == 25 and row["handler_ms"]["count"] == n * len(row["keys"])
-          and valid(row["handler_ms"]["p95"]), "Invalid host samples")
+    wall = row["handler_samples_ms"]
+    cpu = row["handler_thread_cpu_samples_ms"]
+    check(n >= 100 and row["warmup_compositions"] == 25
+          and len(wall) == len(cpu) == row["handler_ms"]["count"] == n * len(row["keys"])
+          and all(map(valid, wall)) and all(map(valid, cpu))
+          and math.isclose(sorted(wall)[math.ceil(.95*len(wall))-1], row["handler_ms"]["p95"], rel_tol=1e-12),
+          "Invalid host samples")
+    slow_cpu.extend(c for w, c in zip(wall, cpu) if w > 5)
+print(f"Keys over 5 ms: {len(slow_cpu)}, including {sum(c > 5 for c in slow_cpu)} with main-thread CPU over 5 ms")
 for row in visible:
     values = sorted(row["samples_ms"])
     check(row["key"] == "n" and row["first"] and len(values) >= 100 and all(map(valid, values))

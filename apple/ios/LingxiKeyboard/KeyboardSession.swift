@@ -315,7 +315,14 @@ final class KeyboardSession {
             default: break
             }
             try receive(next)
-        } catch { selectionNavigated = false; throw .engine(error) }
+        } catch {
+            selectionNavigated = false
+            // A failed settlement can leave the document and frame ahead of the AI projection.
+            if self.engine === engine, let frame, frame.generation != previous?.generation, frame.selectionToken != 0 {
+                ai?.observe(event)
+            }
+            throw .engine(error)
+        }
         switch event {
         case .moveSelection:
             if frame?.highlight != previous?.highlight || frame?.windowStart != previous?.windowStart {

@@ -83,6 +83,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
     var sentTimes: [UInt64] = []
     var restores = 0
     var spaceIntent: IOSSelectionIntent?
+    var confirmationFailure: IOSHostError?
     var restored: IOSFrame?
     let failRestoration: Bool
     init(_ native: RustFFIEngine, failRestoration: Bool) {
@@ -90,6 +91,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         self.failRestoration = failRestoration
     }
     func finishSelection(token: UInt64, accepted: Bool) throws(IOSHostError) {
+        if let confirmationFailure { throw confirmationFailure }
         try native.finishSelection(token: token, accepted: accepted)
     }
     func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
@@ -1068,6 +1070,37 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         #expect(rig.controller.host.textView.text == visible.candidate.text)
         #expect(rig.controller.host.textView.text == expected)
         #expect(rig.controller.host.writes.filter { $0 == "insert" }.count == 1)
+    }
+
+    @Test func failedSpaceConfirmationClearsInstalledPromotionBeforeNextInput() async throws {
+        let rig = try AIRig(record: true)
+        defer { rig.close() }
+        rig.local.response = reviewedPromotionResponse
+        rig.type()
+        let original = try #require(rig.session.frame?.candidates.first?.text)
+        try await rig.publish()
+        let owner = try #require(rig.session.aiCoordinator)
+        try #require(owner.promotion != nil && owner.promotionFrame != nil)
+        let engine = try #require(rig.restorationEngine)
+        let failure = IOSHostError.ffi(.init(stage: 1, code: 4, recoverable: true, userVisible: false, detail: "stale"))
+        engine.confirmationFailure = failure
+        #expect(!rig.router.activate(.key(.space)))
+        #expect(rig.router.lastError == .engine(failure))
+        #expect(rig.controller.host.textView.text == original)
+        #expect(rig.controller.host.writes.filter { $0 == "insert" }.count == 1)
+        #expect(!rig.session.hasComposition && !rig.session.hasPendingPersistence)
+        #expect(owner.promotion == nil)
+        #expect(owner.promotionFrame == nil)
+        #expect(owner.publication == nil)
+        #expect(rig.root.keyboardLayout?.candidateStrip.panelEchoFrame == nil)
+        #expect(rig.root.keyboardLayout?.candidateStrip.cells.isEmpty == true)
+
+        engine.confirmationFailure = nil
+        rig.type("ni")
+        #expect(rig.session.frame?.markedText == "ni")
+        #expect(rig.router.activate(.key(.space)))
+        #expect(engine.spaceIntent == .passive)
+        #expect(rig.controller.host.textView.text == original + "你")
     }
 
     @Test(arguments: ["touch", "accessibility", "oldL1", "space", "enter", "tab"])

@@ -84,6 +84,40 @@ function LockedCleanup {
         $env:TEMP, $env:TMP, $env:APPDATA, $env:CARGO_TARGET_DIR, $env:CARGO_BUILD_JOBS = $saved
     }
 }
+function ExpansionDiagnostics {
+    # Fail the driver after copying. Even failed diagnostics must leave the actual fixture untouched.
+    $sandbox = Join-Path $temporaryRoot 'diagnose'
+    $scripts = New-Item -ItemType Directory -Path "$sandbox\nsh\desktop\scripts\tests" -Force
+    $copy = Join-Path $scripts.FullName 'desktop-parity.ps1'
+    $emptyHash = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+    (Get-Content $entry -Raw -Encoding UTF8) -replace '[a-f0-9]{64}', $emptyHash | Set-Content $copy -Encoding UTF8
+    foreach ($name in 'base.lx','domain.lx') { [IO.File]::WriteAllBytes("$sandbox\$name", @()) }
+    $files = 'AiWorkbench.fixture.tsx','Workbench.tsx','CandidateView.tsx'
+    foreach ($name in $files) { Copy-Item "$root\nsh\desktop\$name" "$sandbox\nsh\desktop" }
+    function Start-Process {
+        $sources = (Get-ChildItem $desktop -Filter 'DesktopParity-*.tsx' | Get-Content -Raw -Encoding UTF8) -join ' '
+        Assert-True ($sources.Contains('ParityExpand=') -and $sources.Contains('pressMs')) 'missing stage markers'
+        $expected = if ($Variant -eq 'Eight') { 8 } else { 25 }
+        Assert-True ($sources.Contains("mounted !== $expected")) 'missing accessible cell count'
+        Assert-True ($sources.Contains('app.accessibility(second)?.selected === true') -and $sources.Contains('!app.shows(first)')) 'missing navigation or dismissal assertion'
+        Assert-True ($sources.Contains('row().cells.slice(') -eq ($Variant -eq 'Eight')) 'incorrect cell limit'
+        Assert-True ($sources.Contains('focusCompositionInput(); // diagnostic') -eq ($Variant -eq 'NoRetry')) 'incorrect capture control'
+        throw 'diagnostic driver stopped'
+    }
+    $saved = $env:TEMP, $env:TMP, $env:APPDATA, $env:CARGO_TARGET_DIR, $env:CARGO_BUILD_JOBS
+    try {
+        foreach ($variant in 'Full','Eight','NoRetry') {
+            $failure = $null
+            try { & $copy -Phase Diagnose -Variant $variant -DictionaryRoot $sandbox | Out-Null } catch { $failure = $_ }
+            Assert-True ("$failure" -eq 'diagnostic driver stopped') "ExpansionDiagnostics: $variant $failure"
+            Assert-True (!(Get-ChildItem "$sandbox\nsh\desktop\DesktopParity-*")) 'diagnostic source survived'
+        }
+        foreach ($name in $files) {
+            Assert-True ([IO.File]::ReadAllText("$sandbox\nsh\desktop\$name") -ceq [IO.File]::ReadAllText("$root\nsh\desktop\$name")) "changed $name"
+        }
+        'PASS ExpansionDiagnostics'
+    } finally { $env:TEMP, $env:TMP, $env:APPDATA, $env:CARGO_TARGET_DIR, $env:CARGO_BUILD_JOBS = $saved }
+}
 function StableCases {
     $cases = Get-Content "$PSScriptRoot\candidate-parity.json" -Raw -Encoding UTF8 | ConvertFrom-Json
     $six = $cases | Where-Object id -eq width398Six
@@ -115,6 +149,7 @@ try {
     CleanupOnFailure
     LockedCleanup
     StableCases
+    ExpansionDiagnostics
 } finally {
     $env:TEMP, $env:TMP = $oldTemp, $oldTmp
     Remove-Item $temporaryRoot -Recurse -Force

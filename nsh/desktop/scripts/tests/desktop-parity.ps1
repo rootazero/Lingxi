@@ -1,6 +1,7 @@
 ﻿param(
-    [Parameter(Mandatory)][ValidateSet('Baseline','After','Test')][string]$Phase,
-    [string]$DictionaryRoot
+    [Parameter(Mandatory)][ValidateSet('Baseline','After','Test','Diagnose')][string]$Phase,
+    [string]$DictionaryRoot,
+    [ValidateSet('Full','Eight','NoRetry')][string]$Variant = 'Full'
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath("$PSScriptRoot\..\..\..\..")
@@ -54,6 +55,51 @@ function Invoke-Regression {
 }
 # The Win32 development host renders off screen. Timings include test-driver
 # round trips to observable UI state, never physical display latency.
+# Instrument private copies only. Keep the real host, five-row layout and driver sequence.
+function Write-DiagnosticFixture($prefix) {
+    function Replace-Once($text, $needle, $replacement) {
+        if (!$text.Contains($needle) -or $text.IndexOf($needle) -ne $text.LastIndexOf($needle)) {
+            throw "Diagnostic source changed: $needle"
+        }
+        $text.Replace($needle, $replacement)
+    }
+    $fixture = [IO.File]::ReadAllText("$desktop\AiWorkbench.fixture.tsx")
+    $workbench = [IO.File]::ReadAllText("$desktop\Workbench.tsx")
+    $view = [IO.File]::ReadAllText("$desktop\CandidateView.tsx")
+    $fixture = Replace-Once $fixture './Workbench"' "./$prefix-Workbench`""
+    $workbench = Replace-Once $workbench './CandidateView"' "./$prefix-CandidateView`""
+    $workbench = Replace-Once $workbench 'function toggleGrid(open: boolean) {' @'
+let traceStart = 0;
+  function mark(stage: string, count = 0) {
+    if (traceStart) console.log(`ParityExpand=${JSON.stringify({stage, count, ms: Date.now() - traceStart})}`);
+  }
+  function toggleGrid(open: boolean) {
+    traceStart = open ? Date.now() : 0;
+    mark("begin");
+'@
+    $workbench = Replace-Once $workbench 'const slice = current?.frame' 'mark("beforeLocal"); const slice = current?.frame'
+    $workbench = Replace-Once $workbench 'const retained = lastLocal?' 'mark("afterLocal", slice?.candidates.length); const retained = lastLocal?'
+    $workbench = Replace-Once $workbench '=> host.setAiFirstRow(generation, count)' '=> { mark("firstRow", count); host.setAiFirstRow(generation, count); }'
+    $workbench = Replace-Once $workbench 'visibleIndices = indices;' 'visibleIndices = indices; mark("grid", indices.length);'
+    if ($Variant -eq 'NoRetry') {
+        $workbench = Replace-Once $workbench 'mark("grid", indices.length);' 'mark("grid", indices.length); traceStart = 0;'
+    }
+    $workbench = Replace-Once $workbench 'releaseNativeCapture(keepLocalExpansion);' 'mark("retryFailed"); releaseNativeCapture(keepLocalExpansion); mark("released"); traceStart = 0;'
+    $focus = if ($Variant -eq 'NoRetry') { 'focusCompositionInput(); // diagnostic' } else { 'focusPreviewInput();' }
+    $workbench = Replace-Once $workbench 'host.setCandidatesExpanded?.(frame.generation, open);' 'host.setCandidatesExpanded?.(frame.generation, open); mark("expanded");'
+    $start = $workbench.IndexOf('function toggleGrid(')
+    $end = $workbench.IndexOf('focusPreviewInput();', $start)
+    if ($end -lt 0) { throw 'Missing expansion focus call' }
+    $workbench = $workbench.Substring(0, $end) + 'mark("beforeFocus"); ' + $focus + "`n    mark(`"return`");" + $workbench.Substring($end + 'focusPreviewInput();'.Length)
+    if ($Variant -eq 'Eight') {
+        # nihao has five columns. Limit mounted cells without changing navigation or host calls.
+        $view = Replace-Once $view 'of={displayedRows()}' 'of={expanded() ? displayedRows().slice(0, 2) : displayedRows()}'
+        $view = Replace-Once $view 'of={row().cells}' 'of={expanded() ? row().cells.slice(0, rowIndex() === 0 ? 5 : 3) : row().cells}'
+    }
+    [IO.File]::WriteAllText("$desktop\$prefix.fixture.tsx", $fixture)
+    [IO.File]::WriteAllText("$desktop\$prefix-Workbench.tsx", $workbench)
+    [IO.File]::WriteAllText("$desktop\$prefix-CandidateView.tsx", $view)
+}
 function Measure-Preview {
     $probe = "DesktopParity-$([guid]::NewGuid()).test.tsx"
     $path = Join-Path $desktop $probe
@@ -110,6 +156,27 @@ test("desktop parity native preview", async () => {
     $samples = @()
     $mode = 'cold'
     try {
+        if ($Phase -eq 'Diagnose') {
+            $prefix = $probe.Replace('.test.tsx','')
+            Write-DiagnosticFixture $prefix
+            $source = $source.Replace('./AiWorkbench.fixture.tsx', "./$prefix.fixture.tsx")
+            $source = $source.Replace('await app.press("展开更多候选");', 'await app.press("展开更多候选"); const pressMs = Date.now() - start;')
+            $expected = if ($Variant -eq 'Eight') { 8 } else { 25 }
+            $driver = @'
+      const totalMs = Date.now() - start;
+      record("expand", start);
+      const root = app.accessibility();
+      const nodes = root ? [root] : [];
+      let mounted = 0;
+      for (const node of nodes) {
+        if (/^第 \d+ 项 · /.test(node.label ?? "")) mounted++;
+        nodes.push(...node.children);
+      }
+      console.log("ParityDriver=" + JSON.stringify({i, pressMs, totalMs, mounted}));
+      if (mounted !== EXPECTED) throw new Error("Unexpected expanded candidate count: " + mounted);
+'@
+            $source = $source.Replace('record("expand", start);', $driver.Replace('EXPECTED', [string]$expected))
+        }
         [IO.File]::WriteAllText($path, $source)
         $process = Start-Process nsh.exe -WorkingDirectory $desktop -ArgumentList @('test','--offline','--target','windows','--headless','--fps','-v',$probe) -PassThru -Wait -NoNewWindow -RedirectStandardOutput $log -RedirectStandardError "$log.err"
         $lines = Get-Content $log,"$log.err" -Encoding UTF8
@@ -124,6 +191,9 @@ test("desktop parity native preview", async () => {
         }
         $actions = @($samples | Where-Object metric -ne 'memory')
         $complete = $process.ExitCode -eq 0 -and ($lines -match '1 test: 1 passed, 0 failed') -and $actions.Count -eq 18
+        if ($Phase -eq 'Diagnose') {
+            $complete = $complete -and @($lines -match 'ParityDriver=').Count -eq 6 -and @($lines -match 'ParityExpand=.*"stage":"afterLocal"').Count -eq 6
+        }
         "Win32 offscreen, niha + o, expand, Tab. Driver round trips, not display latency. Exit=$($process.ExitCode) complete=$complete"
         'Cold = first composition in a fresh host. Warm = next five. Memory split at first move. Nearest-rank percentiles.'
         if (!$complete) { Write-Warning "Incomplete native preview. See $log.err" }
@@ -145,7 +215,10 @@ test("desktop parity native preview", async () => {
         }
         if (!$complete) { throw "Preview incomplete. See $log.err" }
     } finally {
-        try { Remove-Item -LiteralPath $path -Force }
+        try {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
+            if ($Phase -eq 'Diagnose') { Get-ChildItem $desktop -Filter "$prefix*.tsx" | Remove-Item -Force }
+        }
         finally { Remove-Fixtures @($log,"$log.err") }
     }
 }
@@ -171,7 +244,7 @@ try {
     $outputDir = (New-Item -ItemType Directory -Path "$root\graphify-out\parity-$Phase-$(Get-Date -Format yyyyMMdd-HHmmss-fff)" -Force).FullName
     Write-Output "Evidence=$outputDir"
     $env:APPDATA = (New-Item -ItemType Directory "$temporaryRoot\appdata").FullName
-    Invoke-Regression
+    if ($Phase -ne 'Diagnose') { Invoke-Regression } else { "Diagnostic only: $Variant" }
     Measure-Preview | Tee-Object -FilePath "$outputDir\summary.txt"
 } finally {
     $failures = @()

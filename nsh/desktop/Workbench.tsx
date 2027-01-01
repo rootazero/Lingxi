@@ -7,7 +7,7 @@ import { CandidateTextMeasurement, LibraryDialog, OwnedWindowInput } from "./nat
 import type { WorkbenchHistoryResult, WorkbenchStatistics } from "./native";
 import { Preferences } from "./Preferences";
 import { activeTheme } from "./theme";
-import { WorkbenchController } from "./workbenchController";
+import { candidateDigit, moveCandidateRow, WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
 import type {
   VoiceState,
@@ -161,7 +161,13 @@ export function Workbench(props: {
   const dictionaryUpdates = signal<DictionaryUpdateState | null>(null);
 
   const lookupFeedback = signal<{ generation: number; message: string; request?: string; polled?: boolean } | null>(null);
-  const canLookup = () => inputPreviewFocused() && snapshot().preedit.length > 0 && inputState().mode === "chinese";
+  const canLookup = () => !localView() && aiState().lookupAvailable !== false && inputPreviewFocused() && snapshot().preedit.length > 0 && inputState().mode === "chinese";
+  function lookupMessage() {
+    if (localView()) return "当前无法补查";
+    const feedback = lookupFeedback();
+    if (feedback?.generation === snapshot().generation) return feedback.message;
+    return inputPreviewFocused() && snapshot().preedit.length && !canLookup() ? "当前无法补查" : "";
+  }
   function manualLookup() {
     if (!canLookup()) return;
     const generation = snapshot().generation;
@@ -198,7 +204,7 @@ export function Workbench(props: {
 
   function releaseNativeCapture() {
     lookupFeedback.set(null);
-    highlightedAi.set(null);
+    resetGrid();
     captureGeneration += 1;
     releaseKeymap();
     captureEnabled.set(false);
@@ -280,9 +286,10 @@ export function Workbench(props: {
   function bindFallbackKeymap() {
     releaseKeymap();
     if (!inputPreviewOpen() || !inputPreviewFocused() || captureRequested() || captureEnabled()) return;
-    const unbind = keys.map((keystroke) => keymap.bind(keystroke, (event) => {
+    const unbind = keys.filter(key => key !== "ctrl+/" || canLookup()).map((keystroke) => keymap.bind(keystroke, (event) => {
       if (keystroke === "ctrl+/") { manualLookup(); return; }
       lookupFeedback.set(null);
+      if (candidateKey(keystroke)) return;
       highlightedAi.set(null);
       controller.key(event.keystroke);
       synchronize();
@@ -329,6 +336,150 @@ export function Workbench(props: {
     lastVisibleL1 = lastL1;
     visibleSupplements = supplements;
   }
+  const grid = signal<{ frame: DesktopSnapshot; expanded: boolean; navigated: boolean; firstRow: number } | null>(null);
+  const localView = () => grid()?.frame.generation === snapshot().generation ? grid() : null;
+  const expanded = () => localView()?.expanded === true;
+  const candidateFrame = () => localView()?.frame ?? snapshot();
+  let visibleIndices: number[] = [];
+  let columns = 0;
+  let firstRow = 0;
+  function resetGrid() {
+    const current = grid();
+    if (current?.expanded) host.setCandidatesExpanded?.(current.frame.generation, false);
+    grid.set(null);
+    highlightedAi.set(null);
+  }
+
+  function extendGrid(frame: DesktopSnapshot, required: number) {
+    while (frame.hasMore && frame.candidates.length < required) {
+      const start = frame.windowStart + frame.candidates.length;
+      const next = host.localCandidates?.(frame.generation, start, 40);
+      if (!next || next.generation !== frame.generation || next.windowStart !== start || !next.candidates.length) break;
+      frame = { ...frame, candidates: [...frame.candidates, ...next.candidates], hasMore: next.hasMore };
+    }
+    return frame;
+  }
+
+  let lastLocal: DesktopSnapshot | undefined;
+  let openingColumns = 0;
+  function toggleGrid(open: boolean) {
+    const current = localView();
+    const frame = candidateFrame();
+    highlightedAi.set(null);
+    lookupFeedback.set(null);
+    host.setCandidatesExpanded?.(frame.generation, open);
+    if (open) {
+      openingColumns = columns;
+      const slice = current?.frame ?? host.localCandidates?.(frame.generation, frame.windowStart, 40);
+      const retained = lastLocal?.generation === frame.generation && lastLocal.windowStart === frame.windowStart ? lastLocal : null;
+      const local = slice && slice.generation === frame.generation && slice.windowStart === frame.windowStart ? slice
+        : !aiState().promoted ? frame : retained ?? { ...frame, candidates: [], hasMore: false };
+      grid.set({ frame: local, expanded: true, firstRow: 0, navigated: current?.navigated ?? false });
+    } else if (current && (current.navigated || (columns > 0 && openingColumns !== columns))) {
+      if (!current.navigated) controller.navigateCandidates(frame.generation);
+      grid.set({ ...current, navigated: true, expanded: false, firstRow: 0 });
+    } else grid.set(null);
+    if (!open && !grid()) {
+      controller.adoptSnapshot(host.snapshot());
+      snapshot.set(controller.state.snapshot);
+    }
+    aiState.set(host.aiState());
+    focusPreviewInput();
+  }
+
+  function chooseLocal(index: number) {
+    const frame = candidateFrame();
+    if (!visibleIndices.includes(index) || frame.status === "resourceError") return;
+    highlightedAi.set(null);
+    if (localView() && host.selectLocalCandidate) {
+      controller.adoptSnapshot(host.selectLocalCandidate(frame.generation, index));
+    } else controller.select(index);
+    synchronize();
+    focusPreviewInput();
+  }
+
+  function chooseAi(word: AiWord) {
+    if (localView() || !visibleSupplements.some(item => sameAiWord(item, word))
+      || !aiState().words.some(item => sameAiWord(item, word))) return;
+    highlightedAi.set(null);
+    controller.adoptSnapshot(host.selectAi(word.token, word.generation));
+    synchronize();
+    focusPreviewInput();
+  }
+
+  function candidateKey(key: string, input?: WindowInput) {
+    if (snapshot().utilityToolbar || !candidateFrame().preedit.length) return false;
+    const text = key === "minus" ? "-" : key === "plus" ? "=" : key === "space" ? " " : key;
+    if (host.candidateTextKey && /^[0-9 =\[\]-]$/.test(text)) {
+      const resolved = host.candidateTextKey(text);
+      if (!resolved) return false;
+      key = resolved;
+    }
+    if (expanded() && !candidateFrame().candidates.length && (/^[0-9]$/.test(key) || key === "space")) {
+      if (input) host.acknowledgeCandidateInput?.(input);
+      return true;
+    }
+    if (!visibleIndices.length || !columns || candidateFrame().status === "resourceError") return false;
+    let current = localView();
+    const acknowledge = () => !input || !host.acknowledgeCandidateInput || host.acknowledgeCandidateInput(input);
+    if (/^[0-9]$/.test(key)) {
+      if (!acknowledge() || input?.repeat) return true;
+      const frame = candidateFrame();
+      const start = frame.windowStart + Math.floor((frame.highlight - frame.windowStart) / columns) * columns;
+      const targets: (number | AiWord)[] = expanded()
+        ? visibleIndices.filter(index => index >= start && index < start + columns)
+        : [...visibleIndices, ...visibleSupplements];
+      const target = candidateDigit(targets, key);
+      if (typeof target === "number") chooseLocal(target);
+      else if (target) chooseAi(target);
+      return true;
+    }
+    if (!current && settings().candidateOrientation !== "vertical" && host.localCandidates
+      && (key === "down" || key === "pagedown" || ((key === "right" || key === "tab")
+        && snapshot().highlight === lastVisibleL1 && !visibleSupplements.length))) {
+      const frame = host.localCandidates(snapshot().generation, snapshot().windowStart, 40);
+      if (frame && frame.candidates.length > columns) current = { frame, expanded: false, navigated: false, firstRow: 0 };
+    }
+    if (!current) return false;
+    if (key === "space") {
+      if (acknowledge() && !input?.repeat) chooseLocal(current.frame.highlight);
+      return true;
+    }
+    if (!["down", "up", "left", "right", "tab", "shift+tab", "pageup", "pagedown"].includes(key)) return false;
+    if (!acknowledge()) return true;
+    const delta = ["up", "left", "shift+tab", "pageup"].includes(key) ? -1 : 1;
+    const page = key.startsWith("page");
+    const step = page && current.expanded ? 5 : 1;
+    let frame = current.frame;
+    if (delta < 0 && frame.windowStart > 0 && frame.highlight - frame.windowStart < columns * step) {
+      const previous = Math.max(0, frame.windowStart - step * columns);
+      const prefix = host.localCandidates?.(frame.generation, previous, frame.windowStart - previous);
+      if (prefix && prefix.candidates.length === frame.windowStart - previous) {
+        frame = { ...frame, windowStart: previous, candidates: [...prefix.candidates, ...frame.candidates] };
+      }
+    }
+    const index = frame.highlight - frame.windowStart;
+    frame = extendGrid(frame, index + columns * (step + 5) + 1);
+    const count = frame.candidates.length;
+    const next = page || key === "up" || key === "down"
+      ? moveCandidateRow(index, columns, count, delta * Math.min(step, delta > 0
+        ? Math.floor((count - 1) / columns) - Math.floor(index / columns) : Math.floor(index / columns)))
+      : Math.min(count - 1, Math.max(0, index + delta));
+    if (next === index) return true;
+    controller.navigateCandidates(frame.generation);
+    supplementalSources.set(controller.state.supplementalSources);
+    const row = Math.floor(next / columns);
+    grid.set({ expanded: current.expanded, navigated: true,
+      firstRow: current.expanded ? Math.max(row - 4, Math.min(row, firstRow)) : 0,
+      frame: { ...frame, highlight: frame.windowStart + next } });
+    aiState.set(host.aiState());
+    return true;
+  }
+
+  effect(() => { captureEnabled(); host.setLookupAvailable?.(canLookup()); });
+  effect(() => {
+    if (settings().candidateOrientation === "vertical" && grid()) resetGrid();
+  });
   const dictionaryLibrary = signal(controller.state.dictionaryLibrary);
   const dictionaryOperation = signal(controller.state.dictionaryOperation);
   const learning = signal(controller.state.learning);
@@ -446,6 +597,8 @@ export function Workbench(props: {
     if (snapshot().status === "resourceError" && controller.state.snapshot.status !== "resourceError"
       && settingsError() === snapshot().error) settingsError.set("");
     voice.set(controller.state.voice);
+    if (!grid() && !aiState().promoted) lastLocal = snapshot();
+    if (grid() && grid()?.frame.generation !== controller.state.snapshot.generation) resetGrid();
     snapshot.set(controller.state.snapshot);
     committedText.set(controller.state.committedText);
     persistenceError.set(controller.state.persistenceError);
@@ -533,6 +686,12 @@ export function Workbench(props: {
       lookupFeedback.set(null);
     }
     const unmodified = !input.ctrl && !input.alt && !input.meta && !input.altGr;
+    if (input.phase === "focus_lost") resetGrid();
+    if (unmodified && (input.phase === "text" || input.phase === "key_down")) {
+      const key = input.phase === "text" ? (input.decodedText === " " ? "space" : input.decodedText)
+        : input.logicalKey === "Tab" && input.shift ? "shift+tab" : input.logicalKey.replace(/^Arrow/, "").toLowerCase();
+      if (!(input.shift && key !== "shift+tab") && candidateKey(key, nativeInput)) return;
+    }
     const focused = highlightedAi();
     const navigation = unmodified && input.phase === "key_down"
       && ["Tab", "ArrowLeft", "ArrowRight"].includes(input.logicalKey);
@@ -780,7 +939,7 @@ export function Workbench(props: {
       </If>
       <Preferences
         voice={voice()}
-        lookupStatus={lookupFeedback()?.generation === snapshot().generation ? lookupFeedback()?.message ?? "" : canLookup() ? "可补查当前组合。" : "请在输入预览中聚焦中文组合。"}
+        lookupStatus={lookupMessage() || (canLookup() ? "可补查当前组合。" : "请在输入预览中聚焦中文组合。")}
         onLeavePage={cancelHeldVoice}
         onRetryVoiceShortcut={() => { openInputPreview(); focusPreviewInput(); }}
         onOpenMicrophoneSettings={typeof host.openMicrophoneSettings === "function" ? () => host.openMicrophoneSettings!() : undefined}
@@ -912,7 +1071,7 @@ export function Workbench(props: {
           </View>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <Text style={{ fontSize: 13, color: theme().candidateSecondaryText }}>
-              {inputState().mode === "chinese" ? "中文" : "英文"} · {inputState().punctuationMode}
+              {inputState().mode === "chinese" ? "中文" : "英文"} · {inputState().punctuationMode === "fullwidth" ? "全角标点" : "半角标点"}
             </Text>
             <Button selected={inputState().mode === "chinese"} selectedStyle={{ backgroundColor: theme().selectionBackground }} onPress={() => setMode("chinese")}><Text style={{ fontSize: 13, color: inputState().mode === "chinese" ? theme().selectionText : theme().candidateText }}>中文</Text></Button>
             <Button selected={inputState().mode === "english"} selectedStyle={{ backgroundColor: theme().selectionBackground }} onPress={() => setMode("english")}><Text style={{ fontSize: 13, color: inputState().mode === "english" ? theme().selectionText : theme().candidateText }}>英文</Text></Button>
@@ -949,24 +1108,27 @@ export function Workbench(props: {
               preeditText={snapshot().auxiliaryActive
                 ? `${snapshot().displayPinyin || editingText(snapshot())} · ${snapshot().auxiliaryCode || "辅助码"}`
                 : snapshot().displayPinyin || editingText(snapshot())}
-              aiWords={aiState().words}
-              aiPromoted={aiState().promoted}
+              expanded={expanded()}
+              localNavigation={!!localView()}
+              firstVisibleRow={localView()?.firstRow}
+              onExpand={toggleGrid}
+              onGrid={(count, start, indices) => { columns = count; firstRow = start; visibleIndices = indices; }}
+              aiWords={localView() ? [] : aiState().words}
+              aiPromoted={!localView() && aiState().promoted}
+              addedFirst={!localView() && aiState().addedFirst}
               highlightedAi={highlightedAi()}
               onNavigation={reportCandidateNavigation}
               onFirstRow={(generation, count) => host.setAiFirstRow(generation, count)}
               onSelectAi={(token, generation) => {
-                highlightedAi.set(null);
-                controller.adoptSnapshot(host.selectAi(token, generation));
-                synchronize();
+                const word = visibleSupplements.find(item => token === item.token && generation === item.generation);
+                if (word) chooseAi(word);
               }}
-              snapshot={snapshot()}
+              snapshot={candidateFrame()}
               settings={settings()}
-              onSelect={(index) => {
-                highlightedAi.set(null);
-                controller.select(index);
-                synchronize();
-              }}
+              onSelect={chooseLocal}
               onPage={(delta) => {
+                focusPreviewInput();
+                if (candidateKey(delta < 0 ? "pageup" : "pagedown")) return;
                 highlightedAi.set(null);
                 controller.key(delta < 0 ? "pageup" : "pagedown");
                 synchronize();
@@ -1005,9 +1167,9 @@ export function Workbench(props: {
             </View>
             <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{aiState().availability}</Text>
             <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-              <Button accessibilityLabel="AI 补查" disabled={!snapshot().preedit.length || inputState().mode !== "chinese"}
+              <Button accessibilityLabel="AI 补查" disabled={!canLookup()}
                 onPress={manualLookup}><Text style={{ fontSize: 13, color: theme().candidateText }}>AI 补查</Text></Button>
-              <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{lookupFeedback()?.generation === snapshot().generation ? lookupFeedback()?.message : ""}</Text>
+              <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{lookupMessage()}</Text>
               <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{aiState().l3Status}</Text>
             </View>
             <Text style={{ fontSize: 12, color: theme().errorText }}>{aiBridgeError()}</Text>

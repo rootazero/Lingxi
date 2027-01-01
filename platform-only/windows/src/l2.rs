@@ -161,6 +161,10 @@ impl L2Adapter {
         self.overlay = None;
     }
 
+    pub(crate) fn manual_available(&self) -> bool {
+        self.enabled && self.rank_identity.is_some()
+    }
+
     pub(crate) fn enabled(&self) -> bool {
         self.enabled
     }

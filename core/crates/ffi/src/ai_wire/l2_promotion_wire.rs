@@ -182,7 +182,7 @@ fn read_stamp_header(r: &mut Reader<'_>) -> Result<StampHeader, WireError> {
 
 /// snapshot 里公开的 stamp 身份字段（完整 stamp 仍保存在 host 内部）。
 ///
-/// 解码侧的对称结构：生产只写不读，仅供 round-trip 测试与未来的 Swift 校验参照。
+/// 解码时保留快照中的 stamp 身份字段。
 #[allow(dead_code)]
 pub(crate) struct StampHeader {
     pub(crate) generation: u64,
@@ -234,7 +234,7 @@ pub(crate) fn decode_snapshot(bytes: &[u8]) -> Result<DecodedSnapshot, WireError
 }
 
 /// snapshot 的解码结果（与 host 内部类型解耦，便于独立测试）。
-/// 解码后的 snapshot（对称结构；生产只写不读）。
+/// 用于按原始 L1 下标还原本地展示顺序。
 #[allow(dead_code)]
 pub(crate) struct DecodedSnapshot {
     pub(crate) frame_generation: u64,
@@ -309,8 +309,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn snapshot_round_trips_slots_and_stamp_header() {
+    fn snapshot_fixture() -> PromotionSnapshotView {
         let stamp = ai::l2_contract::L2RequestStamp {
             schema_version: 1,
             request_id: 3,
@@ -353,13 +352,37 @@ mod tests {
             promoted_stable_id: 31,
             risk_verified: true,
         };
-        let view = PromotionSnapshotView {
+        PromotionSnapshotView {
             frame_generation: projection.frame_generation,
             display_revision: projection.display_revision,
             promoted_stable_id: projection.promoted_stable_id,
             stamp: projection.stamp.clone(),
             slots: projection.slots.clone(),
-        };
+        }
+    }
+
+    #[test]
+    fn promotion_local_indices_require_a_complete_baseline() {
+        use crate::ai_wire::promotion_local_indices;
+        let mut view = snapshot_fixture();
+        view.slots[0].target = SlotTarget::L1 { base_index: 1 };
+        view.slots[1].target = SlotTarget::L1 { base_index: 0 };
+        let bytes = encode_snapshot(&view).unwrap();
+        assert_eq!(promotion_local_indices(&bytes, 6), Some(vec![1, 0]));
+        assert_eq!(promotion_local_indices(&bytes, 7), None);
+        view.slots[0].target = SlotTarget::L1 { base_index: 0 };
+        assert_eq!(promotion_local_indices(&encode_snapshot(&view).unwrap(), 6), None);
+        view.slots[0].target = SlotTarget::L2Token { token_id: 42 };
+        assert_eq!(promotion_local_indices(&encode_snapshot(&view).unwrap(), 6), Some(vec![1]));
+        view.slots[1].target = SlotTarget::L1 { base_index: 1 };
+        assert_eq!(promotion_local_indices(&encode_snapshot(&view).unwrap(), 6), None);
+        view.slots[1].target = SlotTarget::L2Token { token_id: 41 };
+        assert_eq!(promotion_local_indices(&encode_snapshot(&view).unwrap(), 6), None);
+    }
+
+    #[test]
+    fn snapshot_round_trips_slots_and_stamp_header() {
+        let view = snapshot_fixture();
         let bytes = encode_snapshot(&view).unwrap();
         let decoded = decode_snapshot(&bytes).unwrap();
         assert_eq!(decoded.display_revision, 21);
@@ -369,7 +392,7 @@ mod tests {
             decoded.stamp.remaining_key_span,
             ByteSpan { start: 0, end: 5 }
         );
-        assert_eq!(decoded.slots, projection.slots);
+        assert_eq!(decoded.slots, view.slots);
         assert_eq!(SLOT_MIN_BYTES, 3 * U64_BYTES + 2 * U32_BYTES);
         assert_eq!(SLOT_MIN_BYTES, 32);
     }

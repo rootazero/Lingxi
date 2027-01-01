@@ -5,6 +5,20 @@ const UP: u32 = 0x101;
 const CHAR: u32 = 0x102;
 
 #[test]
+fn unavailable_manual_lookup_passes_down_and_repeat_to_host() {
+    let mut input = Normalizer { lookup_disabled: true, ..Default::default() };
+    let ctrl = Modifiers { ctrl: true, ..Default::default() };
+    let scan = 0x35 << 16;
+    assert!(!input.message(DOWN, 0xbf, scan, ctrl).0);
+    input.lookup_disabled = false;
+    assert!(!input.message(DOWN, 0xbf, scan | 1 << 30, ctrl).0);
+    assert!(!input.message(UP, 0xbf, scan, ctrl).0);
+    assert!(input.message(DOWN, 0xbf, scan, ctrl).0);
+    input.lookup_disabled = true;
+    assert!(input.message(DOWN, 0xbf, scan | 1 << 30, ctrl).0);
+}
+
+#[test]
 fn manual_lookup_matches_the_physical_slash_and_control_only() {
     let mut input = Normalizer::default();
     let ctrl = Modifiers { ctrl: true, ..Default::default() };

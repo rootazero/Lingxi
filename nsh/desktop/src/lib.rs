@@ -915,10 +915,47 @@ impl DesktopHost {
             self.host.revoke_unverified_workbench_target();
             return self.host.snapshot().into();
         }
-        match (lingxi_windows::WindowInput::try_from(input), token.parse()) {
-            (Ok(input), Ok(token)) => self.host.process_verified_l2_key(input, token, generation).into(),
+        match (lingxi_windows::WindowInput::try_from(input), ai_bridge::current_token(&self.host, &token)) {
+            (Ok(input), Some(token)) => self.host.process_verified_l2_key(input, token, generation).into(),
             _ => self.host.snapshot().into(),
         }
+    }
+
+    /// Classify decoded candidate shortcuts with the host's current input rules.
+    pub fn candidate_text_key(&self, text: String) -> Option<String> {
+        self.host.candidate_text_key(&text)
+    }
+
+    /// Consume the captured event identity when the visible grid handles the key itself.
+    pub fn acknowledge_candidate_input(&mut self, input: window_input::WindowInputObject) -> bool {
+        let verified = window_input::verified_workbench_target(Some(&input));
+        if !verified { self.host.revoke_unverified_workbench_target(); }
+        verified
+    }
+
+    /// Keep shortcut interception consistent with the focused preview.
+    pub fn set_lookup_available(&self, available: bool) {
+        window_input::set_lookup_available(available && self.host.manual_l2_available());
+    }
+
+    /// Retire the previous presentation's candidate identities.
+    pub fn set_candidates_expanded(&mut self, generation: u64, expanded: bool) {
+        self.host.set_candidates_expanded(generation, expanded);
+    }
+
+    /// Freeze late L2 updates after explicit local navigation.
+    pub fn navigate_candidates(&mut self, generation: u64) {
+        self.host.navigate_candidates(generation);
+    }
+
+    /// Read an owned, generation-checked slice in original local order.
+    pub fn local_candidates(&self, generation: u64, start: u32, limit: u32) -> Option<DesktopSnapshotObject> {
+        self.host.local_candidates(generation, start, limit).map(Into::into)
+    }
+
+    /// Select a visible local item, resolving its current display slot at commit time.
+    pub fn select_local_candidate(&mut self, generation: u64, index: u32) -> DesktopSnapshotObject {
+        self.host.select_local_candidate(generation, index, window_input::verified_workbench_target(None)).into()
     }
 
     /// Returns the native mode and effective punctuation policy.
@@ -942,7 +979,7 @@ impl DesktopHost {
 
     /// Returns an owned snapshot of the last valid frame.
     pub fn snapshot(&mut self) -> DesktopSnapshotObject {
-        self.host.snapshot().into()
+        self.host.preview_snapshot().into()
     }
 
     /// Applies runtime settings and persists them atomically.
@@ -1041,9 +1078,11 @@ impl DesktopHost {
         if models { cloud_models_endpoint(&endpoint) } else { cloud_completion_endpoint(&endpoint) }
             .unwrap_or_default()
     }
+    /// Checks the explicitly requested provider endpoint without saving the draft.
     pub async fn check_cloud(this: Instance<Self>, input: ai_bridge::CloudCheckInput) -> ai_bridge::CloudCheckResult {
         ai_bridge::check_cloud(this, input).await
     }
+    /// Cancels the outstanding endpoint check and retires its result.
     pub fn cancel_cloud_check(&mut self) {
         ai_bridge::cancel_check(self);
     }
@@ -1123,7 +1162,7 @@ impl DesktopHost {
     /// Selects the current native L2 token once, never a client L1 index.
     pub fn select_ai(&mut self, token: String, generation: u64) -> DesktopSnapshotObject {
         self.revalidate_workbench_target();
-        if let Ok(token) = token.parse() {
+        if let Some(token) = ai_bridge::current_token(&self.host, &token) {
             let _ = self.host.select_l2_candidate(token, generation);
         }
         self.host.snapshot().into()

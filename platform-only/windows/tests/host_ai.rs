@@ -469,3 +469,17 @@ fn slot_change_invalidates_pending_requests_and_reports_unavailable_runtime() {
     assert_ne!(active.ai_admission_identity().config_revision, before.config_revision);
     assert_eq!(cancellations.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn press_expand_collapse_release() {
+    let dir = TestDir::new();
+    let mut active = host(dir.store());
+    let generation = active.snapshot().generation;
+    let before = active.candidate_view_epoch();
+    active.set_candidates_expanded(generation, true);
+    assert_eq!(active.manual_l2().unwrap(), ffi::ai_abi::LX_AI_L2_UNAVAILABLE);
+    active.set_candidates_expanded(generation, false);
+    assert_ne!(before, active.candidate_view_epoch());
+    assert!(active.select_l2_candidate(42, generation).is_err());
+    assert!(active.output_snapshot().text.is_empty());
+}

@@ -66,6 +66,7 @@ type ControlledCaptureProps = {
 };
 
 let failAutomatic: (() => void) | undefined;
+const manualRequests = signal(0);
 const followUps = signal(0);
 let finishManual: (() => void) | undefined;
 let poll: (() => void) | undefined;
@@ -116,8 +117,8 @@ function ControlledCapture(props: ControlledCaptureProps) {
   }
   if (host.params.injectLookup === true) {
     const emit = (phase: WindowInput["phase"], repeat = false, logicalKey = "Slash") => props.onInput({
-      input: { session: props.session, input: { phase, logicalKey, decodedText: phase === "text" ? " " : "",
-        ctrl: phase !== "focus_lost" && phase !== "text" && logicalKey !== "Tab",
+      input: { session: props.session, input: { phase, logicalKey, decodedText: phase === "text" ? logicalKey : "",
+        ctrl: phase !== "focus_lost" && phase !== "text" && logicalKey !== "Tab" && !logicalKey.startsWith("Arrow"),
         shift: false, alt: false, meta: false, capsLock: false, altGr: false, repeat } },
     });
     return <View>
@@ -130,6 +131,14 @@ function ControlledCapture(props: ControlledCaptureProps) {
         <Button onPress={() => failAutomatic?.()}><Text>fail-auto</Text></Button>
         <Button onPress={() => emit("key_down", false, "Tab")}><Text>next-word</Text></Button>
         <Button onPress={() => emit("text", false, " ")}><Text>confirm-word</Text></Button>
+        <If when={host.params.grid === true}>
+          <Button onPress={() => emit("text", false, "0")}><Text>digit0</Text></Button>
+          <Button onPress={() => emit("text", false, "8")}><Text>digit8</Text></Button>
+          <Button onPress={() => emit("text", false, "9")}><Text>digit9</Text></Button>
+          <Button onPress={() => emit("key_down", false, "ArrowDown")}><Text>row-down</Text></Button>
+          <Button onPress={() => emit("key_down", false, "ArrowUp")}><Text>row-up</Text></Button>
+        </If>
+        <Text>{`manualRequests ${manualRequests()}`}</Text>
         <Text>{`follow-ups ${followUps()}`}</Text>
         <Button onPress={() => finishManual?.()}><Text>finish</Text></Button>
         <Button onPress={() => { fixtureAi.lookupOutcome = "unavailable"; fixtureAi.l2Status = "L2：请求中"; }}><Text>invalidate</Text></Button>
@@ -144,6 +153,9 @@ const controlledCapture = ControlledCapture as unknown as typeof OwnedWindowInpu
 const candidates = ["你好", "你号", "尼好", "尼号", "拟好", "泥蒿", "倪好", "妮好", "您", "逆差"].map((text) => ({
   text, keySpan: 2, kind: 0, source: 0, flags: 0,
 }));
+if (host.params.longGrid) {
+  for (let i = 11; i <= 42; i++) candidates.push({ ...candidates[0], text: `完整候选文本第${i}项` });
+}
 const distinctPreedit = host.params.distinctPreedit === true;
 const rawPreedit = host.params.rawPreedit === true;
 let frame: DesktopSnapshot = {
@@ -299,6 +311,10 @@ function fixtureCloudTarget(endpoint: string) {
   return base + (query.length ? "?" + query.join("?") : "");
 }
 let fixtureAi: AiState = { lookupRequest: "", lookupOutcome: "", availability: "fixture AI 未联网", cloudTarget: fixtureCloudTarget(aiPreferencesState.cloudEndpoint), l2Status: "", l3Status: "", rewriteStatus: "", promoted: false, words: host.params.aiWords ? [{ text: "妮你", token: "42", generation: frame.generation }, ...(host.params.twoAiWords ? [{ text: "你妮", token: "43", generation: frame.generation }] : [])] : [], preview: null };
+if (host.params.addedFirst) {
+  frame = { ...frame, candidates: [{ ...candidates[0], text: "新增" }, ...frame.candidates] };
+  fixtureAi = { ...fixtureAi, promoted: true, addedFirst: true };
+}
 const fixtureAiState = () => {
   if (fixtureAi.preview && previewRevision !== outputRevision) fixtureAi = { ...fixtureAi, preview: null, rewriteStatus: "预览已失效；请重新请求" };
   return { ...fixtureAi };
@@ -383,6 +399,12 @@ const auxiliaryBindings: Partial<WorkbenchHost> = {
 };
 
 let resolveCloudCheck: (() => void) | undefined;
+function applySourcesAfterKey() {
+  if (typeof host.params.sourceAfterKey === "object" && host.params.sourceAfterKey !== null) {
+    sourceState = host.params.sourceAfterKey as SupplementalSources;
+  }
+}
+
 const fakeHost: WorkbenchHost = {
   workbenchStatistics: () => {
     if (!host.params.zeroStatistics) return null;
@@ -454,6 +476,7 @@ const fakeHost: WorkbenchHost = {
     return fixtureAiState();
   },
   beginManualL2: () => {
+    manualRequests.update(count => count + 1);
     if (host.params.controlLookup === "unavailable") return 0;
     const reused = fixtureAi.lookupOutcome === "pending";
     fixtureAi.lookupRequest = "91";
@@ -589,10 +612,9 @@ const fakeHost: WorkbenchHost = {
     pendingCommit = "";
     return commit;
   },
+  navigateCandidates: applySourcesAfterKey,
   processKey: (key) => {
-    if (typeof host.params.sourceAfterKey === "object" && host.params.sourceAfterKey !== null) {
-      sourceState = host.params.sourceAfterKey as SupplementalSources;
-    }
+    applySourcesAfterKey();
     if (host.params.observeKeys === true) processKeyCount.update((count) => count + 1);
     if (key.ctrl || key.alt) return { ...frame };
     if (key.key === "=" || key.key === "]" || key.key === "PageDown") {
@@ -638,6 +660,10 @@ const fakeHost: WorkbenchHost = {
     }
     return { ...frame };
   },
+  localCandidates: (generation, start, limit) => host.params.sliceFailure || generation !== frame.generation ? null : {
+    ...frame, windowStart: start, candidates: candidates.slice(start, start + limit), hasMore: start + limit < candidates.length,
+  },
+  selectLocalCandidate: (generation, index) => generation === frame.generation ? commitFrame(candidates[index].text) : frame,
   select: (index) => commitFrame(frame.candidates[index - frame.windowStart]?.text ?? ""),
   processInput: (input) => {
     if (input.phase === "key_up" || (input.phase === "key_down" && !input.decodedText && input.logicalKey === "Unidentified")) return { ...frame };

@@ -36,13 +36,13 @@ test("native Workbench preview selects a supplement without renumbering original
   const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 820, height: 720,
     host: { params: { aiWords: true, twoAiWords: true, width: 398 } } });
   try {
-    await app.waitFor("候选 1 你好");
-    expect(app.shows("候选 2 你号")).toBe(true);
-    expect(app.shows("AI 候选 妮你")).toBe(true);
-    expect(app.shows("AI 候选 你妮")).toBe(true);
-    await app.press("AI 候选 妮你");
+    await app.waitFor("第 1 项 · 快捷键 1 · 你好");
+    expect(app.shows("第 2 项 · 快捷键 2 · 你号")).toBe(true);
+    expect(app.shows("id:candidate-ai-1")).toBe(true);
+    expect(app.shows("id:candidate-ai-2")).toBe(true);
+    await app.press("id:candidate-ai-1");
     await app.waitFor("已提交：妮你");
-    expect(app.shows("AI 候选 妮你")).toBe(false);
+    expect(app.shows("id:candidate-ai-1")).toBe(false);
   } finally {
     app.dispose();
   }
@@ -145,12 +145,12 @@ test("owned Workbench keyboard reaches both supplement slots and returns to L1",
       throw error;
     }
     await app.press("展开更多候选");
-    await app.waitFor("候选 8 妮好");
-    expect(app.shows("AI 候选 妮你")).toBe(false);
-    expect(app.shows("AI 候选 你妮")).toBe(false);
+    await app.waitFor("第 8 项 · 妮好");
+    expect(app.shows("id:candidate-ai-1")).toBe(false);
+    expect(app.shows("id:candidate-ai-2")).toBe(false);
     await app.press("收起候选");
     await app.press("拼音输入框");
-    const aiBackground = (word: string) => app.viewStyle(`AI 候选 ${word}`)?.backgroundColor;
+    const aiBackground = (word: string) => app.viewStyle(word === "妮你" ? "id:candidate-ai-1" : "id:candidate-ai-2")?.backgroundColor;
     const idle = aiBackground("妮你");
     expect(idle).toBeTruthy();
     // Native measurement can replace the estimate during initial keystrokes.
@@ -171,7 +171,7 @@ test("owned Workbench keyboard reaches both supplement slots and returns to L1",
     await app.keyboard.press("Tab");
     await app.keyboard.press("space");
     await app.waitFor("已提交：你妮");
-    expect(app.shows("AI 候选 你妮")).toBe(false);
+    expect(app.shows("id:candidate-ai-2")).toBe(false);
   } finally {
     app.dispose();
   }
@@ -190,7 +190,7 @@ test("native L1 history and Core statistics require an owned foreground target",
     await app.waitFor("拼音输入框");
     await app.press("拼音输入框");
     for (const letter of "nihao") await app.keyboard.press(letter);
-    await app.waitFor("候选 1 你好");
+    await app.waitFor("第 1 项 · 快捷键 1 · 你好");
     await app.keyboard.press("space");
     await app.waitFor("已提交：你好");
     const fallback = app.texts().some((text) => text.includes("已回退到基础 L1 输入"));

@@ -14,10 +14,16 @@ export function CandidateView(props: {
   preeditText: string;
   availablePanelWidth?: number;
   onSelect: (index: number) => void;
+  expanded?: boolean;
+  localNavigation?: boolean;
+  onExpand?: (expanded: boolean) => void;
+  firstVisibleRow?: number;
+  onGrid?: (columns: number, firstRow: number, indices: number[]) => void;
   onPage: (delta: number) => void;
   replacementSlots?: number;
   aiWords?: AiWord[];
   aiPromoted?: boolean;
+  addedFirst?: boolean;
   highlightedAi?: AiWord | null;
   onNavigation?: (lastL1: number, supplements: AiWord[]) => void;
   onSelectAi?: (token: string, generation: number) => void;
@@ -26,7 +32,12 @@ export function CandidateView(props: {
   const theme = computed(activeTheme);
   const horizontal = computed(() => props.settings.candidateOrientation !== "vertical");
   const generation = computed(() => props.snapshot.generation);
-  const expanded = linkedSignal(() => { generation(); horizontal(); return false; });
+  const localExpanded = linkedSignal(() => { generation(); horizontal(); return false; });
+  const expanded = () => horizontal() && (props.expanded ?? localExpanded());
+  function toggle() {
+    if (props.onExpand) props.onExpand(!expanded());
+    else localExpanded.update(value => !value);
+  }
   const options = () => ({
     orientation: horizontal() ? "horizontal" as const : "vertical" as const,
     pageSize: props.settings.pageSize,
@@ -40,21 +51,25 @@ export function CandidateView(props: {
       ? `${candidate.text} · ${candidate.auxiliaryAnnotation}`
       : candidate.text;
   };
+  const extra = () => props.addedFirst && !expanded() && props.snapshot.windowStart === 0 ? 1 : 0;
   const baseItems = computed(() => props.snapshot.candidates.map((candidate, offset) => ({
     absoluteIndex: props.snapshot.windowStart + offset,
     measuredWidth: measureCandidateText(candidateLabel(candidate)),
     highlighted: props.snapshot.windowStart + offset === props.snapshot.highlight,
-  })));
+  })).slice(extra()));
   // The native L2 slot baseline never includes AI text or local expansion state.
   const baseline = computed(() => layoutCandidates({ ...options(), expanded: false, items: baseItems() }));
   const words = () => !expanded() && props.snapshot.windowStart === 0
     ? (props.aiWords ?? []).filter(word => word.generation === props.snapshot.generation)
       .slice(0, props.replacementSlots === 1 ? 1 : 2) : [];
-  const l1Layout = computed(() => expanded()
+  const l1Layout = computed(() => expanded() || props.localNavigation
     ? layoutCandidates({ ...options(), expanded: true, items: baseItems() }) : baseline());
+  const columns = () => horizontal() ? baseline().rows[0]?.cells.length ?? 0 : baseline().rows.length;
+  const activeRow = () => expanded() || props.localNavigation ? Math.floor((props.snapshot.highlight - props.snapshot.windowStart) / Math.max(columns(), 1)) : 0;
+  const firstRow = () => expanded() ? Math.max(0, activeRow() - 4, Math.min(props.firstVisibleRow ?? 0, activeRow())) : activeRow();
   const layout = computed(() => appendCandidateSupplements({
     baseline: l1Layout(),
-    supplements: words().map((word, index) => ({ absoluteIndex: -index - 1, measuredWidth: measureCandidateText(word.text) })),
+    supplements: words().map((word, index) => ({ absoluteIndex: -index - 1, measuredWidth: measureCandidateText(word.text) + 16 })),
     orientation: options().orientation,
     expanded: expanded(),
     maxPanelWidth: props.availablePanelWidth ?? l1Layout().panelWidth,
@@ -62,22 +77,41 @@ export function CandidateView(props: {
   }));
   const displayedRows = computed(() => {
     const ai = words();
-    const { rows, supplementRow } = layout();
-    return (supplementRow ? [...rows, supplementRow] : rows).map(row => ({
+    const { rows: initial, supplementRow, expandedRows } = layout();
+    const rows = expandedRows?.slice(firstRow(), firstRow() + (expanded() ? 5 : 1)) ?? initial;
+    const promoted = extra() ? [{ cells: [{ absoluteIndex: 0, itemIndex: 0,
+      availableTextWidth: Math.min(measureCandidateText(candidateLabel(props.snapshot.candidates[0])) + 16,
+        layout().panelWidth - candidateMetrics.contentInsets.left - candidateMetrics.contentInsets.right - CANDIDATE_CELL_RESERVED_WIDTH - candidateMetrics.tailControlWidth) }] }] : [];
+    const visible = [...promoted, ...rows];
+    let position = 0;
+    return (supplementRow ? [...visible, supplementRow] : visible).map(row => ({
       standaloneAi: row === supplementRow,
-      cells: row.cells.map(cell => ({ ...cell, word: cell.absoluteIndex < 0 ? ai[-cell.absoluteIndex - 1] : undefined })),
+      cells: row.cells.map((cell, column) => ({ ...cell,
+        number: expanded() ? (firstRow() + rows.indexOf(row) === activeRow() ? column + 1 : 0) : ++position,
+        word: cell.absoluteIndex < 0 ? ai[-cell.absoluteIndex - 1] : undefined })),
     }));
   });
-  const canExpand = () => horizontal() && (expanded() || (baseline().rows[0]?.cells.length ?? 0) < baseItems().length);
+  const canExpand = () => horizontal() && (expanded() || (props.onExpand && props.snapshot.hasMore) || (baseline().rows[0]?.cells.length ?? 0) < baseItems().length);
   effect(() => {
     if (props.snapshot.windowStart === 0) props.onFirstRow?.(props.snapshot.generation,
       horizontal() ? baseline().rows[0]?.cells.length ?? 0 : baseline().rows.length);
   });
   const visibleSupplements = computed(() => displayedRows().flatMap(row => row.cells.flatMap(cell => cell.word ? [cell.word] : [])));
   effect(() => {
-    const last = l1Layout().rows.at(-1)?.cells.at(-1)?.absoluteIndex ?? -1;
+    const indices = displayedRows().flatMap(row => row.cells.filter(cell => !cell.word).map(cell => cell.absoluteIndex));
+    props.onGrid?.(columns(), firstRow(), indices);
+    const last = indices.at(-1) ?? -1;
     props.onNavigation?.(last, visibleSupplements());
   });
+  function accessibilityLabel(cell: { absoluteIndex: number; number: number; word?: AiWord }) {
+    const offset = cell.absoluteIndex - props.snapshot.windowStart;
+    const label = cell.word?.text ?? candidateLabel(props.snapshot.candidates[offset]);
+    const prefix = !expanded() && props.aiPromoted && cell.absoluteIndex === 0 ? "AI 推荐 · " : "";
+    if (!props.onGrid) return cell.word ? `AI 候选 ${label}` : `${prefix}候选 ${offset + 1} ${label}`;
+    const shortcut = cell.number > 0 && cell.number <= 10 ? `快捷键 ${cell.number % 10} · ` : "";
+    const ordinal = expanded() ? cell.absoluteIndex + 1 : cell.number;
+    return `${cell.word ? "AI 候选 · " : prefix}第 ${ordinal} 项 · ${shortcut}${label}`;
+  }
   const isFocusedAi = (word: AiWord) => props.highlightedAi?.token === word.token
     && props.highlightedAi.generation === word.generation;
   const selected = (index: number, word?: AiWord) => word
@@ -86,7 +120,10 @@ export function CandidateView(props: {
     backgroundColor: theme().panelBackground });
   const matchesNothing = () => props.snapshot.candidates.length === 0
     && props.snapshot.auxiliaryActive === true && Boolean(props.snapshot.auxiliaryCode);
-  return <><If when={matchesNothing()}>
+  return <><If when={expanded() && !baseItems().length}>
+    <Text>当前无法展开候选</Text>
+    <Button accessibilityLabel="收起候选" onPress={toggle}><Text>收起候选</Text></Button>
+  </If><If when={matchesNothing()}>
     <View testID="candidate-notice" style={{ flexDirection: "column", gap: 2,
       paddingTop: candidateMetrics.contentInsets.top, paddingBottom: candidateMetrics.contentInsets.bottom,
       paddingLeft: candidateMetrics.contentInsets.left, paddingRight: candidateMetrics.contentInsets.right,
@@ -105,11 +142,11 @@ export function CandidateView(props: {
             <Text style={{ numberOfLines: 1, fontSize: 13, color: theme().candidateText }}>{props.preeditText}</Text>
           </View>
         </If>
-        <Button accessibilityLabel="上一页" disabled={props.snapshot.windowStart <= 0} onPress={() => props.onPage(-1)}
+        <Button accessibilityLabel="上一页" disabled={activeRow() === 0 && props.snapshot.windowStart <= 0} onPress={() => props.onPage(-1)}
           style={controlStyle()} focusStyle={{ borderColor: theme().focusRing, borderWidth: 2 }}>
           <Text style={{ color: theme().pageControlText }}>‹</Text>
         </Button>
-        <Button accessibilityLabel="下一页" disabled={!props.snapshot.hasMore} onPress={() => props.onPage(1)}
+        <Button accessibilityLabel="下一页" disabled={!props.snapshot.hasMore && (!(expanded() || props.onExpand) || (activeRow() + 1) * columns() >= baseItems().length)} onPress={() => props.onPage(1)}
           style={controlStyle()} focusStyle={{ borderColor: theme().focusRing, borderWidth: 2 }}>
           <Text style={{ color: theme().pageControlText }}>›</Text>
         </Button>
@@ -117,14 +154,14 @@ export function CandidateView(props: {
       <Each of={displayedRows()} key="index">{(row, rowIndex) =>
         <View testID={row().standaloneAi ? "candidate-supplements" : undefined}
           style={{ flexDirection: "row", alignItems: "center", gap: HORIZONTAL_CELL_SPACING, minHeight: candidateMetrics.rowHeight }}>
-          <Each of={row().cells} key={cell => cell.word ? `ai:${cell.word.generation}:${cell.word.token}` : `l1:${cell.absoluteIndex}`}>{cell =>
-            <Button accessibilityLabel={cell().word ? `AI 候选 ${cell().word?.text}`
-                : `${!expanded() && props.aiPromoted && cell().absoluteIndex === 0 ? "AI 推荐 · " : ""}候选 ${cell().absoluteIndex - props.snapshot.windowStart + 1} ${candidateLabel(props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart])}`}
+          <Each of={row().cells} key={cell => cell.word ? `ai:${cell.word.generation}:${cell.word.token}` : `l1:${generation()}:${expanded()}:${cell.absoluteIndex}`}>{cell =>
+            <Button accessibilityLabel={accessibilityLabel(cell())}
+              testID={cell().word ? `candidate-ai-${-cell().absoluteIndex}` : undefined}
               selected={selected(cell().absoluteIndex, cell().word)}
               onPress={() => {
                 const { absoluteIndex, word } = cell();
                 if (absoluteIndex < 0) {
-                  if (word && words().some(current => current.token === word.token && current.generation === word.generation)) {
+                  if (word && visibleSupplements().some(current => current.token === word.token && current.generation === word.generation)) {
                     props.onSelectAi?.(word.token, word.generation);
                   }
                 } else {
@@ -137,9 +174,10 @@ export function CandidateView(props: {
               <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                 <Text style={{ width: 10, fontSize: candidateMetrics.numberFontSize,
                   color: selected(cell().absoluteIndex, cell().word) ? theme().selectionText : theme().candidateSecondaryText }}>
-                  {cell().absoluteIndex < 0 ? "✦" : cell().absoluteIndex - props.snapshot.windowStart + 1}
+                  {cell().number > 0 && cell().number <= 10 ? String(cell().number % 10) : ""}
                 </Text>
-                <Text style={{ numberOfLines: 1, maxWidth: cell().availableTextWidth, fontSize: candidateMetrics.candidateFontSize,
+                <If when={cell().word}><Text style={{ fontSize: 11, color: theme().candidateSecondaryText }}>✦</Text></If>
+                <Text style={{ numberOfLines: 1, maxWidth: Math.max(1, cell().availableTextWidth - (cell().word ? 16 : 0)), fontSize: candidateMetrics.candidateFontSize,
                   color: selected(cell().absoluteIndex, cell().word) ? theme().selectionText : theme().candidateText }}>
                   {!expanded() && props.aiPromoted && cell().absoluteIndex === 0 ? "✦ " : ""}{cell().word?.text ?? candidateLabel(props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart])}
                 </Text>
@@ -149,11 +187,11 @@ export function CandidateView(props: {
           <If when={rowIndex() === 0 && canExpand()}>
             <View role="button" accessibilityLabel={expanded() ? "收起候选" : "展开更多候选"} accessibilityState={{ expanded: expanded() }}
               captureKeys={["Enter", "Space"]} onKeyDown={event => {
-                if (!event.repeat && (event.key === "Enter" || event.key === " ")) expanded.update(value => !value);
-              }} onAccessibilityAction={event => { if (event.actionName === "activate") expanded.update(value => !value); }}
+                if (!event.repeat && (event.key === "Enter" || event.key === " ")) toggle();
+              }} onAccessibilityAction={event => { if (event.actionName === "activate") toggle(); }}
               style={{ ...controlStyle(), marginLeft: "auto", alignItems: "center", justifyContent: "center" }}
               focusStyle={{ borderColor: theme().focusRing, borderWidth: 2 }}
-              onPress={() => expanded.update(value => !value)}><Text style={{ color: theme().pageControlText }}>{expanded() ? "⌃" : "⌄"}</Text></View>
+              onPress={() => toggle()}><Text style={{ color: theme().pageControlText }}>{expanded() ? "⌃" : "⌄"}</Text></View>
           </If>
         </View>
       }</Each>

@@ -41,6 +41,11 @@ function aiSettingsDraft(preferences: AiPreferences): AiSettingsDraft {
 import { voiceStatus } from "./voiceStatus";
 import type { DictionaryResourceAction, DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
 
+function normalizeSelectionThreshold(settings: DesktopSettings): DesktopSettings {
+  const value = settings.selectionThreshold;
+  return Number.isInteger(value) && value >= 0 && value <= 4 ? settings : { ...settings, selectionThreshold: 2 };
+}
+
 function editingText(snapshot: DesktopSnapshot): string {
   const kind = snapshot.preedit.some((item) => item.kind === 2) ? 2 : 1;
   return snapshot.preedit.filter((item) => item.kind === kind).map((item) => item.text).join("") || snapshot.rawInput;
@@ -88,7 +93,7 @@ export function Workbench(props: {
   libraryDialog?: typeof LibraryDialog;
 }) {
   const host = props.host;
-  const settings = signal(props.settings);
+  const settings = signal(normalizeSelectionThreshold(props.settings));
   const aiPreferences = signal<AiPreferences>(host.aiPreferences());
   const aiDraft = signal<AiSettingsDraft>(aiSettingsDraft(aiPreferences()));
   const checkResult = signal<CloudCheckResult>({ models: [], message: "" });
@@ -601,7 +606,7 @@ export function Workbench(props: {
   function applySettings(next: DesktopSettings) {
     invalidatePickerContext();
     const result = host.applySettings(next);
-    settings.set(result.settings);
+    settings.set(normalizeSelectionThreshold(result.settings));
     controller.adoptSnapshot(result.snapshot);
     synchronize();
     settingsError.set(result.persistenceError);
@@ -613,7 +618,7 @@ export function Workbench(props: {
     cancelCloudCheck();
     invalidatePickerContext();
     const result = host.reloadConfig();
-    settings.set(result.settings);
+    settings.set(normalizeSelectionThreshold(result.settings));
     controller.adoptSnapshot(result.snapshot);
     const ai = host.aiPreferences();
     aiPreferences.set(ai);

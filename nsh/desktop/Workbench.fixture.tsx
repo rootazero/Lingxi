@@ -748,7 +748,7 @@ let actualSettings: DesktopSettings = {
   jianpinEnabled: true,
   fuzzyMask: 0,
   pageSize: 8,
-  selectionThreshold: 1,
+  selectionThreshold: 2,
   learningPaused: true,
   englishCandidatesEnabled: sourceState.english.enabled,
   emojiCandidatesEnabled: sourceState.emoji.enabled,
@@ -756,6 +756,8 @@ let actualSettings: DesktopSettings = {
   candidateHorizontalWidth: typeof host.params.width === "number" ? host.params.width : 398,
   showPinyinInCandidates: true,
 };
+
+if (host.params.missingThreshold === true) delete (actualSettings as Partial<DesktopSettings>).selectionThreshold;
 
 const ready = signal(false);
 if (host.params.auxiliaryTables === true) Object.assign(fakeHost, auxiliaryBindings);

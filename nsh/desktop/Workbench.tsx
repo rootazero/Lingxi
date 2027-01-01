@@ -1,3 +1,4 @@
+import type { KeyEvent } from "nsh";
 import { computed, cleanup, effect, keymap, signal, Scroll, Text, untracked, View } from "nsh";
 import { Button, Input, MenuBar, TitleBar } from "nsh/base";
 import { currentWindow, Menu, Window } from "nsh/desktop";
@@ -160,8 +161,9 @@ export function Workbench(props: {
   const dictionaryUpdates = signal<DictionaryUpdateState | null>(null);
 
   const lookupFeedback = signal<{ generation: number; message: string; request?: string; polled?: boolean } | null>(null);
+  const canLookup = () => inputPreviewFocused() && snapshot().preedit.length > 0 && inputState().mode === "chinese";
   function manualLookup() {
-    if (!inputPreviewFocused() || !snapshot().preedit.length || inputState().mode !== "chinese") return;
+    if (!canLookup()) return;
     const generation = snapshot().generation;
     let action: number | null;
     try { action = host.beginManualL2(generation); }
@@ -204,6 +206,42 @@ export function Workbench(props: {
     controller.focusLost();
   }
 
+  const voiceShortcut = () => settings().voice?.windowsPreviewKey === "F9" ? "F9" : "F8";
+  const shortcutFeedback = signal("");
+  let heldVoiceKey = "";
+  function cancelHeldVoice() {
+    if (!heldVoiceKey) return;
+    heldVoiceKey = "";
+    controller.cancelVoice();
+    shortcutFeedback.set("按住说话已取消，请重新按键。");
+    if (alive) synchronize(false);
+  }
+  function pressVoiceKey(event: KeyEvent) {
+    if (event.key !== voiceShortcut() || event.repeat || heldVoiceKey || event.isComposing) return;
+    if (Object.values(event.modifiers).some(Boolean) || keys.includes(event.key.toLowerCase())) {
+      shortcutFeedback.set("快捷键冲突，请单独按下语音快捷键或改用手动录音。");
+      return;
+    }
+    if (settings().voice?.enabled === false || settings().privacyMode) {
+      shortcutFeedback.set("语音输入已关闭或处于隐私模式。");
+      return;
+    }
+    if (voice().ticket || ["preparing", "capturing", "finalizing"].includes(voice().stage)) {
+      shortcutFeedback.set("请先结束当前录音或处理语音预览。");
+      return;
+    }
+    shortcutFeedback.set("");
+    heldVoiceKey = event.key;
+    void controller.startVoice(() => { if (alive) synchronize(false); });
+  }
+  function releaseVoiceKey(event: KeyEvent) {
+    if (!heldVoiceKey || event.key !== heldVoiceKey) return;
+    if (event.cancelled || event.key !== voiceShortcut()) { cancelHeldVoice(); return; }
+    heldVoiceKey = "";
+    controller.finishVoice();
+    synchronize(false);
+  }
+
   function focusPreviewInput() {
     focusCompositionInput();
     // An explicit click can arrive after Win32 has completed a foreground change
@@ -212,6 +250,7 @@ export function Workbench(props: {
   }
 
   function setPreviewFocused(focused: boolean) {
+    if (!focused) cancelHeldVoice();
     if (inputPreviewFocused() === focused) return false;
     inputPreviewFocused.set(focused);
     if (focused) requestNativeCapture();
@@ -724,6 +763,9 @@ export function Workbench(props: {
       </If>
       <Preferences
         voice={voice()}
+        lookupStatus={lookupFeedback()?.generation === snapshot().generation ? lookupFeedback()?.message ?? "" : canLookup() ? "可补查当前组合。" : "请在输入预览中聚焦中文组合。"}
+        onLeavePage={cancelHeldVoice}
+        onRetryVoiceShortcut={() => { openInputPreview(); focusPreviewInput(); }}
         onOpenMicrophoneSettings={typeof host.openMicrophoneSettings === "function" ? () => host.openMicrophoneSettings!() : undefined}
         settings={settings()}
         aiPreferences={aiPreferences()}
@@ -830,6 +872,7 @@ export function Workbench(props: {
             />
           </If>
           <View
+            captureKeys={[voiceShortcut()]} onKeyDown={pressVoiceKey} onKeyUp={releaseVoiceKey} onFocusOut={cancelHeldVoice}
             onPress={focusPreviewInput}
             focusWithinStyle={{ borderColor: theme().selectionBackground }}
             style={{ minHeight: 42, justifyContent: "center", borderWidth: 1, borderColor: theme().divider, paddingHorizontal: 10 }}
@@ -918,6 +961,13 @@ export function Workbench(props: {
               <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>{voice().availability}</Text>
               <Text style={{ fontSize: 12, color: theme().candidateSecondaryText }}>录音状态：{voiceStatus(voice())}</Text>
               <Text style={{ fontSize: 12, color: theme().errorText }}>{voice().error}</Text>
+              <View focusable accessibilityLabel="按住说话" captureKeys={[voiceShortcut()]}
+                onKeyDown={pressVoiceKey} onKeyUp={releaseVoiceKey} onFocusOut={cancelHeldVoice}
+                style={{ minHeight: 24, justifyContent: "center", borderWidth: 1, borderColor: theme().divider, paddingHorizontal: 8 }}
+                focusStyle={{ borderColor: theme().focusRing }}>
+                <Text style={{ fontSize: 13, color: theme().candidateText }}>按住 {voiceShortcut()} 说话，松开结束</Text>
+              </View>
+              <If when={shortcutFeedback()}><Text style={{ color: theme().errorText }}>{shortcutFeedback()}</Text></If>
               <Button accessibilityLabel="开始本地语音" disabled={settings().voice?.enabled === false || settings().privacyMode === true || ["preparing", "capturing", "finalizing"].includes(voice().stage) || Boolean(voice().ticket)} onPress={() => { void controller.startVoice(() => { if (alive) synchronize(false); }); }}>
                 <Text style={{ fontSize: 13, color: theme().candidateText }}>开始本地语音</Text>
               </Button>

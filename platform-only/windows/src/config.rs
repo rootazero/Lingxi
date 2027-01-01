@@ -245,6 +245,9 @@ impl DesktopConfig {
         }
         self.candidate_horizontal_width = self.candidate_horizontal_width.clamp(280, 800);
         self.workbench_history.normalize();
+        if !matches!(self.voice.windows_preview_key.as_str(), "F8" | "F9") {
+            self.voice.windows_preview_key = "F8".into();
+        }
         if ![10_000, 15_000, 20_000, 30_000].contains(&self.voice.overlay_dismiss_ms) {
             self.voice.overlay_dismiss_ms = 15_000;
         }

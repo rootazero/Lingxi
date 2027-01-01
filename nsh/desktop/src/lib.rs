@@ -411,6 +411,7 @@ pub struct AuxiliarySettingsObject {
 pub struct VoicePreferencesObject {
     pub enabled: bool,
     pub overlay_dismiss_ms: u32,
+    pub windows_preview_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, JsObject)]
@@ -1420,6 +1421,7 @@ impl From<DesktopConfigObject> for DesktopConfig {
             voice: config.voice.map_or_else(Default::default, |voice| lingxi_windows::VoicePreferences {
                 enabled: voice.enabled,
                 overlay_dismiss_ms: voice.overlay_dismiss_ms,
+                windows_preview_key: voice.windows_preview_key.unwrap_or_else(|| "F8".into()),
                 extra: Default::default(),
             }),
             auxiliary: config.auxiliary.map_or_else(Default::default, |auxiliary| lingxi_windows::AuxiliarySettings {
@@ -1470,6 +1472,7 @@ impl From<DesktopConfig> for DesktopConfigObject {
             voice: Some(VoicePreferencesObject {
                 enabled: config.voice.enabled,
                 overlay_dismiss_ms: config.voice.overlay_dismiss_ms,
+                windows_preview_key: Some(config.voice.windows_preview_key),
             }),
             auxiliary: Some(AuxiliarySettingsObject {
                 enabled: config.auxiliary.enabled,

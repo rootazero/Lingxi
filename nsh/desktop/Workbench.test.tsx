@@ -273,7 +273,7 @@ test("real Workbench renders prerecorded input, candidates, commit, paging and s
 
   await app.press("设置");
   await app.press("设置分类：中文输入");
-  expect(app.texts()).toContain("输入方案：quanpin");
+  expect(app.texts()).toContain("输入方案：全拼");
   await app.press("设置分类：候选窗口");
   expect(app.texts()).toContain("8 个");
   await app.keyboard.press("ctrl+shift+p");

@@ -373,6 +373,12 @@ const auxiliaryBindings: Partial<WorkbenchHost> = {
 
 let resolveCloudCheck: (() => void) | undefined;
 const fakeHost: WorkbenchHost = {
+  workbenchStatistics: () => {
+    if (!host.params.zeroStatistics) return null;
+    const empty = { hanzi: 0, chineseWords: 0, englishWords: 0, commits: 0 };
+    return { today: empty, recent7Days: empty, total: empty, activeDays: 0, firstDay: 0,
+      seen: 0, familiar: 0, committed: 0, used: 0, newThisWeek: 0, levels: [] };
+  },
   openMicrophoneSettings: () => ({
     opened: false,
     error: "测试：Windows 麦克风设置不可用",

@@ -520,7 +520,7 @@ test("DesktopHost round-trips every public settings field through apply, setting
     workbenchDisableLearning: true,
     workbenchDisableHistory: true,
     workbenchHistory: { enabled: true, ttlDays: 60, maxRecords: 500, maxMib: 5 },
-    voice: { enabled: false, overlayDismissMs: 20_000 },
+    voice: { enabled: false, overlayDismissMs: 20_000, windowsPreviewKey: "F9" },
     auxiliary: { enabled: true, trigger: "=", showAnnotations: true, keepEmpty: false },
     learningPaused: true,
     englishCandidatesEnabled: false,

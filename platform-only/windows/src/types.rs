@@ -205,13 +205,14 @@ impl Default for AuxiliarySettings {
 pub struct VoicePreferences {
     pub enabled: bool,
     pub overlay_dismiss_ms: u32,
+    pub windows_preview_key: String,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
 
 impl Default for VoicePreferences {
     fn default() -> Self {
-        Self { enabled: true, overlay_dismiss_ms: 15_000, extra: BTreeMap::new() }
+        Self { enabled: true, overlay_dismiss_ms: 15_000, windows_preview_key: "F8".into(), extra: BTreeMap::new() }
     }
 }
 

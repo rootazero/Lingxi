@@ -262,7 +262,7 @@ export type DictionaryOperationResult = DictionaryOperationStatus & {
   snapshot: DesktopSnapshot;
   entry?: DictionaryEntry | null;
 };
-export type VoicePreferences = { enabled: boolean; overlayDismissMs: number };
+export type VoicePreferences = { enabled: boolean; overlayDismissMs: number; windowsPreviewKey?: string | null };
 export type WorkbenchHistorySettings = { enabled: boolean; ttlDays: number; maxRecords: number; maxMib: number };
 export type WorkbenchHistoryResult = { recordCount: number; byteCount: number; error: string };
 

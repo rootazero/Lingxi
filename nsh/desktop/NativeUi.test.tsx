@@ -67,12 +67,12 @@ test("native preferences smoke keeps ten pages and scheme choices usable", async
     await app.press("设置分类：中文输入");
     await app.press("输入方式：全拼");
     await app.press("应用输入设置");
-    expect(app.texts()).toContain("输入方案：quanpin");
+    expect(app.texts()).toContain("输入方案：全拼");
     await app.press("输入方式：双拼");
-    await app.press("小鹤双拼 · xiaohe");
-    expect(app.texts()).toContain("输入方案：quanpin");
+    await app.press("小鹤双拼");
+    expect(app.texts()).toContain("输入方案：全拼");
     await app.press("应用输入设置");
-    expect(app.texts()).toContain("输入方案：xiaohe");
+    expect(app.texts()).toContain("输入方案：小鹤双拼");
     await app.keyboard.press("Escape");
   }
   app.dispose();
@@ -88,7 +88,7 @@ test("native preferences reveals only its isolated configuration in Explorer", a
     await app.waitFor("无法打开位置：配置文件不存在");
     await app.press("设置分类：中文输入");
     await app.press("输入方式：双拼");
-    await app.press("小鹤双拼 · xiaohe");
+    await app.press("小鹤双拼");
     await app.press("应用输入设置");
     await app.waitFor("输入设置已应用并保存。");
     await app.press("设置分类：高级");

@@ -36,3 +36,21 @@ test("voice Workbench shows native permission/model errors without inserting", a
   expect(app.texts()).toContain("已提交：—");
   expect(app.texts()).toContain("编码：nihao");
 });
+
+test("preview F8 releases into an unconfirmed preview", async () => {
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 700 });
+  await app.press("拼音输入框");
+  await app.keyboard.press("F8");
+  expect(app.texts()).toContain("语音最终预览：本地最终文本");
+  expect(app.texts()).toContain("已提交：—");
+  app.dispose();
+});
+
+test("modified voice shortcut reports conflict without starting capture", async () => {
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", host: { params: { observeVoice: true }, handlers: { persist: null } } });
+  await app.press("拼音输入框");
+  await app.keyboard.press("shift+F8");
+  expect(app.texts().join(" ")).toContain("快捷键冲突");
+  expect(JSON.stringify(app.host.posts())).not.toContain('"voiceOperation":"start"');
+  app.dispose();
+});

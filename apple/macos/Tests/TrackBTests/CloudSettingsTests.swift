@@ -575,11 +575,13 @@ final class CloudL2SettingsTests: XCTestCase {
         h.localL2.holdExactCandidate()
         defer { h.localL2.releaseCandidate() }
         h.type("shihaizhe")
-        XCTAssertTrue(try h.coordinator.manualLookup())
         h.wake()
         await h.settle { h.localL2.requests.count == 1 }
         h.localL2.releaseCandidate()
         await h.settle { h.bridge.l2Deliveries > 0 }
+        XCTAssertTrue(h.panel.l2Supplements.isEmpty)
+        XCTAssertTrue(try h.coordinator.manualLookup())
+        XCTAssertEqual(h.localL2.requests.count, 1)
         XCTAssertEqual(h.panel.l2Supplements.first?.text, "施害者")
         let accepted = try XCTUnwrap(h.coordinator.currentL2Config)
         settings.l3AutoSentenceCorrection = false
@@ -670,7 +672,6 @@ final class CloudL2SettingsTests: XCTestCase {
         h.localL2.holdExactCandidate()
         defer { h.localL2.releaseCandidate() }
         h.type("shihaizhe")
-        XCTAssertTrue(try h.coordinator.manualLookup())
         h.wake()
         await h.settle { h.localL2.requests.count == 1 }
         XCTAssertEqual(h.localL2.requests.first?.payload.context?.segments.map(\.text), ["你"])
@@ -681,6 +682,9 @@ final class CloudL2SettingsTests: XCTestCase {
         h.localL2.releaseCandidate()
         await h.settle { h.bridge.l2Deliveries > 0 }
         XCTAssertEqual(h.bridge.l2Deliveries, 1)
+        XCTAssertTrue(h.panel.l2Supplements.isEmpty)
+        XCTAssertTrue(try h.coordinator.manualLookup())
+        XCTAssertEqual(h.localL2.requests.count, 1)
         XCTAssertEqual(h.panel.l2Supplements.first?.text, "施害者")
         try toggleVoice()
         XCTAssertTrue(try voice.load().enabled)

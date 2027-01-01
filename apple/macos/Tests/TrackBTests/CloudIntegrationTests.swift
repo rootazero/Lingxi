@@ -690,13 +690,18 @@ final class CloudL2IntegrationTests: XCTestCase {
         XCTAssertLessThanOrEqual(baseLayout.size.width, 280)
         XCTAssertTrue(h.panel.l2Supplements.isEmpty)
         XCTAssertEqual(cloudHostStubProtocol.recorded.count, 0)
-        // This row already has numbered candidates on later pages. Only manual lookup can expose a new word.
-        XCTAssertTrue(try lookup(h))
+        if manual { XCTAssertTrue(try lookup(h)) }
         h.wake()
         await h.settle { h.bridge.l2Deliveries == 1 }
         XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1, "Debounce must dispatch one controlled provider request")
         XCTAssertEqual(h.bridge.l2Deliveries, 1, "Dispatch alone does not prove provider reply delivery")
         XCTAssertEqual(h.bridge.l2DeliveryErrors, [], "L2 provider result must decode through real FFI")
+        if !manual {
+            XCTAssertTrue(h.panel.l2Supplements.isEmpty, "Automatic results cannot take a full numbered row")
+            XCTAssertEqual(h.panel.currentFrame?.candidates, l1.candidates)
+            XCTAssertTrue(try lookup(h))
+            XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1, "Manual lookup reuses the verified reply")
+        }
         let requests = h.bridge.batches.flatMap(\.effects).compactMap { effect -> AIL2Request? in
             if case let .l2Request(_, _, _, request) = effect { return request }; return nil
         }

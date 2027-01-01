@@ -29,7 +29,9 @@ thread_local! {
 }
 // DT_END_ELLIPSIS inserts three periods, not U+2026.
 const END_ELLIPSIS: [u16; 3] = [b'.' as u16; 3];
-const SUPPLEMENT_MARK: u16 = '✦' as u16;
+fn supplement_label(number: usize) -> Vec<u16> {
+    format!("{} ✦", number % 10).encode_utf16().collect()
+}
 
 struct PopupItem {
     ordinal: Vec<u16>,
@@ -167,6 +169,11 @@ impl CandidatePopup {
 
     pub(crate) fn view(&self) -> Option<Rc<CandidateView>> {
         self.state.view.borrow().clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_window(&self) -> HWND {
+        self.state.hwnd.get()
     }
 
     #[cfg(test)]
@@ -347,11 +354,23 @@ impl CandidatePopup {
             };
             // A failed optional measurement falls back to the already built L1 frame.
             if !supplements.is_empty() {
-                if let Ok(measured) = measure.prepared.measure_supplements(hwnd, supplements) {
+                if let Ok(measured) = measure.prepared.measure_supplements(
+                    hwnd,
+                    supplements,
+                    view.active_numbers.len(),
+                ) {
                     view.attach_supplements(measured);
                 }
             }
+            if view.selected_index() == view.selection.index {
+                view.selection.supplement = None;
+            }
             if let Some(overlay) = &view.supplements {
+                if view.selection.supplement.is_some() {
+                    for item in &mut frame.items {
+                        item.selected = false;
+                    }
+                }
                 frame.layout.bounds = overlay.layout.bounds;
                 frame
                     .layout
@@ -359,10 +378,12 @@ impl CandidatePopup {
                     .extend(overlay.layout.cells.iter().cloned());
                 frame
                     .items
-                    .extend(overlay.candidates.iter().map(|candidate| PopupItem {
-                        ordinal: vec![SUPPLEMENT_MARK],
-                        word: candidate.text.encode_utf16().collect(),
-                        selected: false,
+                    .extend(overlay.candidates.iter().enumerate().map(|(i, candidate)| {
+                        PopupItem {
+                            ordinal: supplement_label(view.active_numbers.len() + 1 + i),
+                            word: candidate.text.encode_utf16().collect(),
+                            selected: Some(candidate.token) == view.selection.supplement,
+                        }
                     }));
             }
             if notice {
@@ -931,14 +952,14 @@ fn candidate_popup_prepares_all_measures_and_reserves_hidden_ordinals() {
     assert_eq!(prepared.measures.len(), 3);
     assert!(prepared.measures[0].word_width > prepared.measures[1].word_width);
     let rows = prepared.pack(800).unwrap();
-    assert_eq!(rows.rows(), &[0..1, 1..3]);
+    assert_eq!(rows.rows(), &[0..1, 1..2, 2..3]);
     let layout = || layout_measured_candidate_popup(&rows, 0..3, anchor, work).unwrap();
     let first_row = prepared.frame(layout(), 0..1, 0).unwrap().unwrap();
-    let second_row = prepared.frame(layout(), 1..3, 2).unwrap().unwrap();
+    let second_row = prepared.frame(layout(), 2..3, 2).unwrap().unwrap();
     assert_eq!(second_row.items[0].word, popup_word(&draft, 0, "同"));
     assert!(second_row.items[0].ordinal.is_empty());
-    assert_eq!(second_row.items[1].ordinal, vec![b'1' as u16]);
-    assert_eq!(second_row.items[2].ordinal, vec![b'2' as u16]);
+    assert!(second_row.items[1].ordinal.is_empty());
+    assert_eq!(second_row.items[2].ordinal, vec![b'1' as u16]);
     assert!(second_row.items[2].selected);
     assert!(!second_row.items[1].selected);
     for (first, second) in first_row.layout.cells.iter().zip(&second_row.layout.cells) {
@@ -1294,38 +1315,31 @@ impl PreparedL1Popup {
         &self,
         hwnd: HWND,
         supplements: &[SupplementCandidate],
+        count: usize,
     ) -> Result<Vec<(SupplementCandidate, CellMeasure)>> {
-        if let Some(native) = &self.native {
-            let ordinal = native.size(&[SUPPLEMENT_MARK], true)?;
-            return supplements
-                .iter()
-                .take(2)
-                .map(|candidate| {
-                    let word =
-                        native.size(&candidate.text.encode_utf16().collect::<Vec<_>>(), false)?;
-                    Ok((candidate.clone(), cell_measure(ordinal, word)))
-                })
-                .collect();
-        }
         let dc = MeasureDc::new(hwnd)?;
-        let marker = [SUPPLEMENT_MARK];
-        let ordinal = measure_text(
-            dc.1,
-            &self.fonts.ordinal,
-            std::iter::once(marker.as_slice()),
-        )?
-        .pop()
-        .ok_or(E_FAIL)?;
-        let candidates = supplements.iter().take(2);
-        let words: Vec<Vec<u16>> = candidates
-            .clone()
-            .map(|candidate| candidate.text.encode_utf16().collect())
-            .collect();
-        let sizes = measure_text(dc.1, &self.fonts.word, words.iter().map(Vec::as_slice))?;
-        Ok(candidates
-            .cloned()
-            .zip(sizes.into_iter().map(|word| cell_measure(ordinal, word)))
-            .collect())
+        supplements
+            .iter()
+            .take(2)
+            .enumerate()
+            .map(|(i, candidate)| {
+                let label = supplement_label(count + i + 1);
+                let text: Vec<_> = candidate.text.encode_utf16().collect();
+                let (ordinal, word) = if let Some(native) = &self.native {
+                    (native.size(&label, true)?, native.size(&text, false)?)
+                } else {
+                    (
+                        measure_text(dc.1, &self.fonts.ordinal, std::iter::once(label.as_slice()))?
+                            .pop()
+                            .ok_or(E_FAIL)?,
+                        measure_text(dc.1, &self.fonts.word, std::iter::once(text.as_slice()))?
+                            .pop()
+                            .ok_or(E_FAIL)?,
+                    )
+                };
+                Ok((candidate.clone(), cell_measure(ordinal, word)))
+            })
+            .collect()
     }
 
     pub(crate) fn pack(&self, work_width_px: i32) -> Option<L1Rows> {
@@ -1892,6 +1906,7 @@ fn candidate_popup_dispatches_on_the_apartment_and_cancels_a_retired_hit() {
     let selection = Selection {
         index: 1,
         expanded: false,
+        ..Default::default()
     };
     let view = |id| Rc::new(measured_view(id, &draft, selection, 96, 800, 600));
     let stale = CandidateHit {
@@ -1908,7 +1923,7 @@ fn candidate_popup_dispatches_on_the_apartment_and_cancels_a_retired_hit() {
     assert_eq!(popup.state.reflow_timer.get(), reflow);
     let fresh = CandidateHit {
         view_id: 11,
-        action: CandidateHitAction::Select(2),
+        action: CandidateHitAction::Select(1),
     };
     popup.set_test_view(view(11));
     popup.state.queue_hit(fresh);
@@ -1969,6 +1984,7 @@ fn candidate_popup_native_accessible_name_numbers_only_the_active_row() {
         Selection {
             index: 2,
             expanded: true,
+            ..Default::default()
         },
         96,
         800,
@@ -2001,13 +2017,14 @@ fn candidate_popup_native_accessible_name_numbers_only_the_active_row() {
         unsafe { accessible.get_accName(&VARIANT::from(0i32)) }
             .unwrap()
             .to_string(),
-        "首词，1 同，2 同，收起候选"
+        "同，1 同，收起候选"
     );
 }
 
 #[cfg(test)]
 #[test]
 fn candidate_popup_shows_starred_supplements_and_retires_their_hit_tokens() {
+    let _foreground = crate::TEST_FOREGROUND.read().unwrap_or_else(|e| e.into_inner());
     use crate::{candidate_view::CandidateHitAction, keys_tests::candidate_draft};
 
     let owner = unsafe { GetForegroundWindow() };
@@ -2051,10 +2068,12 @@ fn candidate_popup_shows_starred_supplements_and_retires_their_hit_tokens() {
         2,
         &[
             SupplementCandidate {
+                local_count: 2,
                 token: 40,
                 text: "原词".into(),
             },
             SupplementCandidate {
+                local_count: 2,
                 token: 41,
                 text: "补词".into(),
             },
@@ -2077,7 +2096,7 @@ fn candidate_popup_shows_starred_supplements_and_retires_their_hit_tokens() {
     let len = unsafe { GetWindowTextW(hwnd, &mut title) };
     assert_eq!(
         String::from_utf16_lossy(&title[..len as usize]),
-        "1 原词，2 次词，✦ 补词"
+        "1 原词，2 次词，3 ✦ 补词"
     );
 
     let retired = publish(3, &[]);
@@ -2091,12 +2110,14 @@ fn candidate_popup_shows_starred_supplements_and_retires_their_hit_tokens() {
         .present(
             &Rc::new(expanded),
             &[SupplementCandidate {
+                local_count: 2,
                 token: 42,
                 text: "补充词".into(),
             }],
             Selection {
                 index: 0,
                 expanded: true,
+                ..Default::default()
             },
             anchor,
             work,
@@ -2107,17 +2128,12 @@ fn candidate_popup_shows_starred_supplements_and_retires_their_hit_tokens() {
         .unwrap();
     let frame = popup.state.frame.borrow().clone().unwrap();
     let mut frame = frame.borrow_mut();
-    let supplement = popup
-        .view()
-        .unwrap()
-        .supplements
-        .as_ref()
-        .unwrap()
-        .layout
-        .cells[0]
-        .bounds;
-    assert!(frame.dividers().next().unwrap().bottom <= supplement.top);
-    assert!(frame.dividers().all(|line| line.bottom <= supplement.top));
+    assert!(popup.view().unwrap().supplements.is_none());
+    assert!(frame.dividers().next().is_some());
+    assert!(frame
+        .items
+        .iter()
+        .all(|item| !item.ordinal.contains(&('✦' as u16))));
     let first = frame.layout.cells[0].bounds;
     let second = frame
         .layout
@@ -2154,6 +2170,7 @@ fn candidate_popup_shows_starred_supplements_and_retires_their_hit_tokens() {
 #[cfg(test)]
 #[test]
 fn candidate_popup_revocation_hides_native_panel_and_clears_name_before_reflow() {
+    let _foreground = crate::TEST_FOREGROUND.read().unwrap_or_else(|e| e.into_inner());
     use crate::keys_tests::candidate_draft;
 
     struct TitleDelivery<'a> {
@@ -2300,6 +2317,7 @@ fn candidate_popup_revocation_hides_native_panel_and_clears_name_before_reflow()
 #[cfg(test)]
 #[test]
 fn candidate_popup_title_never_paints_over_the_candidates() {
+    let _foreground = crate::TEST_FOREGROUND.read().unwrap_or_else(|e| e.into_inner());
     use crate::keys_tests::candidate_draft;
 
     let popup = CandidatePopup::new(unsafe { GetForegroundWindow() }, |_| {}).unwrap();
@@ -2364,6 +2382,7 @@ fn candidate_popup_title_never_paints_over_the_candidates() {
 #[cfg(test)]
 #[test]
 fn candidate_popup_says_when_a_code_matches_nothing_without_offering_a_choice() {
+    let _foreground = crate::TEST_FOREGROUND.read().unwrap_or_else(|e| e.into_inner());
     use crate::{keys_tests::candidate_draft, l1::Segment};
 
     let popup = CandidatePopup::new(unsafe { GetForegroundWindow() }, |_| {}).unwrap();

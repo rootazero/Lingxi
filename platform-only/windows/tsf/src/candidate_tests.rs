@@ -32,6 +32,7 @@ fn variable_page_keys_click_and_com_share_the_same_view() {
     let selected = Selection {
         index: 1,
         expanded: false,
+        ..Default::default()
     };
     let view = Rc::new(measured_view(10, &draft, selected, 96, 800, 600));
     list.popup.set_test_view(view.clone());
@@ -43,10 +44,10 @@ fn variable_page_keys_click_and_com_share_the_same_view() {
             .action
     };
     assert_eq!(target(Key::Number(1)), Some(1));
-    assert_eq!(target(Key::Number(2)), Some(2));
+    assert_eq!(target(Key::Number(2)), None);
     assert_eq!(target(Key::Number(3)), None);
     assert_eq!(click(0), CandidateHitAction::Select(1));
-    assert_eq!(click(1), CandidateHitAction::Select(2));
+    assert_eq!(view.layout.popup.cells.len(), 1);
     assert!(view.hit_test(0, 0).is_none());
     unsafe {
         assert_eq!(com.GetCount().unwrap(), 6);
@@ -56,8 +57,8 @@ fn variable_page_keys_click_and_com_share_the_same_view() {
         let mut count = 0;
         let mut starts = [0; 3];
         com.GetPageIndex(&mut starts, &mut count).unwrap();
-        assert_eq!(count, 5);
-        assert_eq!(starts, [0, 1, 3]);
+        assert_eq!(count, 6);
+        assert_eq!(starts, [0, 1, 2]);
     }
     let expanded = Rc::new(measured_view(
         11,
@@ -65,6 +66,7 @@ fn variable_page_keys_click_and_com_share_the_same_view() {
         Selection {
             index: 2,
             expanded: true,
+            ..Default::default()
         },
         96,
         800,
@@ -79,8 +81,8 @@ fn variable_page_keys_click_and_com_share_the_same_view() {
             .action,
         CandidateHitAction::Select(0)
     );
-    assert_eq!(expanded.number_target(1), Some(1));
-    assert_eq!(expanded.number_target(2), Some(2));
+    assert_eq!(expanded.number_target(1), Some(2));
+    assert_eq!(expanded.number_target(2), None);
     assert_eq!(expanded.number_target(3), None);
     unsafe {
         assert_eq!(com.GetSelection().unwrap(), 2);
@@ -99,15 +101,16 @@ fn stale_click_and_reflow_cannot_commit_a_different_candidate() {
     let selected = Selection {
         index: 2,
         expanded: false,
+        ..Default::default()
     };
     let old = measured_view(20, &draft, selected, 96, 800, 600);
     let left = &old.layout.popup.cells[0].bounds;
     let stale = old.hit_test(left.left, left.top).unwrap();
-    assert_eq!(old.validate_hit(stale), Some(CandidateHitAction::Select(1)));
+    assert_eq!(old.validate_hit(stale), Some(CandidateHitAction::Select(2)));
     let reflowed = measured_view(21, &draft, selected, 144, 200, 600);
     assert_eq!(reflowed.selection.index, 2);
     assert_eq!(reflowed.number_target(1), Some(2));
-    assert_ne!(old.page_starts(), reflowed.page_starts());
+    assert_ne!(old.layout.popup.bounds, reflowed.layout.popup.bounds);
     assert_eq!(reflowed.validate_hit(stale), None);
     let left = &reflowed.layout.popup.cells[0].bounds;
     let fresh = reflowed.hit_test(left.left, left.top).unwrap();
@@ -115,4 +118,150 @@ fn stale_click_and_reflow_cannot_commit_a_different_candidate() {
         reflowed.validate_hit(fresh),
         Some(CandidateHitAction::Select(2))
     );
+}
+
+#[test]
+fn dpi_grid_retains_first_row() {
+    use crate::candidate_layout::{pack_l1_rows, CellMeasure, Presentation};
+    use windows::Win32::Foundation::RECT;
+    let draft = Rc::new(candidate_draft());
+    for dpi in [96, 120, 144, 192] {
+        let scale = |v: i32| v * dpi / 96;
+        let measures = [36, 40, 38, 500, 30, 50].map(|w| CellMeasure {
+            word_width: scale(w),
+            ordinal_width: scale(9),
+            height: scale(20),
+        });
+        let rows = Rc::new(
+            pack_l1_rows(
+                &measures,
+                1800,
+                dpi as u32,
+                Presentation::default(),
+                3,
+                scale(10),
+            )
+            .unwrap(),
+        );
+        let work = RECT {
+            right: 1800,
+            bottom: 900,
+            ..Default::default()
+        };
+        let anchor = RECT {
+            left: 1790,
+            right: 1791,
+            ..Default::default()
+        };
+        let view = |expanded| {
+            CandidateView::new(
+                1,
+                draft.clone(),
+                rows.clone(),
+                Selection {
+                    index: 2,
+                    expanded,
+                    ..Default::default()
+                },
+                anchor,
+                work,
+            )
+            .unwrap()
+        };
+        let single = view(false);
+        let grid = view(true);
+        assert_eq!(grid.layout.popup.bounds.right, 1800);
+        for (i, cell) in grid.layout.popup.cells.iter().enumerate() {
+            let first = single.layout.popup.cells[i % 3].bounds;
+            assert!(
+                cell.bounds.left.abs_diff(first.left) <= 1
+                    && cell.bounds.right.abs_diff(first.right) <= 1
+            );
+        }
+        assert_eq!(grid.navigate(Key::Down).unwrap().index, 5);
+    }
+}
+
+#[test]
+fn stale_release_is_rejected() {
+    use crate::candidate_layout::CellMeasure;
+    use crate::candidate_view::SupplementCandidate;
+    let draft = Rc::new(candidate_draft());
+    let make = |id, expanded| {
+        let mut view = measured_view(
+            id,
+            &draft,
+            Selection {
+                index: 0,
+                expanded,
+                ..Default::default()
+            },
+            96,
+            800,
+            600,
+        );
+        view.attach_supplements(vec![(
+            SupplementCandidate {
+                token: id,
+                local_count: 1,
+                text: "拟".into(),
+            },
+            CellMeasure {
+                ordinal_width: 20,
+                word_width: 30,
+                height: 20,
+            },
+        )]);
+        view
+    };
+    let first = make(10, false);
+    let cell = first.supplements.as_ref().unwrap().layout.cells[0].bounds;
+    let old = first.hit_test(cell.left, cell.top).unwrap();
+    assert!(make(11, true).supplements.is_none());
+    assert!(make(12, false).validate_hit(old).is_none());
+}
+
+#[test]
+fn expanded_scroll_moves_one_row_and_clamps_short_tail() {
+    use crate::candidate_layout::{pack_l1_rows, CellMeasure, Presentation};
+    use windows::Win32::Foundation::RECT;
+    let mut draft = candidate_draft();
+    draft.candidates = (0..17).map(|i| i.to_string()).collect();
+    let draft = Rc::new(draft);
+    let measured: Vec<_> = (0..17)
+        .map(|_| CellMeasure {
+            word_width: 20,
+            ordinal_width: 8,
+            height: 20,
+        })
+        .collect();
+    let rows = Rc::new(pack_l1_rows(&measured, 800, 96, Presentation::default(), 3, 10).unwrap());
+    let view = |selection| {
+        CandidateView::new(
+            4,
+            draft.clone(),
+            rows.clone(),
+            selection,
+            RECT::default(),
+            RECT {
+                right: 800,
+                bottom: 500,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let mut grid = view(Selection {
+        expanded: true,
+        index: 2,
+        ..Default::default()
+    });
+    for index in [5, 8, 11, 14, 16] {
+        grid = view(grid.navigate(Key::Down).unwrap());
+        assert_eq!(grid.selection.index, index);
+    }
+    assert_eq!(grid.layout.page, 3..17);
+    assert_eq!(grid.number_target(2), Some(16));
+    assert_eq!(grid.number_target(3), None);
+    assert_eq!(view(grid.navigate(Key::Up).unwrap()).layout.page, 3..17);
 }

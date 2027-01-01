@@ -1728,6 +1728,7 @@ impl WindowsHost {
         #[cfg(windows)]
         self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
         self.ai_preferences.replacement_slots = slots;
+        self.refresh_offline_publication();
         self.ai_config_revision = revision;
         self.output.revoke_proof();
         let was_open = self.ai_admission_open;
@@ -1789,6 +1790,9 @@ impl WindowsHost {
         store.save_ai(&next).map_err(|error| {
             save_failed(self, format!("AI settings were not saved: {error}"))
         })?;
+        if self.ai_preferences.replacement_slots != next.replacement_slots {
+            self.refresh_offline_publication();
+        }
         self.ai_preferences = next;
         self.ai_config_revision = next_config_revision;
         if let Some(engine) = self.engine.as_mut() {

@@ -57,24 +57,31 @@ impl ITfCandidateListUIElement_Impl for List_Impl {
         Ok(self.document.clone())
     }
     fn GetCount(&self) -> Result<u32> {
-        Ok(self
-            .popup
-            .view()
-            .map_or(0, |view| view.draft.candidates.len() as u32))
+        Ok(self.popup.view().map_or(0, |view| {
+            (view.draft.candidates.len()
+                + view.supplements.as_ref().map_or(0, |o| o.candidates.len())) as u32
+        }))
     }
     fn GetSelection(&self) -> Result<u32> {
         self.popup
             .view()
-            .map(|view| view.selection.index as u32)
+            .map(|view| view.selected_index() as u32)
             .ok_or_else(|| E_FAIL.into())
     }
     fn GetString(&self, index: u32) -> Result<BSTR> {
-        self.popup
-            .view()
-            .ok_or(E_INVALIDARG)?
-            .draft
+        let view = self.popup.view().ok_or(E_INVALIDARG)?;
+        let mut index = index as usize;
+        if let Some(overlay) = &view.supplements {
+            if let Some(offset) = index.checked_sub(view.active_numbers.end) {
+                if let Some(candidate) = overlay.candidates.get(offset) {
+                    return Ok(BSTR::from(candidate.text.as_str()));
+                }
+                index -= overlay.candidates.len();
+            }
+        }
+        view.draft
             .candidates
-            .get(index as usize)
+            .get(index)
             .map(|text| BSTR::from(text.as_str()))
             .ok_or_else(|| E_INVALIDARG.into())
     }
@@ -222,6 +229,11 @@ impl Candidates {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_window(&self) -> HWND {
+        self.list.popup.test_window()
+    }
+
+    #[cfg(test)]
     pub(crate) fn set_test_view(&self, view: Rc<CandidateView>) {
         self.list.popup.set_test_view(view);
     }
@@ -233,12 +245,14 @@ impl Candidates {
     pub fn show(
         &self,
         draft: &Rc<Draft>,
+        supplements: &[crate::candidate_view::SupplementCandidate],
         selection: Selection,
         bounds: RECT,
         next_id: impl Fn() -> u64,
         current: impl Fn() -> bool,
     ) -> Result<()> {
-        let result = self.update_and_present(draft, selection, bounds, next_id, &current);
+        let result =
+            self.update_and_present(draft, supplements, selection, bounds, next_id, &current);
         if result.is_err() && current() {
             self.unavailable();
         }
@@ -261,6 +275,7 @@ impl Candidates {
     fn update_and_present(
         &self,
         draft: &Rc<Draft>,
+        supplements: &[crate::candidate_view::SupplementCandidate],
         selection: Selection,
         bounds: RECT,
         next_id: impl Fn() -> u64,
@@ -291,7 +306,7 @@ impl Candidates {
             "Layout failed reason=present",
             self.list.popup.present(
                 draft,
-                &[],
+                supplements,
                 selection,
                 bounds,
                 info.rcWork,

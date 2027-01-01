@@ -378,3 +378,17 @@ fn activation_and_key_rejections_report_only_the_stage_and_reason() {
         );
     });
 }
+
+// The unregistered test process has a TSF host client ID, not an installed TIP ID.
+#[cfg(test)]
+pub(crate) fn candidate_test_sink(runtime: Rc<Runtime>) -> ITfKeyEventSink {
+    Processor {
+        active: Cell::new(true),
+        runtime: RefCell::new(Some(runtime)),
+        sinks: RefCell::new(None),
+        button: RefCell::new(None),
+        foreground: Cell::new(false),
+        _object: Object::new(),
+    }
+    .into()
+}

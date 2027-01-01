@@ -245,13 +245,17 @@ impl RenderedText {
             dpi,
             renderer,
         };
-        let marker = [super::SUPPLEMENT_MARK];
+        let markers: Vec<_> = if supplements.is_empty() {
+            vec![]
+        } else {
+            (1..=10).map(super::supplement_label).collect()
+        };
         for text in ordinals
             .iter()
             .map(Vec::as_slice)
             .chain((!header.is_empty()).then_some(header))
             .chain((!header.is_empty()).then_some(super::END_ELLIPSIS.as_slice()))
-            .chain((!supplements.is_empty()).then_some(marker.as_slice()))
+            .chain(markers.iter().map(Vec::as_slice))
         {
             measured.ordinals.insert(
                 text.to_vec(),
@@ -711,6 +715,7 @@ mod tests {
 
     #[test]
     fn native_failures_republish_visible_gdi_then_rebuild_or_lock() {
+        let _foreground = crate::TEST_FOREGROUND.read().unwrap_or_else(|e| e.into_inner());
         for failure in [
             Failure::Factory,
             Failure::Font,
@@ -797,6 +802,7 @@ mod tests {
 
     #[test]
     fn asynchronous_device_loss_revokes_before_gdi_reflow() {
+        let _foreground = crate::TEST_FOREGROUND.read().unwrap_or_else(|e| e.into_inner());
         let popup = CandidatePopup::new(unsafe { GetForegroundWindow() }, |_| {}).unwrap();
         publish(&popup, 1);
         let state = &popup.state;
@@ -839,6 +845,7 @@ mod tests {
 
     #[test]
     fn repaint_reentry_retires_text_hits_and_name() {
+        let _foreground = crate::TEST_FOREGROUND.read().unwrap_or_else(|e| e.into_inner());
         let popup = CandidatePopup::new(unsafe { GetForegroundWindow() }, |_| {}).unwrap();
         publish(&popup, 1);
         let state = &popup.state;

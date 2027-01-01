@@ -12,7 +12,7 @@ pub enum OfflinePublication {
     Failed,
 }
 
-fn options(config: &DesktopConfig) -> OfflineOptions {
+fn options(config: &DesktopConfig, l2_replacement_slots: u8) -> OfflineOptions {
     OfflineOptions {
         scheme: match config.input_scheme.as_str() {
             "xiaohe" => InputScheme::Xiaohe,
@@ -50,6 +50,7 @@ fn options(config: &DesktopConfig) -> OfflineOptions {
             crate::types::PagingKeys::ArrowsOnly => PagingKeys::ArrowsOnly,
         },
         page_size: config.page_size,
+        l2_replacement_slots,
         show_pinyin: config.show_pinyin_in_candidates,
         candidate_orientation: if config.candidate_orientation == "vertical" {
             CandidateOrientation::Vertical
@@ -85,7 +86,9 @@ pub(crate) fn reconcile(
     };
     let library = DictionaryLibrary::open(store, resources).map_err(|error| error.to_string())?;
     let resources = library.offline_resources()?;
-    let options = options(&config);
+    // A malformed AI section cannot prevent an offline L1 publication.
+    let slots = store.load_ai().map_or(2, |ai| ai.replacement_slots);
+    let options = options(&config, slots);
     let previous = publisher.current().map_err(|error| error.to_string())?;
     if let Some(current) = previous.as_ref().filter(|current| current.options == options && current.resources == resources) {
         return Ok(current.generation);
@@ -214,6 +217,7 @@ mod tests {
         let mut config = store.load().unwrap();
         config.page_size = 5;
         store.save(&config).unwrap();
+        store.save_candidate_count("l2_replacement_slots", 1).unwrap();
         config.page_size = 6;
         store.save(&config).unwrap();
 
@@ -222,6 +226,7 @@ mod tests {
         assert_eq!(snapshot.options.page_size, 6);
         assert_eq!(publish_latest(), 2);
         let document = fs::read_to_string(root.join("offline-settings-v1.json")).unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&document).unwrap()["options"]["l2ReplacementSlots"], 1);
         for secret in ["cloudApiKey", "TRANSPORT_SECRET", "sensitive-source-"] {
             assert!(!document.contains(secret));
         }

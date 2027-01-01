@@ -64,6 +64,7 @@ pub struct OfflineOptions {
     pub fuzzy_mask: u32,
     pub paging_keys: PagingKeys,
     pub page_size: u8,
+    pub l2_replacement_slots: u8,
     pub show_pinyin: bool,
     pub candidate_orientation: CandidateOrientation,
     pub horizontal_width: u32,
@@ -84,6 +85,7 @@ impl Default for OfflineOptions {
             fuzzy_mask: 0,
             paging_keys: PagingKeys::default(),
             page_size: 8,
+            l2_replacement_slots: 2,
             show_pinyin: false,
             candidate_orientation: CandidateOrientation::default(),
             horizontal_width: 398,
@@ -168,6 +170,7 @@ impl OfflineSettingsSnapshot {
             || self.generation == 0
             || self.revoked_before > self.generation
             || !(5..=8).contains(&options.page_size)
+            || !(1..=2).contains(&options.l2_replacement_slots)
             || !(280..=800).contains(&options.horizontal_width)
             || options.fuzzy_mask & !0x7ff != 0
             || !matches!(

@@ -30,10 +30,19 @@ impl windows::Win32::UI::TextServices::ITfContextOwner_Impl for ContextWindow_Im
         &self,
         _: i32,
         _: i32,
-        _: *mut windows::Win32::Foundation::RECT,
-        _: *mut windows_core::BOOL,
+        bounds: *mut windows::Win32::Foundation::RECT,
+        clipped: *mut windows_core::BOOL,
     ) -> Result<()> {
-        Err(windows::Win32::Foundation::E_NOTIMPL.into())
+        unsafe {
+            *bounds = RECT {
+                left: 60,
+                top: 50,
+                right: 61,
+                bottom: 80,
+            };
+            *clipped = BOOL(0);
+        }
+        Ok(())
     }
     fn GetScreenExt(&self) -> Result<windows::Win32::Foundation::RECT> {
         Err(windows::Win32::Foundation::E_NOTIMPL.into())
@@ -167,6 +176,7 @@ fn active_with(
 
 #[test]
 fn matching_layout_change_during_admission_revokes_busy_geometry_and_refuses_write() {
+    let _foreground = crate::TEST_FOREGROUND.read().unwrap_or_else(|e| e.into_inner());
     with_document(|manager, doc, context, client| {
         let Active {
             runtime,
@@ -205,6 +215,7 @@ fn matching_layout_change_during_admission_revokes_busy_geometry_and_refuses_wri
 
 #[test]
 fn matching_view_destroy_cleans_exact_raw_without_redirecting_moved_caret() {
+    let _foreground = crate::TEST_FOREGROUND.read().unwrap_or_else(|e| e.into_inner());
     with_document(|manager, doc, context, client| {
         let Active {
             runtime,
@@ -271,6 +282,7 @@ fn matching_view_destroy_cleans_exact_raw_without_redirecting_moved_caret() {
 
 #[test]
 fn punctuation_inside_a_segment_replaces_it_with_the_unfiltered_word() {
+    let _foreground = crate::TEST_FOREGROUND.read().unwrap_or_else(|e| e.into_inner());
     for filtered in [&["同"][..], &[]] {
         with_document(move |manager, doc, context, client| {
             let mut draft = candidate_draft();
@@ -429,4 +441,427 @@ fn diagnostic_distinguishes_clipped_caret_invalid_bounds_and_conversion_error() 
             ]
         )
     });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostCase {
+    Click,
+    Space,
+    Number,
+    Zero,
+    Unknown,
+    WrongProcess,
+    WrongContext,
+    Partial,
+    Revoked,
+    RevokeDuring,
+    RevokeAfter,
+    Timeout,
+    LostFocus,
+}
+
+#[test]
+fn authorized_commit_once() {
+    candidate_host(HostCase::Click);
+}
+
+#[test]
+fn unknown_field_never_sends() {
+    for case in [
+        HostCase::Unknown,
+        HostCase::WrongProcess,
+        HostCase::WrongContext,
+        HostCase::Partial,
+        HostCase::Revoked,
+    ] {
+        candidate_host(case);
+    }
+}
+
+#[test]
+fn revoked_publication_cannot_commit() {
+    candidate_host(HostCase::RevokeAfter);
+}
+
+#[test]
+fn late_reply_after_timeout_focus_loss_or_revocation_is_discarded() {
+    for case in [
+        HostCase::Timeout,
+        HostCase::LostFocus,
+        HostCase::RevokeDuring,
+    ] {
+        candidate_host(case);
+    }
+}
+
+struct NativeHost(windows::Win32::Foundation::HMODULE);
+impl Drop for NativeHost {
+    fn drop(&mut self) {
+        unsafe {
+            windows::Win32::Foundation::FreeLibrary(self.0).unwrap();
+        }
+    }
+}
+impl NativeHost {
+    fn load() -> Option<Self> {
+        let path = std::env::var_os("LINGXI_TEST_CANDIDATE_HOST")?;
+        Some(Self(unsafe {
+            windows::Win32::System::LibraryLoader::LoadLibraryW(&windows_core::HSTRING::from(path))
+                .unwrap()
+        }))
+    }
+    fn symbol(&self, name: windows_core::PCSTR) -> unsafe extern "system" fn() -> isize {
+        unsafe { windows::Win32::System::LibraryLoader::GetProcAddress(self.0, name).unwrap() }
+    }
+    fn document(&self, manager: &ITfThreadMgr, client: u32) -> (ITfDocumentMgr, ITfContext) {
+        unsafe {
+            use std::ffi::c_void;
+            let make: unsafe extern "C" fn(
+                *mut c_void,
+                u32,
+                *mut *mut c_void,
+                *mut *mut c_void,
+            ) -> windows_core::HRESULT =
+                std::mem::transmute(self.symbol(windows_core::s!("make_document")));
+            let (mut doc, mut context) = (std::ptr::null_mut(), std::ptr::null_mut());
+            make(manager.as_raw(), client, &mut doc, &mut context)
+                .ok()
+                .unwrap();
+            (ITfDocumentMgr::from_raw(doc), ITfContext::from_raw(context))
+        }
+    }
+}
+fn pump_candidate(hwnd: HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let mut msg = MSG::default();
+    unsafe {
+        if PeekMessageW(&mut msg, Some(hwnd), WM_TIMER, WM_TIMER, PM_REMOVE).as_bool() {
+            DispatchMessageW(&msg);
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(3));
+}
+#[test]
+fn supplement_keyboard_commit_once() {
+    candidate_host(HostCase::Space);
+    candidate_host(HostCase::Number);
+    candidate_host(HostCase::Zero);
+}
+fn candidate_host(case: HostCase) {
+    let _foreground = crate::TEST_FOREGROUND.read().unwrap_or_else(|e| e.into_inner());
+    let denied = matches!(
+        case,
+        HostCase::Unknown
+            | HostCase::Partial
+            | HostCase::WrongContext
+            | HostCase::WrongProcess
+            | HostCase::Revoked
+    );
+    let revoke_after = case == HostCase::RevokeAfter;
+    let during = matches!(
+        case,
+        HostCase::Timeout | HostCase::RevokeDuring | HostCase::LostFocus
+    );
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    let host = NativeHost::load();
+    with_document(|manager, doc, context, client| {
+        let (_doc, context) = host
+            .as_ref()
+            .map(|host| host.document(&manager, client))
+            .unwrap_or((doc, context));
+        let engine=LocalPinyin::new(Base::from_tsv(
+            "你\tni\t999\n尼\tni\t100\n拟\tni\t90\n泥\tni\t80\n妮\tni\t70\n倪\tni\t60\n腻\tni\t50\n逆\tni\t40\n匿\tni\t30\n昵\tni\t20",
+        ).unwrap());
+        let mut offline = Refresh::start(
+            std::env::temp_dir().join(format!("candidate-{}", std::process::id())),
+            OfflineSettingsSnapshot {
+                version: VERSION,
+                generation: 1,
+                revoked_before: 0,
+                options: OfflineOptions {
+                    l2_replacement_slots: if case == HostCase::Number { 1 } else { 2 },
+                    ..Default::default()
+                },
+                resources: OfflineResources::default(),
+            },
+        )
+        .unwrap();
+        // This fixture has a single immutable snapshot. The live refresher's
+        // try_lock can otherwise race the first key before its first wait.
+        offline.stop();
+        let runtime = Runtime::new(manager, client, engine, offline, Rc::default());
+        let sink = crate::com::candidate_test_sink(runtime.clone());
+        unsafe {
+            sink.OnSetFocus(true).unwrap();
+        }
+        let owner = unsafe { GetForegroundWindow() };
+        let _host_dpi = crate::dpi::ThreadDpi::of_window(owner).unwrap();
+        let window: windows::Win32::UI::TextServices::ITfContextOwner = ContextWindow(owner).into();
+        let source: ITfSource = context.cast().unwrap();
+        unsafe {
+            source.AdviseSink(
+                &windows::Win32::UI::TextServices::ITfContextOwner::IID,
+                &window,
+            )
+        }
+        .unwrap();
+        let sends = Arc::new(AtomicUsize::new(0));
+        let counter = sends.clone();
+        let active = Arc::new(std::sync::atomic::AtomicBool::new(
+            case != HostCase::Revoked,
+        ));
+        let granted = if case == HostCase::WrongContext {
+            let mut other = None;
+            unsafe {
+                _doc.CreateContext(
+                    client,
+                    0,
+                    None::<&windows_core::IUnknown>,
+                    &mut other,
+                    &mut 0,
+                )
+                .unwrap();
+            }
+            other.unwrap()
+        } else {
+            context.clone()
+        };
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Mutex::new(wait);
+        if case != HostCase::Unknown {
+            runtime.permit.replace(Some(Rc::new(system_l2::Permit {
+                context: granted,
+                owner,
+                process: if case == HostCase::WrongProcess {
+                    0
+                } else {
+                    std::process::id()
+                },
+                revision: 1,
+                field: 0..if case == HostCase::Partial { 1 } else { 2 },
+                active: active.clone(),
+                provider: Arc::new(move |payload| {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    if during {
+                        wait.lock()
+                            .unwrap()
+                            .recv_timeout(std::time::Duration::from_secs(5))
+                            .ok()?;
+                    }
+                    assert_eq!(payload.normalized_pinyin, "ni");
+                    assert!(payload.context.is_none());
+                    Some(ai::l2_contract::L2ProviderResponse {
+                        words: ["匿", "昵"]
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, text)| ai::l2_contract::L2ProviderWord {
+                                text: text.into(),
+                                pinyin: "ni".into(),
+                                model_confidence_bps: 9700 - index as u16 * 100,
+                                evidence: None,
+                            })
+                            .collect(),
+                        associations: vec![],
+                        sentence_candidate: None,
+                        decision: None,
+                    })
+                }),
+            })));
+        }
+        let mut commits = 0;
+        let press = |code| unsafe {
+            let key = WPARAM(code);
+            let flags = windows::Win32::Foundation::LPARAM(0);
+            assert!(
+                sink.OnTestKeyDown(&context, key, flags).unwrap().as_bool(),
+                "test key {code}"
+            );
+            let accepted = sink.OnKeyDown(&context, key, flags).unwrap().as_bool();
+            assert!(
+                accepted,
+                "key {code}, owner still foreground: {}",
+                GetForegroundWindow() == owner
+            );
+        };
+        for key in b"NI" {
+            press(*key as usize);
+        }
+        let current = || {
+            runtime
+                .current
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .candidates
+                .view()
+                .expect("visible TSF candidates")
+        };
+        assert!(current().supplements.is_none());
+        assert!(!current().draft.candidates.is_empty());
+        let start = std::time::Instant::now();
+        let hwnd = runtime
+            .current
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .candidates
+            .test_window();
+        while start.elapsed().as_millis() < if denied { 250 } else { 2000 }
+            && current().supplements.is_none()
+        {
+            pump_candidate(hwnd);
+            if during && sends.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+        }
+        eprintln!("{case:?} sends={}", sends.load(Ordering::SeqCst));
+        if denied {
+            assert_eq!(sends.load(Ordering::SeqCst), 0);
+            assert!(current().supplements.is_none());
+            assert_eq!(current().draft.candidates[0], "你");
+            press(0x20);
+            assert!(runtime.current.borrow().is_none());
+            runtime.stop();
+            return;
+        }
+        assert_eq!(sends.load(Ordering::SeqCst), 1);
+        if during {
+            match case {
+                HostCase::Timeout => runtime
+                    .request
+                    .borrow_mut()
+                    .as_mut()
+                    .unwrap()
+                    .expire_for_test(),
+                HostCase::LostFocus => unsafe { sink.OnSetFocus(false).unwrap() },
+                _ => active.store(false, Ordering::Release),
+            }
+            release.send(()).unwrap();
+            if case == HostCase::LostFocus {
+                assert!(runtime.current.borrow().is_none());
+            } else {
+                for _ in 0..20 {
+                    pump_candidate(hwnd);
+                }
+                assert!(current().supplements.is_none());
+                assert_eq!(current().draft.candidates[0], "你");
+            }
+            runtime.stop();
+            return;
+        }
+        let view = current();
+        let cell = view
+            .supplements
+            .as_ref()
+            .expect("authorized Scheduler publication")
+            .layout
+            .cells[0]
+            .bounds;
+        let hit = view.hit_test(cell.left, cell.top).unwrap();
+        let id = runtime.current.borrow().as_ref().unwrap().id;
+        if revoke_after {
+            active.store(false, Ordering::Release);
+        }
+        if case == HostCase::Space {
+            for _ in 0..view.active_numbers.len() {
+                press(0x27);
+            }
+            let selected = current();
+            assert_eq!(selected.selected_index(), view.active_numbers.len());
+            assert_eq!(
+                selected.selection.supplement,
+                view.supplement_number(view.active_numbers.len() + 1)
+            );
+            press(0x28);
+            assert!(current().selection.expanded && current().supplements.is_none());
+            assert_eq!(current().selection.index, view.active_numbers.end - 1);
+            press(0x26);
+            assert!(!current().selection.expanded);
+            assert!(current().validate_hit(hit).is_none());
+            assert_ne!(
+                current().supplement_number(view.active_numbers.len() + 1),
+                selected.selection.supplement
+            );
+            press(0x27);
+            assert_eq!(current().selected_index(), view.active_numbers.len());
+            assert_eq!(sends.load(Ordering::SeqCst), 1);
+            press(0x20);
+        } else if case == HostCase::Number {
+            assert!(view
+                .supplement_number(view.active_numbers.len() + 2)
+                .is_none());
+            press(0x30 + view.active_numbers.len() + 1);
+        } else if case == HostCase::Zero {
+            let number = view.active_numbers.len() + 2;
+            assert!(view.supplement_number(number).is_some());
+            press(0x30 + number % 10);
+        } else if let Some(host) = host.as_ref() {
+            unsafe {
+                let select: unsafe extern "C" fn(HWND, i32, i32) -> BOOL =
+                    std::mem::transmute(host.symbol(windows_core::s!("select_cell")));
+                assert!(select(hwnd, cell.left + 1, cell.top + 1).as_bool());
+            }
+        } else {
+            unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::*;
+                let point = windows::Win32::Foundation::LPARAM(
+                    ((cell.top + 1) << 16 | (cell.left + 1)) as isize,
+                );
+                SendMessageW(hwnd, WM_LBUTTONDOWN, None, Some(point));
+                SendMessageW(hwnd, WM_LBUTTONUP, None, Some(point));
+            }
+        }
+        let start = std::time::Instant::now();
+        while runtime.current.borrow().is_some() && start.elapsed().as_millis() < 500 {
+            pump_candidate(hwnd);
+        }
+        if runtime.current.borrow().is_none() {
+            commits += 1;
+        }
+        runtime.popup_command(id, PopupCommand::Hit(hit));
+        if revoke_after {
+            assert_eq!(commits, 0);
+            runtime.refresh_layout(&context, runtime.epoch.get());
+            assert!(current().supplements.is_none());
+            assert!(!current().draft.candidates.is_empty());
+            runtime.stop();
+            return;
+        }
+        assert_eq!(commits, 1);
+        let edit = context.clone();
+        let verify = host
+            .as_ref()
+            .map(|h| h.symbol(windows_core::s!("verify_buffer")));
+        let expected = if case == HostCase::Zero { "昵" } else { "匿" };
+        let buffer = Rc::new(RefCell::new(String::new()));
+        let captured = buffer.clone();
+        write(&context, client, move |cookie| unsafe {
+            if let Some(verify) = verify {
+                let check: unsafe extern "C" fn(*mut std::ffi::c_void, u32, u16) -> BOOL =
+                    std::mem::transmute(verify);
+                check(
+                    edit.as_raw(),
+                    cookie,
+                    expected.encode_utf16().next().unwrap(),
+                )
+                .ok()?;
+            }
+            let range = edit.GetStart(cookie)?;
+            let mut moved = 0;
+            range.ShiftEnd(cookie, 32, &mut moved, std::ptr::null())?;
+            let mut text = [0; 32];
+            let mut len = 0;
+            range.GetText(cookie, 0, &mut text, &mut len)?;
+            captured.replace(String::from_utf16_lossy(&text[..len as usize]));
+            Ok(())
+        });
+        assert_eq!(buffer.borrow().as_str(), expected);
+        eprintln!("{case:?} commits={commits} UTF-16 units=1");
+    });
+    if host.is_some() {
+        eprintln!("native host verified {case:?}");
+    }
 }

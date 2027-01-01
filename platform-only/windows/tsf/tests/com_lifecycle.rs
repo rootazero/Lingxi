@@ -51,7 +51,7 @@ fn factory_activates_inert_secure_mode_on_a_real_tsf_thread_manager() {
         document.Push(&context).unwrap();
         manager.SetFocus(&document).unwrap();
         keys.OnSetFocus(true).unwrap();
-        for code in [0x41, 0x31, 0x09, 0x20, 0x0d, 0x1b, 0x26, 0x28, 0xdb, 0xdd] {
+        for code in [0x41, 0x30, 0x31, 0x39, 0x27, 0x09, 0x20, 0x0d, 0x1b, 0x26, 0x28, 0xdb, 0xdd] {
             let key = WPARAM(code);
             let flags = LPARAM(0);
             assert!(!keys.OnTestKeyDown(&context, key, flags).unwrap().as_bool());

@@ -295,6 +295,19 @@ export function Workbench(props: {
       if (keystroke === "ctrl+/") { manualLookup(); return; }
       lookupFeedback.set(null);
       if (candidateKey(keystroke)) return;
+      if (["tab", "shift+tab", "left", "right", "space"].includes(keystroke)) {
+        const space = keystroke === "space";
+        const move = supplementMove(keystroke === "left" || keystroke === "shift+tab", space);
+        if (move) {
+          if (space) chooseAi(move.target);
+          else highlightedAi.set(move.highlight);
+          return;
+        }
+        if (space && highlightedAi()) {
+          highlightedAi.set(null);
+          return;
+        }
+      }
       highlightedAi.set(null);
       controller.key(event.keystroke);
       synchronize();
@@ -339,6 +352,17 @@ export function Workbench(props: {
   let visibleSupplements: AiWord[] = [];
   function sameAiWord(first: AiWord, second: AiWord) {
     return first.token === second.token && first.generation === second.generation;
+  }
+  function supplementMove(backwards: boolean, space: boolean) {
+    const frame = snapshot();
+    const focused = highlightedAi();
+    const supplements = visibleSupplements.filter(word => word.generation === frame.generation
+      && aiState().words.some(current => sameAiWord(word, current)));
+    const selected = focused ? supplements.findIndex(word => sameAiWord(word, focused)) : -1;
+    if (selected < 0 && (space || backwards || frame.highlight !== lastVisibleL1 || !supplements.length)) return null;
+    const next = space ? -1 : Math.min(selected + (backwards ? -1 : 1), supplements.length - 1);
+    const target = space ? supplements[selected] : supplements[Math.max(0, next)];
+    return { target, highlight: next >= 0 ? target : null };
   }
   function reportCandidateNavigation(lastL1: number, supplements: AiWord[]) {
     lastVisibleL1 = lastL1;
@@ -758,18 +782,13 @@ export function Workbench(props: {
       heldChoices.add(input.decodedText);
     }
     if (host.processL2Key && (navigation || (space && focused))) {
-      const frame = snapshot();
-      const supplements = visibleSupplements.filter(word => word.generation === frame.generation
-        && aiState().words.some(current => sameAiWord(word, current)));
-      const selected = focused ? supplements.findIndex(word => sameAiWord(word, focused)) : -1;
       const backwards = input.logicalKey === "ArrowLeft" || (input.logicalKey === "Tab" && input.shift);
-      const entering = navigation && !backwards && frame.highlight === lastVisibleL1;
-      if (selected >= 0 || (entering && supplements.length > 0)) {
-        const next = space ? -1 : Math.min(selected + (backwards ? -1 : 1), supplements.length - 1);
-        const target = space ? supplements[selected] : supplements[Math.max(0, next)];
+      const move = supplementMove(backwards, space);
+      if (move) {
+        const { target, highlight } = move;
         controller.adoptSnapshot(host.processL2Key(nativeInput, target.token, target.generation));
         synchronize(false);
-        highlightedAi.set(next >= 0 && aiState().words.some(word => sameAiWord(word, target)) ? target : null);
+        highlightedAi.set(highlight && aiState().words.some(word => sameAiWord(word, highlight)) ? highlight : null);
         return;
       }
       if (space && focused) {

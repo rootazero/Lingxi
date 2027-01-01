@@ -1,6 +1,6 @@
 # 2027-01-01 桌面设置和候选验收
 
-范围为 `design/nsh-012-parity` 相对 `5619a1e1`，产品代码截至 `2dd87985`。按[设计](../specs/2027-01-01-nsh-desktop-candidate-parity-design.md)、[键盘 §7.1](../plans/2026-10-20-keyboard-input-v2-spec.md#71-快捷键映射)、[十页清单](../../reference/desktop-preferences.md)和[行导航](../../architecture/desktop-candidate-navigation.md)核对。证据目录名均相对本工作树的 `graphify-out/`，原始 UIA 文本、图片和日志只保留在本机。所有输入均为合成数据。
+范围为 `design/nsh-012-parity` 相对 `5619a1e1`，含 Win32 回退键盘修复。按[设计](../specs/2027-01-01-nsh-desktop-candidate-parity-design.md)、[键盘 §7.1](../plans/2026-10-20-keyboard-input-v2-spec.md#71-快捷键映射)、[十页清单](../../reference/desktop-preferences.md)和[行导航](../../architecture/desktop-candidate-navigation.md)核对。证据目录名均相对本工作树的 `graphify-out/`，原始 UIA 文本、图片和日志只保留在本机。所有输入均为合成数据。
 
 ## Windows 窗口实测
 
@@ -34,6 +34,8 @@ Windows 11、200% DPI、浅色、NSH 0.12.0。主管在 `24b3883c` 逐页查看�
 |---|---|---|
 | Win11 前台 `81a0c7ae`，`nihao` 后在客户区 (796,552) 单击、Tab、确认 | 首行位置不变，展开后能选第二项 | 主管实测 1 行变为 5 行 × 5 列，按钮改为收起，第二项矩形仍为 (1027,725,134,56)，最终「你号」。`visual-nihao-final/{first,clicked,tab,done}.txt` |
 | Win32 离屏真实宿主，原生捕获不可用，重复上述单击和 Tab，再转到设置 | 仍可用 L1 展开，真实失焦清除 | 修复前 `owned_window_not_foreground` 重试会立即重置已展开的同代视图。`f8ed3138` 保留本地展开，仍撤销输入权限并清理按住状态。`NativeUi.test.tsx` 新用例在普通和 Windows 离屏目标均通过。前台未在此修复后重测 |
+| Win32 离屏设置，200% 缩放，逐档调用 `app.setViewport` | 两档内容区尺寸精确匹配，完成十页与方案切换 | 初始外框 822 × 630，内容 820 × 580.5。非客户区高 49.5 个逻辑像素。设定后外框 822 × 649.5、782 × 589.5，内容分别为 820 × 600、780 × 540，未对读数取整 |
+| Win32 离屏 Workbench 夹具，展开、收起、点输入框、Tab、←、空格 | 依次到达补充项 6、7，返回本地，再选第 7 项提交 | 预览保持焦点，`owned_window_not_foreground` 触发基础 L1 回退。原先 Tab 从第 5 项走入隐藏本地项。修复后两项依次从 `#f0f0f0ff` 变为 `#0a64d8ff`，读屏选中与编号一致，最终提交「你妮」。仅用夹具现有同代补充，不涉及真实 AI 授权 |
 | 隔离 x64 C++ TSF 宿主，真实编辑会话与按键，合成许可和受控 provider | 有效补充一次上屏，非法字段零发送，晚回包丢弃 | `97875ffe` 后主管复跑 `tsf-nav/log.txt`，7 组 15 场景。点击、空格、数字和第十项 0，空闲撤权、收窄、未知字段、错误进程和上下文、局部覆盖、撤权、超时与失焦均按预期。另有非首行键盘及点击回归 |
 | 生产 TSF、普通外部应用与真实服务 | 独立许可与字段两端范围验证，禁止借用预览授权 | **生产正例未通过**。没有合格合作宿主或生产签发主体，记事本和浏览器没有准入证据，只允许 L1。未安装、注册、签名或改信任，未对外发送。见[字段边界实验](2026-11-26-windows-tsf-l2-field-boundary.md) |
 | macOS 展开、iOS 触摸和辅助功能 | 本地顺序、提交和读屏一致，旧选择无效 | 已安装的 V2 排序改变 Rust 下标，仅隐藏标记会选错。macOS 撤销并重取 L1，iOS 还须恢复空格、翻页语义。撤销的提升不复活，普通补充收起后重验。Windows 缺 Swift 与 Xcode，前序仅静态检查；AppKit、UIKit、Swift 测试、真机 VoiceOver、系统上屏均未验证 |
@@ -50,9 +52,9 @@ Windows 11、200% DPI、浅色、NSH 0.12.0。主管在 `24b3883c` 逐页查看�
 | `cargo test --manifest-path platform-only/windows/tsf/Cargo.toml` | 108 单测、1 COM 测试通过，0 忽略 |
 | `cargo test --offline --manifest-path nsh/desktop/Cargo.toml --lib` | 主管独立运行 34/34，首编 19 分 15 秒。本次复用根目录缓存 |
 | `pwsh -NoProfile -File platform-only/windows/tsf/tests/fixtures/run-l2-candidate-host.ps1` | 主管独立运行 7 组通过，测试身份和回包只在隔离宿主有效 |
-| `nsh test --offline` | 最终普通目标 302/302，含新增单击回退与测量次数测试。需要真实窗口的分支仍受宿主能力限制 |
-| `nsh check --offline -v` | 类型检查通过。既有清单告警 `unused dependency nsh-base` 仍在。前序云检查注释告警已消除；离屏预览仍有菜单为空的警告 |
-| `nsh test --offline --target windows --headless -v NativeUi.test.tsx` | 额外 Win32 离屏目标 8/10。新单击回归通过。默认窗口内容高 600 等待超时，双补充词用例 Tab 后第一补充背景未变化。两项仍未通过，不能据此证明前台捕获或推断生产可用 |
+| `nsh test --offline` | 普通目标 302/302（`task9/full9.log`），含单击回退与测量次数测试。需要真实窗口的分支仍受宿主能力限制 |
+| `nsh check --offline -v` | 类型检查通过。既有清单告警 `unused dependency nsh-base` 仍在。本次隔离缓存下工具仍自动下载 TypeScript 7.1.2，详见 `task9/check9.log`；离屏预览仍有菜单为空的警告 |
+| `nsh test --offline --target windows --headless -v NativeUi.test.tsx` | Win32 离屏 8/10 → 10/10。见 `task9/green.log`、`task9/diagnose9.log`、`task9/colors9.log` 和移除诊断后的 `task9/win9.log`。未验证前台捕获 |
 | `powershell.exe -NoProfile -File nsh/desktop/scripts/tests/desktop-parity.ps1 -Phase After` | 测量调整前两批均 111/111，调整后两批均 112/112。单独的离屏探针各 1/1、18 个完整操作。见下表 |
 
 ## 同条件离屏复测
@@ -97,12 +99,12 @@ Windows 11、NSH 0.12.0、Win32 `--headless --fps` 开发构建、真实 `Deskto
 
 ## 分支差异与清理
 
-用 `git diff --numstat 5619a1e1` 按路径拆分，仅比较变动文件。Markdown 归文档，测试目录、`_tests.rs`、`Tests.swift`、`.test.*`、`.fixture.*` 及脚本用例归测试，其他为产品文件（含清单、锁文件）。文件口径另列内联测试修正，避免把 Rust 测试模块都算作产品。
+用 `git diff --numstat 5619a1e1` 按路径拆分，仅比较变动文件，合计 109 个文件，新增 7,737 行、删除 1,219 行。Markdown 归文档，测试目录、`_tests.rs`、`Tests.swift`、`.test.*`、`.fixture.*` 及脚本用例归测试，其他为产品文件（含清单、锁文件）。文件口径另列内联测试修正，避免把 Rust 测试模块都算作产品。
 
 | 分组 | 文件 | 新增 | 删除 | 净变化 |
 |---|---:|---:|---:|---:|
-| 产品文件 | 61 | 3097 | 939 | +2158 |
-| 测试、夹具和脚本 | 40 | 4062 | 236 | +3826 |
-| 文档 | 8 | 510 | 6 | +504 |
+| 产品文件 | 61 | 3125 | 948 | +2177 |
+| 测试、夹具和脚本 | 40 | 4100 | 265 | +3835 |
+| 文档 | 8 | 512 | 6 | +506 |
 
-按 `git diff -U0` 将产品文件中独立 `#[cfg(test)] mod tests` 及 `*_tests` 模块的 +220/-25 行转归测试，产品约 41,176 → 43,139 行（+1,963，+4.8%），测试净增 4,021 行。与减半至 20,588 行相比仍多 22,551 行。此估计保留散落的测试辅助函数和条件编译分支，不代表发布二进制体积。分支未提交词库、个人配置、缓存、图谱或截图。未执行打包或安装，不能据此证明安装包内容。
+按 `git diff -U0` 将产品文件中独立 `#[cfg(test)] mod tests` 及 `*_tests` 模块的 +220/-25 行转归测试，产品约 41,176 → 43,158 行（+1,982，+4.8%），测试净增 4,030 行。与减半至 20,588 行相比仍多 22,570 行。此估计保留散落的测试辅助函数和条件编译分支，不代表发布二进制体积。分支未提交词库、个人配置、缓存、图谱或截图。未执行打包或安装，不能据此证明安装包内容。

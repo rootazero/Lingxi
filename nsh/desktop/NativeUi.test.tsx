@@ -50,34 +50,37 @@ test("native Workbench preview selects a supplement without renumbering original
 
 test("native preferences smoke keeps ten pages and scheme choices usable", async () => {
   const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
-  await app.press("加载真实原生宿主");
-  await app.waitFor("设置分类：中文输入", { timeout: 20000 });
-  const window = app.window("main");
-  await app.waitUntil(() => window.state()?.contentBounds.size.height === 600, { timeout: 3000 });
-  expect(window.state()?.contentBounds.size).toEqual({ width: 820, height: 600 });
-  for (const [width, height] of [[820, 600], [780, 540]]) {
-    if (width === 780) await app.setViewport(width, height);
-    expect(window.state()?.contentBounds.size).toEqual({ width, height });
-    for (const category of ["通用", "候选窗口", "中文输入", "模糊音", "云服务", "语音输入", "词库", "统计", "高级", "关于"]) {
-      await app.press(`设置分类：${category}`);
-      expect(app.shows(`设置分类：${category}`)).toBe(true);
+  try {
+    await app.press("加载真实原生宿主");
+    await app.waitFor("设置分类：中文输入", { timeout: 20000 });
+    const window = app.window("main");
+    for (const [width, height] of [[820, 600], [780, 540]]) {
+      // The initial Win32 frame can leave less client space than requested.
+      await app.setViewport(width, height);
+      await app.waitUntil(() => window.state()?.contentBounds.size.height === height, { timeout: 3000 });
+      expect(window.state()?.contentBounds.size).toEqual({ width, height });
+      for (const category of ["通用", "候选窗口", "中文输入", "模糊音", "云服务", "语音输入", "词库", "统计", "高级", "关于"]) {
+        await app.press(`设置分类：${category}`);
+        expect(app.shows(`设置分类：${category}`)).toBe(true);
+      }
+      await app.press("设置分类：云服务");
+      await app.press("AI 模式：云端");
+      await app.scroll("preferences-page-scroll", 800);
+      expect(app.shows("保存 AI 设置")).toBe(true);
+      await app.press("设置分类：中文输入");
+      await app.press("输入方式：全拼");
+      await app.press("应用输入设置");
+      expect(app.texts()).toContain("输入方案：全拼");
+      await app.press("输入方式：双拼");
+      await app.press("小鹤双拼");
+      expect(app.texts()).toContain("输入方案：全拼");
+      await app.press("应用输入设置");
+      expect(app.texts()).toContain("输入方案：小鹤双拼");
+      await app.keyboard.press("Escape");
     }
-    await app.press("设置分类：云服务");
-    await app.press("AI 模式：云端");
-    await app.scroll("preferences-page-scroll", 800);
-    expect(app.shows("保存 AI 设置")).toBe(true);
-    await app.press("设置分类：中文输入");
-    await app.press("输入方式：全拼");
-    await app.press("应用输入设置");
-    expect(app.texts()).toContain("输入方案：全拼");
-    await app.press("输入方式：双拼");
-    await app.press("小鹤双拼");
-    expect(app.texts()).toContain("输入方案：全拼");
-    await app.press("应用输入设置");
-    expect(app.texts()).toContain("输入方案：小鹤双拼");
-    await app.keyboard.press("Escape");
+  } finally {
+    app.dispose();
   }
-  app.dispose();
 });
 
 test("native preferences resolves only its isolated file without launching Explorer", async () => {
@@ -161,9 +164,12 @@ test("owned Workbench keyboard reaches both supplement slots and returns to L1",
       await app.keyboard.press("Tab");
     }
     const selected = aiBackground("妮你");
+    expect(selected).toBeTruthy();
     expect(selected).not.toBe(idle);
+    expect(app.accessibility("AI 候选 · 第 6 项 · 快捷键 6 · 妮你")?.selected).toBe(true);
     await app.keyboard.press("Tab");
     expect(aiBackground("你妮")).toBe(selected);
+    expect(app.accessibility("AI 候选 · 第 7 项 · 快捷键 7 · 你妮")?.selected).toBe(true);
     await app.keyboard.press("left");
     expect(aiBackground("妮你")).toBe(selected);
     await app.keyboard.press("left");
@@ -222,13 +228,16 @@ test("native candidate disclosure keeps original words reachable", async () => {
     platform: "windows", width: 640, height: 800,
     host: { params: { width: 280, aiTexts: ["很长很长的 AI 甲", "很长很长的 AI 乙"] } },
   });
-  await app.waitFor("展开更多候选");
-  await app.press("展开更多候选");
-  expect(app.shows("收起候选")).toBe(true);
-  expect(app.shows("候选 8 妮好")).toBe(true);
-  await app.press("收起候选");
-  expect(app.shows("展开更多候选")).toBe(true);
-  app.dispose();
+  try {
+    await app.waitFor("展开更多候选");
+    await app.press("展开更多候选");
+    expect(app.shows("收起候选")).toBe(true);
+    expect(app.shows("候选 8 妮好")).toBe(true);
+    await app.press("收起候选");
+    expect(app.shows("展开更多候选")).toBe(true);
+  } finally {
+    app.dispose();
+  }
 });
 
 test("native preview keeps expanded L1 on capture retry and clears it on focus loss", async () => {

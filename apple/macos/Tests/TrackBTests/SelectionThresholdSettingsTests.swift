@@ -223,7 +223,8 @@ private struct ThresholdFixture {
     func commit(_ backend: any HostBackend, index: Int, text: String) throws -> FrameSnapshot {
         let frame = try backend.process(.select(index: UInt32(index), nowMs: 1), selectionIntent: .explicit)
         let client = cloudClient()
-        client.insertText(try #require(frame.commit), replacementRange: NSRange(location: NSNotFound, length: 0))
+        let commit = try #require(frame.commit)
+        client.insertText(commit, replacementRange: NSRange(location: NSNotFound, length: 0))
         let receipt = OwnCommitReceipt.capture(text: text, client: client, secure: false, expectedStart: 0)
         #expect(receipt != nil)
         if frame.selectionToken != 0 {

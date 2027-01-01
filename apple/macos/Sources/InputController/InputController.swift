@@ -4328,8 +4328,23 @@ public final class InputController: IMKInputController {
         }
         let selectionHost = bridge
         var pendingToken = frame.selectionToken
+        var canLearnFromFrame = pendingToken == 0
+        func finishSelection(accepted: Bool) -> Bool {
+            let token = pendingToken
+            pendingToken = 0
+            guard let selectionHost else { return false }
+            do {
+                try selectionHost.finishSelection(token: token, accepted: accepted)
+                return accepted
+            } catch let error as BridgeError where error.status == BridgeStatus.staleResult {
+                return false
+            } catch {
+                os_log(.error, log: .default, "[InputController] Selection confirmation failed")
+                return false
+            }
+        }
         defer {
-            if pendingToken != 0 { try? selectionHost?.finishSelection(token: pendingToken, accepted: false) }
+            if pendingToken != 0 { _ = finishSelection(accepted: false) }
         }
         let wubi = isWubiActive
         l2VerifiedFeedbackReceipt = nil
@@ -4374,9 +4389,8 @@ public final class InputController: IMKInputController {
                 let accepted = receipt != nil && !secure && !secureInputProvider() && hostContext.sync {
                     currentActivation == activation && session?.client === client && bridge === selectionHost
                 }
-                try? selectionHost?.finishSelection(token: pendingToken, accepted: accepted)
-                pendingToken = 0
-                if !accepted { receipt = nil }
+                canLearnFromFrame = finishSelection(accepted: accepted)
+                if !canLearnFromFrame { receipt = nil }
             }
             recordOwnCommittedText(inserted.text)
             privacyRefresh = refreshPrivacyPolicy(client: client, repaint: false) ?? privacyRefresh
@@ -4384,7 +4398,11 @@ public final class InputController: IMKInputController {
                client.selectedRange() == NSRange(location: Int(receipt.range.location + receipt.range.length), length: 0) {
                 l2VerifiedFeedbackReceipt = receipt
             }
-            observeExpressionOutput(frame: frame, receipt: receipt, expectedStart: expectedStart, client: client, secure: secure)
+            if canLearnFromFrame {
+                observeExpressionOutput(frame: frame, receipt: receipt, expectedStart: expectedStart, client: client, secure: secure)
+            } else {
+                clearExpressionChain()
+            }
             recordL3Commit(receipt, expectedStart: expectedStart, generation: frame.generation,
                            source: source, enter: enterConfirmed, client: client, secure: secure)
             hostContext.sync {
@@ -4436,7 +4454,7 @@ public final class InputController: IMKInputController {
         // 4) 落盘提示：persist 会推进 host generation 并使候选失效，组成中落盘会让已发出的
         //    Track B frame_generation 过期（复核 M3）。故组成中只记下提示，组成结束（或停用）再落一次。
         hostContext.sync {
-            if frame.persistHint != 0 { persistPending = true }
+            if canLearnFromFrame && frame.persistHint != 0 { persistPending = true }
             if persistPending, frame.preedit.isEmpty {
                 persistPending = false
                 try? bridge?.persist()

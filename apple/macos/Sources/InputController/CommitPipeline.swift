@@ -31,8 +31,14 @@ final class CommitPipeline {
             return .rejected
         }
         let marked = client.markedRange()
-        let target = marked.location != NSNotFound && marked.length > 0 ? marked : current
+        let replacingMark = marked.location != NSNotFound && marked.length > 0
+        let target = replacingMark ? marked : current
         client.insertText(plan.text, replacementRange: replacement)
+        // Identical preedit text can already satisfy both caret and substring checks.
+        if replacingMark {
+            let remaining = client.markedRange()
+            guard remaining.location == NSNotFound || remaining.length == 0 else { return .inserted(receipt: nil) }
+        }
         guard target.location != NSNotFound, target.location >= 0, target.length >= 0,
               target.location <= Int.max - target.length else { return .inserted(receipt: nil) }
         return .inserted(receipt: OwnCommitReceipt.capture(text: plan.text, client: client,

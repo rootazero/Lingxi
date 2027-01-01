@@ -19,6 +19,24 @@ final class CommitPipelineTests: XCTestCase {
         XCTAssertEqual(receipt?.range.length, 8)
     }
 
+    func testRejectedInsertionCannotConfirmAnIdenticalMarkedRange() {
+        let client = cloudClient()
+        client.insertText("你", replacementRange: NSRange(location: NSNotFound, length: 0))
+        client.insertions.removeAll()
+        client.markedRangeOverride = NSRange(location: 0, length: 1)
+        client.dropsInsertions = true
+        let context = CommitContext(client: client, targetToken: 7,
+            adjacent: .unknown(targetToken: 7, selection: client.selectedRange()), secure: false)
+        guard case .inserted(let receipt) = CommitPipeline().insert(plan("你"), context: context) else {
+            return XCTFail("expected one insertion attempt")
+        }
+        XCTAssertNil(receipt)
+        XCTAssertEqual(client.markedRange(), NSRange(location: 0, length: 1))
+        XCTAssertEqual(client.selectedRange(), NSRange(location: 1, length: 0))
+        XCTAssertEqual(client.insertions, ["你"])
+        XCTAssertEqual(client.document, "你")
+    }
+
     func testRepeatedTextRejectedAtUnchangedCursor() {
         let client = cloudClient()
         func insert() -> OwnCommitReceipt? {

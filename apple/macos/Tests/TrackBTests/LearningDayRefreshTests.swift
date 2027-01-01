@@ -12,6 +12,20 @@ import InputMethodKit
 /// Mock backend that records setLearningDay calls
 private final class LearningDayMockBackend: HostBackend {
     var learningDayCalls: [UInt32] = []
+    var confirmationFailure: BridgeError?
+    var confirmations: [(UInt64, Bool)] = []
+    var observations: [Bool] = []
+    var persistCount = 0
+
+    func finishSelection(token: UInt64, accepted: Bool) throws {
+        confirmations.append((token, accepted))
+        if let confirmationFailure { throw confirmationFailure }
+    }
+
+    func observeExpressionOutput(receiptID: UInt64, generation: UInt64, fieldScope: UInt64,
+                                 nowMs: UInt64, verified: Bool) throws {
+        observations.append(verified)
+    }
     
     func setLearningDay(_ day: UInt32) throws {
         learningDayCalls.append(day)
@@ -25,7 +39,7 @@ private final class LearningDayMockBackend: HostBackend {
             hasMore: false, truncated: false, persistHint: 0, error: nil)
     }
     func process(_ event: SemanticEvent) throws -> FrameSnapshot { frame }
-    func persist() throws {}
+    func persist() throws { persistCount += 1 }
     func maintain(nowMs: UInt64) throws -> FrameSnapshot { frame }
     func querySlice(expectedGeneration: UInt64, start: UInt32, limit: UInt32) throws -> CandidateSliceSnapshot {
         CandidateSliceSnapshot(generation: 1, sessionId: 0, total: 0, actualStart: 0, items: [], hasMore: false)
@@ -65,6 +79,23 @@ private final class ThrowingLearningBackend: HostBackend {
 @MainActor
 final class LearningDayRefreshTests: XCTestCase {
     
+    func testFailedSelectionConfirmationDoesNotObserveOrPersistTheWrite() throws {
+        for status in [BridgeStatus.staleResult, BridgeStatus.internalError] {
+            let backend = LearningDayMockBackend()
+            backend.confirmationFailure = BridgeError(status: status, stage: BridgeStage.event, detail: "failed")
+            let harness = try InputControllerTestHarness(test: self, backend: backend)
+            let frame = FrameSnapshot(generation: 2, sessionId: 0, preedit: [], candidates: [], commit: "你",
+                                      selectionToken: 7, hasMore: false, truncated: false, persistHint: 1, error: nil)
+            let receipt = harness.controller.apply(frame: frame, client: harness.client)
+            XCTAssertEqual(harness.client.document, "你")
+            XCTAssertEqual(backend.confirmations.map(\.0), [7])
+            XCTAssertEqual(backend.confirmations.map(\.1), [true])
+            XCTAssertNil(receipt)
+            XCTAssertTrue(backend.observations.isEmpty)
+            XCTAssertEqual(backend.persistCount, 0)
+        }
+    }
+
     /// Test that activateServer injects learning day via production path
     func testActivateServerInjectsLearningDay() throws {
         let backend = LearningDayMockBackend()

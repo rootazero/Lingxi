@@ -190,7 +190,7 @@ final class CloudL2IntegrationTests: XCTestCase {
         XCTAssertTrue(try lookup(h))
         await h.settle { h.bridge.l2Deliveries == 1 }
         XCTAssertEqual(h.bridge.l2Deliveries, 1)
-        XCTAssertNil(try h.host.l2PromotionSnapshot(generation: frame.generation))
+        XCTAssertNil(h.host.l2PromotionSnapshot(generation: frame.generation))
         XCTAssertFalse(try XCTUnwrap(h.panel.visibleSnapshot).isPromotionProjection)
         XCTAssertEqual(h.panel.currentFrame?.candidates, frame.candidates)
         XCTAssertEqual(h.panel.l2Supplements.first?.text, "浩浩浩")

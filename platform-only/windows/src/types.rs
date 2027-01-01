@@ -70,6 +70,13 @@ pub(crate) fn default_selection_threshold() -> u32 {
     2
 }
 
+fn deserialize_selection_threshold<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u32, D::Error> {
+    Ok(Value::deserialize(input)?
+        .as_u64()
+        .filter(|value| *value <= 4)
+        .map_or_else(default_selection_threshold, |value| value as u32))
+}
+
 fn default_candidate_orientation() -> String {
     "horizontal".to_owned()
 }
@@ -141,7 +148,7 @@ pub struct DesktopConfig {
     pub v_shortcuts_enabled: bool,
     pub auxiliary: AuxiliarySettings,
     pub voice: VoicePreferences,
-    #[serde(default = "default_selection_threshold")]
+    #[serde(default = "default_selection_threshold", deserialize_with = "deserialize_selection_threshold")]
     pub selection_threshold: u32,
     pub learning_paused: bool,
     #[serde(rename = "privacyMode")]

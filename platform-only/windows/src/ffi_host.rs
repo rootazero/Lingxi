@@ -20,7 +20,7 @@ use ffi::ai_abi::{
 use ffi::host::{lx_host_clear_learning_statistics, lx_host_clear_personal_expressions};
 use ffi::{
     lx_host_create_with_domain, lx_host_current_frame, lx_host_destroy, lx_host_dictionary_info,
-    lx_host_learning_statistics, lx_host_persist, lx_host_process_with_selection_intent,
+    lx_host_learning_statistics, lx_host_persist, lx_host_process_deferred,
     lx_host_scheme_info, lx_host_set_fuzzy_mask, lx_host_set_jianpin, lx_host_set_learning_enabled,
     lx_host_set_page_size, lx_host_set_scheme, lx_host_set_selection_threshold, lx_host_settings,
     LxBytes, LxDictionaryInfo, LxEvent, LxFrame, LxHost, LxHostConfig, LxHostSettings,
@@ -58,6 +58,7 @@ pub(crate) struct FfiHost {
     learning_enabled: bool,
     learning_write_disabled: bool,
     selection_threshold: u32,
+    selection_token: u64,
     auxiliary_settings: crate::types::AuxiliarySettings,
     l2: L2Adapter,
     #[cfg(windows)]
@@ -236,6 +237,7 @@ impl FfiHost {
             // Rejected temporary handles must never publish learning on Drop.
             learning_write_disabled: true,
             selection_threshold: config.selection_threshold,
+            selection_token: 0,
             auxiliary_settings: crate::types::AuxiliarySettings::default(),
             l2: L2Adapter::new(),
             #[cfg(windows)]
@@ -500,7 +502,7 @@ impl FfiHost {
         token_id: u64,
         generation: u64,
     ) -> Result<DesktopSnapshot, String> {
-        let frame = l2::select_l2(self.handle.as_ptr(), token_id, generation)?;
+        let frame = l2::select_l2(self.handle.as_ptr(), token_id, generation, &mut self.selection_token)?;
         self.l2.clear_overlay();
         copy_frame(self.handle, frame)
     }
@@ -556,16 +558,17 @@ impl FfiHost {
         let mut frame = ptr::null();
         // SAFETY: the handle is live, event is readable, and frame is writable.
         let status = unsafe {
-            lx_host_process_with_selection_intent(
+            lx_host_process_deferred(
                 self.handle.as_ptr(),
                 &event,
                 selection_intent,
                 &mut frame,
+                &mut self.selection_token,
             )
         };
         if status != LxStatus::Ok {
             return Err(format!(
-                "lx_host_process_with_selection_intent returned {status:?}"
+                "lx_host_process_deferred returned {status:?}"
             ));
         }
         copy_frame(self.handle, frame)
@@ -741,7 +744,15 @@ impl FfiHost {
         let len = u32::try_from(bytes.len()).map_err(|_| "utility command is too large")?;
         let mut frame = ptr::null();
         // SAFETY: the handle and command bytes remain live. The frame is borrowed from Core.
-        let status = unsafe { ffi::host::lx_host_utilities_v1(self.handle.as_ptr(), bytes.as_ptr(), len, &mut frame) };
+        let status = unsafe {
+            if command == "input" {
+                ffi::lx_host_utilities_v1_deferred(
+                    self.handle.as_ptr(), bytes.as_ptr(), len, &mut frame, &mut self.selection_token,
+                )
+            } else {
+                ffi::lx_host_utilities_v1(self.handle.as_ptr(), bytes.as_ptr(), len, &mut frame)
+            }
+        };
         if status != LxStatus::Ok || frame.is_null() {
             return Err(format!("lx_host_utilities_v1 ({command}) returned {status:?}"));
         }
@@ -804,6 +815,19 @@ impl FfiHost {
                 "lx_host_clear_expression_memory returned {status:?}"
             ))
         }
+    }
+
+    pub(crate) fn finish_selection(&mut self, verified: bool) -> Result<(), String> {
+        let token = std::mem::take(&mut self.selection_token);
+        if token == 0 {
+            return Ok(());
+        }
+        // SAFETY: the live handle exclusively owns this single-use receipt.
+        let status = unsafe { ffi::lx_host_finish_selection(self.handle.as_ptr(), token, u32::from(verified)) };
+        if status != LxStatus::Ok {
+            return Err(format!("lx_host_finish_selection returned {status:?}"));
+        }
+        Ok(())
     }
 
     pub(crate) fn persist(&mut self) -> Result<(), String> {
@@ -1575,9 +1599,12 @@ mod source_ownership_tests {
                 .process(HostEvent::Char(*byte), ffi::LX_SELECTION_INTENT_PASSIVE)
                 .unwrap();
         }
-        active
+        let selected = active
             .process(HostEvent::Select(1), ffi::LX_SELECTION_INTENT_EXPLICIT)
             .unwrap();
+        let mut document = String::new();
+        document.push_str(&selected.commit);
+        active.finish_selection(!document.is_empty() && document == selected.commit).unwrap();
         active.persist().unwrap();
         let before = std::fs::read(directory.join("learning-current")).unwrap();
         let (rejected, _) = FfiHost::create(&config, &resources, &directory)

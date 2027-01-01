@@ -1938,10 +1938,21 @@ impl WindowsHost {
         let mut frame = frame;
         frame.commit.clear();
         self.frame = frame;
-        if !commit.is_empty()
-            && !self.append_host_output(&commit, OutputSource::UnverifiedCandidate, false)
-        {
-            return Err("L2 candidate output was rejected".to_owned());
+        if !commit.is_empty() {
+            let receipt = self.output.append(&commit, OutputSource::UnverifiedCandidate, false,
+                self.engine_epoch, Some(generation), self.ai_output_epoch);
+            let verified = receipt.as_ref().is_some_and(|r| self.output.readback(r, &commit));
+            if let Some(engine) = self.engine.as_mut() {
+                engine.finish_selection(verified)?;
+            }
+            self.invalidate_output_context();
+            if !verified {
+                return Err("L2 candidate output was rejected".to_owned());
+            }
+            self.frame.commit.clone_from(&commit);
+            self.pending_commit.push_str(&commit);
+            self.punctuation.did_commit(&commit);
+            self.error = None;
         }
         Ok(self.snapshot())
     }
@@ -3761,10 +3772,11 @@ impl WindowsHost {
             HostEvent::Space if self.selection_navigated => LX_SELECTION_INTENT_EXPLICIT,
             _ => LX_SELECTION_INTENT_PASSIVE,
         };
-        let is_navigation = matches!(event, HostEvent::MoveSelection(_) | HostEvent::MovePage(_));
+        let is_navigation = matches!(event, HostEvent::MoveSelection(_));
         let clears_navigation = matches!(
             event,
-            HostEvent::Char(_)
+            HostEvent::MovePage(_)
+                | HostEvent::Char(_)
                 | HostEvent::Backspace
                 | HostEvent::Escape
                 | HostEvent::Enter
@@ -3867,7 +3879,8 @@ impl WindowsHost {
                 if refresh {
                     self.selection_navigated = was_navigated;
                 } else if is_navigation {
-                    self.selection_navigated = had_candidates && !frame.candidates.is_empty();
+                    self.selection_navigated = had_candidates && !frame.candidates.is_empty()
+                        && (was_navigated || frame.highlight != self.frame.highlight);
                 }
                 if let Some(text) = utility_commit {
                     frame.commit = text;
@@ -3902,6 +3915,12 @@ impl WindowsHost {
                     let verified = receipt.as_ref().is_some_and(|receipt| {
                         receipt.field_scope != 0 && self.output.readback(receipt, &frame.commit)
                     });
+                    if let Some(engine) = self.engine.as_mut() {
+                        if let Err(message) = engine.finish_selection(verified) {
+                            self.error = Some(message);
+                            self.error_status = "engineError";
+                        }
+                    }
                     if verified {
                         statistics_generation = Some(frame.generation);
                     }
@@ -4043,6 +4062,59 @@ mod tests {
             cloud_consent: view.cloud_consent,
             cloud_key: SecretUpdate::Keep,
         }
+    }
+
+    #[test]
+    fn repeated_candidate_rejected_by_output_does_not_learn_twice() {
+        let (mut host, root) = lookup_host("receipt-capacity");
+        let first = host.select_verified_workbench_candidate(0);
+        assert_eq!(first.commit, "你");
+        assert_eq!(host.learning_statistics().statistics.tick, 1);
+        let document = host.output_snapshot();
+        host.output.exhaust_receipts();
+        for key in b"ni" {
+            host.process_event(super::HostEvent::Char(*key));
+        }
+        host.select_verified_workbench_candidate(0);
+        assert_eq!(host.output_snapshot().text, document.text);
+        assert_eq!(host.output_snapshot().revision, document.revision);
+        let tick = host.learning_statistics().statistics.tick;
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(tick, 1);
+    }
+
+    #[test]
+    fn page_change_alone_does_not_make_space_explicit() {
+        let (mut host, root) = lookup_host_with_input("passive-page", "hao",
+            Some("好\thao\t300\n豪\thao\t200\n浩\thao\t100\n号\thao\t90\n耗\thao\t80\n皓\thao\t70\n"),
+            DesktopConfig { page_size: 3, ..DesktopConfig::default() });
+        assert!(host.move_page(1).window_start > 0);
+        host.process_event(super::HostEvent::Space);
+        let intent = host.engine.as_ref().unwrap().last_selection_intent;
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(intent, Some(ffi::LX_SELECTION_INTENT_PASSIVE));
+    }
+
+    #[test]
+    fn persisted_selection_threshold_defaults_resets_and_reopens() {
+        let root = std::env::temp_dir().join(format!("lingxi-settings-threshold-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.json");
+        let store = ConfigStore::at(path.clone());
+        for value in ["{}", r#"{"selection_threshold":5}"#, r#"{"selection_threshold":-1}"#,
+                      r#"{"selection_threshold":null}"#, r#"{"selection_threshold":"1"}"#] {
+            fs::write(&path, value).unwrap();
+            assert_eq!(store.load().unwrap().selection_threshold, 2);
+        }
+        for value in 0..=4 {
+            store.save(&DesktopConfig { selection_threshold: value, ..DesktopConfig::default() }).unwrap();
+            assert_eq!(ConfigStore::at(path.clone()).load().unwrap().selection_threshold, value);
+        }
+        store.save(&DesktopConfig::default()).unwrap();
+        assert_eq!(store.load().unwrap().selection_threshold, 2);
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn lookup_host(case: &str) -> (WindowsHost, std::path::PathBuf) {

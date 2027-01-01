@@ -1,6 +1,6 @@
 use ffi::ai_abi::{
     lx_host_ai_deliver, lx_host_ai_process, lx_host_ai_process_input,
-    lx_host_select_l2_candidate_with_intent, LxAiBatch, LxAiEffect, LxAiEvent, LxAiIdentity,
+    lx_host_select_l2_candidate_deferred, LxAiBatch, LxAiEffect, LxAiEvent, LxAiIdentity,
     LxAiInput, LxAiResult, LX_AI_INPUT_VERSION,
 };
 use ffi::ai_wire::l2_codec::{decode_l2_request, L2_RESULT_KIND};
@@ -311,20 +311,22 @@ pub(crate) fn select_l2(
     host: *mut LxHost,
     token_id: u64,
     generation: u64,
+    selection_token: &mut u64,
 ) -> Result<*const LxFrame, String> {
     let mut frame = ptr::null();
     let status = unsafe {
-        lx_host_select_l2_candidate_with_intent(
+        lx_host_select_l2_candidate_deferred(
             host,
             token_id,
             generation,
             L2_SELECTION_INTENT_EXPLICIT,
             &mut frame,
+            selection_token,
         )
     };
     if status != LxStatus::Ok {
         return Err(format!(
-            "lx_host_select_l2_candidate_with_intent returned {status:?}"
+            "lx_host_select_l2_candidate_deferred returned {status:?}"
         ));
     }
     Ok(frame)

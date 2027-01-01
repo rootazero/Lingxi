@@ -16,6 +16,82 @@ class GestureEditorTest {
         }
     } as InputConnection
 
+    @Test fun repeatedTextRejectedAtUnchangedCursor() {
+        var document = ""
+        var refuse = false
+        var attempts = 0
+        val target = Proxy.newProxyInstance(InputConnection::class.java.classLoader,
+            arrayOf(InputConnection::class.java)) { _, method, args ->
+            if (method.name == "commitText") {
+                attempts++
+                if (!refuse) document += args!![0]
+            }
+            true
+        } as InputConnection
+        val editor = AndroidInputConnectionAdapter(target, 0, 0) { document.length to document }
+        assertEquals(SelectionWrite.Verified, editor.commitSelection("你", { true }) { true })
+        refuse = true
+        assertEquals(SelectionWrite.Unverified, editor.commitSelection("你", { true }) { true })
+        assertEquals("你", document)
+        assertEquals(2, attempts)
+    }
+
+    @Test fun selectionRequiresReadbackAndTheSameEditor() {
+        var cursor: Pair<Int, String>? = 3 to "前🙂"
+        val editor = AndroidInputConnectionAdapter(connection, 3, 3) { cursor }
+        assertEquals(SelectionWrite.Rejected, editor.commitSelection("你", { false }) { true })
+        assertTrue(calls.isEmpty())
+        cursor = null
+        assertEquals(SelectionWrite.Unverified, editor.commitSelection("你", { true }) { true })
+        assertEquals(listOf("commitText你, 1"), calls)
+    }
+
+    @Test fun privacySwitchPreservesWriteWithoutReadingOrLearning() {
+        var reads = 0
+        val editor = AndroidInputConnectionAdapter(connection, 0, 0) { reads++; 0 to "" }
+        val sameEditor = true
+        val canLearn = false
+        val write = editor.commitSelection("你", { sameEditor }) { canLearn }
+        assertEquals(listOf("commitText你, 1"), calls)
+        assertEquals(SelectionWrite.Unverified, write)
+        assertEquals(0, reads)
+    }
+
+    @Test fun lostPermissionOrConnectionDuringWriteDoesNotReadBack() {
+        for (loseConnection in listOf(false, true)) {
+            var reads = 0
+            var writes = 0
+            val target = Proxy.newProxyInstance(InputConnection::class.java.classLoader,
+                arrayOf(InputConnection::class.java)) { _, method, _ ->
+                assertEquals("commitText", method.name)
+                writes++
+                true
+            } as InputConnection
+            val editor = AndroidInputConnectionAdapter(target, 0, 0) { reads++; 0 to "" }
+            val write = editor.commitSelection("你", { !loseConnection || writes == 0 }) { loseConnection || writes == 0 }
+            assertEquals(SelectionWrite.Unverified, write)
+            assertEquals(1, reads)
+            assertEquals(1, writes)
+        }
+    }
+
+    @Test fun rejectedCommitNeverReadsBackOrRetries() {
+        var reads = 0
+        val target = Proxy.newProxyInstance(InputConnection::class.java.classLoader,
+            arrayOf(InputConnection::class.java)) { _, method, _ -> calls += method.name; false } as InputConnection
+        val editor = AndroidInputConnectionAdapter(target, 0, 0) { reads++; 0 to "" }
+        assertEquals(SelectionWrite.Rejected, editor.commitSelection("你", { true }) { true })
+        assertEquals(1, reads)
+        assertEquals(listOf("commitText"), calls)
+    }
+
+    @Test fun verifiedCommitReplacesPreeditAtUtf16Start() {
+        val snapshots = ArrayDeque(listOf(5 to "前🙂ni", 4 to "前🙂你"))
+        val editor = AndroidInputConnectionAdapter(connection, 3, 3) { snapshots.removeFirst() }
+        assertTrue(editor.compose("ni"))
+        assertEquals(SelectionWrite.Verified, editor.commitSelection("你", { true }) { true })
+    }
+
     @Test fun dragInsideCompositionOnlyMovesSelection() {
         val editor = AndroidInputConnectionAdapter(connection, 3, 3)
         editor.compose("pin")

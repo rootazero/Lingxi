@@ -273,7 +273,8 @@ JNIEXPORT jobject JNICALL Java_dev_lingxi_android_NativeIme_process(
     };
     const LxFrame *frame = NULL;
     uint32_t intent = kind == LX_EV_SELECT ? LX_SELECTION_INTENT_EXPLICIT : LX_SELECTION_INTENT_PASSIVE;
-    LxStatus status = lx_host_process_with_selection_intent(host, &event, intent, &frame);
+    uint64_t selection_token = 0;
+    LxStatus status = lx_host_process_deferred(host, &event, intent, &frame, &selection_token);
     if (status != Ok || frame == NULL) {
         fail(env, "Process input", status);
         return NULL;
@@ -340,11 +341,11 @@ JNIEXPORT jobject JNICALL Java_dev_lingxi_android_NativeIme_process(
     if (type == NULL) return NULL;
     jmethodID constructor = (*env)->GetMethodID(env, type, "<init>",
         "(JJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
-        "[Ljava/lang/String;[Ljava/lang/String;IZZZZLjava/lang/String;Z)V");
+        "[Ljava/lang/String;[Ljava/lang/String;IZZZZLjava/lang/String;ZJ)V");
     if (constructor == NULL) return NULL;
     return (*env)->NewObject(env, type, constructor, session, generation, preedit, raw, display, committed,
         candidates, pinyin, start, more, active, auxiliary_active, auxiliary_available, auxiliary_code,
-        (jboolean)(accepts_trigger != 0));
+        (jboolean)(accepts_trigger != 0), (jlong)selection_token);
 }
 
 /* A null path unloads the table. A table the core rejects leaves the previous one and the settings in place. */
@@ -388,6 +389,15 @@ JNIEXPORT void JNICALL Java_dev_lingxi_android_NativeIme_setLearning(
     struct lx_host *host = (struct lx_host *)(uintptr_t)handle;
     LxStatus status = lx_host_set_learning_enabled(host, enabled == JNI_TRUE ? 1 : 0);
     if (status != Ok) fail(env, "lx_host_set_learning_enabled", status);
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_lingxi_android_NativeIme_finishSelection(
+    JNIEnv *env, jobject self, jlong handle, jlong token, jboolean accepted
+) {
+    (void)env;
+    (void)self;
+    return lx_host_finish_selection((struct lx_host *)(intptr_t)handle, (uint64_t)token,
+        accepted == JNI_TRUE ? 1 : 0) == Ok ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL Java_dev_lingxi_android_NativeIme_persist(JNIEnv *env, jobject self, jlong handle) {

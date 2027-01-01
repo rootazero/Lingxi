@@ -32,6 +32,7 @@ internal data class InputFrame(
     val auxiliaryCode: String = "",
     /** Whether the core takes `;` now, as the auxiliary trigger or as a double pinyin key. */
     val acceptsTrigger: Boolean = false,
+    val selectionToken: Long = 0,
 )
 
 internal data class CandidateToken(
@@ -59,6 +60,8 @@ internal class RustSession private constructor(private var handle: Long) : AutoC
         handle, table != null, AUXILIARY_TRIGGER.code, table?.absolutePath?.utf8(), rule) == 0
 
     fun setLearning(enabled: Boolean) = NativeIme.setLearning(handle, enabled)
+
+    fun finishSelection(token: Long, accepted: Boolean): Boolean = NativeIme.finishSelection(handle, token, accepted)
 
     fun persist() = NativeIme.persist(handle)
 
@@ -118,6 +121,7 @@ internal object NativeIme {
     external fun dictionaryEntryCount(path: ByteArray): Int
     external fun setAuxiliary(handle: Long, enabled: Boolean, trigger: Int, tablePath: ByteArray?, rule: Int): Int
     external fun setLearning(handle: Long, enabled: Boolean)
+    external fun finishSelection(handle: Long, token: Long, accepted: Boolean): Boolean
     external fun persist(handle: Long)
     external fun process(handle: Long, kind: Int, argument: Int, uptime: Long): InputFrame
     external fun destroy(handle: Long)

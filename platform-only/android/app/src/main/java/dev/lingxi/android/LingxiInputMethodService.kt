@@ -489,25 +489,33 @@ class LingxiInputMethodService : InputMethodService() {
             refreshAfterFailure()
             return
         }
-        val applied = if (next.commit != null && !target.commit(next.commit)) false else when {
+        val owner = editorGeneration
+        fun current() = engine === session && editorGeneration == owner && activeEditor() === target
+        val token = next.selectionToken
+        val applied = when {
+            token != 0L && next.commit != null -> {
+                val write = target.commitSelection(next.commit, ::current) { learningAllowed && policy().canLearn }
+                if (engine !== session) return
+                val verified = write == SelectionWrite.Verified && current()
+                val settled = session.finishSelection(token, verified)
+                if (verified && settled) learningDirty = true
+                write != SelectionWrite.Rejected
+            }
+            next.commit != null -> target.commit(next.commit)
+            else -> true
+        }
+        if (!current()) return
+        val composed = applied && when {
             next.active -> target.compose(spelling.marked(next))
             next.commit != null -> true
             else -> target.replaceCompositionWithEmpty()
         }
-        if (applied) {
-            if (learningAllowed && next.commit != null &&
-                (event.kind == EventKind.Select || event.kind == EventKind.Space)) learningDirty = true
+        if (composed) {
             frame = next.takeIf { it.active }
             if (next.active) spelling.restore(next, target::moveComposition)
             if (frame == null) main.post { if (!destroyed) { refreshResources(); render() } }
         } else {
             target.finish()
-            // Discard in-memory learning when the host rejects a potential commit.
-            if (learningAllowed && next.commit != null) {
-                learningDirty = false
-                retireEngine()
-                refreshAfterFailure()
-            }
             resetEngine()
         }
     }

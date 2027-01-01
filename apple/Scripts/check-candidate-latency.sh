@@ -45,6 +45,10 @@ for dataset, metric, limit in [(handler, "handler_ms", 5), (visible, "window_ser
     p95 = [r[metric]["p95"] for r in dataset]
     over = sum(v > limit for v in p95)
     print(f"{metric} P95 median={statistics.median(p95):.3f} max={max(p95):.3f} over={over}/{len(p95)}")
+    for row, value in zip(dataset, p95):
+        if value > limit:
+            key = row.get("keys", row.get("key"))
+            print(f"Over {limit} ms: {metric} {row['scheme']}/{row['orientation']}/{key} {value} ms")
     failed |= over > 0
 sys.exit(int(failed))
 PY

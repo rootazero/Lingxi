@@ -30,10 +30,15 @@ def verify(expected):
                        capture_output=True, text=True)
     if (r.returncode == 0) != expected:
         raise SystemExit("Unexpected gate result " + r.stdout + r.stderr)
+    return r.stdout
 
 verify(True)
-host[0]["handler_ms"]["p95"] = 5.001
+host[0]["handler_ms"]["p95"] = 5.000167
 verify(False)
+host[0]["handler_samples_ms"] = [5.000167]*200
+if "0/horizontal/an 5.000167" not in verify(False):
+    raise SystemExit("Missing over-budget group or rounded to the threshold")
+host[0]["handler_samples_ms"] = [5]*200
 host[0]["handler_ms"]["p95"] = 5
 visible[1]["window_server_ms"]["p95"] = 20.001
 visible[1]["samples_ms"] = [20.001]*100

@@ -671,8 +671,10 @@ mod ai_readings;
 
 fn ai_tail_engine(dir: &Path) -> Engine {
     Engine::new(
-        Base::from_tsv("好\thao\t100000\n号\thao\t500\n浩\thao\t10\n豪\thao\t5\n耗\thao\t1\n")
-            .unwrap(),
+        Base::from_tsv(
+            "好\thao\t100000\n号\thao\t500\n浩\thao\t10\n豪\thao\t5\n耗\thao\t1\n阿A\ta a\t9000\n",
+        )
+        .unwrap(),
         EngineConfig::default(),
     )
     .with_learner(Box::new(FileLearner::open(dir, LearnerConfig::default())))

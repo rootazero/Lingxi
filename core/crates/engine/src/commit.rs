@@ -154,6 +154,27 @@ pub(crate) fn confirmed_expression(segments: &[CommittedSegment]) -> Option<Conf
     })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExpressionReading {
+    Exact,
+    Normalized,
+    Ineligible,
+}
+
+impl ExpressionReading {
+    // Mixed prefixes can bypass confirmed_expression and fall back to user-word learning.
+    pub(crate) fn joined_word(
+        self,
+        segments: &[CommittedSegment],
+        lexicon: &Lexicon<'_>,
+    ) -> Option<JoinedWord> {
+        if self == Self::Ineligible {
+            return None;
+        }
+        joined_word(segments, lexicon)
+    }
+}
+
 /// 建词规则（spec §8.1，裁决 R6）：全部段显式点选、段数 ≥ 2、无 `Raw` 段、总字数 ≤
 /// `USER_WORD_MAX_CHARS` 时总是返回拼接词，`exists` 由 `Lexicon::find` 判定；不合规为 None。
 /// 存不进用户词典的拼接词（音节超过 `MAX_SYLLABLES`、含空音节段）由学习层的 `valid_word` 过滤。

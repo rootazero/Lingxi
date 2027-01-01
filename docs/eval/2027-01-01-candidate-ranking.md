@@ -152,3 +152,11 @@ swift test --package-path apple/macos --scratch-path "$PWD/target/ranking/host-r
 - `target/ranking/t7-windows.log` 的库警告为 `src/host.rs:6` 未使用 `PrivacyFact`、`src/ffi_host.rs:777` 和 `src/host.rs:3830` 多余的 `mut`。同一日志中 `examples/voice_eval.rs` 和 `tests/config.rs` 还有未使用的导入。这些位置相对于 `platform-only/windows/`。原生 TSF 仍关闭学习，抽取测试无法证明 COM 实机写入。NSH 原生依赖的 5 项失败仍待核验。
 - `target/ranking/final-fix/green-hint-swift.log` 记录了 SwiftPM `--skip-update` 弃用提示，以及 `InputController.swift:2544` 的 `self` 传递、`AuxiliaryRuntimeBridgeTests.swift:393,401` 的非 Sendable 捕获、`CloudSettingsTests.swift:416` 的捕获后修改警告。此次未改这些路径的并发行为。
 - 保留前述 Track B 额外 16 个宏、旧消融缺 `both.tsv`、移动真机与原生桌面证据缺口。第二份 macOS 离屏记录仍有 34/40 组按键 P95 超过 5 ms。屏幕实际可见 P95 未测，缺少同口径宿主基线，不能判断分支对宿主时延的影响。
+
+### 2027-01-01 修订 · 混合前缀与 AI 尾段
+
+在 `bb775e88` 上显式选择 `aa` 的「阿A」后，接延续「浩耗」或读音未证实的 Exact「浩倪」，直接提交和预览确认各误存 1 条用户词。`target/ranking/mixed-fix/mixed-red.log` 记录 4 个失败，`mixed-event-red.log` 还显示预览 `learner_event` 带有误拼接词。修复后两条路径共用读音校验，仍能上屏，保存重读后无相应用户词、偏好或个人表达，重开后完整读音查不到误拼接词。相同前缀配已验证的 `hao hao` 仍可保存「阿A浩耗」。`mixed-final-green.log` 的 7 项读音测试全部通过。
+
+第三次 macOS 离屏复测来自本次混合前缀修复前的 `bb775e88` release，原始数据见 `target/ranking/host-final/own-host.json`。共 4000 次组合、40 组，按键处理 P95 超过 5 ms 的有 38/40 组。各组按键处理 P95 的中位数为 7.916354 ms，最大值为 21.944541 ms。各组首次候选绘制提交 P95 的中位数为 8.1893125 ms，最大值为 12.10225 ms。屏幕实际可见时间未测。
+
+`target/ranking/mixed-fix/` 下的 `mixed-final-fmt.log`、`mixed-clippy.log`、`mixed-learning.log`、`mixed-engine.log`、`mixed-ffi.log` 均对应成功运行。带正式资源的 `mixed-workspace.log` 汇总为 2720 项通过、0 失败、23 项原忽略。

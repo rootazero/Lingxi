@@ -1,20 +1,13 @@
 //! 学习接线（spec §7.4、§7.5、§8.1、§8.3）：挂 learner、学习开关、全覆盖上屏的回调、落盘委托与
 //! 落盘提示、合成清空后的可见性同步、显式快照维护与末词重解析。引擎自身不做文件 I/O。
 use super::Engine;
-use crate::commit::{LastWord, confirmed_expression, joined_word};
+use crate::commit::{ExpressionReading, LastWord, confirmed_expression};
 use crate::error::Error;
 use crate::learner::{
     Commit, CommittedSegment, Learner, LearningStatistics, MaintainOutcome, SegmentSource,
 };
 use crate::lexicon::is_user;
 use statistics::{EnglishCommitKind, UsageDelta};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ExpressionReading {
-    Exact,
-    Normalized,
-    Ineligible,
-}
 
 pub(super) fn usage_delta(
     segments: &[CommittedSegment],
@@ -266,7 +259,7 @@ impl Engine {
         });
         let commit = (allow_learning && self.learner.is_some()).then(|| Commit {
             context: self.last_commit.as_ref().map(|w| w.text.clone()),
-            joined: joined_word(&segments, &self.lexicon()),
+            joined: reading.joined_word(&segments, &self.lexicon()),
             segments,
             confirmed: confirmed.clone(),
         });

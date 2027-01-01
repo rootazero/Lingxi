@@ -2,7 +2,7 @@
 #[cfg(test)]
 mod tests;
 use super::Engine;
-use super::learning::ExpressionReading;
+use crate::commit::ExpressionReading;
 use crate::l2_token::{L2TokenError, RegisteredL2, issue_id};
 use crate::types::Frame;
 use crate::{CommittedSegment, LastWord, SegmentSource};

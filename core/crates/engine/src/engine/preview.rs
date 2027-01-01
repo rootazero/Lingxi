@@ -1,7 +1,6 @@
 //! New preview -> host atomic receipt -> confirm path; legacy Track A remains unchanged.
 use super::Engine;
-use super::learning::ExpressionReading;
-use crate::commit::{candidate_segments, confirmed_expression, joined_word};
+use crate::commit::{ExpressionReading, candidate_segments, confirmed_expression};
 use crate::commit_preview::*;
 use crate::l2_token::issue_id;
 use crate::{Commit, CommittedSegment, LastWord, SegmentSource};
@@ -300,20 +299,6 @@ impl Engine {
                 .map_err(|_| CommitError::Stale)?;
         }
         let source = prepared.source;
-        let learner_event = if source == CommitSource::Association
-            || !self.learning
-            || !self.composition.can_learn_segments()
-            || self.learner.is_none()
-        {
-            None
-        } else {
-            Some(Commit {
-                segments: prepared.segments.clone(),
-                context: self.last_commit.as_ref().map(|w| w.text.clone()),
-                joined: joined_word(&prepared.segments, &self.lexicon()),
-                confirmed: confirmed_expression(&prepared.segments),
-            })
-        };
         let reading = if let Some(id) = prepared.token {
             let entry = self
                 .ai_commits
@@ -324,6 +309,20 @@ impl Engine {
             self.l2_expression_reading(entry)
         } else {
             ExpressionReading::Exact
+        };
+        let learner_event = if source == CommitSource::Association
+            || !self.learning
+            || !self.composition.can_learn_segments()
+            || self.learner.is_none()
+        {
+            None
+        } else {
+            Some(Commit {
+                segments: prepared.segments.clone(),
+                context: self.last_commit.as_ref().map(|w| w.text.clone()),
+                joined: reading.joined_word(&prepared.segments, &self.lexicon()),
+                confirmed: confirmed_expression(&prepared.segments),
+            })
         };
         // The only irreversible Engine-side boundary: all fallible validation is above.
         // Cloned previews share this right; failed host writes/receipts do not consume it.

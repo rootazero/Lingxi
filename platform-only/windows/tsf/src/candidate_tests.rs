@@ -221,8 +221,7 @@ fn stale_release_is_rejected() {
     assert!(make(12, false).validate_hit(old).is_none());
 }
 
-#[test]
-fn expanded_scroll_moves_one_row_and_clamps_short_tail() {
+fn three_column_view(selection: Selection) -> CandidateView {
     use crate::candidate_layout::{pack_l1_rows, CellMeasure, Presentation};
     use windows::Win32::Foundation::RECT;
     let mut draft = candidate_draft();
@@ -236,21 +235,24 @@ fn expanded_scroll_moves_one_row_and_clamps_short_tail() {
         })
         .collect();
     let rows = Rc::new(pack_l1_rows(&measured, 800, 96, Presentation::default(), 3, 10).unwrap());
-    let view = |selection| {
-        CandidateView::new(
-            4,
-            draft.clone(),
-            rows.clone(),
-            selection,
-            RECT::default(),
-            RECT {
-                right: 800,
-                bottom: 500,
-                ..Default::default()
-            },
-        )
-        .unwrap()
-    };
+    CandidateView::new(
+        4,
+        draft,
+        rows,
+        selection,
+        RECT::default(),
+        RECT {
+            right: 800,
+            bottom: 500,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn expanded_scroll_moves_one_row_and_clamps_short_tail() {
+    let view = three_column_view;
     let mut grid = view(Selection {
         expanded: true,
         index: 2,
@@ -264,4 +266,90 @@ fn expanded_scroll_moves_one_row_and_clamps_short_tail() {
     assert_eq!(grid.number_target(2), Some(16));
     assert_eq!(grid.number_target(3), None);
     assert_eq!(view(grid.navigate(Key::Up).unwrap()).layout.page, 3..17);
+}
+
+#[test]
+fn horizontal_shortcuts_follow_rows_and_pages() {
+    use lingxi_windows_offline_settings::{OfflineOptions, PagingKeys};
+    let options = OfflineOptions {
+        paging_keys: PagingKeys::Both,
+        ..Default::default()
+    };
+    let first = three_column_view(Selection::default());
+    let translate = |mark| {
+        Key::Punctuation(mark)
+            .with_options(Some(&first.draft), &options)
+            .unwrap()
+    };
+    let [open, close, forward, back] = [b'[', b']', b'=', b'-'].map(translate);
+    let step = |v: &CandidateView, key: Key| {
+        assert!(key.accepts(Some(&v.draft), Some(v), v.selection));
+        three_column_view(v.navigate(key).unwrap())
+    };
+    for key in [Key::Up, close, back] {
+        assert!(!key.accepts(Some(&first.draft), Some(&first), first.selection));
+    }
+    for key in [Key::Down, Key::Up, open, close, forward, back] {
+        assert!(!key.accepts(Some(&first.draft), None, first.selection));
+    }
+    let grid = step(&first, open);
+    assert_eq!(grid.layout.page, 0..15);
+    assert_eq!(step(&grid, Key::Up).selection, first.selection);
+    for key in [open, forward] {
+        let last = step(&grid, key);
+        assert_eq!(last.layout.page, 15..17);
+        assert_eq!(step(&last, back).layout.page, 0..15);
+        for unavailable in [open, forward, Key::Down] {
+            assert!(!unavailable.accepts(Some(&last.draft), Some(&last), last.selection));
+        }
+    }
+    let second = step(&first, forward);
+    assert_eq!(second.layout.page, 3..6);
+    for key in [Key::Up, close, back] {
+        assert_eq!(step(&second, key).selection, first.selection);
+    }
+    let selected = step(&step(&second, Key::Next), Key::Next);
+    for key in [Key::Down, open] {
+        let expanded = step(&selected, key);
+        assert_eq!(expanded.layout.page, 3..17);
+        assert_eq!(expanded.selection.index, 5);
+        assert_eq!(step(&expanded, close).selection, selected.selection);
+        let previous = step(&expanded, Key::Up);
+        assert_eq!(previous.selection.index, 2);
+        assert_eq!(previous.layout.page, 0..15);
+        assert_eq!(step(&expanded, back).layout.page, 0..15);
+    }
+}
+
+#[test]
+fn chevron_reopens_on_selected_row_with_same_columns() {
+    let click = |v: &CandidateView| {
+        let button = v.chevron().unwrap();
+        let hit = v.hit_test(button.left, button.top).unwrap();
+        assert_eq!(
+            v.validate_hit(hit),
+            Some(CandidateHitAction::ToggleExpanded)
+        );
+        three_column_view(v.toggle_expanded().unwrap())
+    };
+    for (index, start) in [(5, 3), (16, 15)] {
+        let grid = three_column_view(Selection {
+            index,
+            expanded: true,
+            ..Default::default()
+        });
+        let row = click(&grid);
+        let reopened = click(&row);
+        assert_eq!(reopened.layout.page.start, start);
+        assert_eq!(reopened.selection.index, index);
+        assert_eq!(reopened.number_target(index - start + 1), Some(index));
+        for (i, cell) in row.layout.popup.cells.iter().enumerate() {
+            let bounds = reopened.layout.popup.cells[i].bounds;
+            assert_eq!(
+                (bounds.left, bounds.right),
+                (cell.bounds.left, cell.bounds.right)
+            );
+        }
+        assert_eq!(reopened.navigate(Key::Up).unwrap().index, index - 3);
+    }
 }

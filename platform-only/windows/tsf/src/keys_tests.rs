@@ -158,6 +158,7 @@ fn expand_collapse_preserves_selection_and_never_intercepts_idle_keys() {
         expanded,
         Selection {
             expanded: true,
+            top_row: 2,
             ..selected
         }
     );

@@ -264,9 +264,11 @@ impl CandidateView {
                     row - 1
                 };
                 let next = rows.get(target)?;
-                return Some(local(
-                    (next.start + index - rows[row].start).min(next.end - 1),
-                ));
+                let index = (next.start + index - rows[row].start).min(next.end - 1);
+                return Some(Selection {
+                    top_row: top_row.min(target),
+                    ..local(index)
+                });
             }
             Key::PageForward | Key::Expand => self.current_page + 1,
             Key::PageBackward | Key::Collapse => self.current_page.checked_sub(1)?,
@@ -286,7 +288,13 @@ impl CandidateView {
         Some(Selection {
             expanded: !self.selection.expanded,
             index: self.selection.index,
-            ..Default::default()
+            // Each collapsed horizontal page is one measured local row.
+            top_row: if self.selection.expanded {
+                0
+            } else {
+                self.current_page
+            },
+            supplement: None,
         })
     }
 

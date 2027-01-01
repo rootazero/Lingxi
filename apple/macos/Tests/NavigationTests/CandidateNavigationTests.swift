@@ -269,6 +269,27 @@ final class CandidateNavigationTests: XCTestCase {
         XCTAssertEqual(backend.trace, trace)
     }
 
+    func testCollapsedFirstRowMeasuresAtMostNineAndCanStillExpand() throws {
+        let (backend, coordinator) = try fixture()
+        let row = try XCTUnwrap(coordinator.reconcile(
+            highlight: 0, snapshot: snapshot(coordinator, indices: []), expanded: false
+        ) { item, index in
+            guard index < CandidateLayoutEngine.maximumCandidatesPerRow else {
+                throw CandidateNavigationError.unavailableLayout
+            }
+            return CandidateLayoutItem(absoluteIndex: index, text: item.text, width: 5, keySpan: item.keySpan)
+        })
+        XCTAssertEqual(backend.trace, ["query:0:9", "view:0:0"])
+        XCTAssertEqual(row.viewport.items.map(\.absoluteIndex), Array(0..<9).map(UInt32.init))
+        XCTAssertEqual(row.frame.candidates.count, 45)
+        let expanded = try XCTUnwrap(coordinator.reconcile(
+            highlight: 0, snapshot: snapshot(coordinator, generation: row.frame.generation), expanded: true
+        ) { item, index in
+            CandidateLayoutItem(absoluteIndex: index, text: item.text, width: 5, keySpan: item.keySpan)
+        })
+        XCTAssertEqual(expanded.viewport.items.map(\.absoluteIndex), Array(0..<45).map(UInt32.init))
+    }
+
     func testInvalidMeasurementNeverSetsView() throws {
         for width in [Double.nan, -1, 0, .infinity] {
             let (backend, coordinator) = try fixture()

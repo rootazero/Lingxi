@@ -38,14 +38,14 @@ extension CandidatePanelController {
         // DisplayPreviewCandidate 的 wire 边界；必须校验整表，不能让首页以外的非法文本漏过。
         guard !texts.isEmpty, texts.count <= 514,
               texts.allSatisfy({ !$0.isEmpty && !$0.utf8.contains(0) && $0.utf8.count <= 1024 }),
-              let measurement = makeNavigationMeasurement(hasCorrections: hasCorrections) else { return nil }
+              let measurement = makeNavigationMeasurement(hasCorrections: hasCorrections),
+              let measureWidth = measurement.numberMetrics.widthMeasurer(
+                fontPostScriptName: measurement.fontName, fontSize: measurement.fontSize) else { return nil }
 
         // 首页最多 8 项 L1 候选；45 项仅作为 lookahead，不能把总表塞进单个有界 RowBatch。
         var items: [CandidateLayoutItem] = []
         for (index, text) in texts.prefix(CandidateLayoutEngine.maximumCandidateWindow).enumerated() {
-            guard let width = StableNumberMetrics.cellWidth(text: text,
-                fontPostScriptName: measurement.fontName, fontSize: measurement.fontSize,
-                numberMetrics: measurement.numberMetrics) else { return nil }
+            guard let width = measureWidth(text) else { return nil }
             let cellWidth = width + measurement.textLeading
             guard cellWidth.isFinite, cellWidth >= 0 else { return nil }
             items.append(CandidateLayoutItem(absoluteIndex: UInt32(index), text: text, width: cellWidth))

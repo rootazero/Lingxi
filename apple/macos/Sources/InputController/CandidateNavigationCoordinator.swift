@@ -370,7 +370,11 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
         let generation = snapshot.generation
 
         if observedTotal == nil {
-            try bootstrapTotal(generation: generation, measure: measure)
+            // A row is confirmed at nine items even if no earlier width break occurs.
+            let limit = !expanded && highlight == 0
+                ? CandidateLayoutEngine.maximumCandidatesPerRow
+                : CandidateLayoutEngine.maximumCandidateWindow
+            try bootstrapTotal(generation: generation, limit: limit, measure: measure)
         }
 
         // 收起且高亮已在首行首项时重用最终帧；展开要先补齐所需整行。
@@ -380,7 +384,8 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
             // 同 view，无需 setView；用 last.frame 重建 viewport（保证 frame 与 viewport
             // 在同一 generation / revision 下同步）。
             let frame = last.frame
-            let items = try buildLayoutItems(items: frame.candidates, start: frame.windowStart, measure: measure)
+            let items = try buildLayoutItems(items: frame.candidates, start: frame.windowStart,
+                                             limit: CandidateLayoutEngine.maximumCandidatesPerRow, measure: measure)
             guard let viewport = chain.viewport(
                 start: frame.windowStart,
                 highlight: frame.highlight,
@@ -444,9 +449,10 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
     /// 首批同时确认全表 total 与真实测量的行边界。
     private func bootstrapTotal(
         generation: UInt64,
+        limit: Int = CandidateLayoutEngine.maximumCandidateWindow,
         measure: @Sendable (CandidateItem, UInt32) throws -> CandidateLayoutItem
     ) throws {
-        try extendChainForward(generation: generation, measure: measure)
+        try extendChainForward(generation: generation, limit: limit, measure: measure)
         currentGeneration = generation
     }
 
@@ -484,12 +490,12 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
     @discardableResult
     private func extendChainForward(
         generation: UInt64,
+        limit: Int = CandidateLayoutEngine.maximumCandidateWindow,
         measure: @Sendable (CandidateItem, UInt32) throws -> CandidateLayoutItem
     ) throws -> Bool {
         let start = chain.nextUnread
         if let total = observedTotal, start >= total { return false }
-        let slice = try bridge.querySlice(expectedGeneration: generation, start: start,
-                                          limit: UInt32(CandidateLayoutEngine.maximumCandidateWindow))
+        let slice = try bridge.querySlice(expectedGeneration: generation, start: start, limit: UInt32(limit))
         guard slice.generation == generation else { throw CandidateNavigationError.staleSnapshot }
         guard slice.actualStart == start,
               observedTotal == nil || observedTotal == slice.total else {
@@ -572,6 +578,7 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
         let items = try buildLayoutItems(
             items: sourceItems,
             start: frame.windowStart,
+            limit: expanded ? CandidateLayoutEngine.maximumCandidateWindow : CandidateLayoutEngine.maximumCandidatesPerRow,
             measure: measure
         )
         guard let viewport = chain.viewport(
@@ -594,13 +601,14 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
     private func buildLayoutItems(
         items: [CandidateItem],
         start: UInt32,
+        limit: Int = CandidateLayoutEngine.maximumCandidateWindow,
         measure: (CandidateItem, UInt32) throws -> CandidateLayoutItem
     ) throws -> [CandidateLayoutItem] {
         guard items.count <= CandidateLayoutEngine.maximumCandidateWindow,
               UInt64(start) + UInt64(items.count) <= UInt64(UInt32.max) else {
             throw CandidateNavigationError.invalidSlice
         }
-        return try items.enumerated().map { offset, item in
+        return try items.prefix(limit).enumerated().map { offset, item in
             let absolute = start + UInt32(offset)
             let measured = try measure(item, absolute)
             guard measured.width.isFinite, measured.width > 0 else {

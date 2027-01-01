@@ -3219,9 +3219,9 @@ public final class InputController: IMKInputController {
     }
 
     static func measure(using values: CandidateNavigationMeasurement) -> @Sendable (CandidateItem, UInt32) throws -> CandidateLayoutItem {
-        { item, absolute in
-            guard let width = StableNumberMetrics.cellWidth(text: item.displayText,
-                fontPostScriptName: values.fontName, fontSize: values.fontSize, numberMetrics: values.numberMetrics) else {
+        let measureWidth = values.numberMetrics.widthMeasurer(fontPostScriptName: values.fontName, fontSize: values.fontSize)
+        return { item, absolute in
+            guard let width = measureWidth?(item.displayText) else {
                 throw CandidateNavigationError.unavailableLayout
             }
             return CandidateLayoutItem(absoluteIndex: absolute, text: item.displayText, width: width + values.textLeading, keySpan: item.keySpan)

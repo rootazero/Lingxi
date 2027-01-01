@@ -328,6 +328,20 @@ final class StableNumberMetricsTests: XCTestCase {
 
     /// 只凭 postscript 名与字号在任意队列测量正文，返回 `W + 正文宽`；
     /// 文本区扣减必须恰等于 W（测量与绘制共用同一 W，spec §6）。
+    func testBatchMeasurementUsesExactCoreTextMetricsForEachFontAndString() throws {
+        let metrics = StableNumberMetrics(columnWidth: 28, usedFallback: false)
+        let name = CandidateTheme.system.candidateFont.fontName
+        for size in [12.0, 21.5] {
+            let width = try XCTUnwrap(metrics.widthMeasurer(fontPostScriptName: name, fontSize: size))
+            for text in ["", "候选", "📦", "é", "e\u{301}", "输入 A 10", "候选"] {
+                let attributes = [kCTFontAttributeName: CTFontCreateWithName(name as CFString, size, nil)] as CFDictionary
+                let line = CTLineCreateWithAttributedString(CFAttributedStringCreate(nil, text as CFString, attributes)!)
+                XCTAssertEqual(try XCTUnwrap(width(text)), 28 + CTLineGetTypographicBounds(line, nil, nil, nil), accuracy: 1e-9)
+            }
+        }
+        XCTAssertNil(metrics.widthMeasurer(fontPostScriptName: name, fontSize: .nan))
+    }
+
     func testCellWidthPureValueMeasurementSharesStableColumn() throws {
         let font = CandidateTheme.system.candidateFont
         let postScript = font.fontName

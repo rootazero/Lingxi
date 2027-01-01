@@ -1794,15 +1794,12 @@ final class CandidateListView: NSView {
         if let metrics = column.metrics {
             let fontName = theme.candidateFont.fontName
             let fontSize = Double(theme.candidateFont.pointSize)
+            let measureWidth = metrics.widthMeasurer(fontPostScriptName: fontName, fontSize: fontSize)
             return snapshot.candidates.enumerated().map { offset, candidate in
                 let absolute = snapshot.windowStart &+ UInt32(offset)
                 let displayText = candidate.displayText
-                let width = StableNumberMetrics.cellWidth(
-                    text: displayText,
-                    fontPostScriptName: fontName,
-                    fontSize: fontSize,
-                    numberMetrics: metrics
-                ) ?? (metrics.columnWidth + Double(textWidth(displayText, font: theme.candidateFont)))
+                let width = measureWidth?(displayText)
+                    ?? (metrics.columnWidth + Double(textWidth(displayText, font: theme.candidateFont)))
                 let leading = reservesCorrectionLeading ? Double(CorrectionAccent.textLeadingOffset(for: theme.candidateFont.pointSize)) : 0
                 return CandidateLayoutItem(absoluteIndex: absolute, text: displayText, width: width + leading)
             }

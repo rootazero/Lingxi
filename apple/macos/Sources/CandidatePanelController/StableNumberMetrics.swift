@@ -187,21 +187,25 @@ public struct StableNumberMetrics: Equatable, Sendable {
         fontSize: Double,
         numberMetrics: StableNumberMetrics
     ) -> Double? {
-        guard fontSize.isFinite, fontSize > 0,
-              numberMetrics.columnWidth.isFinite, numberMetrics.columnWidth >= 0 else {
-            return nil
+        numberMetrics.widthMeasurer(fontPostScriptName: fontPostScriptName, fontSize: fontSize)?(text)
+    }
+
+    /// Share an immutable CoreText font within one layout pass, never across theme changes.
+    public func widthMeasurer(fontPostScriptName: String, fontSize: Double) -> (@Sendable (String) -> Double?)? {
+        guard fontSize.isFinite, fontSize > 0, columnWidth.isFinite, columnWidth >= 0 else { return nil }
+        // CTFont is immutable and thread-safe. Keep CTLine and attributed strings local.
+        struct SharedFont: @unchecked Sendable { let value: CTFont }
+        let font = SharedFont(value: CTFontCreateWithName(fontPostScriptName as CFString, fontSize, nil))
+        return { text in
+            let attributes = [kCTFontAttributeName: font.value] as CFDictionary
+            guard let attributed = CFAttributedStringCreate(nil, text as CFString, attributes) else { return nil }
+            let textWidth = CTLineGetTypographicBounds(
+                CTLineCreateWithAttributedString(attributed), nil, nil, nil
+            )
+            guard textWidth.isFinite, textWidth >= 0 else { return nil }
+            let width = columnWidth + textWidth
+            return width.isFinite ? width : nil
         }
-        let ctFont = CTFontCreateWithName(fontPostScriptName as CFString, fontSize, nil)
-        let attributes = [kCTFontAttributeName: ctFont] as CFDictionary
-        guard let attributed = CFAttributedStringCreate(nil, text as CFString, attributes) else {
-            return nil
-        }
-        let textWidth = CTLineGetTypographicBounds(
-            CTLineCreateWithAttributedString(attributed), nil, nil, nil
-        )
-        guard textWidth.isFinite, textWidth >= 0 else { return nil }
-        let width = numberMetrics.columnWidth + textWidth
-        return width.isFinite ? width : nil
     }
 
     /// 十进制位数（`digits(max(total, 1))`）。

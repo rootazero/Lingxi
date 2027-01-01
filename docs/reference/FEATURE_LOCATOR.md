@@ -69,7 +69,7 @@
 
 ## 候选全序与上屏学习
 
-[行为契约](../superpowers/specs/2027-01-01-candidate-ranking-design.md) · [回放脚本](../../apple/Scripts/check-candidate-ranking.sh) · [结果与缺口](../eval/2027-01-01-candidate-ranking.md) · [客户端检查](../guides/2026-12-25-system-input-method-checklist.md#候选顺序与文档确认)
+[行为契约](../superpowers/specs/2027-01-01-candidate-ranking-design.md) · [回放脚本](../../apple/Scripts/check-candidate-ranking.sh) · [结果与缺口](../eval/2027-01-01-candidate-ranking.md) · [按键与首帧门槛](../../apple/Scripts/check-candidate-latency.sh) · [原生验收与取舍](../eval/2027-01-01-candidate-ranking-native.md) · [客户端检查](../guides/2026-12-25-system-input-method-checklist.md#候选顺序与文档确认)
 
 | 要定位的行为 | 入口 |
 | --- | --- |

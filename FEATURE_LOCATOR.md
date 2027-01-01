@@ -2,7 +2,7 @@
 
 功能定位已迁至 [docs/reference/FEATURE_LOCATOR.md](docs/reference/FEATURE_LOCATOR.md)。
 
-[候选全序与上屏学习](docs/reference/FEATURE_LOCATOR.md#候选全序与上屏学习) · [正式词库回放和延迟](docs/eval/2027-01-01-candidate-ranking.md)
+[候选全序与上屏学习](docs/reference/FEATURE_LOCATOR.md#候选全序与上屏学习) · [正式词库回放和延迟](docs/eval/2027-01-01-candidate-ranking.md) · [macOS 首候选显示与各端验收](docs/eval/2027-01-01-candidate-ranking-native.md)
 
 [Windows 候选框、Android 键盘和 Linux 设置](docs/reference/FEATURE_LOCATOR.md#原生输入界面) · [操作与验证记录](docs/eval/2026-12-31-native-ui.md)
 

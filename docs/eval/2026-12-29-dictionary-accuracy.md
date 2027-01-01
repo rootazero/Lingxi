@@ -1,5 +1,7 @@
 # 中文输入准确性、独立解码与 AI 补查评测
 
+> 2027-01-01 修订。本文保留当时的名次、计时与实验放行结论。当前基础顺序、学习和 AI 展示按[候选全序与成功上屏回放](2027-01-01-candidate-ranking.md)核对。
+
 2026-12-31 修订。分支 `investigate/dictionary-accuracy-20261229`，调查基线 `22b6a313`，初次评测截点 `a383a439`，本地模型接入 `46f47951`、`e3b152bd`。各次实验使用的版本另列。[批准设计和七项源码对照](../superpowers/specs/2026-12-29-dictionary-accuracy-design.md) · [任务计划](../superpowers/plans/2026-12-29-dictionary-accuracy.md) · [操作清单](../guides/2026-12-25-system-input-method-checklist.md) · [实现定位](../reference/FEATURE_LOCATOR.md)
 
 **保留正式词库和 L1 默认排序。** 六组及附加算法均未通过默认变更门槛。独立验收样本为 0，实验词库在 LCCC 有净损失，限制跨段拼接会挤低正确同音项。macOS 已接入本地拼音解码实验，默认关闭，权重不分发。已实现的兼容服务、调度和主动补查仍受开关与授权限制，未自动开云。真实供应商质量、计费与 Windows 交互未测。此报告不构成发布验收。

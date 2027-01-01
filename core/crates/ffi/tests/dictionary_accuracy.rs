@@ -4,6 +4,8 @@
 #[path = "dictionary_accuracy/ablation.rs"]
 mod ablation;
 mod ai_host_support;
+#[path = "dictionary_accuracy/ranking.rs"]
+mod ranking;
 
 use std::path::Path;
 use std::ptr;
@@ -56,30 +58,6 @@ struct Archive<'a> {
 }
 
 impl Archive<'_> {
-    fn open(&self, learning: Option<&Path>) -> HostHandle {
-        let base = self.root.join("base.lx");
-        let domain = self.root.join("domain.lx");
-        let mut cfg = config(&base);
-        cfg.page_size = PAGE_SIZE;
-        cfg.scheme = self.scheme as u32;
-        if let Some(dir) = learning {
-            cfg.learn_dir = lx_bytes(dir.to_str().unwrap());
-        }
-        let extension = if self.domain {
-            lx_bytes(domain.to_str().unwrap())
-        } else {
-            empty_bytes()
-        };
-        let mut host = ptr::null_mut();
-        // SAFETY: the path buffers and out pointer outlive this synchronous call.
-        assert_eq!(
-            unsafe { lx_host_create_with_domain(&cfg, extension, &mut host) },
-            LxStatus::Ok
-        );
-        assert!(!host.is_null());
-        HostHandle(host)
-    }
-
     fn keys(&self, reading: &str) -> Vec<u8> {
         if self.scheme == 0 {
             return reading.replace(' ', "").into_bytes();
@@ -792,4 +770,10 @@ fn passive_sentence_preserves_every_partial_and_complete_page() {
             assert_same_order(&cold, &saved, "same_reading_reopen");
         }
     }
+}
+
+#[test]
+#[ignore = "requires the verified LINGXI_ACCURACY_DICT release"]
+fn replay_all_schemes_stable() {
+    ranking::replay(&archive_path());
 }

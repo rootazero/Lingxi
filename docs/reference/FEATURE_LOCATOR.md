@@ -67,6 +67,18 @@
 | 自动与主动补查、在途复用及撤销 | [Scheduler](../../core/crates/ai/src/scheduler.rs)、[派发门禁](../../core/crates/ffi/src/host/l2/fallback.rs)、[`lx_host_ai_manual_l2`](../../core/crates/ffi/src/ai_abi.rs)、[C 头文件](../../core/crates/ffi/include/lingxi_track_b_ai.h)、[调度回归](../../core/crates/ffi/src/host/l2/tests/fallback_gates.rs) |
 | 补查入口与反馈 | [macOS 输入控制器](../../apple/macos/Sources/InputController/InputController.swift)、[iOS 键盘](../../apple/ios/LingxiKeyboard/KeyboardRootView.swift)、[iOS 协调器](../../apple/ios/Sources/LingxiIOSAI/IOSAIKeyboardCoordinator.swift)、[Windows nsh 预览](../../nsh/desktop/Workbench.tsx)、[工作台桥接](../../platform-only/windows/src/l2.rs) |
 
+## 候选全序与上屏学习
+
+[行为契约](../superpowers/specs/2027-01-01-candidate-ranking-design.md) · [回放脚本](../../apple/Scripts/check-candidate-ranking.sh) · [结果与缺口](../eval/2027-01-01-candidate-ranking.md) · [客户端检查](../guides/2026-12-25-system-input-method-checklist.md#候选顺序与文档确认)
+
+| 要定位的行为 | 入口 |
+| --- | --- |
+| 隔离上一笔提交，按本次组合搜索，统一切页 | [组合与查询](../../core/crates/engine/src/engine.rs)、[评分](../../core/crates/engine/src/scorer.rs)、[候选合并](../../core/crates/engine/src/candidates/evidence.rs)、[全页对照](../../core/crates/ffi/tests/dictionary_accuracy/ranking.rs) |
+| 普通项默认两次、分段一次、AI 新词首次只收录 | [主动意图与阈值](../../core/crates/engine/src/selection.rs)、[组合结算](../../core/crates/engine/src/engine/learning.rs)、[读音与置首顺序](../../core/crates/engine/src/engine/selection.rs) |
+| 换首历史、容量、迁移和重开 | [读音桶](../../core/crates/learning/src/preferences.rs)、[个人表达](../../core/crates/learning/src/expressions.rs)、[世代读写](../../core/crates/learning/src/tsv/generation.rs) |
+| 已有项原位标星，满页不挤占末项 | [L2 投影](../../core/crates/ffi/src/host/l2_promotion.rs)、[迟到与补查测试](../../core/crates/ffi/src/host/l2/tests/selection_preference.rs) |
+| 写入意图、文档确认、取消与重复回执 | [FFI](../../core/crates/ffi/src/host/selection_intent.rs)、[引擎结算](../../core/crates/engine/src/engine/deferred.rs)、[跨调用回归](../../core/crates/ffi/tests/selection_intent.rs) |
+
 ## 按键、候选与验证
 
 | 要定位的行为 | 入口 |
@@ -76,7 +88,7 @@
 | 云端 L2 请求、现行读音证明、补充与选择 token | [macOS `PredictionCoordinator`](../../apple/macos/Sources/InputController/PredictionCoordinator.swift)、[ProviderDispatcher](../../apple/macos/Sources/AIProvider/ProviderDispatcher.swift)、[Rust FFI L2](../../core/crates/ffi/src/host/l2.rs)、[引擎 proof](../../core/crates/engine/src/engine/l2.rs) |
 | macOS 近期键入历史准入、目标回读、请求与选择撤销 | [InputController](../../apple/macos/Sources/InputController/InputController.swift)、[OwnCommitReceipt](../../apple/macos/Sources/InputController/OwnCommitReceipt.swift)、[UserHistoryContext](../../apple/macos/Sources/InputController/UserHistoryContext.swift)、[PredictionCoordinator](../../apple/macos/Sources/InputController/PredictionCoordinator.swift) |
 | 历史设置、敏感筛查、JSONL 留存与清空 | [UserHistoryPersistence](../../apple/macos/Sources/InputController/UserHistoryPersistence.swift)、[偏好设置](../../apple/macos/Sources/InputController/PreferencesWindowController.swift) |
-| 默认本地 L2 的候选重排范围 | [本地候选预览与严格 proof](../../core/crates/ffi/src/host/local_context_score.rs)、[共享模型输入与选优](../../core/crates/ai/src/local_context_score.rs)、[macOS 本地上下文模型](../../apple/macos/Sources/LocalContextModel/LocalContextSession.swift) |
+| 本地 L2 的候选预览与原位标星 | [本地候选预览与严格 proof](../../core/crates/ffi/src/host/local_context_score.rs)、[共享模型输入与选优](../../core/crates/ai/src/local_context_score.rs)、[macOS 本地上下文模型](../../apple/macos/Sources/LocalContextModel/LocalContextSession.swift) |
 | 近期键入历史与离线实验 | [固定回放夹具](../../core/tools/experiments/typing_context/manifest.json)、[Rust JSONL 回放](../../core/crates/cli/examples/local_context_replay.rs)、[Python 语料校验](../../core/tools/experiments/local_context_replay.py)、[验收记录](../eval/2026-12-09-l2-typing-context.md) |
 | L2 受控响应的调度、发布、可见及选择回归 | [Rust FFI 云端回放](../../core/crates/ffi/tests/cloud_l2_end_to_end.rs)、[macOS 端到端补词](../../apple/macos/Tests/TrackBTests/CloudIntegrationTests.swift)、[macOS 面板选择](../../apple/macos/Tests/PanelGeometryTests/L2SelectionPanelTests.swift) |
 | macOS 即时键盘输入到 AppKit 绘制 | [原生 `MixedInputUILatencyTests`](../../apple/macos/Tests/TrackBTests/MixedInputUILatencyTests.swift) |

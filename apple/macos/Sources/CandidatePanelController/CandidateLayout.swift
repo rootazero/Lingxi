@@ -147,6 +147,22 @@ public struct CandidateLayoutItem: Equatable, Sendable {
 public enum CandidateLayoutEngine {
     /// Swift 一次切片/视口的候选容量，不是单行容量。
     public static let maximumCandidateWindow = 45
+    public static let maximumLocalColumns = 8
+
+    /// 同一组水平边界用于收起首行和展开后的每一行，坐标相对于正文起点。
+    static func columnFrames(items: [CandidateLayoutItem], availableWidth: Double, spacing: Double) -> [CGRect] {
+        guard !items.isEmpty else { return [] }
+        let equalWidth = (availableWidth - spacing * Double(items.count - 1)) / Double(items.count)
+        let uniform = items.allSatisfy { $0.width <= equalWidth }
+        var left = 0.0
+        return items.map { item in
+            let width = min(uniform ? equalWidth : item.width, max(0, availableWidth - left))
+            let frame = CGRect(x: left, y: 0, width: width, height: 0)
+            left += width + spacing
+            return frame
+        }
+    }
+
     /// 数字键 1–9 对应行内序号；宽度仍可让一行更早结束。
     public static let maximumCandidatesPerRow = 9
     /// 横排收起行数。

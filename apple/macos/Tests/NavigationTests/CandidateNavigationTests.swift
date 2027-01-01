@@ -172,6 +172,28 @@ final class CandidateNavigationTests: XCTestCase {
                                                expanded: true, measure: rowMeasure))
     }
 
+    func testLocalColumnsClampAtShortTailAndScrollOnlyOneRow() throws {
+        let (_, coordinator) = try fixture(count: 17)
+        try coordinator.configure(availableWidth: 100, spacing: 5, packing: .local(limit: 8, expanded: true))
+        var result = try XCTUnwrap(coordinator.reconcile(highlight: 2,
+            snapshot: snapshot(coordinator, highlight: 2), expanded: true, measure: measure))
+        let columns = result.viewport.columnFrames
+        XCTAssertEqual(columns.count, 3)
+        for expected: UInt32 in [5, 8, 11, 14, 16] {
+            let visible = snapshot(coordinator, generation: result.frame.generation, highlight: result.viewport.highlight,
+                indices: result.viewport.items.map(\.absoluteIndex))
+            result = try XCTUnwrap(coordinator.navigate(delta: 1, snapshot: visible, expanded: true, measure: measure))
+            XCTAssertEqual(result.viewport.highlight, expected)
+            XCTAssertEqual(result.viewport.start, expected == 16 ? 3 : 0)
+            XCTAssertEqual(result.viewport.columnFrames, columns)
+        }
+        let repaint = try XCTUnwrap(coordinator.reconcile(highlight: 16,
+            snapshot: snapshot(coordinator, generation: result.frame.generation, highlight: 16, indices: []),
+            expanded: true, measure: measure))
+        XCTAssertEqual(repaint.viewport.rows, result.viewport.rows)
+        XCTAssertEqual(repaint.viewport.rows.last, ConfirmedCandidateRow(start: 15, end: 17))
+    }
+
     func testExpandedRedisplayKeepsScrolledViewportWhileHighlightIsVisible() throws {
         let (_, coordinator) = try fixture(count: 80)
         let rowMeasure: @Sendable (CandidateItem, UInt32) -> CandidateLayoutItem = { item, index in

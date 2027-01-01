@@ -169,49 +169,7 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
         }
     }
 
-    /// 宿主侧展开 / 收起只改变行打包，不改变候选身份。
-    ///
-    /// 这种变化必须清掉按旧 packing 建立的行链，否则第一次展开 reconcile
-    /// 仍可能复用收起态的单行 viewport。候选 / 布局 revision 保持不变，
-    /// 让同一 publication 的既有选择 payload 继续有效。
-    public func reconfigureHostPacking(
-        availableWidth: Double,
-        spacing: Double,
-        packing: CandidateRowPacking
-    ) throws {
-        guard availableWidth.isFinite, availableWidth > 0,
-              spacing.isFinite, spacing >= 0 else {
-            throw CandidateNavigationError.unavailableLayout
-        }
-        if case let .spanGrid(columns, columnWidth) = packing {
-            guard columns > 0, columnWidth.isFinite, columnWidth > 0 else {
-                throw CandidateNavigationError.unavailableLayout
-            }
-        }
-        guard configured else {
-            try configure(availableWidth: availableWidth, spacing: spacing, packing: packing)
-            return
-        }
-        guard availableWidth == self.availableWidth, spacing == self.spacing else {
-            try configure(availableWidth: availableWidth, spacing: spacing, packing: packing)
-            return
-        }
-        guard packing != self.packing else { return }
-        self.packing = packing
-        lastResult = nil
-        currentGeneration = nil
-        observedTotal = nil
-        chain = CandidateRowChain(
-            candidateRevision: candidateRevision,
-            layoutRevision: layoutRevision,
-            availableWidth: availableWidth,
-            spacing: spacing,
-            packing: packing
-        )
-    }
-
-    /// 候选切片失效（Rust 重新生成了候选）→ 递增 `candidateRevision` 并清链。
-    /// 旧可见结果同时失效，不能跨 revision 复用。
+    /// 候选身份变更后从首个本地切片重新构建行链。
     public func invalidateCandidates() {
         candidateRevision &+= 1
         lastResult = nil
@@ -342,7 +300,7 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
                 // preserves the current row as the first expanded navigation
                 // step after a collapsed viewport was opened.
                 startRowIndex = max(currentStartIndex,
-                                    targetIndex - CandidateLayoutEngine.expandedRows + 1)
+                                    targetIndex - packing.expandedRowLimit + 1)
             } else {
                 // Moving above the first visible row keeps the target on the
                 // top row until the first candidate row is reached.
@@ -351,7 +309,9 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
         }
         let startRow = chain.confirmedRows[startRowIndex]
         try prepareRows(start: startRow.start, generation: generation, expanded: expanded, measure: measure)
-        return CandidateNavigationPlan(start: startRow.start, highlight: targetRow.start)
+        let column = expanded ? snapshot.highlight - chain.confirmedRows[currentRowIndex].start : 0
+        let highlight = targetRow.start + min(column, targetRow.end - 1 - targetRow.start)
+        return CandidateNavigationPlan(start: startRow.start, highlight: highlight)
     }
 
     /// 确保指定高亮可见。展开时保留仍包含高亮的视口；否则以高亮所在行起始。
@@ -525,7 +485,7 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
                              measure: @Sendable (CandidateItem, UInt32) throws -> CandidateLayoutItem) throws {
         let position = try ensureChainCovers(highlight: start, generation: generation, measure: measure)
         guard position >= 0 else { throw CandidateNavigationError.invalidSlice }
-        let rowLimit = expanded ? CandidateLayoutEngine.expandedRows : 1
+        let rowLimit = expanded ? packing.expandedRowLimit : 1
         while chain.confirmedRows.count - position < rowLimit,
               Int(chain.nextUnread - start) < CandidateLayoutEngine.maximumCandidateWindow,
               try extendChainForward(generation: generation, measure: measure) {}
@@ -541,7 +501,7 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
         // A navigation still uses the authoritative Rust frame. Reuse only rows fully
         // covered by the unchanged frame prefix; short ABI frames still need the slice.
         if expanded, let previous = lastResult, previous.viewport.start == plan.start,
-           (previous.viewport.rows.count == CandidateLayoutEngine.expandedRows || previous.viewport.rows.last?.end == observedTotal),
+           (previous.viewport.rows.count == packing.expandedRowLimit || previous.viewport.rows.last?.end == observedTotal),
            previous.frame.hasMore == frame.hasMore,
            let viewport = previous.viewport.withHighlight(plan.highlight),
            frame.candidates.count >= viewport.items.count,

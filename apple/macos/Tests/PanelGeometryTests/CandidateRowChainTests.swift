@@ -92,8 +92,8 @@ final class CandidateRowChainTests: XCTestCase {
         let source = items(Array(repeating: 40, count: 45))
         var value = CandidateRowChain(candidateRevision: 11, layoutRevision: 23,
             availableWidth: 280, spacing: 0,
-            packing: .spanGrid(columns: CandidateExpandedGrid.columns,
-                               columnWidth: CandidateExpandedGrid.columnWidth(panelWidth: 280)))
+            packing: .spanGrid(columns: 6,
+                               columnWidth: CandidateExpandedGrid.columnWidth(panelWidth: 280, columns: 6)))
         try append(source, to: &value)
         let view = try XCTUnwrap(value.viewport(start: 0, highlight: 0, expanded: true,
                                                  items: Array(source.prefix(45))))

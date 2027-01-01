@@ -397,7 +397,8 @@ public struct CandidatePanelLayout: Equatable, Sendable {
     ///
     /// 命中结果是**绝对**下标，调用方不再自行做相对行 → 绝对下标的转换。
     public func cell(at point: CGPoint) -> CandidateCell? {
-        cells.first { $0.frame.insetBy(dx: 0, dy: -1).contains(point) }
+        cells.first { $0.frame.contains(point) }
+            ?? cells.first { $0.frame.insetBy(dx: 0, dy: -1).contains(point) }
     }
 
     /// 命中测试（2026-10-11，spec §10.4；2026-10-13 §11.3）：区分候选、toggle、footer、none。
@@ -492,11 +493,15 @@ public enum CandidatePanelLayoutEngine {
             return layout(items: viewport.items, highlight: viewport.highlight, preferences: preferences,
                           expanded: expanded, metrics: metrics, origin: origin)
         }
-        // 展开态：span 网格视口按列定位（2026-10-13，spec §11.3）；列宽与当前宽度不符即空布局。
-        if expanded, case .spanGrid = viewport.packing {
-            return CandidateExpandedGrid.layout(
-                viewport: viewport,
-                columnWidth: CandidateExpandedGrid.columnWidth(panelWidth: preferences.horizontalWidth),
+        if expanded, case let .spanGrid(columns, width) = viewport.packing {
+            let expected = CandidateExpandedGrid.columnWidth(panelWidth: preferences.horizontalWidth, columns: columns)
+            guard (1...CandidateLayoutEngine.maximumCandidatesPerRow).contains(columns), width > 0,
+                  CandidateLayoutEngine.widthsMatch(width, expected) else {
+                return CandidatePanelLayout(orientation: .horizontal, expanded: true, highlight: viewport.highlight,
+                                            size: .zero, cells: [])
+            }
+            let frames = (0..<columns).map { CGRect(x: Double($0) * width, y: 0, width: width, height: 0) }
+            return CandidateExpandedGrid.layout(viewport: viewport, columnFrames: frames,
                 panelWidth: preferences.horizontalWidth, rowHeight: metrics.baseLine, origin: origin
             ) ?? CandidatePanelLayout(orientation: .horizontal, expanded: true, highlight: viewport.highlight,
                                       size: .zero, cells: [])
@@ -516,6 +521,21 @@ public enum CandidatePanelLayoutEngine {
               viewport.items.contains(where: { $0.absoluteIndex == viewport.highlight }) else { return empty }
 
         var cells: [CandidateCell] = []
+        if case .local = viewport.packing, !viewport.columnFrames.isEmpty {
+            if expanded {
+                return CandidateExpandedGrid.layout(viewport: viewport, columnFrames: viewport.columnFrames,
+                    panelWidth: preferences.horizontalWidth, rowHeight: metrics.baseLine, origin: origin) ?? empty
+            }
+            guard viewport.columnFrames.count >= viewport.items.count else { return empty }
+            cells = zip(viewport.items, viewport.columnFrames).map { item, column in
+                CandidateCell(absoluteIndex: item.absoluteIndex, row: 0,
+                    frame: CGRect(x: origin.x + column.minX, y: origin.y, width: column.width, height: metrics.baseLine))
+            }
+            let height = panelHeight(originY: Double(origin.y), rowCount: 1, baseLine: metrics.baseLine,
+                                     itemSpacing: metrics.itemSpacing, bottomInset: metrics.bottomInset)
+            return CandidatePanelLayout(orientation: .horizontal, expanded: false, highlight: viewport.highlight,
+                size: CGSize(width: preferences.horizontalWidth, height: height), cells: cells)
+        }
         var offset = 0
         let rightEdge = Double(origin.x) + contentWidth
         let tolerance = CandidateLayoutEngine.widthTolerance(max(contentWidth, viewport.availableWidth))

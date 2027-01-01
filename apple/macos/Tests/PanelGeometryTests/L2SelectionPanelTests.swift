@@ -250,6 +250,52 @@ final class L2SelectionPanelTests: XCTestCase {
         XCTAssertEqual(panel.l2Supplements.count, 2)
     }
 
+    func testEleventhItemHasNoDigitAndRemainsSelectable() throws {
+        panel.hide()
+        let wide = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 800)
+        panel = CandidatePanelController(preferences: wide, readPreferences: { wide }, presentation: .offscreen)
+        show(count: 9)
+        panel.setL2Supplements([selectable("继续", token: 77), selectable("完成", token: 78)])
+        let layout = try XCTUnwrap(panel.listView.currentLayout())
+        XCTAssertEqual(layout.numberLabel(forSupplementIndex: 0), "0")
+        XCTAssertNil(layout.numberLabel(forSupplementIndex: 1))
+        XCTAssertEqual(panel.visibleSelectionPayload(forSlot: 9), panel.l2SelectionPayload(at: 0))
+        XCTAssertNil(panel.visibleSelectionPayload(forSlot: 10))
+        let eleventh = try XCTUnwrap(panel.l2SelectionPayload(at: 1))
+        let children = try XCTUnwrap(panel.listView.accessibilityChildren() as? [NSAccessibilityElement])
+        let buttons = children.compactMap { $0 as? CandidateSupplementAccessibilityElement }
+        XCTAssertEqual(buttons.last?.accessibilityLabel(), "补充候选 完成")
+        var selected: [CandidateSelectionPayload] = []
+        panel.onSelect = { selected.append($0) }
+        let point = try supplementPoint(1)
+        panel.listView.beginPointerSelection(at: point)
+        XCTAssertTrue(panel.listView.endPointerSelection(at: point))
+        XCTAssertEqual(selected, [eleventh])
+    }
+
+    func testStaleMouseUpCannotCommit() throws {
+        show()
+        let item = selectable("继续", token: 77)
+        panel.setL2Supplements([item])
+        let old = try XCTUnwrap(panel.l2SelectionPayload(at: 0))
+        let original = try XCTUnwrap(panel.listView.accessibilityChildren() as? [NSAccessibilityElement])
+        let oldButton = try XCTUnwrap(original.compactMap { $0 as? CandidateSupplementAccessibilityElement }.first)
+        let point = try supplementPoint()
+        var commits = 0
+        panel.onSelect = { _ in commits += 1 }
+        panel.listView.beginPointerSelection(at: point)
+        XCTAssertTrue(panel.expandCandidates())
+        XCTAssertTrue(panel.l2Supplements.isEmpty)
+        let children = try XCTUnwrap(panel.listView.accessibilityChildren() as? [NSAccessibilityElement])
+        XCTAssertTrue(children.compactMap { $0 as? CandidateSupplementAccessibilityElement }.isEmpty)
+        XCTAssertTrue(panel.collapseCandidates())
+        XCTAssertNotEqual(try XCTUnwrap(panel.l2SelectionPayload(at: 0)), old)
+        XCTAssertFalse(panel.dispatchSelection(old))
+        XCTAssertFalse(oldButton.accessibilityPerformPress())
+        XCTAssertFalse(panel.listView.endPointerSelection(at: point))
+        XCTAssertEqual(commits, 0)
+    }
+
     func testHideClearsL2CandidatesAndHighlight() {
         show()
         panel.setL2Supplements([selectable("继续", token: 77)])

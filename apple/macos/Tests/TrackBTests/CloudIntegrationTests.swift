@@ -201,6 +201,15 @@ final class CloudL2IntegrationTests: XCTestCase {
             if horizontal {
                 try press(125, "\u{f701}")
                 XCTAssertTrue(panel.isExpanded)
+                XCTAssertNil(panel.currentFrame?.promotionSnapshot)
+                XCTAssertEqual(panel.currentFrame?.candidates.first?.text, first)
+                XCTAssertEqual(panel.visibleSnapshot?.isPromotionProjection, false)
+                let requests = h.localL2.requests.count
+                XCTAssertFalse(try lookup(h))
+                XCTAssertFalse(try lookup(h, repeated: true))
+                XCTAssertEqual(h.localL2.requests.count, requests)
+                XCTAssertTrue(h.controller.selectCandidate(payload: try XCTUnwrap(projection.payload(forAbsolute: 0))))
+                XCTAssertEqual(h.client.insertions.count, insertions)
                 try press(125, "\u{f701}")
                 try press(125, "\u{f701}")
                 let viewport = try XCTUnwrap(panel.currentViewport)

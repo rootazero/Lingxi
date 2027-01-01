@@ -33,7 +33,7 @@ extension CandidatePanelController {
     ///
     /// 调用方须先在组合入口准备配置，并在 preview 收敛期间冻结布局 revision、配置与收展状态。
     /// 本方法只读取当前几何；`hasCorrections` 来自待测 preview，不借用旧可见帧的 provenance。
-    /// 横排只取首行（展开时按生产 span 网格）；竖排取生产页窗口。失败返回 nil，不能用表长兜底。
+    /// 横排只取首行（收展使用同一本地装箱规则）；竖排取生产页窗口。失败返回 nil，不能用表长兜底。
     public func measureV2FirstPage(texts: [String], hasCorrections: Bool) -> UInt32? {
         // DisplayPreviewCandidate 的 wire 边界；必须校验整表，不能让首页以外的非法文本漏过。
         guard !texts.isEmpty, texts.count <= 514,
@@ -77,9 +77,11 @@ extension CandidatePanelController {
         let scale = navigationScale
         guard let metrics = StableNumberMetrics.measureCandidateNumbers(font: theme.numberFont, scale: scale) else { return nil }
         let control = preferences.orientation == .horizontal ? Double(CandidateListView.controlWidth) : 0
-        let packing: CandidateRowPacking = preferences.orientation == .horizontal && isExpanded
-            ? .spanGrid(columns: CandidateExpandedGrid.columns,
-                        columnWidth: CandidateExpandedGrid.columnWidth(panelWidth: preferences.horizontalWidth))
+        let localLimit = min(max(localPageSize, 5), CandidateLayoutEngine.maximumLocalColumns)
+        let firstPageLimit = localLimit + (additionalPromotion && !isExpanded ? 1 : 0)
+        let packing: CandidateRowPacking = preferences.orientation == .horizontal
+            ? .local(limit: firstPageLimit,
+                     expanded: isExpanded, rows: isExpanded ? expandedRowLimit : CandidateLayoutEngine.expandedRows)
             : .greedy
         let leading = hasCorrections ? Double(CorrectionAccent.textLeadingOffset(for: theme.candidateFont.pointSize)) : 0
         return CandidateNavigationMeasurement(fontName: theme.candidateFont.fontName,

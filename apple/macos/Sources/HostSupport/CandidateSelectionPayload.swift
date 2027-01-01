@@ -60,6 +60,7 @@ public struct CandidateSelectionPayload: Equatable, Sendable {
     public let absoluteIndex: UInt32
     /// 选择目标域：L1（引擎下标）或 L2（独立 token）。
     public let target: CandidateSelectionTarget
+    public private(set) var supplementRevision: UInt64 = 0
 
     public init(activation: UInt64, handleIdentity: UInt64, generation: UInt64,
                 candidateRevision: UInt64, layoutRevision: UInt64, absoluteIndex: UInt32) {
@@ -77,7 +78,8 @@ public struct CandidateSelectionPayload: Equatable, Sendable {
     /// L2 补充候选载荷：身份是 token + 发布 generation + 请求 stamp，不是任何 L1 下标。
     public init?(activation: UInt64, handleIdentity: UInt64, generation: UInt64,
                  candidateRevision: UInt64, layoutRevision: UInt64,
-                 tokenID: UInt64, tokenGeneration: UInt64, stamp: L2SelectionStamp) {
+                 tokenID: UInt64, tokenGeneration: UInt64, stamp: L2SelectionStamp, supplementRevision: UInt64 = 0) {
+        self.supplementRevision = supplementRevision
         guard tokenID > 0, tokenGeneration > 0, stamp.requestID > 0, generation == tokenGeneration else {
             return nil
         }

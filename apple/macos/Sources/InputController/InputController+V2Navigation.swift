@@ -13,7 +13,8 @@ extension InputController {
     func navigateV2(_ intent: V2NavigationIntent, moved: ((Bool) -> Void)? = nil) -> Bool {
         let panel = panel
         CandidatePanelDebugTrace.write("[navigate.begin] intent=\(String(describing: intent)) expanded=\(MainActor.assumeIsolated { panel.isExpanded }) rows=\(MainActor.assumeIsolated { panel.currentViewport?.rows.count ?? -1 }) visible=\(MainActor.assumeIsolated { panel.visibleSnapshot != nil })")
-        guard let publication = hostContext.sync({ installedV2Publication }) else {
+        guard MainActor.assumeIsolated({ !panel.isExpanded }),
+              let publication = hostContext.sync({ installedV2Publication }) else {
             CandidatePanelDebugTrace.write("[navigate.fail] reason=no-publication")
             moved?(false)
             return true

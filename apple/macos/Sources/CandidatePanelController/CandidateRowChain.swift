@@ -1,8 +1,18 @@
+import CoreGraphics
+
 /// 候选行打包模式（Task 4）。
 public enum CandidateRowPacking: Equatable, Sendable {
     /// 收起态贪心打包：从左到右累加，超宽则换行。
     case greedy
-    /// 展开态 span 网格：每项占据 ceil(width/columnWidth) 列，钳 1…columns。
+    /// 横排本地词。只有首行按实测宽度装箱，展开后其余各行复用它的列。
+    case local(limit: Int, expanded: Bool, rows: Int = CandidateLayoutEngine.expandedRows)
+
+    public var expandedRowLimit: Int {
+        if case let .local(_, _, rows) = self { return min(max(rows, 1), CandidateLayoutEngine.expandedRows) }
+        return CandidateLayoutEngine.expandedRows
+    }
+
+    /// 独立 span 网格：每项占据 ceil(width/columnWidth) 列，钳 1…columns。
     case spanGrid(columns: Int, columnWidth: Double)
 }
 
@@ -42,12 +52,13 @@ public struct CandidateViewport: Equatable, Sendable {
     public let layoutRevision: UInt64
     public let availableWidth: Double
     public let spacing: Double
-    /// 建立行边界的打包模式；展开态布局只接受同列宽的 span 网格视口（2026-10-13）。
+    public let columnFrames: [CGRect]
     public let packing: CandidateRowPacking
 
     init(start: UInt32, highlight: UInt32, rows: [ConfirmedCandidateRow], items: [CandidateLayoutItem],
          candidateRevision: UInt64, layoutRevision: UInt64, availableWidth: Double, spacing: Double,
-         packing: CandidateRowPacking = .greedy) {
+         packing: CandidateRowPacking = .greedy, columnFrames: [CGRect] = []) {
+        self.columnFrames = columnFrames
         self.start = start
         self.highlight = highlight
         self.rows = rows
@@ -63,7 +74,7 @@ public struct CandidateViewport: Equatable, Sendable {
         guard rows.contains(where: { $0.start <= highlight && highlight < $0.end }) else { return nil }
         return CandidateViewport(start: start, highlight: highlight, rows: rows, items: items,
             candidateRevision: candidateRevision, layoutRevision: layoutRevision,
-            availableWidth: availableWidth, spacing: spacing, packing: packing)
+            availableWidth: availableWidth, spacing: spacing, packing: packing, columnFrames: columnFrames)
     }
 }
 
@@ -85,6 +96,13 @@ public struct CandidateRowChain: Equatable, Sendable {
     public let packing: CandidateRowPacking
     public private(set) var nextUnread: UInt32 = 0
 
+    private var columnFrames: [CGRect] = []
+    private var rowCapacity: Int {
+        guard case let .local(limit, expanded, _) = packing else { return CandidateLayoutEngine.maximumCandidatesPerRow }
+        if expanded && !columnFrames.isEmpty { return columnFrames.count }
+        let capacity = expanded ? CandidateLayoutEngine.maximumLocalColumns : CandidateLayoutEngine.maximumCandidatesPerRow
+        return max(1, min(limit, capacity))
+    }
     private var total: UInt32?
     private var confirmed: [ConfirmedCandidateRow] = []
     private var unfinished: [CandidateLayoutItem] = []
@@ -125,7 +143,9 @@ public struct CandidateRowChain: Equatable, Sendable {
         for item in batch.items {
             let shouldStartNewRow: Bool
             switch packing {
-            case .greedy:
+            case .local(_, true, _) where !columnFrames.isEmpty:
+                shouldStartNewRow = false
+            case .greedy, .local:
                 shouldStartNewRow = CandidateLayoutEngine.startsNewHorizontalRow(
                     count: unfinished.count, width: unfinishedWidth, itemWidth: item.width,
                     availableWidth: availableWidth, spacing: spacing
@@ -145,7 +165,7 @@ public struct CandidateRowChain: Equatable, Sendable {
             unfinishedWidth = unfinished.isEmpty ? item.width : unfinishedWidth + spacing + item.width
             unfinished.append(item)
             nextUnread = item.absoluteIndex + 1 // 已证明 index < total <= UInt32.max。
-            if unfinished.count == CandidateLayoutEngine.maximumCandidatesPerRow {
+            if unfinished.count == rowCapacity {
                 confirmUnfinished(end: nextUnread)
             }
         }
@@ -177,7 +197,7 @@ public struct CandidateRowChain: Equatable, Sendable {
                       && item.width.isFinite && item.width >= 0
               }) else { return nil }
 
-        let rowLimit = expanded ? CandidateLayoutEngine.expandedRows : CandidateLayoutEngine.collapsedRows
+        let rowLimit = expanded ? packing.expandedRowLimit : CandidateLayoutEngine.collapsedRows
         var rows: [ConfirmedCandidateRow] = []
         var count = 0
         for row in confirmed[position...].prefix(rowLimit) {
@@ -203,7 +223,12 @@ public struct CandidateRowChain: Equatable, Sendable {
         // 重取文本也必须遵守同一测绘输入，不能用旧边界隐藏一次新的换行。
         let packed: [[UInt32]]
         switch packing {
-        case .greedy:
+        case .local(_, true, _):
+            guard !columnFrames.isEmpty else { return nil }
+            packed = stride(from: 0, to: visible.count, by: columnFrames.count).map { offset in
+                visible.dropFirst(offset).prefix(columnFrames.count).map(\.absoluteIndex)
+            }
+        case .greedy, .local:
             packed = CandidateLayoutEngine.horizontalRows(
                 items: visible, availableWidth: availableWidth, rowLimit: rowLimit, spacing: spacing
             )
@@ -212,13 +237,22 @@ public struct CandidateRowChain: Equatable, Sendable {
             packed = spanRows.map { row in row.map { $0.absoluteIndex } }
         }
         guard packed == rows.map({ Array($0.start..<$0.end) }) else { return nil }
+        let frames: [CGRect]
+        if case .local(_, false, _) = packing {
+            frames = CandidateLayoutEngine.columnFrames(items: visible, availableWidth: availableWidth, spacing: spacing)
+        } else {
+            frames = columnFrames
+        }
         return CandidateViewport(start: start, highlight: highlight, rows: rows, items: visible,
                                  candidateRevision: candidateRevision, layoutRevision: layoutRevision,
-                                 availableWidth: availableWidth, spacing: spacing, packing: packing)
+                                 availableWidth: availableWidth, spacing: spacing, packing: packing, columnFrames: frames)
     }
 
     private mutating func confirmUnfinished(end: UInt32) {
         guard let first = unfinished.first else { return }
+        if confirmed.isEmpty, case .local(_, true, _) = packing {
+            columnFrames = CandidateLayoutEngine.columnFrames(items: unfinished, availableWidth: availableWidth, spacing: spacing)
+        }
         confirmed.append(ConfirmedCandidateRow(start: first.absoluteIndex, end: end))
         unfinished.removeAll(keepingCapacity: true)
         unfinishedWidth = 0

@@ -1182,6 +1182,7 @@ public final class InputController: IMKInputController {
             lookup.action = #selector(lookupCurrentInput(_:))
         } else {
             lookup.isEnabled = false
+            lookup.toolTip = "当前无法补查"
         }
         menu.addItem(lookup)
         let aiAdjustment = NSMenuItem(
@@ -1215,14 +1216,14 @@ public final class InputController: IMKInputController {
     }
 
     @MainActor private var canLookup: Bool {
-        inputMode == .chinese && !isWubiActive && !secureInputProvider()
+        !panel.isExpanded && inputMode == .chinese && !isWubiActive && !secureInputProvider()
             && hostContext.sync { session?.hasComposition == true } && trackB?.canLookup == true
     }
 
     @MainActor private func lookupCurrentComposition() -> (consumed: Bool, message: String?) {
         guard inputMode == .chinese, !isWubiActive, !secureInputProvider(),
               hostContext.sync({ session?.hasComposition == true }) else { return (false, nil) }
-        guard let trackB, trackB.canLookup else { return (false, "当前无法补查") }
+        guard !panel.isExpanded, let trackB, trackB.canLookup else { return (false, "当前无法补查") }
         trackB.lookupFeedback = { [weak panel] message in panel?.showLookupFeedback(message) }
         do {
             return try trackB.manualLookup() ? (true, nil) : (false, "当前无法补查")
@@ -1461,10 +1462,44 @@ public final class InputController: IMKInputController {
         guard let sender = notification.object as? CandidatePanelController, sender === panel else { return }
         let panel = self.panel
         guard hostContext.sync({ hasAcceptedCandidates }) else { return }
-        let changed = MainActor.assumeIsolated { panel.toggleExpansionFromControl() }
+        clearSupplementFocus()
+        let changed = MainActor.assumeIsolated { panel.isExpanded }
+            ? collapseLocalCandidates() : expandLocalCandidates()
         guard changed else { return }
-        // 收展改变行边界打包（贪心 ↔ span 网格），旧视口/可见快照不能沿用：按当前帧重建。
+        // 收展改变行边界打包（本地首行 ↔ 固定列），旧视口/可见快照不能沿用：按当前帧重建。
         redisplayCurrentFrame(client: hostContext.sync { session?.client })
+    }
+
+    /// Rust 持有实际展示顺序。先撤销已安装的 AI 表，再从同一组合获取真实本地下标。
+    private func expandLocalCandidates() -> Bool {
+        let panel = self.panel
+        let coordinator = trackB
+        let installed = hostContext.sync { (installedV2Publication != nil, promotionInstalled != nil) }
+        MainActor.assumeIsolated {
+            coordinator?.freezePendingL2()
+            if installed.0 {
+                coordinator?.failV2Publication()
+            } else if installed.1 {
+                // clearV2Order(.reset) 会为已安装的独立提升重取 L1。
+                coordinator?.reset(reason: .publicationFailed)
+            }
+        }
+        guard !secureInputProvider(), hostContext.sync({ installedV2Publication == nil && promotionInstalled == nil }),
+              MainActor.assumeIsolated({ panel.currentFrame?.candidates.isEmpty == false }) else { return false }
+        v2Geometry = nil
+        return MainActor.assumeIsolated { panel.expandCandidates() }
+    }
+
+    private func collapseLocalCandidates() -> Bool {
+        let panel = self.panel
+        let allowed = !secureInputProvider() && currentLocalAIAllowed && hostContext.sync {
+            session?.isActive == true && session?.hasComposition == true &&
+                validatedL2Overlay?.frameGeneration == lastAppliedGeneration
+        }
+        return MainActor.assumeIsolated {
+            if !allowed { panel.setL2Supplements([]) }
+            return panel.collapseCandidates()
+        }
     }
 
     /// 以面板当前帧重新走 ``displayCandidates``：重配协调器（含 packing）并 reconcile 高亮行。
@@ -1704,7 +1739,12 @@ public final class InputController: IMKInputController {
                                    tokenGeneration: UInt64,
                                    stamp: L2SelectionStamp,
                                    nowMs: UInt64, selectionIntent: SelectionIntent) -> Bool {
-        guard let overlay = validatedL2Overlay,
+        let candidatePanel = panel
+        guard MainActor.assumeIsolated({
+            !candidatePanel.isExpanded && candidatePanel.l2Supplements.indices.contains {
+                candidatePanel.l2SelectionPayload(at: $0) == payload
+            }
+        }), let overlay = validatedL2Overlay,
               overlay.frameGeneration == tokenGeneration,
               payload.generation == tokenGeneration,
               Self.l2SelectionStamp(for: overlay) == stamp,
@@ -2549,6 +2589,10 @@ public final class InputController: IMKInputController {
                 let result = MainActor.assumeIsolated { controller.lookupCurrentComposition() }
                 lookupPress = (event.keyCode, result.consumed)
                 if result.consumed { return true }
+                if MainActor.assumeIsolated({ controller.panel.isExpanded }) {
+                    MainActor.assumeIsolated { controller.panel.showLookupFeedback(result.message) }
+                    return false
+                }
                 lookupMessage = result.message
             } else {
                 MainActor.assumeIsolated {
@@ -3043,6 +3087,12 @@ public final class InputController: IMKInputController {
         guard decision.consumed else { return false }
         clearSupplementFocus()
 
+        // 即使可见镜像过期，撤销 AI 后也只能重读面板，不能重用撤销前的 frame。
+        if orientation == .horizontal, directive == .expand, !expanded {
+            if expandLocalCandidates() { redisplayCurrentFrame(client: client) }
+            return true
+        }
+
         // 首次展开可能与候选帧/布局镜像刷新交错：此时旧 visible snapshot 会暂时
         // 不存在或已过期。按键仍属于当前 composition，不能把它静默消费掉；用当前
         // panel frame 重建导航视口后完成同一个展开/收起动作。
@@ -3051,15 +3101,7 @@ public final class InputController: IMKInputController {
            let frame = panelFrame,
            !frame.candidates.isEmpty,
            let client {
-            let actionChanged = MainActor.assumeIsolated {
-                switch directive {
-                case .expand:
-                    return !panel.isExpanded && panel.expandCandidates()
-                case .collapse:
-                    return panel.isExpanded && panel.collapseCandidates()
-                }
-            }
-            if actionChanged { v2GeometrySyncPanelState() }
+            if directive == .collapse && expanded { _ = collapseLocalCandidates() }
             CandidatePanelDebugTrace.write("[directive.recovery.sync] expanded=\(MainActor.assumeIsolated { panel.isExpanded }) rows=\(MainActor.assumeIsolated { panel.currentViewport?.rows.count ?? -1 }) navMeasure=\(navigationMeasurement != nil)")
             if hostContext.sync({ installedV2Publication != nil }),
                rebindV2PanelFrame(frame: frame, client: client) {
@@ -3083,15 +3125,6 @@ public final class InputController: IMKInputController {
         // 横排：`[` / `↓` 向下；`=`/`-` 的行链语义仍由 candidateRow 独立处理。
         // 收起态先展开；展开态继续向下一行。
         if directive == .expand {
-            if !expanded {
-                let actionChanged = MainActor.assumeIsolated { panel.expandCandidates() }
-                CandidatePanelDebugTrace.write("[directive.expand] actionChanged=\(actionChanged) expanded=\(MainActor.assumeIsolated { panel.isExpanded }) rows=\(MainActor.assumeIsolated { panel.currentViewport?.rows.count ?? -1 })")
-                if actionChanged {
-                    v2GeometrySyncPanelState()
-                    redisplayCurrentFrame(client: client)
-                }
-                return true
-            }
             guard let navigation, let visible else { return true }
             _ = runNavigation(navigation, delta: 1, visible: visible, nowMs: nowMs, client: client)
             return true
@@ -3103,9 +3136,7 @@ public final class InputController: IMKInputController {
             guard let navigation, let visible else { return true }
             let moved = runNavigation(navigation, delta: -1, visible: visible, nowMs: nowMs, client: client) { [self] moved in
                 if moved { return }
-                let actionChanged = MainActor.assumeIsolated { panel.collapseCandidates() }
-                if actionChanged {
-                    self.v2GeometrySyncPanelState()
+                if self.collapseLocalCandidates() {
                     self.redisplayCurrentFrame(client: client)
                 }
             }
@@ -3113,9 +3144,7 @@ public final class InputController: IMKInputController {
             return true
         }
 
-        let actionChanged = MainActor.assumeIsolated { panel.collapseCandidates() }
-        if actionChanged {
-            v2GeometrySyncPanelState()
+        if collapseLocalCandidates() {
             redisplayCurrentFrame(client: client)
         }
         return true
@@ -3208,6 +3237,7 @@ public final class InputController: IMKInputController {
             }
             moved?(result != nil)
             if let result {
+                if expanded { trackBClearL2() }
                 hostContext.sync { selectionIntentTracker.navigated() }
                 if applyNavigation(frame: result.frame, viewport: result.viewport,
                     visible: visibleSnapshot(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex)),
@@ -3798,7 +3828,9 @@ public final class InputController: IMKInputController {
     /// 剩余未 promote 的 L2 token 仍以独立补充槽展示（Rust 主表**不**拼接它们）；
     /// 已进入主投影的 token / 同字不得双显。
     fileprivate func trackBPublishL2(_ overlay: AIL2ValidatedOverlay) -> L2PublicationResult {
-        guard currentLocalAIAllowed, !auxiliaryActive else { return .failed }
+        let candidatePanel = panel
+        guard MainActor.assumeIsolated({ !candidatePanel.isExpanded }),
+              currentLocalAIAllowed, !auxiliaryActive else { return .failed }
         guard SecureInputPolicy(isSecureEventInput: secureInputProvider()).panelShowsCompositionText,
               hostContext.sync({ session?.client != nil && (session?.hasComposition ?? false)
                   && lastAppliedGeneration == overlay.frameGeneration }) else { return .failed }
@@ -3851,6 +3883,8 @@ public final class InputController: IMKInputController {
     /// 返回已应用成功的帧；未 pending / 无 gate / 拒绝 / 抛错时返回 `nil`，且**不**产生
     /// 任何 L1 变更。调用方负责在成功后走现有 `apply(frame:)` 渲染。
     func applyPendingL2Promotion(generation: UInt64) -> FrameSnapshot? {
+        let candidatePanel = panel
+        guard MainActor.assumeIsolated({ !candidatePanel.isExpanded }) else { return nil }
         guard currentLocalAIAllowed else { return nil }
         let args: (FrameSnapshot, (any IMKTextInput)?)? = hostContext.sync {
             guard lastAppliedGeneration == generation, let bridge,
@@ -4637,10 +4671,17 @@ public final class InputController: IMKInputController {
         CandidatePanelDebugTrace.write("[display.begin] candidates=\(frame.candidates.count) generation=\(frame.generation) expanded=\(MainActor.assumeIsolated { panel.isExpanded }) currentRows=\(MainActor.assumeIsolated { panel.currentViewport?.rows.count ?? -1 })")
         // 屏幕约束必须在组合入口与任何导航测量 / 首次绘制之前落定：导航视口宽度、
         // 布局宽度、hit / AX 帧都由它派生，晚设会让三套几何分叉。
+        let pageSize = config.pageSize
+        let additionalPromotion = frame.promotionSnapshot?.slots.first.map { slot in
+            if case .l2Token = slot.target { return true }
+            return false
+        } ?? false
         let (fits, horizontal) = MainActor.assumeIsolated {
             panel.beginCompositionIfNeeded()
-            let width = Self.screen(containing: cursor)?.visibleFrame.width
-            let fits = panel.prepareScreenConstraint(availableWidth: width)
+            panel.localPageSize = pageSize
+            panel.additionalPromotion = additionalPromotion
+            let workArea = Self.screen(containing: cursor)?.visibleFrame
+            let fits = panel.prepareScreenConstraint(availableWidth: workArea?.width, availableHeight: workArea?.height)
             return (fits, panel.layoutPreferences.orientation == .horizontal)
         }
         guard fits else {
@@ -5316,7 +5357,8 @@ private final class TrackBInputPublisher: TrackBPublishing {
 
     init(controller: InputController) { self.controller = controller }
 
-    func canPublishInstalledOrder(_ prepared: OwnedPreparedOrder) -> Bool { controller?.trackBCanPublish() ?? false }
+    var candidatesExpanded: Bool { controller?.panel.isExpanded == true }
+    func canPublishInstalledOrder(_ prepared: OwnedPreparedOrder) -> Bool { !candidatesExpanded && (controller?.trackBCanPublish() ?? false) }
     func publishInstalledFrame(_ frame: FrameSnapshot) -> TrackBPublication? { controller?.trackBPublish(frame) }
     func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> L2PublicationResult { controller?.trackBPublishL2(overlay) ?? .failed }
     func clearL2Overlay() { controller?.trackBClearL2() }

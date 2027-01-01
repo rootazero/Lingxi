@@ -69,8 +69,10 @@ final class UIKitProxyHost: NSObject, UITextDocumentProxy {
 final class ScriptedEngine: IOSRustEngine {
     var frames: [IOSFrame] = []
     var confirmations: [(UInt64, Bool)] = []
+    var confirmationFailure: IOSHostError?
     func finishSelection(token: UInt64, accepted: Bool) throws(IOSHostError) {
         confirmations.append((token, accepted))
+        if let confirmationFailure { throw confirmationFailure }
     }
     var maintenanceFrame: IOSFrame?
     var failure: IOSHostError?

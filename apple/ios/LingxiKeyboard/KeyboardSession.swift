@@ -486,16 +486,21 @@ final class KeyboardSession {
 
     private func receive(_ next: IOSFrame, writesText: Bool = true, allowsSameGeneration: Bool = false, caret: Int? = nil) throws(IOSHostError) {
         let selectionHost = engine
-        var accepted = false
-        defer {
-            if next.selectionToken != 0 {
-                try? selectionHost?.finishSelection(token: next.selectionToken, accepted: accepted)
-            }
+        func finishSelection(accepted: Bool) throws(IOSHostError) {
+            guard next.selectionToken != 0 else { return }
+            guard let selectionHost else { throw .destroyed }
+            try selectionHost.finishSelection(token: next.selectionToken, accepted: accepted)
         }
-        if let error = next.error { throw .ffi(error) }
+        if let error = next.error {
+            try finishSelection(accepted: false)
+            throw .ffi(error)
+        }
         if let frame {
             guard next.sessionID == frame.sessionID,
-                  next.generation > frame.generation || (allowsSameGeneration && next.generation == frame.generation) else { return }
+                  next.generation > frame.generation || (allowsSameGeneration && next.generation == frame.generation) else {
+                try finishSelection(accepted: false)
+                return
+            }
         }
         // The engine's 48-key limit includes the raw keys behind partial choices.
         if !next.preedit.contains(where: { $0.kind == .committed }) {
@@ -508,8 +513,12 @@ final class KeyboardSession {
             selectedKeyCount = max(0, selectedKeyCount + pendingCount(previous) - pendingCount(next))
         }
         frame = next
-        needsPersist = needsPersist || next.persistHint != 0
-        guard writesText else { return }
+        if next.selectionToken == 0 && next.persistHint != 0 { needsPersist = true }
+        guard writesText else {
+            try finishSelection(accepted: false)
+            return
+        }
+        var accepted = false
         let editing = caret == nil ? nil : editableKeys
         compositionCaret = editing.flatMap { keys in caret.map { min(keys.count, $0) } }
         write {
@@ -533,6 +542,9 @@ final class KeyboardSession {
                 ownsMarkedText = true
             }
         }
+        // The frame and document have already advanced. Never replay the write on a settlement error.
+        try finishSelection(accepted: accepted)
+        if accepted && next.persistHint != 0 { needsPersist = true }
     }
 
     private func removeOwnedMark() {

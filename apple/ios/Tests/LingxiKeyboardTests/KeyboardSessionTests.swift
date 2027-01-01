@@ -29,6 +29,26 @@ struct KeyboardSessionTests {
         XCTAssertNil(secondReceipt)
     }
 
+    @Test func failedSelectionConfirmationKeepsSingleWriteAndSkipsPersistenceHint() throws {
+        for error in [IOSHostError.ffi(.init(stage: 1, code: 4, recoverable: true, userVisible: false, detail: "stale")), .destroyed] {
+            let host = UIKitProxyHost()
+            host.replaceDocument("前")
+            let engine = ScriptedEngine()
+            engine.frames = [testFrame(1, pending: "ni"), testFrame(2, commit: "你", hint: 1)]
+            let session = try scriptedSession(host, engine)
+            try session.handle(.char(110, nowMs: 1))
+            engine.confirmationFailure = error
+            #expect(throws: KeyboardSessionError.engine(error)) { try session.handle(.space(nowMs: 2)) }
+            #expect(host.textView.text == "前你")
+            #expect(host.writes.filter { $0 == "insert" }.count == 1)
+            #expect(engine.confirmations.map(\.0) == [2])
+            #expect(engine.confirmations.map(\.1) == [true])
+            #expect(!session.hasComposition && !session.hasPendingPersistence)
+            try session.performIdleMaintenance(nowMs: 3)
+            #expect(engine.persistCount == 0)
+        }
+    }
+
     @Test func expandedClippedStarLeavesTextAndHitBoxSeparate() throws {
         let item = IOSCandidatePresentation(text: "很长的候选词", target: .l2(tokenID: 7, generation: 1), isAI: true)
         let strip = CandidateStripLayout.make(frame: testFrame(1),

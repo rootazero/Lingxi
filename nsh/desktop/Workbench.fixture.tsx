@@ -106,7 +106,7 @@ function ControlledCapture(props: ControlledCaptureProps) {
   if (host.params.injectLookup === true) {
     const emit = (phase: WindowInput["phase"], repeat = false, logicalKey = "Slash") => props.onInput({
       input: { session: props.session, input: { phase, logicalKey, decodedText: phase === "text" ? " " : "",
-        ctrl: phase !== "focus_lost" && phase !== "text" && logicalKey !== "Tab",
+        ctrl: phase !== "focus_lost" && phase !== "text" && logicalKey !== "Tab" && logicalKey !== "ArrowLeft",
         shift: false, alt: false, meta: false, capsLock: false, altGr: false, repeat } },
     });
     return <View>
@@ -118,6 +118,7 @@ function ControlledCapture(props: ControlledCaptureProps) {
         <Button onPress={() => emit("focus_lost", false, "")}><Text>blur</Text></Button>
         <Button onPress={() => failAutomatic?.()}><Text>fail-auto</Text></Button>
         <Button onPress={() => emit("key_down", false, "Tab")}><Text>next-word</Text></Button>
+        <Button onPress={() => emit("key_down", false, "ArrowLeft")}><Text>previous-word</Text></Button>
         <Button onPress={() => emit("text", false, " ")}><Text>confirm-word</Text></Button>
         <Text>{`follow-ups ${followUps()}`}</Text>
         <Button onPress={() => finishManual?.()}><Text>finish</Text></Button>

@@ -1,5 +1,6 @@
 //! New preview -> host atomic receipt -> confirm path; legacy Track A remains unchanged.
 use super::Engine;
+use super::learning::ExpressionReading;
 use crate::commit::{candidate_segments, confirmed_expression, joined_word};
 use crate::commit_preview::*;
 use crate::l2_token::issue_id;
@@ -313,19 +314,17 @@ impl Engine {
                 confirmed: confirmed_expression(&prepared.segments),
             })
         };
-        let normalized_only = prepared.token.is_some_and(|id| {
-            self.ai_commits
+        let reading = if let Some(id) = prepared.token {
+            let entry = self
+                .ai_commits
                 .entries
                 .iter()
                 .find(|entry| entry.id == id)
-                .is_some_and(|entry| {
-                    !matches!(
-                        entry.candidate.proof_kind,
-                        format::ai_contract::ProofKind::Exact
-                            | format::ai_contract::ProofKind::DeterministicNormalized
-                    )
-                })
-        });
+                .ok_or(CommitError::Stale)?;
+            self.l2_expression_reading(entry)
+        } else {
+            ExpressionReading::Exact
+        };
         // The only irreversible Engine-side boundary: all fallible validation is above.
         // Cloned previews share this right; failed host writes/receipts do not consume it.
         prepared
@@ -343,13 +342,7 @@ impl Engine {
             self.last_commit = prepared.last;
             self.settle();
         } else {
-            self.finish_commit_gated(
-                prepared.segments,
-                prepared.last,
-                true,
-                intent,
-                normalized_only,
-            );
+            self.finish_commit_gated(prepared.segments, prepared.last, true, intent, reading);
         }
         self.ai_commits.entries.clear();
         self.ai_commits.associations.clear();

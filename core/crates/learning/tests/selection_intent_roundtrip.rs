@@ -289,7 +289,11 @@ fn l2_token(
         text: text.into(),
         typed_syllables: typed.iter().map(|s| s.to_string()).collect(),
         normalized_syllables: names.iter().map(|s| s.to_string()).collect(),
-        continuation_syllables: Vec::new(),
+        continuation_syllables: if names.len() > typed.len() {
+            names[typed.len()..].iter().map(|s| s.to_string()).collect()
+        } else {
+            Vec::new()
+        },
         key_span: stamp.remaining_key_span,
         proof_digest: [0; 32],
         proof_kind: kind,
@@ -662,26 +666,8 @@ fn prefix_from_another_document_cannot_create_a_whole_choice() {
     );
 }
 
-fn prepare_ai_tail(e: &mut Engine) -> engine::PreparedCommit {
-    use format::ai_contract::{CandidateSource, L2CandidateClaim, ProofKind};
-    let stamp = e.l2_registration_stamp();
-    let mut claim = L2CandidateClaim {
-        text: "浩耗".into(),
-        typed_syllables: vec!["hao".into(); 2],
-        normalized_syllables: vec!["hao".into(); 2],
-        continuation_syllables: vec![],
-        key_span: stamp.remaining_key_span,
-        proof_digest: [0; 32],
-        proof_kind: ProofKind::Exact,
-        source: CandidateSource::L2Candidate,
-    };
-    claim.proof_digest = claim.digest_for(&stamp);
-    let proof = e.prove_l2_candidate(&claim, &stamp).unwrap();
-    let candidate = format::ValidatedL2Candidate::from_local_proof(claim, &stamp, &proof).unwrap();
-    let ids = e.register_l2_candidates(&[candidate], &stamp).unwrap();
-    e.publish_l2_candidates(&stamp, &ids).unwrap();
-    e.preview_l2_candidate(ids[0]).unwrap()
-}
+#[path = "selection_intent_roundtrip/ai_readings.rs"]
+mod ai_readings;
 
 fn ai_tail_engine(dir: &Path) -> Engine {
     Engine::new(
@@ -705,7 +691,14 @@ fn locked_prefix_with_ai_tail_requires_one_successful_receipt_for_only_the_whole
                 .commit
                 .is_none()
         );
-        let prepared = prepare_ai_tail(&mut e);
+        let token = l2_token(
+            &mut e,
+            "浩耗",
+            &["hao"; 2],
+            format::ai_contract::ProofKind::Exact,
+            &["hao"; 2],
+        );
+        let prepared = e.preview_l2_candidate(token).unwrap();
         assert_eq!(prepared.selected_text(), "豪浩耗");
         let confirm = |e: &mut Engine, success| {
             e.confirm_commit_with_intent(

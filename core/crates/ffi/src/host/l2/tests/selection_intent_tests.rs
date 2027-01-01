@@ -382,6 +382,19 @@ fn write_new_supplement(
 }
 
 #[test]
+fn unknown_character_cannot_authorize_an_unproved_reading_after_deferred_commit() {
+    for text in ["好倪", "倪浩"] {
+        let rows = write_new_supplement("nihao", "ni hao", text, 1);
+        assert_eq!(rows.tick, 1);
+        assert!(rows.counts.iter().any(|row| row.text == text));
+        assert!(rows.preferences.is_empty());
+        assert!(rows.words.is_empty());
+        assert!(rows.expressions.is_empty(), "{text}");
+        assert!(rows.dated_expressions.is_empty());
+    }
+}
+
+#[test]
 fn new_single_character_supplement_has_no_first_vote_or_personal_phrase() {
     let rows = write_new_supplement("ni", "ni", "倪", 1);
     assert_eq!(rows.tick, 1);
@@ -395,12 +408,12 @@ fn new_single_character_supplement_has_no_first_vote_or_personal_phrase() {
 #[test]
 fn new_ai_phrase_is_admitted_only_after_a_verified_write_and_does_not_vote() {
     for accepted in [0, 1] {
-        let rows = write_new_supplement("nihao", "ni hao", "倪浩", accepted);
+        let rows = write_new_supplement("nihao", "ni hao", "泥耗", accepted);
         assert_eq!(rows.tick, accepted);
         assert!(rows.preferences.is_empty());
         assert_eq!(rows.expressions.len(), accepted as usize);
         if accepted == 1 {
-            assert_eq!(rows.expressions[0].text, "倪浩");
+            assert_eq!(rows.expressions[0].text, "泥耗");
         }
     }
 }

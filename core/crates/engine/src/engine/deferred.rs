@@ -22,7 +22,7 @@ pub(super) enum DeferredSelection {
 pub(super) enum Output {
     Phonetic {
         last: Option<LastWord>,
-        confirmed: Option<ConfirmedExpression>,
+        pending: Option<ConfirmedExpression>,
         commit: Option<Commit>,
         record_expression: bool,
         active_selection: Option<ActiveSelection>,
@@ -100,24 +100,23 @@ impl Engine {
         if !accepted {
             return Ok(false);
         }
-        let confirmed = self.apply_output(*output);
+        let observed = self.apply_output(*output);
         self.settle();
-        Ok(confirmed.is_some())
+        Ok(observed)
     }
 
-    pub(super) fn complete_output(&mut self, output: Output) -> Option<ConfirmedExpression> {
+    pub(super) fn complete_output(&mut self, output: Output) {
         self.composition.clear();
         if self.capturing_selection {
             self.deferred_selection = DeferredSelection::Prepared(Box::new(output));
             self.relattice();
-            return None;
+            return;
         }
-        let confirmed = self.apply_output(output);
+        self.apply_output(output);
         self.settle();
-        confirmed
     }
 
-    fn apply_output(&mut self, output: Output) -> Option<ConfirmedExpression> {
+    fn apply_output(&mut self, output: Output) -> bool {
         match output {
             Output::Raw(last) => self.last_commit = last,
             Output::Wubi(selection) => {
@@ -132,15 +131,15 @@ impl Engine {
             }
             Output::Phonetic {
                 last,
-                confirmed,
+                pending,
                 commit,
                 record_expression,
                 active_selection,
             } => {
-                if confirmed.is_none() {
+                if pending.is_none() {
                     self.clear_expression_memory();
                 }
-                self.expression_memory.pending = confirmed.clone();
+                self.expression_memory.pending = pending;
                 self.last_commit = last;
                 if let (Some(commit), Some(learner)) = (commit, self.learner.as_mut()) {
                     if record_expression {
@@ -153,9 +152,9 @@ impl Engine {
                     learner.on_active_selections(active_selection.as_slice());
                     self.dirty = true;
                 }
-                return confirmed;
+                return self.expression_memory.pending.is_some();
             }
         }
-        None
+        false
     }
 }

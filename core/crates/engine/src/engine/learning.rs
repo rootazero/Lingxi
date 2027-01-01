@@ -9,6 +9,13 @@ use crate::learner::{
 use crate::lexicon::is_user;
 use statistics::{EnglishCommitKind, UsageDelta};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ExpressionReading {
+    Exact,
+    Normalized,
+    Ineligible,
+}
+
 pub(super) fn usage_delta(
     segments: &[CommittedSegment],
     english_kind: EnglishCommitKind,
@@ -220,7 +227,7 @@ impl Engine {
         }
         self.pending_usage = Some(usage_delta(&segments, EnglishCommitKind::Candidate));
         self.pending_confirmed_expression =
-            self.finish_commit_gated(segments, last, true, intent, false);
+            self.finish_commit_gated(segments, last, true, intent, ExpressionReading::Exact);
     }
 
     /// 同 [`Self::finish_commit`]，但 `allow_learning == false` 时跳过学习回调
@@ -232,7 +239,7 @@ impl Engine {
         last: Option<LastWord>,
         allow_learning: bool,
         intent: crate::SelectionIntent,
-        normalized_only: bool,
+        reading: ExpressionReading,
     ) -> Option<crate::ConfirmedExpression> {
         if self.draft_destination {
             self.composition.clear();
@@ -244,10 +251,19 @@ impl Engine {
         let confirmed = allow_learning
             .then(|| confirmed_expression(&segments))
             .flatten();
-        let (record_expression, active_selection) =
-            confirmed.as_ref().map_or((false, None), |fact| {
-                self.commit_selection(fact, &segments, intent, normalized_only)
-            });
+        // A selectable output can be a commit fact without authorizing a reading,
+        // even for a locked prefix or a later expression-memory receipt.
+        let pending = confirmed
+            .as_ref()
+            .filter(|_| reading != ExpressionReading::Ineligible);
+        let (record_expression, active_selection) = pending.map_or((false, None), |fact| {
+            self.commit_selection(
+                fact,
+                &segments,
+                intent,
+                reading == ExpressionReading::Normalized,
+            )
+        });
         let commit = (allow_learning && self.learner.is_some()).then(|| Commit {
             context: self.last_commit.as_ref().map(|w| w.text.clone()),
             joined: joined_word(&segments, &self.lexicon()),
@@ -256,11 +272,16 @@ impl Engine {
         });
         self.complete_output(super::deferred::Output::Phonetic {
             last,
-            confirmed,
+            pending: pending.cloned(),
             commit,
             record_expression,
             active_selection,
-        })
+        });
+        if self.capturing_selection {
+            None
+        } else {
+            confirmed
+        }
     }
 
     /// 合成刚清空后的收尾：应用 learner 推迟的轻量可见性变更，epoch 变了就重解析末词 id，

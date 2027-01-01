@@ -845,6 +845,28 @@ for (const [action, repeated, expected, expand] of [
   });
 }
 
+for (const supplement of [false, true]) {
+  test(`held collapsed space confirms once: ${supplement ? "AI supplement" : "local"}`, async () => {
+    const app = await previewGrid();
+    if (supplement) {
+      for (let i = 0; i < 8; i++) await app.press("next-word");
+    }
+    await app.press("confirm-word");
+    await app.press("repeatSpace");
+    await app.press("releaseOther");
+    await app.press("repeatSpace");
+    expect(app.texts()).toContain(supplement ? "已提交：妮你" : "已提交：你好");
+    const initial = supplement ? 0 : 1;
+    expect(app.texts()).toContain(`consumed 2 text ${initial} promoted 0`);
+    await app.press("releaseSpace");
+    await app.press("repeatSpace");
+    await app.press("confirm-word");
+    await app.press("repeatSpace");
+    expect(app.texts()).toContain(`consumed 2 text ${initial + 3} promoted 0`);
+    app.dispose();
+  });
+}
+
 test("focus loss releases a held preview selection", async () => {
   const app = await previewGrid();
   await app.press("digit1");

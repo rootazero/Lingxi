@@ -701,7 +701,7 @@ export function Workbench(props: {
       return;
     }
     const nativeInput = { ...input, phase: input.phase as WindowInput["phase"] };
-    // A direct selection clears the preedit before Win32 delivers the next repeated WM_CHAR.
+    // A selection clears the preedit before Win32 delivers the next repeated WM_CHAR.
     if (input.phase === "focus_lost") heldChoices.clear();
     if (input.phase === "key_up") heldChoices.delete(input.logicalKey);
     if (input.phase === "text" && heldChoices.has(input.decodedText)) {
@@ -731,6 +731,10 @@ export function Workbench(props: {
     const navigation = unmodified && input.phase === "key_down"
       && ["Tab", "ArrowLeft", "ArrowRight"].includes(input.logicalKey);
     const space = unmodified && input.phase === "text" && input.decodedText === " ";
+    if (space && !input.repeat && (focused || (inputState().mode === "chinese"
+      && !snapshot().utilityToolbar && snapshot().candidates.length > 0))) {
+      heldChoices.add(input.decodedText);
+    }
     if (host.processL2Key && (navigation || (space && focused))) {
       const frame = snapshot();
       const supplements = visibleSupplements.filter(word => word.generation === frame.generation

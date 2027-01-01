@@ -361,10 +361,18 @@ fn repeated_candidate_digit_and_space_do_not_emit_extra_text_after_selection() {
     space.process_input(repeated_space_keydown);
     let mut repeated_space = text(" ", " ");
     repeated_space.repeat = true;
-    let repeated_space = space.process_input(repeated_space);
-    assert!(repeated_space.commit.is_empty());
+    assert!(space.process_input(repeated_space.clone()).commit.is_empty());
+    space.process_input(input(InputPhase::KeyUp, "Unidentified", ""));
+    assert!(space.process_input(repeated_space.clone()).commit.is_empty());
     assert!(space.consume_commit().is_empty());
     assert!(space.snapshot().raw_input.is_empty());
+    space.process_input(input(InputPhase::KeyUp, " ", ""));
+    space.process_input(repeated_space.clone());
+    assert_eq!(space.consume_commit(), " ");
+    space.process_input(text(" ", " "));
+    assert_eq!(space.consume_commit(), " ");
+    space.process_input(repeated_space);
+    assert_eq!(space.consume_commit(), " ");
 }
 
 #[test]

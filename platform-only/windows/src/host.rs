@@ -651,14 +651,11 @@ impl WindowsHost {
                 self.last_candidate_repeat = None;
                 self.snapshot()
             }
-            InputPhase::KeyDown => {
-                if !input.repeat || input.logical_key != "Unidentified" {
+            InputPhase::KeyDown => self.process_key_down(input),
+            InputPhase::KeyUp => {
+                if self.last_candidate_repeat.as_deref() == Some(input.logical_key.as_str()) {
                     self.last_candidate_repeat = None;
                 }
-                self.process_key_down(input)
-            }
-            InputPhase::KeyUp => {
-                self.last_candidate_repeat = None;
                 self.process_key_up(input)
             }
             InputPhase::Text => {

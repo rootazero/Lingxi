@@ -227,6 +227,25 @@ final class FirstRowPanelReportTests: XCTestCase {
         XCTAssertEqual(panel.listView.frame.size, window.frame.size)
     }
 
+    func testRepeatedLayoutSharesGeometryUntilInputsChange() throws {
+        preferences = CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 398)
+        show(generation: 8, count: 4)
+        let view = panel.listView
+        let original = try XCTUnwrap(view.currentLayout())
+        XCTAssertEqual(original.cells.count, 4)
+        let repeated = try XCTUnwrap(view.currentLayout())
+        original.cells.withUnsafeBufferPointer { a in
+            repeated.cells.withUnsafeBufferPointer { b in
+                XCTAssertEqual(a.baseAddress, b.baseAddress)
+            }
+        }
+        view.message = "提示"
+        let shifted = try XCTUnwrap(view.currentLayout())
+        XCTAssertGreaterThan(shifted.cells[0].frame.minY, original.cells[0].frame.minY)
+        show(generation: 8, count: 2)
+        XCTAssertEqual(view.currentLayout()?.cells.count, 2)
+    }
+
     func testReportMatchesAppliedLayoutAndIsDeduplicated() throws {
         var reports: [CandidateLayoutReport] = []
         panel.onLayoutApplied = { reports.append($0) }

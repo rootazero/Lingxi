@@ -1174,24 +1174,26 @@ final class CandidateListView: NSView {
     /// L2 补充候选星标与文本之间的间距。
     static let supplementStarSpacing: CGFloat = 4
     var snapshot: FrameSnapshot? {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     var message: String? {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     var preferences = CandidateLayoutPreferences() {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     /// 光标所在屏幕可用宽度上限（logical point）；由面板
     /// ``CandidatePanelController/prepareScreenConstraint(availableWidth:)`` 注入。
     ///
     /// 只在本次几何内把 ``preferences`` 的横排宽度钳入屏幕范围，绝不改写用户配置。
     var screenWidthLimit: CGFloat? {
-        didSet { if oldValue != screenWidthLimit { needsDisplay = true } }
+        didSet { if oldValue != screenWidthLimit { invalidateCandidateLayout() } }
     }
     /// 面板真实屏幕约束；测试可直接注入 `screenWidthLimit` 以验证 L1 派生宽度，
     /// 只有面板展示流程设置该标记时才约束最终 L2 绘制宽度。
-    var enforceScreenWidthLimit = false
+    var enforceScreenWidthLimit = false {
+        didSet { if oldValue != enforceScreenWidthLimit { invalidateCandidateLayout() } }
+    }
     /// 参与布局 / 测量 / 绘制的**有效**配置（用户配置在屏幕宽度内钳制后的值）。
     ///
     /// 屏幕过窄（< ``CandidateScreenConstraint/minimumUsableWidth``）时回退用户配置；
@@ -1201,27 +1203,27 @@ final class CandidateListView: NSView {
         return preferences.constrained(toAvailableWidth: Double(screenWidthLimit)) ?? preferences
     }
     var expanded = false {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     var theme = CandidateTheme.system {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     /// 真实全表 total（由 ``CandidatePanelController/candidateTotal`` 注入）。
     var candidateTotal: UInt32? {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     /// 当帧视口（Task 8）：由 ``CandidatePanelController`` 在 `show(...)` 写入；
     /// 列表绘制优先按 `viewport.items` 排版，不自行重排 prefix。
     var viewport: CandidateViewport? {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     /// 当帧可见集合（Task 8）。
     var visibleSnapshot: VisibleCandidateSnapshot? {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     /// 导航与绘制共享的行内 / 页内单数字编号度量。
     var numberMetrics: StableNumberMetrics? {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     /// L2 补充候选当前使用的数字列宽；由本次布局的 L1 列宽注入，测量与绘制共用。
     private var supplementNumberColumnWidth: CGFloat = 0
@@ -1235,25 +1237,25 @@ final class CandidateListView: NSView {
     var supplements: [L2SupplementCandidate] = [] {
         didSet {
             if let l2Highlight, !supplements.indices.contains(l2Highlight) { self.l2Highlight = nil }
-            needsDisplay = true
+            invalidateCandidateLayout()
         }
     }
     /// 当前高亮的 L2 补充槽下标（`supplements` 下标）；`nil` 表示高亮在 L1。
     ///
     /// 只影响补充槽的选中胶囊与 AX 选中态，绝不改动 L1 `cells` / 编号 / payload。
     var l2Highlight: Int? {
-        didSet { if oldValue != l2Highlight { needsDisplay = true } }
+        didSet { if oldValue != l2Highlight { invalidateCandidateLayout() } }
     }
     /// lead 英文槽（整词精确命中）：由 ``CandidatePanelController/setLeadEnglish(_:)`` 写入。
     ///
     /// 它不进 `supplements`（补充槽上限 / 云端让位规则都与它无关），在 ``currentLayout()``
     /// 中统一插到 L1 第一格之前，因此绘制 / 命中 / AX / 数字槽位天然一致。
     var leadEnglish: L2SupplementCandidate? {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     /// lead 英文槽是否处于焦点（选中胶囊 + AX 选中态）。
     var leadEnglishHighlight = false {
-        didSet { if oldValue != leadEnglishHighlight { needsDisplay = true } }
+        didSet { if oldValue != leadEnglishHighlight { invalidateCandidateLayout() } }
     }
     /// L2 候选不共享 L1 的页面宽度上限；屏幕约束只保留在 `screenWidthLimit`。
     weak var panel: CandidatePanelController?
@@ -1341,6 +1343,13 @@ final class CandidateListView: NSView {
 
     // MARK: 布局
 
+    private var cachedLayout: (column: NumberColumn, layout: CandidatePanelLayout)?
+
+    private func invalidateCandidateLayout() {
+        cachedLayout = nil
+        needsDisplay = true
+    }
+
     /// 当前帧的布局；无候选时为 `nil`。
     ///
     /// 例外 1：零中文候选但有补充槽（本地英文词表）时仍返回补充槽专属布局，
@@ -1349,7 +1358,14 @@ final class CandidateListView: NSView {
     func currentLayout() -> CandidatePanelLayout? {
         let column = snapshot.map { resolveNumberColumn(for: $0) } ?? legacyNumberColumn()
         if let snapshot, !snapshot.candidates.isEmpty {
-            return insertingLeadEnglish(into: layout(for: snapshot, column: column))
+            // 测量、回报、命中和绘制共用当前帧。窗口跨屏时序号列可能随缩放改变。
+            if let cachedLayout, cachedLayout.column == column {
+                supplementNumberColumnWidth = CGFloat(column.width)
+                return cachedLayout.layout
+            }
+            let result = insertingLeadEnglish(into: layout(for: snapshot, column: column))
+            cachedLayout = (column, result)
+            return result
         }
         if let base = supplementOnlyLayout(column: column) { return insertingLeadEnglish(into: base) }
         return leadOnlyLayout(column: column)

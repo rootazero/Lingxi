@@ -8,6 +8,7 @@ const initialSettings = host.settings();
 mount(() => (
   <SettingsWindow
     host={host}
+    onOpenLocation={(target) => host.openPreferencesLocation(target)}
     settings={initialSettings.settings}
     initialPersistenceError={initialSettings.persistenceError}
   />

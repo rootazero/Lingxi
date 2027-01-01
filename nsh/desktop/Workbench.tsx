@@ -83,6 +83,8 @@ export function Workbench(props: {
   settings: DesktopSettings;
   initialPersistenceError?: string;
   initialPreviewOpen?: boolean;
+  /** Only the application entry point supplies the system shell action. */
+  onOpenLocation?: Parameters<typeof Preferences>[0]["onOpenLocation"];
   /** Test-controlled capture seam; production defaults to the native owned component. */
   capture?: typeof OwnedWindowInput;
   /** Test-controlled dialog seam; production defaults to the native owned component. */
@@ -992,7 +994,7 @@ export function Workbench(props: {
         onApply={applySettings}
         offlinePublication={offlinePublication()}
         onRetryOfflinePublication={host.retryOfflinePublication ? retryOfflinePublication : undefined}
-        onOpenLocation={host.openPreferencesLocation ? (target) => host.openPreferencesLocation!(target) : undefined}
+        onOpenLocation={props.onOpenLocation}
         onCandidateSlotsChange={changeCandidateSlots}
         slotStatus={slotStatus()}
         onAiDraftChange={updateAiDraft}

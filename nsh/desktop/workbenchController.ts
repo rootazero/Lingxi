@@ -29,7 +29,6 @@ import type {
   SupplementalSources,
   OutputProofStatus,
   OutputSnapshot,
-  PreferencesLocation,
   PreferencesLocationResult,
   UtilityToolbarAction,
 } from "./native";
@@ -85,7 +84,6 @@ export type WorkbenchHost = {
   reloadConfig(): SettingsResult;
   offlinePublication?(): { status: OfflinePublicationStatus };
   retryOfflinePublication?(): { status: OfflinePublicationStatus };
-  openPreferencesLocation?(target: PreferencesLocation): PreferencesLocationResult;
   supplementalSources(): SupplementalSources;
   dictionaryLibrary(): DictionaryLibrarySnapshot;
   importDictionary(role: DictionaryRole, source: string): DictionaryOperationResult;

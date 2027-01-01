@@ -12,6 +12,17 @@ use std::path::{Component, Path, PathBuf};
 #[path = "desktop_tests.rs"]
 mod dictionary_adoption_tests;
 
+/// Resolve only the current store's targets, without dispatching a shell action.
+pub fn resolve_preferences_location(host: &NativeHost, target: &str) -> Result<PathBuf, String> {
+    let path = host.preferences_location(target).map_err(|error| match &error {
+        crate::ConfigError::Io(source) if target == "file" && source.kind() == std::io::ErrorKind::NotFound => {
+            "配置文件不存在".to_owned()
+        }
+        _ => error.to_string(),
+    })?;
+    std::path::absolute(path).map_err(|error| error.to_string())
+}
+
 #[cfg(windows)]
 pub fn open_preferences_location(host: &NativeHost, target: &str) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
@@ -26,13 +37,7 @@ pub fn open_preferences_location(host: &NativeHost, target: &str) -> Result<(), 
     };
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    let path = host.preferences_location(target).map_err(|error| match &error {
-        crate::ConfigError::Io(source) if target == "file" && source.kind() == std::io::ErrorKind::NotFound => {
-            "配置文件不存在".to_owned()
-        }
-        _ => error.to_string(),
-    })?;
-    let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+    let path = resolve_preferences_location(host, target)?;
     let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // The path comes only from the host's configured store. The wide string remains
     // alive throughout the shell calls; any shell-owned ID list is freed here.

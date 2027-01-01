@@ -80,7 +80,7 @@ test("native preferences smoke keeps ten pages and scheme choices usable", async
   app.dispose();
 });
 
-test("native preferences reveals only its isolated configuration in Explorer", async () => {
+test("native preferences resolves only its isolated file without launching Explorer", async () => {
   const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
   try {
     await app.press("加载真实原生宿主");
@@ -95,20 +95,23 @@ test("native preferences reveals only its isolated configuration in Explorer", a
     await app.waitFor("输入设置已应用并保存。");
     await app.press("设置分类：高级");
     await app.press("打开配置文件");
-    await app.waitFor("已在资源管理器中定位配置文件。");
+    await app.waitFor("已核对隔离目标：file");
+    expect(app.texts()).not.toContain("已在资源管理器中定位配置文件。");
+    expect(app.texts()).not.toContain("无法打开位置：配置文件不存在");
   } finally {
     app.dispose();
   }
 });
 
-test("native preferences opens its isolated data directory in Explorer", async () => {
+test("native preferences resolves its isolated directory without launching Explorer", async () => {
   const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
   try {
     await app.press("加载真实原生宿主");
     await app.waitFor("设置分类：高级", { timeout: 20000 });
     await app.press("设置分类：高级");
     await app.press("打开数据目录");
-    await app.waitFor("已打开数据目录。");
+    await app.waitFor("已核对隔离目标：directory");
+    expect(app.texts()).not.toContain("已打开数据目录。");
   } finally {
     app.dispose();
   }

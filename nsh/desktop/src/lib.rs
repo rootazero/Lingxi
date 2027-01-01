@@ -632,6 +632,12 @@ pub struct DesktopSnapshotObject {
     pub error: String,
 }
 
+#[derive(Clone, PartialEq, JsObject)]
+pub struct ResolvedPreferencesLocation {
+    pub path: String,
+    pub error: String,
+}
+
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct PreferencesLocationResult {
     pub opened: bool,
@@ -1034,6 +1040,14 @@ impl DesktopHost {
         let mut output: SettingsResultObject = result.into();
         output.offline_publication = self.host.offline_publication().into();
         output
+    }
+
+    /// Resolve a store-owned target without launching the platform shell.
+    pub fn resolve_preferences_location(&self, target: String) -> ResolvedPreferencesLocation {
+        match platform::resolve_preferences_location(&self.host, &target) {
+            Ok(path) => ResolvedPreferencesLocation { path: path.to_string_lossy().into_owned(), error: String::new() },
+            Err(error) => ResolvedPreferencesLocation { path: String::new(), error },
+        }
     }
 
     /// Opens a location owned by the configuration store in the platform shell.

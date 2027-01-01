@@ -133,7 +133,7 @@ export function Preferences(props: {
   onApply: (settings: DesktopSettings) => SettingsResult;
   offlinePublication?: OfflinePublicationStatus;
   onRetryOfflinePublication?: () => void;
-  onOpenLocation?: (target: PreferencesLocation) => PreferencesLocationResult;
+  onOpenLocation?: (target: PreferencesLocation) => PreferencesLocationResult | undefined;
   onCandidateSlotsChange(slots: number): void;
   slotStatus: { message: string; retry: boolean };
   onAiDraftChange: (patch: Partial<AiSettingsDraft>) => void;
@@ -229,7 +229,7 @@ export function Preferences(props: {
 
   function openLocation(target: PreferencesLocation) {
     const result = props.onOpenLocation?.(target);
-    if (!result) return;
+    if (!result) { locationStatus.set(""); return; }
     locationStatus.set(result.opened
       ? target === "file" ? "已在资源管理器中定位配置文件。" : "已打开数据目录。"
       : `无法打开位置：${result.error}`);

@@ -3172,7 +3172,8 @@ public final class InputController: IMKInputController {
         viewport: CandidateViewport,
         visible: VisibleCandidateSnapshot,
         numberMetrics: StableNumberMetrics?,
-        client: (any IMKTextInput)?
+        client: (any IMKTextInput)?,
+        placement: (cursor: NSRect, visible: NSRect?)? = nil
     ) -> Bool {
         let accepted = hostContext.sync {
             guard frameGate.acceptDisplay(frame) else { return false }
@@ -3187,7 +3188,7 @@ public final class InputController: IMKInputController {
         hostContext.sync {
             hasAcceptedCandidates = policy.panelShowsCompositionText && !frame.candidates.isEmpty && session?.client === client
         }
-        let cursor = cursorRect(for: client, markedLength: (frame.markedText as NSString).length)
+        let cursor = placement?.cursor ?? cursorRect(for: client, markedLength: (frame.markedText as NSString).length)
         let showsComposition = policy.panelShowsCompositionText
         let panel = self.panel
         MainActor.assumeIsolated {
@@ -3207,7 +3208,8 @@ public final class InputController: IMKInputController {
                 visible: visible,
                 numberMetrics: numberMetrics,
                 cursorRect: cursor,
-                targetScreen: Self.screen(containing: cursor)
+                targetScreen: Self.screen(containing: cursor),
+                visibleFrame: placement?.visible
             )
         }
 
@@ -4626,11 +4628,11 @@ public final class InputController: IMKInputController {
         CandidatePanelDebugTrace.write("[display.begin] candidates=\(frame.candidates.count) generation=\(frame.generation) expanded=\(MainActor.assumeIsolated { panel.isExpanded }) currentRows=\(MainActor.assumeIsolated { panel.currentViewport?.rows.count ?? -1 })")
         // 屏幕约束必须在组合入口与任何导航测量 / 首次绘制之前落定：导航视口宽度、
         // 布局宽度、hit / AX 帧都由它派生，晚设会让三套几何分叉。
-        let (fits, horizontal) = MainActor.assumeIsolated {
+        let (fits, horizontal, bounds) = MainActor.assumeIsolated {
             panel.beginCompositionIfNeeded()
-            let width = Self.screen(containing: cursor)?.visibleFrame.width
-            let fits = panel.prepareScreenConstraint(availableWidth: width)
-            return (fits, panel.layoutPreferences.orientation == .horizontal)
+            let bounds = Self.screen(containing: cursor)?.visibleFrame
+            let fits = panel.prepareScreenConstraint(availableWidth: bounds?.width)
+            return (fits, panel.layoutPreferences.orientation == .horizontal, bounds)
         }
         guard fits else {
             // 屏幕过窄，无法产生合法（非负、不越界）几何：fail-closed 隐藏，保留组合。
@@ -4640,10 +4642,12 @@ public final class InputController: IMKInputController {
         }
         if !horizontal {
             // 竖排仍用旧窗口，但数字、鼠标、AX 绑定实际绘出的九项。
-            MainActor.assumeIsolated { panel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor)) }
-            let indices = MainActor.assumeIsolated { panel.visibleAbsoluteIndices }
+            let indices = MainActor.assumeIsolated { panel.prepareVertical(frame: frame) }
             let visible = visibleSnapshot(frame: frame, indices: indices)
-            MainActor.assumeIsolated { panel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor), visible: visible) }
+            MainActor.assumeIsolated {
+                panel.presentVertical(visible: visible, cursorRect: cursor,
+                                      targetScreen: Self.screen(containing: cursor), visibleFrame: bounds)
+            }
             recordVisibleEnglishCandidates(frame: frame, indices: indices)
             return
         }
@@ -4679,7 +4683,7 @@ public final class InputController: IMKInputController {
             CandidatePanelDebugTrace.write("[display.result] rows=\(result.viewport.rows.count) items=\(result.viewport.items.count) expanded=\(expanded)")
             if applyNavigation(frame: result.frame, viewport: result.viewport,
                 visible: visibleSnapshot(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex)),
-                numberMetrics: values.numberMetrics, client: client) {
+                numberMetrics: values.numberMetrics, client: client, placement: (cursor, bounds)) {
                 recordVisibleEnglishCandidates(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex))
             }
         } catch {

@@ -213,6 +213,20 @@ final class FirstRowPanelReportTests: XCTestCase {
         try XCTUnwrap(panel.listView.currentLayout()).firstRowCount
     }
 
+    func testRepeatedRefreshKeepsOffscreenPlacementWithoutIntermediateMoves() throws {
+        let cursor = NSRect(x: 100, y: 100, width: 1, height: 20)
+        panel.show(frame: frame(generation: 2, count: 4), cursorRect: cursor, targetScreen: NSScreen.main)
+        let window = try XCTUnwrap(panel.listView.window)
+        let origin = window.frame.origin
+        XCTAssertLessThan(origin.x, 0)
+        let move = expectation(forNotification: NSWindow.didMoveNotification, object: window)
+        move.isInverted = true
+        panel.show(frame: frame(generation: 3, count: 4), cursorRect: cursor, targetScreen: NSScreen.main)
+        wait(for: [move], timeout: 0.04)
+        XCTAssertEqual(window.frame.origin, origin)
+        XCTAssertEqual(panel.listView.frame.size, window.frame.size)
+    }
+
     func testReportMatchesAppliedLayoutAndIsDeduplicated() throws {
         var reports: [CandidateLayoutReport] = []
         panel.onLayoutApplied = { reports.append($0) }

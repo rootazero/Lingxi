@@ -752,7 +752,8 @@ public final class CandidatePanelController {
         visible: VisibleCandidateSnapshot,
         numberMetrics: StableNumberMetrics?,
         cursorRect: NSRect,
-        targetScreen: NSScreen?
+        targetScreen: NSScreen?,
+        visibleFrame: NSRect? = nil
     ) {
         let newComposition = beginCompositionIfNeeded()
         dropStaleSupplements(for: frame.generation, newComposition: newComposition)
@@ -766,13 +767,33 @@ public final class CandidatePanelController {
         listView.viewport = viewport
         listView.visibleSnapshot = visible
         listView.numberMetrics = numberMetrics
-        present(cursorRect: cursorRect, targetScreen: targetScreen)
+        present(cursorRect: cursorRect, targetScreen: targetScreen, visibleFrame: visibleFrame)
     }
 
     /// 显示/更新候选面板（Task 8 之前的兼容入口）。
     ///
     /// 竖排与旧测试入口；未显式提供 visible 时清除旧选择快照。
     public func show(frame: FrameSnapshot, cursorRect: NSRect, targetScreen: NSScreen?, visible: VisibleCandidateSnapshot? = nil) {
+        prepareLegacyFrame(frame, visible: visible)
+        present(cursorRect: cursorRect, targetScreen: targetScreen)
+    }
+
+    /// Measure the vertical cells before binding their selection IDs. Only present the bound frame.
+    public func prepareVertical(frame: FrameSnapshot) -> [UInt32] {
+        prepareLegacyFrame(frame, visible: nil)
+        updateTheme()
+        return visibleAbsoluteIndices
+    }
+
+    public func presentVertical(visible: VisibleCandidateSnapshot, cursorRect: NSRect, targetScreen: NSScreen?,
+                                visibleFrame: NSRect?) {
+        guard lastFrame?.generation == visible.generation else { return }
+        lastVisible = visible
+        listView.visibleSnapshot = visible
+        present(cursorRect: cursorRect, targetScreen: targetScreen, visibleFrame: visibleFrame, themePrepared: true)
+    }
+
+    private func prepareLegacyFrame(_ frame: FrameSnapshot, visible: VisibleCandidateSnapshot?) {
         let newComposition = beginCompositionIfNeeded()
         dropStaleSupplements(for: frame.generation, newComposition: newComposition)
         lastFrame = frame
@@ -785,7 +806,6 @@ public final class CandidatePanelController {
         listView.viewport = nil
         listView.visibleSnapshot = visible
         listView.numberMetrics = nil
-        present(cursorRect: cursorRect, targetScreen: targetScreen)
     }
 
     /// 用新帧更新已显示的面板内容；若面板尚未显示则不做任何事。
@@ -947,7 +967,7 @@ public final class CandidatePanelController {
 
     // MARK: - 内部
 
-    private func present(cursorRect: NSRect, targetScreen: NSScreen?) {
+    private func updateTheme() {
         // 外观随时间变化重算（浅 / 深色 + Reduce Motion）。
         theme = CandidateTheme.make(
             appearance: CandidateTheme.appearance(for: NSApp?.effectiveAppearance),
@@ -955,13 +975,14 @@ public final class CandidatePanelController {
             accent: accent
         )
         listView.theme = theme
+    }
+
+    private func present(cursorRect: NSRect, targetScreen: NSScreen?, visibleFrame: NSRect? = nil, themePrepared: Bool = false) {
+        if !themePrepared { updateTheme() }
         lastAnchor = (cursorRect, targetScreen)
         let panel = panel ?? makePanel()
         self.panel = panel
-        refresh(panel: panel, cursorRect: cursorRect, targetScreen: targetScreen)
-        if presentation == .offscreen {
-            panel.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
-        }
+        refresh(panel: panel, cursorRect: cursorRect, targetScreen: targetScreen, visibleFrame: visibleFrame)
         // 非激活面板：不抢焦点，直接前置；测试可保留真实布局而跳过此副作用。
         if presentation != .headless {
             panel.orderFrontRegardless()
@@ -979,32 +1000,35 @@ public final class CandidatePanelController {
         announceHighlightedCandidate()
     }
 
-    private func refresh(panel: NSPanel, cursorRect: NSRect?, targetScreen: NSScreen?) {
-        let screen = targetScreen ?? NSScreen.main
+    private func refresh(panel: NSPanel, cursorRect: NSRect?, targetScreen: NSScreen?, visibleFrame: NSRect? = nil) {
+        let bounds = visibleFrame ?? targetScreen?.visibleFrame
         // L2 可超过 L1 的用户宽度，但与 L1、消息/预编辑共用实际屏幕边界。
-        if let width = targetScreen?.visibleFrame.width {
+        if let width = bounds?.width {
             screenAvailableWidth = width
             listView.enforceScreenWidthLimit = true
             listView.screenWidthLimit = width
         }
         dismissLookupFeedback()
         let size = listView.measuredSize()
-        panel.setContentSize(size)
-        listView.frame = NSRect(origin: .zero, size: size)
-        listView.needsDisplay = true
-
+        // The borderless panel's frame and content have identical sizes.
+        var frame = NSRect(x: panel.frame.minX, y: panel.frame.maxY - size.height, width: size.width, height: size.height)
         // A caret may be a zero-width line. CGRect.isEmpty would skip repositioning it
         // after L2 grows the window, leaving candidates and the chevron off screen.
         if let cursorRect, cursorRect.height > 0 {
-            let visible = screen?.visibleFrame ?? NSRect(x: cursorRect.minX, y: 0, width: 1, height: 1)
+            let visible = bounds ?? NSScreen.main?.visibleFrame ?? NSRect(x: cursorRect.minX, y: 0, width: 1, height: 1)
             let placement = CandidateGeometry.placement(
                 anchor: cursorRect,
                 panelSize: size,
                 visibleFrame: visible,
                 gap: 2
             )
-            panel.setFrame(placement.frame, display: false)
+            frame = placement.frame
         }
+        if presentation == .offscreen { frame.origin = NSPoint(x: -10_000, y: -10_000) }
+        if panel.frame != frame { panel.setFrame(frame, display: false) }
+        let content = NSRect(origin: .zero, size: size)
+        if listView.frame != content { listView.frame = content }
+        listView.needsDisplay = true
         reportLayoutApplied()
     }
 

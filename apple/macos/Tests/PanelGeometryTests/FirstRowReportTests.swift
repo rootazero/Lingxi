@@ -228,6 +228,25 @@ final class FirstRowPanelReportTests: XCTestCase {
         XCTAssertEqual(panel.listView.frame.size, window.frame.size)
     }
 
+    func testHideInLayoutCallbackCancelsThePendingPresentation() throws {
+        show(generation: 1, count: 3)
+        let window = try XCTUnwrap(panel.listView.window)
+        XCTAssertTrue(window.isVisible)
+        var reports: [CandidateLayoutReport] = []
+        panel.onLayoutApplied = { [weak panel] report in
+            reports.append(report)
+            panel?.hide()
+        }
+        show(generation: 2, count: 4)
+        XCTAssertEqual(reports.count, 1)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertNil(panel.listView.snapshot)
+        XCTAssertNil(panel.visibleSnapshot)
+        panel.onLayoutApplied = nil
+        show(generation: 3, count: 2)
+        XCTAssertTrue(window.isVisible)
+    }
+
     func testHideWithdrawsPanelWithoutResizingItToEmptyContent() throws {
         preferences = CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 398)
         show(generation: 9, count: 5)

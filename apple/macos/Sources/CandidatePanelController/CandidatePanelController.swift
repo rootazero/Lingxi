@@ -820,7 +820,7 @@ public final class CandidatePanelController {
         listView.snapshot = frame
         guard let panel, panel.isVisible else { return }
         refresh(panel: panel, cursorRect: nil, targetScreen: nil)
-        announceHighlightedCandidate()
+        notifyVisibleLayout()
     }
 
     /// Shift ASCII 组合专用的单次面板更新：先安装帧和英文槽，再只做一次布局/定位。
@@ -989,17 +989,15 @@ public final class CandidatePanelController {
         if presentation != .headless {
             panel.orderFrontRegardless()
         }
-        // 首次展示时 `refresh` 早于 orderFront（此时 panel 尚不可见），布局完成后
-        // 在这里补一次真实首行上报；同一 `(generation, count)` 不会重复回调。
-        reportLayoutApplied()
-        announceHighlightedCandidate()
+        // A report can synchronously hide the panel. Never order it front after that callback.
+        notifyVisibleLayout()
     }
 
     /// 在面板可见时按最新状态重算尺寸并重绘。
     private func refreshIfVisible() {
         guard let panel, panel.isVisible else { return }
         refresh(panel: panel, cursorRect: lastAnchor?.cursorRect, targetScreen: lastAnchor?.targetScreen)
-        announceHighlightedCandidate()
+        notifyVisibleLayout()
     }
 
     private func refresh(panel: NSPanel, cursorRect: NSRect?, targetScreen: NSScreen?, visibleFrame: NSRect? = nil) {
@@ -1031,7 +1029,11 @@ public final class CandidatePanelController {
         let content = NSRect(origin: .zero, size: size)
         if listView.frame != content { listView.frame = content }
         listView.needsDisplay = true
+    }
+
+    private func notifyVisibleLayout() {
         reportLayoutApplied()
+        announceHighlightedCandidate()
     }
 
     /// 布局已应用后上报真实首行 L1 条数（Track B 度量）。

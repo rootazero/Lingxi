@@ -117,6 +117,8 @@ pub(crate) struct Candidates {
     list: ComObject<List>,
     id: u32,
     notified_view: Cell<Option<u64>>,
+    #[cfg(test)]
+    pub test_work_width: Cell<Option<i32>>,
     owner: HWND,
 }
 
@@ -194,6 +196,8 @@ impl Candidates {
             list,
             id,
             notified_view: Cell::new(None),
+            #[cfg(test)]
+            test_work_width: Cell::new(None),
             owner,
         };
         if !allowed.as_bool() || !result.list.allowed.get() {
@@ -228,9 +232,8 @@ impl Candidates {
         Self::begin(manager, document, owner, |_| {})
     }
 
-    #[cfg(test)]
-    pub(crate) fn test_window(&self) -> HWND {
-        self.list.popup.test_window()
+    pub(crate) fn window(&self) -> HWND {
+        self.list.popup.window()
     }
 
     #[cfg(test)]
@@ -298,6 +301,10 @@ impl Candidates {
         if monitor.is_invalid() || !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() {
             diagnostic!("Layout failed reason=monitor", E_INVALIDARG);
             return Err(E_INVALIDARG.into());
+        }
+        #[cfg(test)]
+        if let Some(width) = self.test_work_width.get() {
+            info.rcWork.right = info.rcWork.left + width;
         }
         let dpi = unsafe { GetDpiForWindow(self.owner) };
         #[cfg(feature = "local-diagnostic")]

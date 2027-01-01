@@ -9,11 +9,45 @@ use ai::{AiRuntime, Generation, L2Privacy, L2RankingInput, PrivacyContext, Sched
 use sha2::{Digest, Sha256};
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicPtr, Ordering},
         mpsc, Arc,
     },
     time::Instant,
 };
+
+// Only the notification destination crosses apartments, never a TSF interface.
+#[derive(Default)]
+pub(super) struct Revocation {
+    revoked: AtomicBool,
+    window: AtomicPtr<std::ffi::c_void>,
+}
+
+impl Revocation {
+    pub fn watch(&self, window: HWND) {
+        self.window.store(window.0, Ordering::Release);
+    }
+
+    pub fn is_active(&self) -> bool {
+        !self.revoked.load(Ordering::Acquire)
+    }
+
+    pub fn revoke(&self) {
+        if self.revoked.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let hwnd = HWND(self.window.swap(std::ptr::null_mut(), Ordering::AcqRel));
+        if !hwnd.is_invalid() {
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                    Some(hwnd),
+                    crate::candidate_popup::WM_L2_REVOKED,
+                    WPARAM(0),
+                    windows::Win32::Foundation::LPARAM(0),
+                );
+            }
+        }
+    }
+}
 
 pub(super) struct Permit {
     pub context: ITfContext,
@@ -21,7 +55,7 @@ pub(super) struct Permit {
     pub process: u32,
     pub revision: u64,
     pub field: std::ops::Range<i32>,
-    pub active: Arc<AtomicBool>,
+    pub revocation: Arc<Revocation>,
     pub provider: Arc<dyn Fn(L2ProviderRequest) -> Option<L2ProviderResponse> + Send + Sync>,
 }
 
@@ -31,7 +65,7 @@ impl Permit {
             || self.owner != owner
             || self.process != std::process::id()
             || self.revision == 0
-            || !self.active.load(Ordering::Acquire)
+            || !self.revocation.is_active()
         {
             return false;
         }
@@ -41,7 +75,7 @@ impl Permit {
                 crate::field::covers_composition(context, cookie, &range, &self.field)
             })
             .unwrap_or(false)
-            && self.active.load(Ordering::Acquire)
+            && self.revocation.is_active()
     }
 }
 
@@ -162,8 +196,12 @@ impl Request {
         self.stamp.registration_stamp() == engine.l2_registration_stamp()
             && self.stamp.privacy_revision == permit.revision
             && self.first == first
-            && permit.active.load(Ordering::Acquire)
+            && permit.revocation.is_active()
     }
+    pub fn is_pending(&self) -> bool {
+        self.waiting || self.pending.is_some()
+    }
+
     pub fn poll(
         &mut self,
         engine: &engine::Engine,
@@ -195,7 +233,7 @@ impl Request {
                     }
                     let (tx, response) = mpsc::channel();
                     let send = permit.provider.clone();
-                    let active = permit.active.clone();
+                    let revocation = permit.revocation.clone();
                     let live = Arc::new(AtomicBool::new(true));
                     let current = live.clone();
                     let clock = self.clock;
@@ -204,7 +242,7 @@ impl Request {
                     if std::thread::Builder::new()
                         .spawn(move || {
                             let _lease = lease;
-                            if active.load(Ordering::Acquire)
+                            if revocation.is_active()
                                 && current.load(Ordering::Acquire)
                                 && clock.elapsed().as_millis() < u128::from(deadline_ms)
                             {

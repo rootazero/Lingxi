@@ -456,6 +456,8 @@ enum HostCase {
     Revoked,
     RevokeDuring,
     RevokeAfter,
+    IdleRevoke,
+    NarrowBeforeSend,
     Timeout,
     LostFocus,
 }
@@ -476,6 +478,16 @@ fn unknown_field_never_sends() {
     ] {
         candidate_host(case);
     }
+}
+
+#[test]
+fn idle_revocation_retires_visible_supplements() {
+    candidate_host(HostCase::IdleRevoke);
+}
+
+#[test]
+fn changed_first_row_before_dispatch_never_sends() {
+    candidate_host(HostCase::NarrowBeforeSend);
 }
 
 #[test]
@@ -535,7 +547,7 @@ fn pump_candidate(hwnd: HWND) {
     use windows::Win32::UI::WindowsAndMessaging::*;
     let mut msg = MSG::default();
     unsafe {
-        if PeekMessageW(&mut msg, Some(hwnd), WM_TIMER, WM_TIMER, PM_REMOVE).as_bool() {
+        if PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
             DispatchMessageW(&msg);
         }
     }
@@ -610,9 +622,10 @@ fn candidate_host(case: HostCase) {
         .unwrap();
         let sends = Arc::new(AtomicUsize::new(0));
         let counter = sends.clone();
-        let active = Arc::new(std::sync::atomic::AtomicBool::new(
-            case != HostCase::Revoked,
-        ));
+        let revocation = Arc::new(system_l2::Revocation::default());
+        if case == HostCase::Revoked {
+            revocation.revoke();
+        }
         let granted = if case == HostCase::WrongContext {
             let mut other = None;
             unsafe {
@@ -642,7 +655,7 @@ fn candidate_host(case: HostCase) {
                 },
                 revision: 1,
                 field: 0..if case == HostCase::Partial { 1 } else { 2 },
-                active: active.clone(),
+                revocation: revocation.clone(),
                 provider: Arc::new(move |payload| {
                     counter.fetch_add(1, Ordering::SeqCst);
                     if during {
@@ -708,7 +721,36 @@ fn candidate_host(case: HostCase) {
             .as_ref()
             .unwrap()
             .candidates
-            .test_window();
+            .window();
+        if case == HostCase::NarrowBeforeSend {
+            let original = current().active_numbers.len();
+            assert!(original > 2);
+            let candidates = runtime
+                .current
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .candidates
+                .clone();
+            candidates.test_work_width.set(Some(180));
+            std::thread::sleep(std::time::Duration::from_millis(
+                ai::SchedulerConfig::default().l2_cloud_debounce_ms() + 30,
+            ));
+            for _ in 0..50 {
+                pump_candidate(hwnd);
+            }
+            let narrow = current();
+            eprintln!(
+                "first row {original} -> {}, sends={}",
+                narrow.active_numbers.len(),
+                sends.load(Ordering::SeqCst)
+            );
+            assert!(narrow.active_numbers.len() < original);
+            assert!(narrow.supplements.is_none());
+            assert_eq!(sends.load(Ordering::SeqCst), 0);
+            runtime.stop();
+            return;
+        }
         while start.elapsed().as_millis() < if denied { 250 } else { 2000 }
             && current().supplements.is_none()
         {
@@ -737,7 +779,7 @@ fn candidate_host(case: HostCase) {
                     .unwrap()
                     .expire_for_test(),
                 HostCase::LostFocus => unsafe { sink.OnSetFocus(false).unwrap() },
-                _ => active.store(false, Ordering::Release),
+                _ => revocation.revoke(),
             }
             release.send(()).unwrap();
             if case == HostCase::LostFocus {
@@ -762,8 +804,36 @@ fn candidate_host(case: HostCase) {
             .bounds;
         let hit = view.hit_test(cell.left, cell.top).unwrap();
         let id = runtime.current.borrow().as_ref().unwrap().id;
+        if case == HostCase::IdleRevoke {
+            let title = || {
+                let mut name = [0; 512];
+                let len = unsafe {
+                    windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut name)
+                };
+                String::from_utf16_lossy(&name[..len as usize])
+            };
+            let idle_ticket = runtime.layout_ticket.get();
+            for _ in 0..20 {
+                pump_candidate(hwnd);
+            }
+            assert_eq!(runtime.layout_ticket.get(), idle_ticket, "idle reflow loop");
+            assert!(title().contains('✦'));
+            let revoke = revocation.clone();
+            std::thread::spawn(move || revoke.revoke()).join().unwrap();
+            for _ in 0..100 {
+                pump_candidate(hwnd);
+            }
+            let retired = current();
+            assert!(retired.supplements.is_none(), "idle grant still published");
+            assert!(retired.validate_hit(hit).is_none());
+            assert!(!title().contains('✦') && title().contains('你'));
+            assert_ne!(runtime.layout_ticket.get(), idle_ticket);
+            assert_eq!(sends.load(Ordering::SeqCst), 1);
+            runtime.stop();
+            return;
+        }
         if revoke_after {
-            active.store(false, Ordering::Release);
+            revocation.revoke();
         }
         if case == HostCase::Space {
             for _ in 0..view.active_numbers.len() {
@@ -795,9 +865,17 @@ fn candidate_host(case: HostCase) {
                 .is_none());
             press(0x30 + view.active_numbers.len() + 1);
         } else if case == HostCase::Zero {
-            let number = view.active_numbers.len() + 2;
-            assert!(view.supplement_number(number).is_some());
-            press(0x30 + number % 10);
+            assert_eq!(
+                view.active_numbers.len(),
+                8,
+                "native zero key requires eight visible L1 cells"
+            );
+            assert!(
+                view.supplement_number(10).is_some(),
+                "native tenth candidate unavailable"
+            );
+            eprintln!("native zero key 0x30 selects item 10");
+            press(0x30);
         } else if let Some(host) = host.as_ref() {
             unsafe {
                 let select: unsafe extern "C" fn(HWND, i32, i32) -> BOOL =

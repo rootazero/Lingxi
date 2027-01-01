@@ -16,7 +16,7 @@ try {
     $env:LINGXI_TEST_CANDIDATE_HOST = Join-Path $build 'host.dll'
     & cl.exe /std:c++17 /nologo /W4 /WX /EHsc /MT /LD /DNOMINMAX "$PSScriptRoot/l2-candidate-host.cpp" /Fe:host.dll /link user32.lib
     if ($LASTEXITCODE -ne 0) { throw "cl.exe exited $LASTEXITCODE" }
-    foreach ($test in 'authorized_commit_once','unknown_field_never_sends','revoked_publication_cannot_commit','supplement_keyboard_commit_once','late_reply_after_timeout_focus_loss_or_revocation_is_discarded') {
+    foreach ($test in 'authorized_commit_once','idle_revocation_retires_visible_supplements','changed_first_row_before_dispatch_never_sends','unknown_field_never_sends','revoked_publication_cannot_commit','supplement_keyboard_commit_once','late_reply_after_timeout_focus_loss_or_revocation_is_discarded') {
         $output = & cargo test --manifest-path "$PSScriptRoot/../../Cargo.toml" --lib "runtime::tests::$test" -- --exact --nocapture 2>&1
         $code = $LASTEXITCODE
         $output | Write-Output

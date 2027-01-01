@@ -231,7 +231,9 @@ impl Runtime {
 
     fn retire_current(&self) {
         self.request.take();
-        self.permit.take();
+        if let Some(permit) = self.permit.take() {
+            permit.revocation.revoke();
+        }
         self.engine.borrow_mut().clear_frame();
         self.epoch.set(self.epoch.get().wrapping_add(1));
         self.layout_ticket.set(self.next_id());
@@ -626,9 +628,29 @@ impl Runtime {
             if focused(&self.manager, context).is_none() || !inline.is_live() || !current() {
                 return Err(E_FAIL.into());
             }
+            // Repack at the destination DPI before a scheduler wake can issue a request.
+            // An unchanged draft prefix does not imply an unchanged visible first row.
+            let measuring = !selected.expanded
+                && self
+                    .request
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|r| r.is_pending());
+            if measuring {
+                candidates.show(&draft, &[], selected, bounds, || self.next_id(), current)?;
+                if !current()
+                    || !inline.owns_caret(cookie, &caret, &draft.raw)?
+                    || !can_edit(&self.manager, context, cookie, &caret)
+                {
+                    return Err(E_FAIL.into());
+                }
+            }
             let permit = self.permit.borrow().clone();
-            let permit = permit.filter(|permit| permit.admits(context, owner, &inline, cookie));
-            if !current() || focused(&self.manager, context).is_none() || !candidates.allowed() {
+            let permit = permit.filter(|permit| {
+                permit.revocation.watch(candidates.window());
+                permit.admits(context, owner, &inline, cookie)
+            });
+            if focused(&self.manager, context).is_none() || !candidates.allowed() || !current() {
                 return Err(E_FAIL.into());
             }
             let mut words = Vec::new();
@@ -637,21 +659,33 @@ impl Runtime {
                 let engine = self.engine.borrow();
                 let mut state = self.request.borrow_mut();
                 if let Some(request) = state.as_mut() {
-                    if !draft
-                        .candidates
-                        .get(..request.first.len())
+                    let first = if measuring {
+                        candidates
+                            .view()
+                            .filter(|v| {
+                                v.current_page == 0
+                                    && !v.selection.expanded
+                                    && Rc::ptr_eq(&v.draft, &draft)
+                            })
+                            .map(|v| &draft.candidates[v.active_numbers.clone()])
+                    } else {
+                        draft.candidates.get(..request.first.len())
+                    };
+                    if !first
                         .is_some_and(|first| request.matches(engine.proof_engine(), permit, first))
                         || selected.index >= request.first.len()
                     {
                         state.take();
                     } else if !selected.expanded {
-                        polling = request.poll(
-                            engine.proof_engine(),
-                            permit,
-                            self.offline.borrow().options().l2_replacement_slots,
-                            || self.next_id(),
-                        );
-                        if permit.active.load(std::sync::atomic::Ordering::Acquire) {
+                        if measuring {
+                            polling = request.poll(
+                                engine.proof_engine(),
+                                permit,
+                                self.offline.borrow().options().l2_replacement_slots,
+                                || self.next_id(),
+                            );
+                        }
+                        if permit.revocation.is_active() {
                             words = request.words.clone();
                         }
                     }
@@ -659,13 +693,14 @@ impl Runtime {
             } else {
                 self.request.take();
             }
-            candidates.show(&draft, &words, selected, bounds, || self.next_id(), current)?;
+            if !measuring || !words.is_empty() {
+                candidates.show(&draft, &words, selected, bounds, || self.next_id(), current)?;
+            }
             if let (Some(permit), Some(published)) = (permit, candidates.view()) {
                 let first = &draft.candidates[published.active_numbers.clone()];
                 if !selected.expanded
                     && self.request.borrow().as_ref().is_some_and(|request| {
-                        request.first != first
-                            || !permit.active.load(std::sync::atomic::Ordering::Acquire)
+                        request.first != first || !permit.revocation.is_active()
                     })
                 {
                     self.request.take();
@@ -1018,7 +1053,7 @@ impl Runtime {
                 let text_units: Vec<_> = text.encode_utf16().collect();
                 if !inline.replace_if(cookie, &text_units, || {
                     authority.as_ref().is_none_or(|p| {
-                        p.active.load(std::sync::atomic::Ordering::Acquire)
+                        p.revocation.is_active()
                             && self
                                 .permit
                                 .borrow()

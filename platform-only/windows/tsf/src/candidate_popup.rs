@@ -50,6 +50,9 @@ pub(crate) struct CandidatePopup {
     state: Rc<WindowState>,
 }
 
+// Data-free wakeup. The apartment rechecks the live permit in a TSF edit session.
+pub(crate) const WM_L2_REVOKED: u32 = WM_APP + 1;
+
 pub(crate) enum PopupCommand {
     Hit(CandidateHit),
     Reflow,
@@ -171,8 +174,7 @@ impl CandidatePopup {
         self.state.view.borrow().clone()
     }
 
-    #[cfg(test)]
-    pub(crate) fn test_window(&self) -> HWND {
+    pub(crate) fn window(&self) -> HWND {
         self.state.hwnd.get()
     }
 
@@ -709,6 +711,10 @@ unsafe extern "system" fn window_proc(
             } else {
                 state.painted.set(true);
             }
+            return LRESULT(0);
+        }
+        WM_L2_REVOKED if state.hwnd.get() == hwnd => {
+            state.queue_reflow();
             return LRESULT(0);
         }
         WM_TIMER

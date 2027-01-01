@@ -4141,6 +4141,9 @@ mod tests {
             },
         );
         host.configure_ai(local_settings(&host)).unwrap();
+        // Wake deadlines are absolute. Slow dictionary loads must not consume the next wake.
+        let now = host.ai_now_ms();
+        host.engine.as_mut().unwrap().set_test_time(now);
         host.process_verified_workbench_input(WindowInput {
             phase: InputPhase::Text, logical_key: String::new(), decoded_text: keys.into(), ctrl: false,
             shift: false, alt: false, meta: false, caps_lock: false, alt_gr: false, repeat: false,
@@ -4218,7 +4221,7 @@ mod tests {
         let baseline = host.snapshot();
         host.set_l2_first_row_count(baseline.generation, 2).unwrap();
         let (_, deadline, _) = host.pending_l2_wake().unwrap();
-        host.engine.as_mut().unwrap().advance_clock(deadline);
+        host.engine.as_mut().unwrap().set_test_time(deadline);
         host.fire_l2_wake(host.ai_now_ms()).unwrap();
         install_test_promotion(&mut host, text, syllables);
         let input = |phase, key: &str, text: &str| WindowInput {
@@ -4229,7 +4232,7 @@ mod tests {
         let ordinary = case == "ordinary";
         if punctuation {
             let (_, wake, _) = host.pending_l2_wake().unwrap();
-            host.engine.as_mut().unwrap().advance_clock(wake - deadline);
+            host.engine.as_mut().unwrap().set_test_time(wake);
             host.fire_l2_wake(host.ai_now_ms()).unwrap();
         } else {
             for key in if ordinary { &["ArrowRight", "ArrowLeft"][..] } else { &["ArrowRight"][..] } {
@@ -4273,13 +4276,13 @@ mod tests {
         let generation = host.snapshot().generation;
         host.set_l2_first_row_count(generation, 2).unwrap();
         let (_, deadline, _) = host.pending_l2_wake().unwrap();
-        host.engine.as_mut().unwrap().advance_clock(deadline);
+        host.engine.as_mut().unwrap().set_test_time(deadline);
         host.fire_l2_wake(host.ai_now_ms()).unwrap();
         let original = host.pending_l2_request().unwrap();
         let follow_up = host.pending_l2_wake().unwrap();
         assert_eq!(host.manual_l2().unwrap(), 2);
         assert!(host.pending_l2_wake().is_none());
-        host.engine.as_mut().unwrap().advance_clock(follow_up.1 - deadline);
+        host.engine.as_mut().unwrap().set_test_time(follow_up.1);
         let _ = host.fire_l2_wake(host.ai_now_ms());
         let pending = host.pending_l2_request().map(|r| r.request_id);
         let payload = ffi::ai_wire::l2_codec::encode_l2_result(&ai::L2Result {
@@ -4327,7 +4330,7 @@ mod tests {
             shift: false, alt: false, meta: false, caps_lock: false, alt_gr: false, repeat: false,
         };
         let (_, deadline, _) = host.pending_l2_wake().unwrap();
-        host.engine.as_mut().unwrap().advance_clock(deadline);
+        host.engine.as_mut().unwrap().set_test_time(deadline);
         host.fire_l2_wake(host.ai_now_ms()).unwrap();
         let request = host.pending_l2_request().unwrap();
         for input in [

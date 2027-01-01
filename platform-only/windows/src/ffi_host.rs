@@ -54,6 +54,8 @@ pub(crate) struct FfiHost {
     handle: NonNull<LxHost>,
     started: Instant,
     #[cfg(test)]
+    test_time_ms: Option<u64>,
+    #[cfg(test)]
     pub(crate) last_selection_intent: Option<u32>,
     learning_enabled: bool,
     learning_write_disabled: bool,
@@ -231,6 +233,8 @@ impl FfiHost {
         let mut host = Self {
             handle,
             started: Instant::now(),
+            #[cfg(test)]
+            test_time_ms: None,
             #[cfg(test)]
             last_selection_intent: None,
             learning_enabled,
@@ -518,11 +522,16 @@ impl FfiHost {
     }
 
     #[cfg(test)]
-    pub(crate) fn advance_clock(&mut self, millis: u64) {
-        self.started -= std::time::Duration::from_millis(millis);
+    pub(crate) fn set_test_time(&mut self, now_ms: u64) {
+        assert!(self.test_time_ms.is_none_or(|previous| previous <= now_ms));
+        self.test_time_ms = Some(now_ms);
     }
 
     pub(crate) fn now_ms(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(now_ms) = self.test_time_ms {
+            return now_ms;
+        }
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
@@ -545,13 +554,12 @@ impl FfiHost {
             HostEvent::MoveSelection(delta) => (LX_EV_MOVE_SELECTION, 0, i64::from(delta) as u64),
             HostEvent::MovePage(delta) => (LX_EV_MOVE_PAGE, 0, i64::from(delta) as u64),
         };
-        let elapsed = self.started.elapsed().as_millis();
         let event = LxEvent {
             size: size_of::<LxEvent>() as u32,
             version: LX_ABI_VERSION,
             kind,
             flags: 0,
-            now_ms: u64::try_from(elapsed).unwrap_or(u64::MAX),
+            now_ms: self.now_ms(),
             arg0,
             arg1,
         };
@@ -786,7 +794,7 @@ impl FfiHost {
         generation: u64,
         field_scope: u64,
     ) -> Result<(), String> {
-        let now_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let now_ms = self.now_ms();
         let status = unsafe {
             lx_host_observe_expression_output(
                 self.handle.as_ptr(),

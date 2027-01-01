@@ -811,10 +811,10 @@ fn cloud_l3_workbench_boundary_applies_only_proven_sentence_and_native_undo() {
     assert!(host.start_sentence_l3_request().unwrap().is_none());
 }
 
-// Provider confidence cannot grant authority; this exact seven-syllable word is
-// independently re-proved and promoted only by the shared local risk policy.
+// Local proof permits a selectable supplement. Even an exact seven-syllable
+// match with high provider confidence cannot displace the L1 head.
 #[test]
-fn cloud_l2_workbench_complete_exact_uses_native_local_risk_promotion() {
+fn cloud_l2_workbench_complete_exact_preserves_l1_and_requires_explicit_selection() {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let fixture = Fixture::new();
     let server = Server::new(json!({"schema_version":1,"words":[{
@@ -841,11 +841,17 @@ fn cloud_l2_workbench_complete_exact_uses_native_local_risk_promotion() {
     server.release();
     let completion = thread::spawn(move || job.wait()).join().unwrap();
     let frame = host.complete_cloud_l2_request(completion, now).unwrap();
-    assert_eq!(frame.candidates[0].text, "你偎倚在我怀里");
-    assert!(host.l2_promotion_installed());
-    assert_eq!(frame.candidates[1].text, before.candidates[0].text);
+    assert_eq!(frame.candidates, before.candidates);
+    assert!(!host.l2_promotion_installed());
+    assert!(host.l2_marked_indices().is_empty());
+    let overlay = host.l2_overlay().unwrap();
+    assert_eq!(
+        overlay.result.replacement_candidates[0].text,
+        "你偎倚在我怀里"
+    );
     let stats = host.learning_statistics().statistics;
-    host.select(0);
+    host.select_l2_candidate(overlay.token_ids[0], overlay.frame_generation)
+        .unwrap();
     assert_eq!(host.output_snapshot().text, "你偎倚在我怀里");
     assert!(host.output_proof().is_none());
     assert_eq!(host.consume_commit(), "你偎倚在我怀里");
@@ -855,6 +861,10 @@ fn cloud_l2_workbench_complete_exact_uses_native_local_risk_promotion() {
     let learned = host.learning_statistics().statistics;
     assert_eq!(learned.tick, stats.tick + 1);
     assert_eq!(learned.counts, stats.counts + 1);
+    assert!(host
+        .select_l2_candidate(overlay.token_ids[0], overlay.frame_generation)
+        .is_err());
+    assert_eq!(host.learning_statistics().statistics, learned);
 }
 
 #[test]

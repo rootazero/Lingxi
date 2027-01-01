@@ -14,7 +14,7 @@ const snapshot = signal<DesktopSnapshot>({
 });
 const settings = signal<DesktopSettings>({
   inputScheme: "quanpin", inputModeSwitchKey: "shift", chinesePunctuationMode: "fullwidth", englishPunctuationMode: "halfwidth",
-  smartPunctuationEnabled: true, jianpinEnabled: true, fuzzyMask: 0, pageSize: 8, selectionThreshold: 1,
+  smartPunctuationEnabled: true, jianpinEnabled: true, fuzzyMask: 0, pageSize: Number(host.params.pageSize ?? 8), selectionThreshold: 1,
   learningPaused: true, englishCandidatesEnabled: true, emojiCandidatesEnabled: true,
   candidateOrientation: host.params.vertical === true ? "vertical" : "horizontal",
   candidateHorizontalWidth: Number(host.params.width ?? 398), showPinyinInCandidates: host.params.showPinyin !== false,
@@ -36,7 +36,10 @@ mount(() => <View style={{ padding: 16, flexDirection: "column", gap: 12 }}>
     availableWidth.set(bounds.size.width);
     if (!nativeFixture) host.post("reloadConfig", { fixtureWidth: bounds.size.width });
   }}>
-    <If when={ready()}><CandidateView snapshot={snapshot()} settings={settings()} preeditText="ni hao" aiWords={aiWords()}
+    <If when={ready()}><View onLayout={({ bounds }) => {
+      if (host.params.measurePanel === true && !nativeFixture) host.post("reloadConfig", { panelWidth: bounds.size.width });
+    }}><CandidateView snapshot={snapshot()} settings={settings()} preeditText="ni hao" aiWords={aiWords()}
+      replacementSlots={Number(host.params.replacementSlots ?? 2)}
       aiPromoted={host.params.aiPromoted === true}
       availablePanelWidth={availableWidth()}
       onSelect={index => {
@@ -47,7 +50,7 @@ mount(() => <View style={{ padding: 16, flexDirection: "column", gap: 12 }}>
         if (nativeFixture) nativeSelection.set(`已选 AI：${token}/${generation}`);
         else host.post("configureAi", { token, generation });
       }}
-      onFirstRow={(generation, count) => { if (!nativeFixture) host.post("persist", { generation, count }); }} /></If>
+      onFirstRow={(generation, count) => { if (!nativeFixture) host.post("persist", { generation, count }); }} /></View></If>
   </View>
   <If when={nativeFixture}><Text>{nativeSelection()}</Text></If>
   <Button onPress={() => aiWords.set(fixtureWords())}><Text>送达补充候选</Text></Button>

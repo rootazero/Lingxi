@@ -1,8 +1,8 @@
-import { computed, effect, signal, Text, View } from "nsh";
+import { computed, effect, linkedSignal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import {
   appendCandidateSupplements, CANDIDATE_CELL_RESERVED_WIDTH, HORIZONTAL_CELL_SPACING,
-  layoutCandidates, MAX_HORIZONTAL_EXPANDED_ROWS,
+  layoutCandidates,
 } from "./candidate/candidate-layout";
 import { activeTheme, candidateMetrics } from "./theme";
 import { measureCandidateText } from "./native";
@@ -15,6 +15,7 @@ export function CandidateView(props: {
   availablePanelWidth?: number;
   onSelect: (index: number) => void;
   onPage: (delta: number) => void;
+  replacementSlots?: number;
   aiWords?: AiWord[];
   aiPromoted?: boolean;
   highlightedAi?: AiWord | null;
@@ -23,11 +24,12 @@ export function CandidateView(props: {
   onFirstRow?: (generation: number, count: number) => void;
 }) {
   const theme = computed(activeTheme);
-  const expanded = signal(false);
-  effect(() => { props.snapshot.generation; expanded.set(false); });
-  const horizontal = () => props.settings.candidateOrientation !== "vertical";
+  const horizontal = computed(() => props.settings.candidateOrientation !== "vertical");
+  const generation = computed(() => props.snapshot.generation);
+  const expanded = linkedSignal(() => { generation(); horizontal(); return false; });
   const options = () => ({
     orientation: horizontal() ? "horizontal" as const : "vertical" as const,
+    pageSize: props.settings.pageSize,
     panelWidth: props.settings.candidateHorizontalWidth,
     availablePanelWidth: props.availablePanelWidth,
     firstRowTrailingWidth: candidateMetrics.tailControlWidth,
@@ -45,21 +47,11 @@ export function CandidateView(props: {
   })));
   // The native L2 slot baseline never includes AI text or local expansion state.
   const baseline = computed(() => layoutCandidates({ ...options(), expanded: false, items: baseItems() }));
-  const contentWidth = () => baseline().panelWidth - candidateMetrics.contentInsets.left - candidateMetrics.contentInsets.right;
-  const words = () => props.snapshot.windowStart === 0
-    ? (props.aiWords ?? []).filter(word => word.generation === props.snapshot.generation).slice(0, 2) : [];
-  const l1Layout = computed(() => {
-    const layout = baseline();
-    if (!expanded() || !horizontal() || !layout.rows.length) return layout;
-    const count = layout.rows[0].cells.length;
-    // Keep the measured first row intact. Later rows can shorten their labels
-    // to keep up to eight originals reachable within the five-row expansion.
-    const halfRowText = (contentWidth() - HORIZONTAL_CELL_SPACING) / 2 - CANDIDATE_CELL_RESERVED_WIDTH;
-    const tail = layoutCandidates({ ...options(), firstRowTrailingWidth: 0, expanded: true,
-      items: baseItems().slice(count).map(item => ({ ...item, measuredWidth: Math.min(item.measuredWidth, halfRowText) })),
-    });
-    return { ...layout, rows: [...layout.rows, ...tail.rows.slice(0, MAX_HORIZONTAL_EXPANDED_ROWS - 1)] };
-  });
+  const words = () => !expanded() && props.snapshot.windowStart === 0
+    ? (props.aiWords ?? []).filter(word => word.generation === props.snapshot.generation)
+      .slice(0, props.replacementSlots === 1 ? 1 : 2) : [];
+  const l1Layout = computed(() => expanded()
+    ? layoutCandidates({ ...options(), expanded: true, items: baseItems() }) : baseline());
   const layout = computed(() => appendCandidateSupplements({
     baseline: l1Layout(),
     supplements: words().map((word, index) => ({ absoluteIndex: -index - 1, measuredWidth: measureCandidateText(word.text) })),
@@ -79,7 +71,7 @@ export function CandidateView(props: {
   const canExpand = () => horizontal() && (expanded() || (baseline().rows[0]?.cells.length ?? 0) < baseItems().length);
   effect(() => {
     if (props.snapshot.windowStart === 0) props.onFirstRow?.(props.snapshot.generation,
-      horizontal() ? baseline().rows[0]?.cells.length ?? 0 : baseItems().length);
+      horizontal() ? baseline().rows[0]?.cells.length ?? 0 : baseline().rows.length);
   });
   const visibleSupplements = computed(() => displayedRows().flatMap(row => row.cells.flatMap(cell => cell.word ? [cell.word] : [])));
   effect(() => {
@@ -127,7 +119,7 @@ export function CandidateView(props: {
           style={{ flexDirection: "row", alignItems: "center", gap: HORIZONTAL_CELL_SPACING, minHeight: candidateMetrics.rowHeight }}>
           <Each of={row().cells} key={cell => cell.word ? `ai:${cell.word.generation}:${cell.word.token}` : `l1:${cell.absoluteIndex}`}>{cell =>
             <Button accessibilityLabel={cell().word ? `AI 候选 ${cell().word?.text}`
-                : `${props.aiPromoted && cell().absoluteIndex === 0 ? "AI 推荐 · " : ""}候选 ${cell().absoluteIndex - props.snapshot.windowStart + 1} ${candidateLabel(props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart])}`}
+                : `${!expanded() && props.aiPromoted && cell().absoluteIndex === 0 ? "AI 推荐 · " : ""}候选 ${cell().absoluteIndex - props.snapshot.windowStart + 1} ${candidateLabel(props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart])}`}
               selected={selected(cell().absoluteIndex, cell().word)}
               onPress={() => {
                 const { absoluteIndex, word } = cell();
@@ -149,7 +141,7 @@ export function CandidateView(props: {
                 </Text>
                 <Text style={{ numberOfLines: 1, maxWidth: cell().availableTextWidth, fontSize: candidateMetrics.candidateFontSize,
                   color: selected(cell().absoluteIndex, cell().word) ? theme().selectionText : theme().candidateText }}>
-                  {props.aiPromoted && cell().absoluteIndex === 0 ? "✦ " : ""}{cell().word?.text ?? candidateLabel(props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart])}
+                  {!expanded() && props.aiPromoted && cell().absoluteIndex === 0 ? "✦ " : ""}{cell().word?.text ?? candidateLabel(props.snapshot.candidates[cell().absoluteIndex - props.snapshot.windowStart])}
                 </Text>
               </View>
             </Button>

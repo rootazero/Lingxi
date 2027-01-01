@@ -19,6 +19,8 @@ test("native candidate supplement overflow keeps L1 accessible", async () => {
     expect(texts.every((word, index) => app.shows(`候选 ${index + 1} ${word}`))).toBe(true);
     await app.press("候选 8 候选7词语");
     await app.waitFor("已选 L1：7");
+    expect(aiTexts.every(word => !app.shows(`AI 候选 ${word}`))).toBe(true);
+    await app.press("收起候选");
     await app.press(`AI 候选 ${aiTexts[0]}`);
     await app.waitFor("已选 AI：ai-0/1");
     await app.press(`AI 候选 ${aiTexts[1]}`);
@@ -144,6 +146,9 @@ test("owned Workbench keyboard reaches both supplement slots and returns to L1",
     }
     await app.press("展开更多候选");
     await app.waitFor("候选 8 妮好");
+    expect(app.shows("AI 候选 妮你")).toBe(false);
+    expect(app.shows("AI 候选 你妮")).toBe(false);
+    await app.press("收起候选");
     await app.press("拼音输入框");
     const aiBackground = (word: string) => app.viewStyle(`AI 候选 ${word}`)?.backgroundColor;
     const idle = aiBackground("妮你");

@@ -945,6 +945,7 @@ export function Workbench(props: {
             onLayout={({ bounds }) => candidateContainerWidth.set(bounds.size.width)}>
             <CandidateView
               availablePanelWidth={candidateContainerWidth()}
+              replacementSlots={aiPreferences().replacementSlots}
               preeditText={snapshot().auxiliaryActive
                 ? `${snapshot().displayPinyin || editingText(snapshot())} · ${snapshot().auxiliaryCode || "辅助码"}`
                 : snapshot().displayPinyin || editingText(snapshot())}

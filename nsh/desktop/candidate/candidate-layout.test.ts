@@ -19,9 +19,7 @@ test("supplements preserve original cells ordinals and measured widths", () => {
   const input = { baseline, supplements, orientation: "horizontal" as const, expanded: false, firstRowTrailingWidth: tail };
   const originals = baseline.rows[0].cells;
   const leftAndRight = candidateMetrics.contentInsets.left + candidateMetrics.contentInsets.right;
-  const originalWidth = originals.reduce((width, cell) => width + cell.availableTextWidth + CANDIDATE_CELL_RESERVED_WIDTH, 0)
-    + (originals.length - 1) * HORIZONTAL_CELL_SPACING;
-  const oneFits = leftAndRight + originalWidth + tail + HORIZONTAL_CELL_SPACING + 60 + CANDIDATE_CELL_RESERVED_WIDTH;
+  const oneFits = baseline.panelWidth + HORIZONTAL_CELL_SPACING + 60 + CANDIDATE_CELL_RESERVED_WIDTH;
   const twoFit = oneFits + HORIZONTAL_CELL_SPACING + 70 + CANDIDATE_CELL_RESERVED_WIDTH;
   for (const [budget, appended] of [[280, 0], [oneFits, 1], [twoFit, 2]]) {
     const result = appendCandidateSupplements({ ...input, maxPanelWidth: budget });
@@ -35,24 +33,24 @@ test("supplements preserve original cells ordinals and measured widths", () => {
     .supplementRow?.cells[0].availableTextWidth).toBe(280 - leftAndRight - CANDIDATE_CELL_RESERVED_WIDTH);
 });
 
-test("expanded and vertical L1 keep all rows before their supplements", () => {
+test("expanded L1 hides AI and vertical L1 precedes supplements", () => {
   for (const orientation of ["horizontal", "vertical"] as const) {
     const baseline = layoutCandidates({ items: candidates(8, 50), orientation, expanded: true, panelWidth: 280 });
-    const result = appendCandidateSupplements({ baseline, orientation, expanded: true, maxPanelWidth: 800,
+    const result = appendCandidateSupplements({ baseline, orientation, expanded: orientation === "horizontal", maxPanelWidth: 800,
       supplements: [{ absoluteIndex: -1, measuredWidth: 50 }, { absoluteIndex: -2, measuredWidth: 50 }] });
     expect(result.rows).toBe(baseline.rows);
     expect(result.panelWidth).toBe(280);
-    expect(result.supplementRow?.cells.map(cell => cell.absoluteIndex)).toEqual([-1, -2]);
+    expect(result.supplementRow?.cells.map(cell => cell.absoluteIndex)).toEqual(orientation === "horizontal" ? undefined : [-1, -2]);
   }
 });
 
-test("first-row tail reservation changes only horizontal first row", () => {
+test("first-row tail reservation determines every horizontal row", () => {
   const items = candidates(8, 50);
   const base = { items, orientation: "horizontal" as const, panelWidth: 280, expanded: false };
   expect(layoutCandidates(base).rows[0].cells.map(cell => cell.absoluteIndex)).toEqual([20, 21, 22]);
   expect(layoutCandidates({ ...base, firstRowTrailingWidth: 32 }).rows[0].cells.map(cell => cell.absoluteIndex)).toEqual([20, 21]);
   const expanded = layoutCandidates({ ...base, expanded: true, firstRowTrailingWidth: 32 });
-  expect(expanded.rows[1].cells.length).toBe(3);
+  expect(expanded.rows[1].cells.length).toBe(2);
   expect(expanded.rows.flatMap(row => row.cells.map(cell => cell.absoluteIndex))).toEqual(items.map(item => item.absoluteIndex));
   expect(layoutCandidates({ ...base, orientation: "vertical", firstRowTrailingWidth: 32 })).toEqual(layoutCandidates({ ...base, orientation: "vertical" }));
 });
@@ -64,7 +62,7 @@ test("tail reservation preserves finite widths order and reachable originals", (
     for (const orientation of ["horizontal", "vertical"] as const) for (const reserve of [0, 32, NaN, -10, Infinity]) {
       const input = { items, orientation, expanded: true, panelWidth, firstRowTrailingWidth: reserve };
       const result = layoutCandidates(input);
-      expect(result.rows.flatMap(row => row.cells.map(cell => cell.absoluteIndex))).toEqual(items.map(item => item.absoluteIndex));
+      expect((result.expandedRows ?? result.rows).flatMap(row => row.cells.map(cell => cell.absoluteIndex))).toEqual(items.map(item => item.absoluteIndex));
       for (const [index, row] of result.rows.entries()) {
         const occupied = row.cells.reduce((width, cell) => {
           expect(Number.isFinite(cell.availableTextWidth) && cell.availableTextWidth >= 0).toBe(true);
@@ -107,26 +105,27 @@ test("horizontal layout handles empty, one, five, eight, and nine items", () => 
     const result = horizontal(candidates(count));
     expect(result.panelWidth).toBe(DEFAULT_HORIZONTAL_PANEL_WIDTH);
     expect(result.rows.length).toBe(count === 0 ? 0 : 1);
-    expect(result.rows.flatMap((row) => row.cells).length).toBe(count);
+    expect(result.rows.flatMap((row) => row.cells).length).toBe(Math.min(count, 8));
     for (const [itemIndex, cell] of result.rows
       .flatMap((row) => row.cells)
       .entries()) {
       expect(cell.itemIndex).toBe(itemIndex);
       expect(cell.absoluteIndex).toBe(itemIndex + 20);
-      expect(cell.availableTextWidth).toBe(8);
+      expect(cell.availableTextWidth).toBeGreaterThanOrEqual(8);
     }
   }
 });
 
-test("horizontal layout packs at most nine cells and five expanded rows", () => {
+test("horizontal layout packs at most eight cells and five expanded rows", () => {
   const collapsed = horizontal(candidates(12));
   expect(collapsed.rows.length).toBe(1);
-  expect(collapsed.rows[0].cells.length).toBe(9);
+  expect(collapsed.rows[0].cells.length).toBe(8);
 
   const expanded = horizontal(candidates(60), true);
   expect(expanded.rows.length).toBe(5);
-  expect(expanded.rows.every((row) => row.cells.length === 9)).toBe(true);
-  expect(expanded.rows[4].cells[8].itemIndex).toBe(44);
+  expect(expanded.rows.every((row) => row.cells.length === 8)).toBe(true);
+  expect(expanded.rows[4].cells[7].itemIndex).toBe(39);
+  expect(expanded.expandedRows?.at(-1)?.cells.at(-1)?.itemIndex).toBe(59);
 });
 
 test("horizontal panel width defaults and clamps to minimum and maximum", () => {
@@ -190,7 +189,7 @@ test("an oversize horizontal candidate stays alone and retains text space", () =
   );
 });
 
-test("vertical layout is a single column with at most nine visible rows", () => {
+test("vertical layout is a single column with at most eight visible rows", () => {
   for (const expanded of [false, true]) {
     const result = layoutCandidates({
       items: candidates(12, 500),
@@ -199,9 +198,9 @@ test("vertical layout is a single column with at most nine visible rows", () => 
       panelWidth: 100,
     });
     expect(result.panelWidth).toBe(MIN_HORIZONTAL_PANEL_WIDTH);
-    expect(result.rows.length).toBe(9);
+    expect(result.rows.length).toBe(8);
     expect(result.rows.every((row) => row.cells.length === 1)).toBe(true);
-    expect(result.rows[8].cells[0].itemIndex).toBe(8);
+    expect(result.rows[7].cells[0].itemIndex).toBe(7);
     expect(result.rows.every((row) => row.cells[0].availableTextWidth > 0)).toBe(
       true,
     );
@@ -247,4 +246,56 @@ test("layout preserves order, absolute indices, measurements, and highlight inpu
     91, 7, 42,
   ]);
   expect(items).toEqual(snapshot);
+});
+
+function grid(widths: number[], expanded = true, panelWidth = 398) {
+  return layoutCandidates({ orientation: "horizontal", expanded, panelWidth, firstRowTrailingWidth: candidateMetrics.tailControlWidth,
+    items: widths.map((measuredWidth, absoluteIndex) => ({ measuredWidth, absoluteIndex })) });
+}
+
+const width398Six = [29, 29, 29, 29, 29, 30.5, 40, 200];
+const mixedColumns = [100, 12, 48, 65, 300, 40, 10, 500, 20];
+
+test("width398Six freezes the local row and removes supplements on expansion", () => {
+  const baseline = grid(width398Six);
+  const expanded = appendCandidateSupplements({ baseline, orientation: "horizontal", expanded: true, maxPanelWidth: 1600,
+    supplements: candidates(2, 80) });
+  expect(expanded.panelWidth).toBe(398);
+  expect(expanded.rows[0].cells.length).toBe(6);
+  expect(expanded.rows[0]).toEqual(grid(width398Six, false).rows[0]);
+  expect(expanded.supplementRow).toBe(undefined);
+});
+
+test("onePixelOverflow changes N at each scale", () => {
+  for (const scale of [1, 1.25, 1.5, 2]) {
+    const onePixelOverflow = [...width398Six];
+    onePixelOverflow[5] += 1 / scale;
+    expect(grid(onePixelOverflow).rows[0].cells.length).toBe(5);
+  }
+});
+
+test("mixedColumns and lastShortRow reuse first-row hit widths without stretching", () => {
+  const { rows } = grid(mixedColumns);
+  expect(rows.map(row => row.cells.length)).toEqual([4, 4, 1]);
+  const lastShortRow = rows[2];
+  expect(lastShortRow.cells[0].absoluteIndex).toBe(8);
+  for (const scale of [1, 1.25, 1.5, 2]) for (const row of rows.slice(1)) {
+    let left = 0, reference = 0;
+    for (const [index, cell] of row.cells.entries()) {
+      const first = rows[0].cells[index];
+      expect(Math.abs(Math.round(left * scale) - Math.round(reference * scale))).toBeLessThanOrEqual(1);
+      expect(cell.availableTextWidth).toBe(first.availableTextWidth);
+      left += cell.availableTextWidth + CANDIDATE_CELL_RESERVED_WIDTH + HORIZONTAL_CELL_SPACING;
+      reference += first.availableTextWidth + CANDIDATE_CELL_RESERVED_WIDTH + HORIZONTAL_CELL_SPACING;
+    }
+  }
+});
+
+test("workspace can exceed 800 and supplements add their full widths even with short L1", () => {
+  const baseline = grid([15], false, 800);
+  const wide = appendCandidateSupplements({ baseline, orientation: "horizontal", expanded: false, maxPanelWidth: 900,
+    supplements: candidates(2, 60) });
+  expect(wide.panelWidth).toBeGreaterThan(800);
+  expect(wide.panelWidth).toBe(890);
+  expect(wide.supplementRow?.cells.length).toBe(1);
 });

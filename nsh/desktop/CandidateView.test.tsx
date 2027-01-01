@@ -113,7 +113,10 @@ test("two long supplements stay visible without taking any L1 slots", async () =
     for (const text of aiTexts.slice(0, count)) expect(app.shows(`AI 候选 ${text}`)).toBe(true);
     await app.press("展开更多候选");
     const originals = app.texts().filter(text => texts.some(original => text === original || text === `✦ ${original}`));
-    expect(originals).toEqual(texts.map((text, i) => i === 0 ? `✦ ${text}` : text));
+    expect(originals).toEqual(texts.slice(0, 5));
+    for (const text of aiTexts) expect(app.shows(`AI 候选 ${text}`)).toBe(false);
+    await app.press(`候选 5 ${texts[4]}`);
+    expect(app.host.posts().filter(post => post.name === "applySettings").at(-1)?.data).toEqual({ index: 4 });
     await app.press("设置过期 AI");
     expect(app.host.posts().filter(post => post.name === "persist").map(post => post.data)).toEqual(before);
     app.dispose();
@@ -129,4 +132,41 @@ test("mounted candidate theme changes without losing expansion", async () => {
   expect(app.viewStyle("candidate-surface")?.backgroundColor).toBe("#242424ff");
   expect(app.shows("收起候选")).toBe(true);
   app.dispose();
+});
+
+test("preview uses saved page and supplement counts and clears AI while expanded", async () => {
+  const app = await candidateApp({ texts: ["一", "二", "三", "四", "五", "六"], width: 800, pageSize: 5,
+    replacementSlots: 1, aiTexts: ["甲", "乙"] });
+  expect(app.shows("候选 6 六")).toBe(false);
+  expect(app.shows("AI 候选 甲")).toBe(true);
+  expect(app.shows("AI 候选 乙")).toBe(false);
+  await app.press("展开更多候选");
+  expect(app.shows("AI 候选 甲")).toBe(false);
+  await app.press("候选 6 六");
+  expect(app.host.posts().filter(post => post.name === "applySettings").at(-1)?.data).toEqual({ index: 5 });
+  app.dispose();
+});
+
+test("preview keeps local slots independent across the page and AI count matrix", async () => {
+  const texts = ["一", "二", "三", "四", "五", "六", "七", "八"];
+  for (const pageSize of [5, 6, 7, 8]) for (const replacementSlots of [1, 2]) for (const count of [0, 1, 2]) {
+    const aiTexts = ["甲", "乙"].slice(0, count);
+    const app = await candidateApp({ texts, width: 800, pageSize, replacementSlots, aiTexts, measurePanel: true });
+    try {
+      expect(app.texts().filter(text => texts.includes(text))).toEqual(texts.slice(0, pageSize));
+      expect(app.texts().filter(text => aiTexts.includes(text))).toEqual(aiTexts.slice(0, replacementSlots));
+      const panelWidth = () => (app.host.posts().filter(post => post.name === "reloadConfig").at(-1)?.data as { panelWidth: number }).panelWidth;
+      const width = panelWidth();
+      expect(width > 800).toBe(count > 0);
+      expect(width).toBeLessThanOrEqual(968);
+      if (pageSize < 8) {
+        await app.press("展开更多候选");
+        expect(panelWidth()).toBe(800);
+        expect(app.texts().filter(text => texts.includes(text))).toEqual(texts);
+        expect(aiTexts.every(text => !app.shows(`AI 候选 ${text}`))).toBe(true);
+      }
+    } finally {
+      app.dispose();
+    }
+  }
 });

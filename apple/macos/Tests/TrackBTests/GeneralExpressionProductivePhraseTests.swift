@@ -9,6 +9,8 @@ struct ProductiveReplayResult {
     let l1Texts: [String]
     let l1TextsAfterGeneration: [String]
     let l2Texts: [String]
+    let validatedTexts: [String]
+    let firstRowCount: Int
     let l2DeliveryErrors: [String]
 }
 
@@ -26,9 +28,23 @@ final class GeneralExpressionProductivePhraseTests: XCTestCase {
         let replay = try await runProductiveReplay(dataset: .productiveShort20261108,
                                                     l1ContainsTarget: false,
                                                     replacementSlots: 2)
+        XCTAssertEqual(replay.l1TextsBeforeL2.first, "你好")
         XCTAssertFalse(replay.l1Texts.contains("倪好"))
-        XCTAssertTrue(replay.l2Texts.contains("倪好"), "L2 supplements=\(replay.l2Texts)")
+        XCTAssertEqual(replay.l1Texts, replay.l1TextsBeforeL2)
+        XCTAssertTrue(replay.l2Texts.contains("倪好"), "Replay=\(replay)")
         XCTAssertLessThanOrEqual(replay.l2Texts.count, 2)
+    }
+
+    func testFullRowKeepsValidatedSupplementOutOfL1() async throws {
+        let replay = try await runProductiveReplay(dataset: .productiveShort20261108,
+                                                   l1ContainsTarget: false,
+                                                   replacementSlots: 2,
+                                                   fullRow: true)
+        XCTAssertTrue(replay.validatedTexts.contains("倪好"))
+        XCTAssertLessThan(replay.firstRowCount, replay.l1TextsBeforeL2.count)
+        XCTAssertFalse(replay.l1TextsBeforeL2.contains("倪好"))
+        XCTAssertEqual(replay.l1Texts, replay.l1TextsBeforeL2)
+        XCTAssertTrue(replay.l2Texts.isEmpty)
     }
 
     func testPresentL1TargetIsDeduplicatedWithoutL1Mutation() async throws {
@@ -67,6 +83,7 @@ private func runProductiveReplay(
     dataset: GeneralExpressionDataset,
     l1ContainsTarget: Bool,
     replacementSlots: Int,
+    fullRow: Bool = false,
     responseWords: [[String: Any]]? = nil,
     staleSentence: Bool = false
 ) async throws -> ProductiveReplayResult {
@@ -77,7 +94,14 @@ private func runProductiveReplay(
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: directory) }
     let dictionary = directory.appendingPathComponent("dict.tsv")
-    var rows = "倪\tni\t100000\n好\thao\t100000\n"
+    // Leave room after all L1 candidates. An automatic supplement cannot
+    // displace any candidate on a full or truncated first row.
+    var rows = "你\tni\t100000\n好\thao\t100000\n你好\tni hao\t150000\n"
+    if fullRow {
+        for character in "泥拟尼逆腻妮霓匿" {
+            rows += "\(character)\tni\t10000\n"
+        }
+    }
     if l1ContainsTarget { rows += "倪好\tni hao\t200000\n" }
     try rows.write(to: dictionary, atomically: true, encoding: .utf8)
 
@@ -103,10 +127,11 @@ private func runProductiveReplay(
         consent: CloudL2Fixtures.consent,
         behavior: behavior,
         seed: false,
-        dictionaryPath: l1ContainsTarget ? dictionary.path : nil)
+        dictionaryPath: dictionary.path)
     defer {
         harness.coordinator.deactivate()
         harness.panel.hide()
+        try? FileManager.default.removeItem(at: harness.learningDirectory.deletingLastPathComponent())
     }
     harness.type("nihao")
     let before = try XCTUnwrap(harness.panel.currentFrame)
@@ -136,5 +161,7 @@ private func runProductiveReplay(
         l1Texts: frame.candidates.map(\.text),
         l1TextsAfterGeneration: afterGenerationTexts,
         l2Texts: harness.panel.l2Supplements.map(\.text),
+        validatedTexts: harness.coordinator.l2Overlay?.candidates.map(\.text) ?? [],
+        firstRowCount: harness.panel.firstRowAbsoluteIndices.count,
         l2DeliveryErrors: harness.bridge.l2DeliveryErrors)
 }

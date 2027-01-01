@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 
-function candidateApp(params: Record<string, unknown> = {}) {
-  return open("./CandidateView.fixture.tsx", { platform: "windows", width: 1000, height: 800,
+function candidateApp(params: Record<string, unknown> = {}, uiScale = 1) {
+  return open("./CandidateView.fixture.tsx", { platform: "windows", width: 1000, height: 800, uiScale,
     host: { params, handlers: { applySettings: null, reloadConfig: null, configureAi: null, persist: null } } });
 }
 
@@ -151,11 +151,11 @@ test("preview keeps local slots independent across the page and AI count matrix"
   const texts = ["一", "二", "三", "四", "五", "六", "七", "八"];
   for (const pageSize of [5, 6, 7, 8]) for (const replacementSlots of [1, 2]) for (const count of [0, 1, 2]) {
     const aiTexts = ["甲", "乙"].slice(0, count);
-    const app = await candidateApp({ texts, width: 800, pageSize, replacementSlots, aiTexts, measurePanel: true });
+    const app = await candidateApp({ texts, width: 800, pageSize, replacementSlots, aiTexts });
     try {
       expect(app.texts().filter(text => texts.includes(text))).toEqual(texts.slice(0, pageSize));
       expect(app.texts().filter(text => aiTexts.includes(text))).toEqual(aiTexts.slice(0, replacementSlots));
-      const panelWidth = () => (app.host.posts().filter(post => post.name === "reloadConfig").at(-1)?.data as { panelWidth: number }).panelWidth;
+      const panelWidth = () => app.layout("id:candidate-surface")!.width;
       const width = panelWidth();
       expect(width > 800).toBe(count > 0);
       expect(width).toBeLessThanOrEqual(968);
@@ -170,3 +170,53 @@ test("preview keeps local slots independent across the page and AI count matrix"
     }
   }
 });
+
+for (const uiScale of [1, 1.25, 1.5, 2]) {
+  test(`candidate button bounds and edge hits stay aligned at ${uiScale}x zoom`, async () => {
+    const texts = ["混合长候选词组", "二", "三", "第四项完整的长文本", "五", "六", "七", "末行长文本"];
+    const app = await candidateApp({ texts, width: 280, aiTexts: ["补充"], deferAi: true }, uiScale);
+    try {
+      const label = (index: number) => `候选 ${index + 1} ${texts[index]}`;
+      const button = (index: number) => app.layout(`label:${label(index)}`)!;
+      const first = [0, 1, 2].map(button);
+      expect(app.shows(label(3))).toBe(false);
+      expect(first[0].width).toBeGreaterThan(first[1].width);
+      const near = (actual: number, expected: number) => {
+        expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1);
+      };
+      await app.press("送达补充候选");
+      expect(app.shows("AI 候选 补充")).toBe(true);
+      for (const [index, before] of first.entries()) near(button(index).x, before.x);
+      await app.press("展开更多候选");
+      const cells = texts.map((_, index) => button(index));
+      for (const [index, cell] of cells.entries()) {
+        const column = first[index % first.length];
+        near(cell.x, column.x);
+        near(cell.x + cell.width, column.x + column.width);
+        near(cell.y, index < 3 ? column.y : cells[index - index % 3].y);
+        if (index >= 3) expect(cell.y).toBeGreaterThan(cells[index - 3].y);
+        expect(cell.clipped).toBe(false);
+      }
+      // NSH press dispatches by selector even outside its bounds. Resolve the
+      // point against every rendered button before sending a local press.
+      const y = cells[6].y + cells[6].height / 2;
+      const hits = (x: number) => cells.flatMap((cell, index) =>
+        x >= cell.x && x < cell.x + cell.width && y >= cell.y && y < cell.y + cell.height ? [index] : []);
+      const pressEdge = async (x: number, expected: number) => {
+        const matches = hits(x);
+        expect(matches).toEqual([expected]);
+        const index = matches[0];
+        await app.press(label(index), { position: { x: x - cells[index].x, y: y - cells[index].y } });
+      };
+      const right = first[0].x + first[0].width;
+      expect(hits((right + first[1].x) / 2)).toEqual([]);
+      expect(hits(first[2].x + first[2].width / 2)).toEqual([]);
+      await pressEdge(right - 1, 6);
+      await pressEdge(first[1].x + 1, 7);
+      expect(app.host.posts().filter(post => post.name === "applySettings").map(post => post.data))
+        .toEqual([{ index: 6 }, { index: 7 }]);
+    } finally {
+      app.dispose();
+    }
+  });
+}

@@ -279,15 +279,9 @@ test("mixedColumns and lastShortRow reuse first-row hit widths without stretchin
   expect(rows.map(row => row.cells.length)).toEqual([4, 4, 1]);
   const lastShortRow = rows[2];
   expect(lastShortRow.cells[0].absoluteIndex).toBe(8);
-  for (const scale of [1, 1.25, 1.5, 2]) for (const row of rows.slice(1)) {
-    let left = 0, reference = 0;
-    for (const [index, cell] of row.cells.entries()) {
-      const first = rows[0].cells[index];
-      expect(Math.abs(Math.round(left * scale) - Math.round(reference * scale))).toBeLessThanOrEqual(1);
-      expect(cell.availableTextWidth).toBe(first.availableTextWidth);
-      left += cell.availableTextWidth + CANDIDATE_CELL_RESERVED_WIDTH + HORIZONTAL_CELL_SPACING;
-      reference += first.availableTextWidth + CANDIDATE_CELL_RESERVED_WIDTH + HORIZONTAL_CELL_SPACING;
-    }
+  for (const row of rows.slice(1)) {
+    expect(row.cells.map(cell => cell.availableTextWidth)).toEqual(
+      rows[0].cells.slice(0, row.cells.length).map(cell => cell.availableTextWidth));
   }
 });
 

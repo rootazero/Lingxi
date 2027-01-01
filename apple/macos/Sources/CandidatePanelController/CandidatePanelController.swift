@@ -326,6 +326,7 @@ public final class CandidatePanelController {
     public var localPageSize = CandidateLayoutEngine.maximumLocalColumns
     /// 新增首选占独立展示槽，已有 L1 的稳定移动不增加槽位。
     public var additionalPromotion = false
+    private(set) var expansionAnchor: UInt32 = 0
     private var suspendedFirstRow: [UInt32] = []
     private var screenAvailableHeight: CGFloat?
     var expandedRowLimit: Int {
@@ -938,9 +939,10 @@ public final class CandidatePanelController {
     @discardableResult
     public func collapseCandidates() -> Bool {
         guard layoutPreferences.orientation == .horizontal, isExpanded else { return false }
+        trimViewportToHighlightedRow()
         if suspendedFirstRow != firstRowAbsoluteIndices { l2SupplementMirror = [] }
         suspendedFirstRow = []
-        trimViewportToHighlightedRow()
+        expansionAnchor = 0
         isExpanded = false
         return true
     }
@@ -968,6 +970,7 @@ public final class CandidatePanelController {
     public func expandCandidates() -> Bool {
         guard layoutPreferences.orientation == .horizontal, !isExpanded else { return false }
         // 仅暂停同帧的独立补充。换帧、撤权和用户导航会清除它。
+        expansionAnchor = lastViewport?.start ?? lastFrame?.windowStart ?? 0
         suspendedFirstRow = firstRowAbsoluteIndices
         isExpanded = true
         CandidatePanelDebugTrace.write("[panel.expand] expanded=true rows=\(lastViewport?.rows.count ?? -1)")
@@ -1417,7 +1420,7 @@ final class CandidateListView: NSView {
                 size: CGSize(width: base.size.width + shift, height: base.size.height),
                 cells: base.cells.map {
                     CandidateCell(absoluteIndex: $0.absoluteIndex, row: $0.row,
-                                  frame: $0.frame.offsetBy(dx: shift, dy: 0))
+                                  frame: $0.frame.offsetBy(dx: shift, dy: 0), isAdditionalPromotion: $0.isAdditionalPromotion)
                 },
                 controlFrame: base.controlFrame.map { $0.offsetBy(dx: shift, dy: 0) },
                 dividers: base.dividers,
@@ -1454,7 +1457,7 @@ final class CandidateListView: NSView {
                          height: base.size.height + shift),
             cells: base.cells.map {
                 CandidateCell(absoluteIndex: $0.absoluteIndex, row: $0.row,
-                              frame: $0.frame.offsetBy(dx: 0, dy: shift))
+                              frame: $0.frame.offsetBy(dx: 0, dy: shift), isAdditionalPromotion: $0.isAdditionalPromotion)
             },
             controlFrame: base.controlFrame.map { $0.offsetBy(dx: 0, dy: shift) },
             dividers: base.dividers.map { $0 + shift },
@@ -1532,7 +1535,9 @@ final class CandidateListView: NSView {
         let baseLayout: CandidatePanelLayout
         if let viewport, preferences.orientation == .horizontal {
             baseLayout = CandidatePanelLayoutEngine.layout(viewport: viewport, preferences: preferences,
-                expanded: expanded, metrics: metrics, origin: CGPoint(x: insets.left, y: contentTop))
+                expanded: expanded, metrics: metrics, origin: CGPoint(x: insets.left, y: contentTop),
+                screenWidth: screenWidthLimit,
+                promotionReserve: CorrectionAccent.sideLength(for: theme.candidateFont.pointSize) + CorrectionAccent.textLeading)
         } else {
             baseLayout = CandidatePanelLayoutEngine.layout(
                 items: layoutItems(for: snapshot, column: column),
@@ -1548,6 +1553,7 @@ final class CandidateListView: NSView {
         if let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 {
             constrainedBaseLayout = baseLayout.clampedToMaximumWidth(Double(screenWidthLimit))
             screenWidthConstrained = enforceScreenWidthLimit && baseLayout.size.width >= screenWidthLimit
+                || baseLayout.cells.first?.frame.minY != baseLayout.cells.last?.frame.minY
         } else {
             constrainedBaseLayout = baseLayout
             screenWidthConstrained = false
@@ -1583,7 +1589,7 @@ final class CandidateListView: NSView {
     /// 只读布局：不改变编号 / 选择域 / 测量。
     var firstRowAbsoluteIndices: [UInt32] {
         guard let layout = currentLayout(), let topRow = layout.cells.map(\.row).min() else { return [] }
-        return layout.cells.filter { $0.row == topRow }.map(\.absoluteIndex)
+        return layout.cells.filter { $0.row == topRow && !$0.isAdditionalPromotion }.map(\.absoluteIndex)
     }
 
     // MARK: L2 补充候选（可选的独立 token 槽）

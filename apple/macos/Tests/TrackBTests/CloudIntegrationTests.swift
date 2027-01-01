@@ -178,6 +178,7 @@ final class CloudL2IntegrationTests: XCTestCase {
         let marked = h.client.markedText
         let frame = try XCTUnwrap(h.panel.currentFrame)
         let first = try XCTUnwrap(frame.candidates.first?.text)
+        let localRow = panel.currentViewport?.items.map(\.text)
         XCTAssertTrue(h.host.setFirstRowCount(generation: frame.generation, firstRowCount: 1))
         XCTAssertTrue(try lookup(h))
         for _ in 0..<1000 where h.panel.visibleSnapshot?.isPromotionProjection != true { await Task.yield() }
@@ -186,6 +187,11 @@ final class CloudL2IntegrationTests: XCTestCase {
         let projection = try XCTUnwrap(h.panel.visibleSnapshot)
         XCTAssertTrue(projection.isPromotionProjection)
         XCTAssertEqual(projection.aiPromotedIndices, [0])
+        if horizontal, case .l2Token = installed.slots[0].target {
+            let promoted = try XCTUnwrap(panel.currentViewport)
+            XCTAssertEqual(Array(promoted.items.dropFirst()).map(\.text), try XCTUnwrap(localRow))
+            XCTAssertEqual(panel.visibleSelectionPayload(forSlot: 0), projection.payload(forAbsolute: 0))
+        }
         func press(_ code: UInt16, _ text: String) throws {
             let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                 timestamp: 0, windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text,

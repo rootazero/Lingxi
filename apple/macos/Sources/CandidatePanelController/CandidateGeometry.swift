@@ -187,7 +187,11 @@ public struct CandidateCell: Equatable, Sendable {
     public let row: Int
     public let frame: CGRect
 
-    public init(absoluteIndex: UInt32, row: Int, frame: CGRect) {
+    /// 独立首选沿用投影绝对下标和数字序列，但不计入本地首行容量。
+    public let isAdditionalPromotion: Bool
+
+    public init(absoluteIndex: UInt32, row: Int, frame: CGRect, isAdditionalPromotion: Bool = false) {
+        self.isAdditionalPromotion = isAdditionalPromotion
         self.absoluteIndex = absoluteIndex
         self.row = row
         self.frame = frame
@@ -341,7 +345,7 @@ public struct CandidatePanelLayout: Equatable, Sendable {
         switch orientation {
         case .horizontal:
             // 顶行即 `frame.minY` 最小的一行；展开态同样只看当前最顶可见行。
-            return UInt32(cells.lazy.filter { $0.row == topRow }.count)
+            return UInt32(cells.lazy.filter { $0.row == topRow && !$0.isAdditionalPromotion }.count)
         case .vertical:
             return UInt32(cells.count)
         }
@@ -486,7 +490,9 @@ public enum CandidatePanelLayoutEngine {
         preferences: CandidateLayoutPreferences,
         expanded: Bool,
         metrics: CandidateLayoutMetrics,
-        origin: CGPoint = .zero
+        origin: CGPoint = .zero,
+        screenWidth: CGFloat? = nil,
+        promotionReserve: CGFloat = 0
     ) -> CandidatePanelLayout {
         // 竖排继续使用原有局部窗口契约；行链只改变横排。
         if preferences.orientation == .vertical {
@@ -521,20 +527,40 @@ public enum CandidatePanelLayoutEngine {
               viewport.items.contains(where: { $0.absoluteIndex == viewport.highlight }) else { return empty }
 
         var cells: [CandidateCell] = []
-        if case .local = viewport.packing, !viewport.columnFrames.isEmpty {
+        if !viewport.columnFrames.isEmpty || viewport.hasAdditionalPromotion {
             if expanded {
                 return CandidateExpandedGrid.layout(viewport: viewport, columnFrames: viewport.columnFrames,
                     panelWidth: preferences.horizontalWidth, rowHeight: metrics.baseLine, origin: origin) ?? empty
             }
-            guard viewport.columnFrames.count >= viewport.items.count else { return empty }
-            cells = zip(viewport.items, viewport.columnFrames).map { item, column in
-                CandidateCell(absoluteIndex: item.absoluteIndex, row: 0,
-                    frame: CGRect(x: origin.x + column.minX, y: origin.y, width: column.width, height: metrics.baseLine))
+            let locals = viewport.items.dropFirst(viewport.hasAdditionalPromotion ? 1 : 0)
+            guard viewport.columnFrames.count >= locals.count else { return empty }
+            var width = preferences.horizontalWidth
+            var localOrigin = origin
+            var rowCount = 1
+            if viewport.hasAdditionalPromotion, let first = viewport.items.first {
+                let measured = first.width + Double(promotionReserve)
+                let increment = measured + metrics.horizontalSpacing
+                let wraps = !locals.isEmpty && width + increment > Double(screenWidth ?? .infinity)
+                if wraps {
+                    localOrigin.y += metrics.baseLine + metrics.itemSpacing
+                    rowCount = 2
+                } else if !locals.isEmpty {
+                    localOrigin.x += increment
+                    width += increment
+                }
+                // 换行只改变物理位置，首选和本地行仍共用一个数字序列和原投影身份。
+                cells.append(CandidateCell(absoluteIndex: first.absoluteIndex, row: 0,
+                    frame: CGRect(origin: origin, size: CGSize(width: wraps || locals.isEmpty ? min(measured, contentWidth) : measured,
+                                                              height: metrics.baseLine)), isAdditionalPromotion: true))
             }
-            let height = panelHeight(originY: Double(origin.y), rowCount: 1, baseLine: metrics.baseLine,
+            for (item, column) in zip(locals, viewport.columnFrames) {
+                cells.append(CandidateCell(absoluteIndex: item.absoluteIndex, row: 0,
+                    frame: CGRect(x: localOrigin.x + column.minX, y: localOrigin.y, width: column.width, height: metrics.baseLine)))
+            }
+            let height = panelHeight(originY: Double(origin.y), rowCount: rowCount, baseLine: metrics.baseLine,
                                      itemSpacing: metrics.itemSpacing, bottomInset: metrics.bottomInset)
             return CandidatePanelLayout(orientation: .horizontal, expanded: false, highlight: viewport.highlight,
-                size: CGSize(width: preferences.horizontalWidth, height: height), cells: cells)
+                size: CGSize(width: width, height: height), cells: cells)
         }
         var offset = 0
         let rightEdge = Double(origin.x) + contentWidth
@@ -785,7 +811,7 @@ public extension CandidatePanelLayout {
             expanded: expanded,
             highlight: highlight,
             size: CGSize(width: limit, height: size.height),
-            cells: cells.map { CandidateCell(absoluteIndex: $0.absoluteIndex, row: $0.row, frame: fit($0.frame)) },
+            cells: cells.map { CandidateCell(absoluteIndex: $0.absoluteIndex, row: $0.row, frame: fit($0.frame), isAdditionalPromotion: $0.isAdditionalPromotion) },
             controlFrame: control,
             dividers: dividers,
             footer: footer,

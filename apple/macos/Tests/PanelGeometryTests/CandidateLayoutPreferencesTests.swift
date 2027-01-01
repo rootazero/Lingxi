@@ -423,6 +423,37 @@ final class CandidateLayoutPreferencesTests: XCTestCase {
         }
     }
 
+    func testAdditionalPromotionDoesNotDisplaceFullLocalRow() throws {
+        // 8 × 24 + 7 × 8 = 248, W = 280（另留 32 给按钮和边距）。
+        for width in [40.0, 900.0] {
+            let items = (0..<12).map { index in
+                CandidateLayoutItem(absoluteIndex: UInt32(index), text: "词", width: index == 0 ? width : 24)
+            }
+            var chain = CandidateRowChain(candidateRevision: 1, layoutRevision: 1,
+                availableWidth: 248, spacing: 8, packing: .promoted(limit: 8))
+            try chain.append(RowBatch(start: 0, total: 12, items: items, hasMore: false))
+            let page = try XCTUnwrap(chain.viewport(start: 0, highlight: 0, expanded: false))
+            XCTAssertEqual(page.columnFrames.count, 8)
+            XCTAssertEqual(page.items.map(\.absoluteIndex), Array(UInt32(0)...8))
+            XCTAssertEqual(chain.confirmedRows.dropFirst().first?.start, 9)
+            let layout = CandidatePanelLayoutEngine.layout(viewport: page,
+                preferences: CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 280), expanded: false,
+                metrics: CandidateLayoutMetrics(baseLine: 28, itemSpacing: 0, horizontalSpacing: 8,
+                    trailingInset: 32, bottomInset: 0), screenWidth: 340, promotionReserve: 12)
+            XCTAssertEqual(layout.size.width, width == 40 ? 340 : 280)
+            XCTAssertEqual(layout.cells.count, 9)
+            XCTAssertEqual(layout.firstRowCount, 8)
+            let promotion = try XCTUnwrap(layout.cells.first)
+            let local = try XCTUnwrap(layout.cells.dropFirst().first)
+            XCTAssertEqual(local.frame.width, 24)
+            XCTAssertEqual(local.frame.minY > promotion.frame.minY, width == 900)
+            XCTAssertLessThanOrEqual(promotion.frame.maxX, layout.size.width - 32)
+            for cell in layout.cells {
+                XCTAssertEqual(layout.cell(at: CGPoint(x: cell.frame.midX, y: cell.frame.midY)), cell)
+            }
+        }
+    }
+
     func testMixedWidthsFreezeFirstRowAndClipFollowingLongWords() throws {
         let items = [90.0, 35, 35, 35, 900, 35, 35, 35, 35].enumerated().map {
             CandidateLayoutItem(absoluteIndex: UInt32($0.offset), text: "候选", width: $0.element)

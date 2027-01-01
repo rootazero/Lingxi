@@ -5,10 +5,12 @@ public enum CandidateRowPacking: Equatable, Sendable {
     /// 收起态贪心打包：从左到右累加，超宽则换行。
     case greedy
     /// 横排本地词。只有首行按实测宽度装箱，展开后其余各行复用它的列。
-    case local(limit: Int, expanded: Bool, rows: Int = CandidateLayoutEngine.expandedRows)
+    case local(limit: Int, expanded: Bool, rows: Int = CandidateLayoutEngine.expandedRows, anchor: UInt32 = 0)
+    /// 第零项为独立新增首选。其后的本地项仍按原上限和可用宽度装箱。
+    case promoted(limit: Int)
 
     public var expandedRowLimit: Int {
-        if case let .local(_, _, rows) = self { return min(max(rows, 1), CandidateLayoutEngine.expandedRows) }
+        if case let .local(_, _, rows, _) = self { return min(max(rows, 1), CandidateLayoutEngine.expandedRows) }
         return CandidateLayoutEngine.expandedRows
     }
 
@@ -70,6 +72,11 @@ public struct CandidateViewport: Equatable, Sendable {
         self.packing = packing
     }
 
+    var hasAdditionalPromotion: Bool {
+        if case .promoted = packing { return start == 0 }
+        return false
+    }
+
     public func withHighlight(_ highlight: UInt32) -> CandidateViewport? {
         guard rows.contains(where: { $0.start <= highlight && highlight < $0.end }) else { return nil }
         return CandidateViewport(start: start, highlight: highlight, rows: rows, items: items,
@@ -98,10 +105,18 @@ public struct CandidateRowChain: Equatable, Sendable {
 
     private var columnFrames: [CGRect] = []
     private var rowCapacity: Int {
-        guard case let .local(limit, expanded, _) = packing else { return CandidateLayoutEngine.maximumCandidatesPerRow }
-        if expanded && !columnFrames.isEmpty { return columnFrames.count }
-        let capacity = expanded ? CandidateLayoutEngine.maximumLocalColumns : CandidateLayoutEngine.maximumCandidatesPerRow
-        return max(1, min(limit, capacity))
+        switch packing {
+        case let .local(limit, expanded, _, _):
+            if expanded && !columnFrames.isEmpty { return columnFrames.count }
+            return max(1, min(limit, CandidateLayoutEngine.maximumLocalColumns))
+        case let .promoted(limit):
+            return max(1, min(limit, CandidateLayoutEngine.maximumLocalColumns)) + promotionCount
+        default: return CandidateLayoutEngine.maximumCandidatesPerRow
+        }
+    }
+    private var promotionCount: Int {
+        if case .promoted = packing, unfinished.first?.absoluteIndex == 0 { return 1 }
+        return 0
     }
     private var total: UInt32?
     private var confirmed: [ConfirmedCandidateRow] = []
@@ -143,11 +158,11 @@ public struct CandidateRowChain: Equatable, Sendable {
         for item in batch.items {
             let shouldStartNewRow: Bool
             switch packing {
-            case .local(_, true, _) where !columnFrames.isEmpty:
+            case .local(_, true, _, _) where !columnFrames.isEmpty:
                 shouldStartNewRow = false
-            case .greedy, .local:
+            case .greedy, .local, .promoted:
                 shouldStartNewRow = CandidateLayoutEngine.startsNewHorizontalRow(
-                    count: unfinished.count, width: unfinishedWidth, itemWidth: item.width,
+                    count: unfinished.count - promotionCount, width: unfinishedWidth, itemWidth: item.width,
                     availableWidth: availableWidth, spacing: spacing
                 )
             case .spanGrid(let columns, let columnWidth):
@@ -162,7 +177,7 @@ public struct CandidateRowChain: Equatable, Sendable {
                 // 此项是 lookahead，确认前一行后保留为新行首，不丢弃/不重复读取。
                 confirmUnfinished(end: item.absoluteIndex)
             }
-            unfinishedWidth = unfinished.isEmpty ? item.width : unfinishedWidth + spacing + item.width
+            unfinishedWidth = unfinished.count == promotionCount ? item.width : unfinishedWidth + spacing + item.width
             unfinished.append(item)
             nextUnread = item.absoluteIndex + 1 // 已证明 index < total <= UInt32.max。
             if unfinished.count == rowCapacity {
@@ -223,12 +238,20 @@ public struct CandidateRowChain: Equatable, Sendable {
         // 重取文本也必须遵守同一测绘输入，不能用旧边界隐藏一次新的换行。
         let packed: [[UInt32]]
         switch packing {
-        case .local(_, true, _):
+        case .local(_, true, _, _):
             guard !columnFrames.isEmpty else { return nil }
-            packed = stride(from: 0, to: visible.count, by: columnFrames.count).map { offset in
-                visible.dropFirst(offset).prefix(columnFrames.count).map(\.absoluteIndex)
+            // 锚点之前的第零行可能不足整行，之后每行都从本列界的第一列开始。
+            var offset = 0
+            packed = rows.map { row in
+                let count = min(Int(row.end - row.start), columnFrames.count)
+                defer { offset += count }
+                return visible.dropFirst(offset).prefix(count).map(\.absoluteIndex)
             }
-        case .greedy, .local:
+        case .promoted where start == 0:
+            let local = CandidateLayoutEngine.horizontalRows(items: Array(visible.dropFirst()),
+                availableWidth: availableWidth, rowLimit: 1, spacing: spacing)
+            packed = [[0] + (local.first ?? [])]
+        case .greedy, .local, .promoted:
             packed = CandidateLayoutEngine.horizontalRows(
                 items: visible, availableWidth: availableWidth, rowLimit: rowLimit, spacing: spacing
             )
@@ -238,7 +261,9 @@ public struct CandidateRowChain: Equatable, Sendable {
         }
         guard packed == rows.map({ Array($0.start..<$0.end) }) else { return nil }
         let frames: [CGRect]
-        if case .local(_, false, _) = packing {
+        if case .promoted = packing, start == 0 {
+            frames = CandidateLayoutEngine.columnFrames(items: Array(visible.dropFirst()), availableWidth: availableWidth, spacing: spacing)
+        } else if case .local(_, false, _, _) = packing {
             frames = CandidateLayoutEngine.columnFrames(items: visible, availableWidth: availableWidth, spacing: spacing)
         } else {
             frames = columnFrames
@@ -250,8 +275,21 @@ public struct CandidateRowChain: Equatable, Sendable {
 
     private mutating func confirmUnfinished(end: UInt32) {
         guard let first = unfinished.first else { return }
-        if confirmed.isEmpty, case .local(_, true, _) = packing {
-            columnFrames = CandidateLayoutEngine.columnFrames(items: unfinished, availableWidth: availableWidth, spacing: spacing)
+        if columnFrames.isEmpty, case let .local(_, true, _, requested) = packing {
+            let anchor = requested < (total ?? 0) ? requested : 0
+            if first.absoluteIndex <= anchor && anchor < end {
+                columnFrames = CandidateLayoutEngine.columnFrames(items: unfinished, availableWidth: availableWidth, spacing: spacing)
+                // 从当前纯本地行向前反推边界，无需保留历史文本；首个不满行留在表头。
+                let columns = UInt32(columnFrames.count)
+                confirmed.removeAll(keepingCapacity: true)
+                var start: UInt32 = 0
+                while start < first.absoluteIndex {
+                    let remainder = (first.absoluteIndex - start) % columns
+                    let next = start + (remainder == 0 ? columns : remainder)
+                    confirmed.append(ConfirmedCandidateRow(start: start, end: next))
+                    start = next
+                }
+            }
         }
         confirmed.append(ConfirmedCandidateRow(start: first.absoluteIndex, end: end))
         unfinished.removeAll(keepingCapacity: true)

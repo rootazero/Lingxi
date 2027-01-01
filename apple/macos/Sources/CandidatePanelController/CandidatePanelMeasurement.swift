@@ -78,11 +78,16 @@ extension CandidatePanelController {
         guard let metrics = StableNumberMetrics.measureCandidateNumbers(font: theme.numberFont, scale: scale) else { return nil }
         let control = preferences.orientation == .horizontal ? Double(CandidateListView.controlWidth) : 0
         let localLimit = min(max(localPageSize, 5), CandidateLayoutEngine.maximumLocalColumns)
-        let firstPageLimit = localLimit + (additionalPromotion && !isExpanded ? 1 : 0)
-        let packing: CandidateRowPacking = preferences.orientation == .horizontal
-            ? .local(limit: firstPageLimit,
-                     expanded: isExpanded, rows: isExpanded ? expandedRowLimit : CandidateLayoutEngine.expandedRows)
-            : .greedy
+        let packing: CandidateRowPacking
+        if preferences.orientation != .horizontal {
+            packing = .greedy
+        } else if additionalPromotion && !isExpanded {
+            packing = .promoted(limit: localLimit)
+        } else {
+            packing = .local(limit: localLimit, expanded: isExpanded,
+                             rows: isExpanded ? expandedRowLimit : CandidateLayoutEngine.expandedRows,
+                             anchor: expansionAnchor)
+        }
         let leading = hasCorrections ? Double(CorrectionAccent.textLeadingOffset(for: theme.candidateFont.pointSize)) : 0
         return CandidateNavigationMeasurement(fontName: theme.candidateFont.fontName,
             fontSize: Double(theme.candidateFont.pointSize), numberMetrics: metrics,

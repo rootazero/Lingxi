@@ -172,6 +172,49 @@ final class CandidateNavigationTests: XCTestCase {
                                                expanded: true, measure: rowMeasure))
     }
 
+    func testShortPromotedFrameKeepsLastLocalCandidateOnRedisplay() throws {
+        let (backend, coordinator) = try fixture(count: 12)
+        try coordinator.configure(availableWidth: 100, spacing: 5, packing: .promoted(limit: 5))
+        let frame = FrameSnapshot(generation: 1, sessionId: 0, preedit: [], candidates: Array(backend.items.prefix(5)),
+            windowStart: 0, highlight: 0, commit: nil, hasMore: true, truncated: false, persistHint: 0, error: nil)
+        let measured: @Sendable (CandidateItem, UInt32) -> CandidateLayoutItem = { item, index in
+            CandidateLayoutItem(absoluteIndex: index, text: item.text, width: index == 0 ? 500 : 16)
+        }
+        let result = try coordinator.accept(frame: frame, plan: CandidateNavigationPlan(start: 0, highlight: 0),
+                                            expanded: false, measure: measured)
+        XCTAssertEqual(result.viewport.items.map(\.absoluteIndex), [0, 1, 2, 3, 4, 5])
+        let repaint = try XCTUnwrap(coordinator.reconcile(highlight: 0, snapshot: snapshot(coordinator),
+                                                         expanded: false, measure: measured))
+        XCTAssertEqual(repaint.viewport, result.viewport)
+    }
+
+    func testExpandedColumnsUseNonzeroCollapsedRowInBothDirections() throws {
+        let (_, coordinator) = try fixture(count: 16)
+        let mixed: @Sendable (CandidateItem, UInt32) -> CandidateLayoutItem = { item, index in
+            CandidateLayoutItem(absoluteIndex: index, text: item.text, width: index == 4 ? 120 : 28)
+        }
+        try coordinator.configure(availableWidth: 100, spacing: 5, packing: .local(limit: 8, expanded: false))
+        let collapsed = try XCTUnwrap(coordinator.reconcile(highlight: 4,
+            snapshot: snapshot(coordinator, highlight: 4), expanded: false, measure: mixed))
+        XCTAssertEqual(collapsed.viewport.start, 4)
+        XCTAssertEqual(collapsed.viewport.columnFrames.count, 1)
+        try coordinator.configure(availableWidth: 100, spacing: 5,
+            packing: .local(limit: 8, expanded: true, anchor: collapsed.viewport.start))
+        var result = try XCTUnwrap(coordinator.reconcile(highlight: 4,
+            snapshot: snapshot(coordinator, generation: collapsed.frame.generation, highlight: 4),
+            expanded: true, measure: mixed))
+        XCTAssertEqual(result.viewport.rows.map(\.start), [4, 5, 6, 7, 8])
+        for target: UInt32 in [3, 2, 3, 4, 5, 6, 7, 8, 9, 8, 7, 6, 5, 4] {
+            let visible = snapshot(coordinator, generation: result.frame.generation, highlight: result.viewport.highlight,
+                indices: result.viewport.items.map(\.absoluteIndex))
+            let delta: Int16 = target > result.viewport.highlight ? 1 : -1
+            result = try XCTUnwrap(coordinator.navigate(delta: delta, snapshot: visible, expanded: true, measure: mixed))
+            XCTAssertEqual(result.viewport.highlight, target)
+            XCTAssertEqual(result.viewport.columnFrames, collapsed.viewport.columnFrames)
+            XCTAssertEqual(result.viewport.items.map(\.absoluteIndex), Array(result.viewport.start..<(result.viewport.start + 5)))
+        }
+    }
+
     func testLocalColumnsClampAtShortTailAndScrollOnlyOneRow() throws {
         let (_, coordinator) = try fixture(count: 17)
         try coordinator.configure(availableWidth: 100, spacing: 5, packing: .local(limit: 8, expanded: true))

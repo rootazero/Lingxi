@@ -250,11 +250,54 @@ final class L2SelectionPanelTests: XCTestCase {
         XCTAssertEqual(panel.l2Supplements.count, 2)
     }
 
+    func testCollapsingToLaterHighlightDoesNotRestoreFirstRowSupplements() throws {
+        let metrics = try XCTUnwrap(panel.navigationMeasurement(total: 10))
+        let items = (0..<10).map { CandidateLayoutItem(absoluteIndex: UInt32($0), text: "你", width: 38) }
+        func showRow(expanded: Bool, highlight: UInt32) throws {
+            var chain = CandidateRowChain(candidateRevision: 1, layoutRevision: 1,
+                availableWidth: metrics.availableWidth, spacing: metrics.spacing, packing: .local(limit: 5, expanded: expanded))
+            try chain.append(RowBatch(start: 0, total: 10, items: items, hasMore: false))
+            let viewport = try XCTUnwrap(chain.viewport(start: 0, highlight: highlight, expanded: expanded))
+            let snapshot = VisibleCandidateSnapshot(activation: 1, handleIdentity: 42, generation: 1,
+                candidateRevision: 1, layoutRevision: 1, absoluteIndices: viewport.items.map(\.absoluteIndex), highlight: highlight)
+            panel.show(frame: frame(generation: 1, count: 10), viewport: viewport, visible: snapshot,
+                       numberMetrics: metrics.numberMetrics, cursorRect: .zero, targetScreen: nil)
+        }
+        try showRow(expanded: false, highlight: 0)
+        panel.setL2Supplements([selectable("继续", token: 77)])
+        XCTAssertTrue(panel.expandCandidates())
+        try showRow(expanded: true, highlight: 5)
+        XCTAssertTrue(panel.collapseCandidates())
+        XCTAssertEqual(panel.firstRowAbsoluteIndices.first, 5)
+        XCTAssertTrue(panel.l2Supplements.isEmpty)
+        XCTAssertNil(panel.l2SelectionPayload(at: 0))
+    }
+
     func testEleventhItemHasNoDigitAndRemainsSelectable() throws {
         panel.hide()
         let wide = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 800)
         panel = CandidatePanelController(preferences: wide, readPreferences: { wide }, presentation: .offscreen)
-        show(count: 9)
+        panel.additionalPromotion = true
+        let metrics = try XCTUnwrap(panel.navigationMeasurement(total: 9))
+        XCTAssertEqual(metrics.packing, .promoted(limit: 8))
+        let items = (0..<9).map { index in
+            CandidateLayoutItem(absoluteIndex: UInt32(index), text: "候选\(index)", width: index == 0 ? 1200 : 56)
+        }
+        var chain = CandidateRowChain(candidateRevision: 1, layoutRevision: 1,
+            availableWidth: metrics.availableWidth, spacing: metrics.spacing, packing: metrics.packing)
+        try chain.append(RowBatch(start: 0, total: 9, items: items, hasMore: false))
+        let viewport = try XCTUnwrap(chain.viewport(start: 0, highlight: 0, expanded: false))
+        let indices = viewport.items.map(\.absoluteIndex)
+        let ids = Dictionary(uniqueKeysWithValues: indices.map { ($0, UInt64($0) + 100) })
+        let snapshot = try XCTUnwrap(VisibleCandidateSnapshot(activation: 1, handleIdentity: 42, generation: 1,
+            candidateRevision: 1, layoutRevision: 1, displayRevision: 42, absoluteIndices: indices, highlight: 0,
+            promotionStableIDs: ids, aiPromotedIndices: [0]))
+        XCTAssertTrue(panel.prepareScreenConstraint(availableWidth: 800))
+        panel.show(frame: frame(generation: 1, count: 9), viewport: viewport, visible: snapshot,
+                   numberMetrics: metrics.numberMetrics, cursorRect: .zero, targetScreen: nil)
+        XCTAssertEqual(panel.firstRowAbsoluteIndices, Array(UInt32(1)...8))
+        XCTAssertEqual(panel.visibleSelectionPayload(forSlot: 0)?.target, .promotion(displayRevision: 42, stableID: 100))
+        XCTAssertEqual(panel.visibleSelectionPayload(forSlot: 8)?.target, .promotion(displayRevision: 42, stableID: 108))
         panel.setL2Supplements([selectable("继续", token: 77), selectable("完成", token: 78)])
         let layout = try XCTUnwrap(panel.listView.currentLayout())
         XCTAssertEqual(layout.numberLabel(forSupplementIndex: 0), "0")
@@ -267,6 +310,12 @@ final class L2SelectionPanelTests: XCTestCase {
         XCTAssertEqual(buttons.last?.accessibilityLabel(), "补充候选 完成")
         var selected: [CandidateSelectionPayload] = []
         panel.onSelect = { selected.append($0) }
+        let first = try XCTUnwrap(layout.cells.first)
+        let firstPoint = CGPoint(x: first.frame.midX, y: first.frame.midY)
+        panel.listView.beginPointerSelection(at: firstPoint)
+        XCTAssertTrue(panel.listView.endPointerSelection(at: firstPoint))
+        XCTAssertEqual(selected, [try XCTUnwrap(snapshot.payload(forAbsolute: 0))])
+        selected.removeAll()
         let point = try supplementPoint(1)
         panel.listView.beginPointerSelection(at: point)
         XCTAssertTrue(panel.listView.endPointerSelection(at: point))

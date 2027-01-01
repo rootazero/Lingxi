@@ -339,6 +339,8 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
            last.viewport.rows.contains(where: { $0.start <= highlight && highlight < $0.end }) {
             // 同 view，无需 setView；用 last.frame 重建 viewport（保证 frame 与 viewport
             // 在同一 generation / revision 下同步）。
+            if last.viewport.hasAdditionalPromotion, last.frame.generation == generation,
+               last.frame.highlight == highlight { return last }
             let frame = last.frame
             let items = try buildLayoutItems(items: frame.candidates, start: frame.windowStart, measure: measure)
             guard let viewport = chain.viewport(
@@ -514,7 +516,12 @@ public final class CandidateNavigationCoordinator: @unchecked Sendable {
         }
         try prepareRows(start: plan.start, generation: frame.generation, expanded: expanded, measure: measure)
         let sourceItems: [CandidateItem]
-        if expanded, frame.hasMore {
+        // 新首选不占本地页容量。短帧缺少的最后一个本地词仍从同代次切片取回。
+        var viewportNeedsSlice = expanded
+        if case .promoted = packing, plan.start == 0, let row = chain.row(containing: plan.start) {
+            viewportNeedsSlice = Int(row.end - row.start) > frame.candidates.count
+        }
+        if viewportNeedsSlice, frame.hasMore {
             let slice = try bridge.querySlice(
                 expectedGeneration: frame.generation,
                 start: frame.windowStart,

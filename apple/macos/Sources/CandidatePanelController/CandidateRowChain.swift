@@ -72,7 +72,7 @@ public struct CandidateViewport: Equatable, Sendable {
         self.packing = packing
     }
 
-    var hasAdditionalPromotion: Bool {
+    public var hasAdditionalPromotion: Bool {
         if case .promoted = packing { return start == 0 }
         return false
     }

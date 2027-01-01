@@ -182,6 +182,7 @@ final class CandidateNavigationTests: XCTestCase {
         }
         let result = try coordinator.accept(frame: frame, plan: CandidateNavigationPlan(start: 0, highlight: 0),
                                             expanded: false, measure: measured)
+        XCTAssertTrue(result.viewport.hasAdditionalPromotion)
         XCTAssertEqual(result.viewport.items.map(\.absoluteIndex), [0, 1, 2, 3, 4, 5])
         let repaint = try XCTUnwrap(coordinator.reconcile(highlight: 0, snapshot: snapshot(coordinator),
                                                          expanded: false, measure: measured))
@@ -196,6 +197,7 @@ final class CandidateNavigationTests: XCTestCase {
         try coordinator.configure(availableWidth: 100, spacing: 5, packing: .local(limit: 8, expanded: false))
         let collapsed = try XCTUnwrap(coordinator.reconcile(highlight: 4,
             snapshot: snapshot(coordinator, highlight: 4), expanded: false, measure: mixed))
+        XCTAssertFalse(collapsed.viewport.hasAdditionalPromotion)
         XCTAssertEqual(collapsed.viewport.start, 4)
         XCTAssertEqual(collapsed.viewport.columnFrames.count, 1)
         try coordinator.configure(availableWidth: 100, spacing: 5,

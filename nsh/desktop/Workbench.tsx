@@ -378,10 +378,11 @@ export function Workbench(props: {
       const retained = lastLocal?.generation === frame.generation && lastLocal.windowStart === frame.windowStart ? lastLocal : null;
       const local = slice && slice.generation === frame.generation && slice.windowStart === frame.windowStart ? slice
         : !aiState().promoted ? frame : retained ?? { ...frame, candidates: [], hasMore: false };
-      grid.set({ frame: local, expanded: true, firstRow: 0, navigated: current?.navigated ?? false });
+      grid.set({ frame: extendGrid(local, (firstRow + 5) * columns), expanded: true, firstRow,
+        navigated: current?.navigated ?? false });
     } else if (current && (current.navigated || (columns > 0 && openingColumns !== columns))) {
       if (!current.navigated) controller.navigateCandidates(frame.generation);
-      grid.set({ ...current, navigated: true, expanded: false, firstRow: 0 });
+      grid.set({ ...current, navigated: true, expanded: false });
     } else grid.set(null);
     if (!open && !grid()) {
       controller.adoptSnapshot(host.snapshot());
@@ -422,20 +423,37 @@ export function Workbench(props: {
   }
 
   function candidateKey(key: string, input?: WindowInput) {
-    if (snapshot().utilityToolbar || !candidateFrame().preedit.length) return false;
+    const view = candidateFrame();
+    if (snapshot().utilityToolbar || !view.preedit.length || inputState().mode !== "chinese" || view.status === "resourceError") return false;
     const text = key === "minus" ? "-" : key === "plus" ? "=" : key === "space" ? " " : key;
     if (host.candidateTextKey && /^[0-9 =\[\]-]$/.test(text)) {
       const resolved = host.candidateTextKey(text);
       if (!resolved) return false;
       key = resolved;
     }
-    if (expanded() && !candidateFrame().candidates.length && (/^[0-9]$/.test(key) || key === "space")) {
-      if (input) host.acknowledgeCandidateInput?.(input);
+    const acknowledge = () => !input || !host.acknowledgeCandidateInput || host.acknowledgeCandidateInput(input);
+    let current = localView();
+    const empty = !view.candidates.length;
+    if (current?.expanded && (text === "]" || (key === "up" && (empty || (view.windowStart === 0 && view.highlight < columns))))) {
+      if (acknowledge()) toggleGrid(false);
       return true;
     }
-    if (!visibleIndices.length || !columns || candidateFrame().status === "resourceError") return false;
-    let current = localView();
-    const acknowledge = () => !input || !host.acknowledgeCandidateInput || host.acknowledgeCandidateInput(input);
+    if (current?.expanded && empty && (/^[0-9]$/.test(key) || key === "space")) {
+      acknowledge();
+      return true;
+    }
+    if (!visibleIndices.length || !columns) return false;
+    const horizontal = settings().candidateOrientation !== "vertical";
+    if (horizontal) {
+      // The host gates configured punctuation. Horizontal brackets depend on the current view.
+      if (!current?.expanded && (key === "down" || text === "[")) {
+        if (!view.hasMore && view.candidates.length <= columns) return false;
+        if (acknowledge()) toggleGrid(true);
+        return true;
+      }
+      if (text === "[" || text === "=") key = "pagedown";
+      if (text === "]" || text === "-") key = "pageup";
+    }
     const confirmChoice = () => {
       if (!acknowledge() || input?.repeat) return false;
       if (input?.phase === "text") heldChoices.add(input.decodedText);
@@ -459,11 +477,11 @@ export function Workbench(props: {
       else if (target) chooseAi(target);
       return true;
     }
-    if (!current && settings().candidateOrientation !== "vertical" && host.localCandidates
-      && (key === "down" || key === "pagedown" || ((key === "right" || key === "tab")
+    if (!current && horizontal && host.localCandidates
+      && (key === "up" || key === "pageup" || key === "pagedown" || ((key === "right" || key === "tab")
         && snapshot().highlight === lastVisibleL1 && !visibleSupplements.length))) {
       const frame = host.localCandidates(snapshot().generation, snapshot().windowStart, 40);
-      if (frame && frame.candidates.length > columns) current = { frame, expanded: false, navigated: false, firstRow: 0 };
+      if (frame && (frame.windowStart > 0 || frame.candidates.length > columns)) current = { frame, expanded: false, navigated: false, firstRow: 0 };
     }
     if (key === "space" && (current || (aiState().promoted && !highlightedAi() && snapshot().highlight === 0))) {
       if (confirmChoice()) chooseIndex(candidateFrame().highlight);
@@ -495,7 +513,7 @@ export function Workbench(props: {
     supplementalSources.set(controller.state.supplementalSources);
     const row = Math.floor(next / columns);
     grid.set({ expanded: current.expanded, navigated: true,
-      firstRow: current.expanded ? Math.max(row - 4, Math.min(row, firstRow)) : 0,
+      firstRow: current.expanded ? Math.max(row - 4, Math.min(row, firstRow)) : row,
       frame: { ...frame, highlight: frame.windowStart + next } });
     aiState.set(host.aiState());
     return true;

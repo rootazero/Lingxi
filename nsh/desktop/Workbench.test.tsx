@@ -327,7 +327,7 @@ test("real keymap edits, selects, and handles empty candidates", async () => {
 
 test("page-two candidates render and absolute-index selection commits exactly once", async () => {
   const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 700 });
-  await app.keyboard.press("]");
+  await app.keyboard.press("plus");
   expect(app.texts()).toContain("您");
   expect(app.texts()).toContain("逆差");
   await app.press("您");
@@ -335,11 +335,11 @@ test("page-two candidates render and absolute-index selection commits exactly on
   expect(app.texts()).not.toContain("已提交：您您");
 });
 
-test("bracket paging returns from page-local candidates to page one", async () => {
+test("minus paging returns from page-local candidates to page one", async () => {
   const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 700 });
-  await app.keyboard.press("]");
+  await app.keyboard.press("plus");
   expect(app.texts()).toContain("您");
-  await app.keyboard.press("[");
+  await app.keyboard.press("minus");
   expect(app.texts()).toContain("你好");
   expect(app.texts()).not.toContain("您");
 });
@@ -884,4 +884,90 @@ test("promoted first choice uses its publication for click, digit and space", as
     expect(app.texts().some(text => text.endsWith("promoted 1"))).toBe(true);
     app.dispose();
   }
+});
+
+test("ArrowDown opens in place and ArrowUp collapses only at the first row", async () => {
+  const app = await previewGrid({ longGrid: true });
+  await app.press("row-down");
+  expect(app.shows("收起候选")).toBe(true);
+  expect(app.shows("第 1 项 · 快捷键 1 · 你好")).toBe(true);
+  await app.press("row-down");
+  expect(app.shows("第 9 项 · 快捷键 1 · 您")).toBe(true);
+  await app.press("row-up");
+  expect(app.shows("第 1 项 · 快捷键 1 · 你好")).toBe(true);
+  await app.press("row-up");
+  expect(app.shows("展开更多候选")).toBe(true);
+  app.dispose();
+});
+
+test("Win32 punctuation acts once per text event across slices and preserves the last row", async () => {
+  const app = await previewGrid({ longGrid: true, navigationKeys: true });
+  await app.press("open-bracket");
+  expect(app.shows("第 1 项 · 快捷键 1 · 你好")).toBe(true);
+  expect(app.shows("收起候选")).toBe(true);
+  await app.press("open-bracket");
+  expect(app.shows("第 41 项 · 快捷键 1 · 完整候选文本第41项")).toBe(true);
+  await app.press("row-down");
+  await app.press("close-bracket");
+  expect(app.shows("展开更多候选")).toBe(true);
+  await app.press("close-bracket");
+  expect(app.shows("第 1 项 · 快捷键 1 · 完整候选文本第33项")).toBe(true);
+  await app.press("minus-key");
+  expect(app.texts()).toContain("完整候选文本第25项");
+  await app.press("equals");
+  expect(app.texts()).toContain("完整候选文本第33项");
+  expect(app.texts()).toContain("consumed 7 text 0 promoted 0");
+  await app.press("row-up");
+  await app.press("展开更多候选");
+  expect(app.shows("第 1 项 · 你好")).toBe(false);
+  expect(app.shows("第 25 项 · 快捷键 1 · 完整候选文本第25项")).toBe(true);
+  await app.press("confirm-word");
+  expect(app.texts()).toContain("已提交：完整候选文本第25项");
+  app.dispose();
+});
+
+test("reopening a later collapsed row keeps that row at the top", async () => {
+  const app = await previewGrid({ longGrid: true });
+  await app.press("展开更多候选");
+  await app.press("row-down");
+  await app.press("收起候选");
+  await app.press("展开更多候选");
+  expect(app.shows("第 1 项 · 你好")).toBe(false);
+  expect(app.shows("第 9 项 · 快捷键 1 · 您")).toBe(true);
+  app.dispose();
+});
+
+test("seven measured columns override pageSize eight for row and page navigation", async () => {
+  const app = await previewGrid({ width: 398, longGrid: true, navigationKeys: true });
+  await app.press("equals");
+  expect(app.shows("第 1 项 · 快捷键 1 · 妮好")).toBe(true);
+  await app.press("row-down");
+  expect(app.shows("第 8 项 · 快捷键 1 · 妮好")).toBe(true);
+  expect(app.shows("第 1 项 · 你好")).toBe(false);
+  expect(app.shows("第 42 项 · 完整候选文本第42项")).toBe(true);
+  await app.press("next-word");
+  await app.press("equals");
+  expect(app.shows("第 36 项 · 快捷键 1 · 完整候选文本第36项")).toBe(true);
+  await app.press("minus-key");
+  expect(app.shows("第 1 项 · 快捷键 1 · 你好")).toBe(true);
+  await app.press("row-down");
+  await app.press("close-bracket");
+  await app.press("open-bracket");
+  await app.press("confirm-word");
+  expect(app.texts()).toContain("已提交：您");
+  await app.press("open-bracket");
+  expect(app.texts()).toContain("consumed 9 text 1 promoted 0");
+  app.dispose();
+});
+
+test("empty expanded slice has no digit or space target and still closes via bracket", async () => {
+  const app = await previewGrid({ addedFirst: true, sliceFailure: true, navigationKeys: true });
+  await app.press("row-down");
+  expect(app.texts()).toContain("当前无法展开候选");
+  await app.press("digit1");
+  await app.press("confirm-word");
+  expect(app.texts()).toContain("已提交：—");
+  await app.press("close-bracket");
+  expect(app.shows("展开更多候选")).toBe(true);
+  app.dispose();
 });

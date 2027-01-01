@@ -121,9 +121,14 @@ function ControlledCapture(props: ControlledCaptureProps) {
   if (host.params.injectLookup === true) {
     const emit = (phase: WindowInput["phase"], repeat = false, logicalKey = "Slash") => props.onInput({
       input: { session: props.session, input: { phase, logicalKey, decodedText: phase === "text" ? logicalKey : "",
-        ctrl: phase !== "focus_lost" && phase !== "text" && logicalKey !== "Tab" && !logicalKey.startsWith("Arrow"),
+        ctrl: phase !== "focus_lost" && phase !== "text" && logicalKey !== "Tab" && logicalKey !== "Unidentified" && !logicalKey.startsWith("Arrow"),
         shift: false, alt: false, meta: false, capsLock: false, altGr: false, repeat } },
     });
+    const punctuation = (text: string) => {
+      emit("key_down", false, "Unidentified");
+      emit("text", false, text);
+      emit("key_up", false, "Unidentified");
+    };
     return <View>
       <Button accessibilityLabel="fixture-control-slash" onPress={() => emit("key_down")}><Text>fixture-control-slash</Text></Button>
       <If when={!!host.params.controlLookup}>
@@ -149,6 +154,12 @@ function ControlledCapture(props: ControlledCaptureProps) {
           <Button onPress={() => emit("text", false, "9")}><Text>digit9</Text></Button>
           <Button onPress={() => emit("key_down", false, "ArrowDown")}><Text>row-down</Text></Button>
           <Button onPress={() => emit("key_down", false, "ArrowUp")}><Text>row-up</Text></Button>
+          <If when={!!host.params.navigationKeys}>
+            <Button onPress={() => punctuation("[")}><Text>open-bracket</Text></Button>
+            <Button onPress={() => punctuation("]")}><Text>close-bracket</Text></Button>
+            <Button onPress={() => punctuation("=")}><Text>equals</Text></Button>
+            <Button onPress={() => punctuation("-")}><Text>minus-key</Text></Button>
+          </If>
         </If>
         <Text>{`manualRequests ${manualRequests()}`}</Text>
         <Text>{`follow-ups ${followUps()}`}</Text>
@@ -683,6 +694,7 @@ const fakeHost: WorkbenchHost = {
   },
   selectLocalCandidate: (generation, index) => generation === frame.generation ? commitFrame(candidates[index].text) : frame,
   select: (index) => commitFrame(frame.candidates[index - frame.windowStart]?.text ?? ""),
+  candidateTextKey: text => text === "[" || text === "-" ? "pageup" : text === "]" || text === "=" ? "pagedown" : text === " " ? "space" : text,
   acknowledgeCandidateInput: () => { acknowledgements.update(count => count + 1); return true; },
   processInput: (input) => {
     if (input.phase === "text") textEvents.update(count => count + 1);

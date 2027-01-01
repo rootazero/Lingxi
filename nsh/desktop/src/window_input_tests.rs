@@ -545,3 +545,30 @@ fn candidate_key_release_identifies_only_its_digit_or_space() {
         assert!(!up[0].repeat);
     }
 }
+
+#[test]
+fn candidate_navigation_uses_arrow_down_events_and_only_punctuation_text() {
+    let mut input = Normalizer::default();
+    for (vk, key) in [(0x28, "ArrowDown"), (0x26, "ArrowUp")] {
+        let (consumed, down) = input.message(DOWN, vk, 1, Modifiers::default());
+        assert!(consumed);
+        assert_eq!(down.len(), 1);
+        assert_eq!(down[0].logical_key, key);
+        assert_eq!(down[0].phase, "key_down");
+        assert!(down[0].decoded_text.is_empty());
+    }
+    for (vk, text) in [(0xdb, "["), (0xdd, "]"), (0xbb, "="), (0xbd, "-")] {
+        let (consumed, down) = input.message(DOWN, vk, 1, Modifiers::default());
+        assert!(!consumed);
+        assert_eq!(down[0].logical_key, "Unidentified");
+        assert!(down[0].decoded_text.is_empty());
+        let (consumed, chars) = input.message(CHAR, text.as_bytes()[0] as usize, 1, Modifiers::default());
+        assert!(consumed);
+        assert_eq!(chars.len(), 1);
+        assert_eq!(chars[0].phase, "text");
+        assert_eq!(chars[0].decoded_text, text);
+        let (_, up) = input.message(UP, vk, 1 << 30, Modifiers::default());
+        assert_eq!(up[0].logical_key, "Unidentified");
+        assert!(up[0].decoded_text.is_empty());
+    }
+}

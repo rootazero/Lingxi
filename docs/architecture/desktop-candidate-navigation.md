@@ -1,6 +1,6 @@
 # 桌面候选框：行导航、刷新与验收
 
-本文记录 macOS 横排展开候选框修复，以及 Windows/Linux 桌面移植时可复用的规则。**macOS 有代码和自动化回归；Windows/Linux 的条目是实现与验收指引，不代表已移植或实机达标。**
+Windows 输入预览、TSF 和 macOS 分别在各自宿主维护候选视口。Linux 的共享设置和 Fcitx5 输入路径分开验收。参见[平台实测与缺口](../superpowers/verification/2027-01-01-nsh-desktop-candidate-parity.md)。
 
 ## 2027-01-01 修订 · 桌面横排契约
 
@@ -16,6 +16,11 @@
 
 | 操作 | 面板表现 |
 | --- | --- |
+| 收起横排按 ↓ 或 [，或点击展开 | 当前本地行作为展开首行，保留高亮列。翻到后续行再展开也不重置到第一个词。 |
+| 展开后按 [ 或 ] | [ 向下翻页，] 收起到活动行。收起时 ] 和 ↑ 按状态向上翻页。 |
+| 展开首行按 ↑ | 在首个本地行收起。若只是视口顶部，前面还有本地行，则上移。 |
+| = 或 - | 分别向后、向前翻页。收起时一页为一个实排行，展开按视口翻页。符号键受翻页键设置限制。 |
+| Tab、→ 或 Shift + Tab、← | 分别选择下一项或上一项。 |
 | 展开后按 ↑/↓，目标行仍可见 | 候选留在原位。高亮进入目标行，数字编号跟随活动行。 |
 | 按 ↑/↓ 越过视口边界 | 只滚动使目标行可见所需的行数；逐行移动时通常是一行。 |
 | 同一候选帧、同一布局重新显示，高亮仍可见 | 保留当前视口，不把活动行拉回首行。 |
@@ -29,7 +34,11 @@
 - [V2 发布](../../apple/macos/Sources/InputController/InputController%2BV2Publication.swift) 将「候选顺序变更」和「选择身份更新」分开。新 Rust 帧推进且作用域、候选身份和几何一致时可保留候选缓存；相同帧号的导航事务仍要刷新宿主选择版本，以拒绝旧点击。不能用文本相同或帧号相同替代选择校验。
 - 此次优化省掉同视口移动时的重复切片查询和候选测量，不保证 AppKit 不再整窗重绘。若后续实测显示绘制占主要耗时，再以同一份已应用布局统一绘制、编号、鼠标命中与无障碍，并只重绘受影响区域。不用延时置顶、动画或平台专属定时器掩盖重复提交。
 
-## Windows/Linux 移植顺序
+## 平台边界
+
+Windows 预览由 [Workbench 控制器](../../nsh/desktop/workbenchController.ts) 维护选择，TSF 另走 [按键路由](../../platform-only/windows/tsf/src/keys.rs)和[运行时](../../platform-only/windows/tsf/src/runtime.rs)。TSF 只有独立合格授权才允许补查。macOS 已安装的 V2 提升会改变 Rust 选择下标，展开时须撤销并重取 L1 帧。iOS 同样恢复本地选择语义，触摸与 VoiceOver 共用本地展示项，仍保留移动端滚动布局。Android 和 Fcitx5 当前没有对应的 AI 展开路径。
+
+## 共享桌面视图与宿主对接
 
 1. 在共享桌面 UI 用 [布局模块](../../nsh/desktop/candidate/candidate-layout.ts) 生成行，再向 [候选组件](../../nsh/desktop/CandidateView.tsx) 提供 `viewportStart` 与 `highlight` 两个独立值。先用纯数据测试锁定上表行为，不复制 Swift 的行容量、字体度量和 AppKit 窗口逻辑。
 2. 通过 [`DesktopHost` / `DesktopSnapshot`](../../nsh/desktop/native.ts) 绑定权威帧。快照里的 `windowStart` 是切片的绝对起点，不等同于 UI 当前首行；索引仍用 `windowStart + offset` 转成绝对值。若当前宿主只能翻页或只返回一小段候选，先明确宿主如何按当前帧获取并提交目标，不能用 TSX 重排或用局部下标推测 Rust 的选择。不要为这个 UI 行为直接复制引擎或改变 C ABI。

@@ -62,12 +62,12 @@ function Measure-Preview {
 import { open, test } from "nsh/test";
 test("desktop parity native preview", async () => {
   const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
-  const first = "候选 1 你好";
+  const first = "第 1 项 · 快捷键 1 · 你好";
   function secondCandidate() {
     const root = app.accessibility();
     const queue = root ? [root] : [];
     for (const node of queue) {
-      if (node.label?.startsWith("候选 2 ")) return node.label;
+      if (node.label?.startsWith("第 2 项 · 快捷键 2 · ")) return node.label;
       queue.push(...node.children);
     }
     throw new Error("second candidate missing");
@@ -153,7 +153,7 @@ $temporaryRoot = (New-Item -ItemType Directory -Path "$root\.parity-$([guid]::Ne
 Write-Output "TemporaryRoot=$temporaryRoot"
 $env:TEMP = $env:TMP = $temporaryRoot
 $env:CARGO_TARGET_DIR = "$root\target"
-$env:CARGO_BUILD_JOBS = '4'
+$env:CARGO_BUILD_JOBS = '2'
 $copied = @()
 try {
     Confirm-Dictionaries $DictionaryRoot

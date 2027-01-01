@@ -1,9 +1,37 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $entry = Join-Path $PSScriptRoot 'desktop-parity.ps1'
 $root = [IO.Path]::GetFullPath("$PSScriptRoot\..\..\..\..")
 $temporaryRoot = Join-Path $root ('.parity-test-' + [guid]::NewGuid())
 $oldTemp, $oldTmp = $env:TEMP, $env:TMP
 function Assert-True($condition, $message) { if (!$condition) { throw $message } }
+$locators = @('FEATURE_LOCATOR.md','docs/reference/FEATURE_LOCATOR.md')
+function LocatorTargetsExist {
+    $missingPaths = @(foreach ($relative in $locators) {
+        $file = Join-Path $root $relative
+        foreach ($link in [regex]::Matches([IO.File]::ReadAllText($file), '\]\(([^)#]+)(?:#[^)]*)?\)')) {
+            $path = $link.Groups[1].Value
+            if ($path -match '^[a-z]+:') { continue }
+            if (!(Test-Path -LiteralPath (Join-Path (Split-Path $file) $path))) { "$relative -> $path" }
+        }
+    })
+    Assert-True ($missingPaths.Count -eq 0) "LocatorTargetsExist: $missingPaths"
+    'PASS LocatorTargetsExist'
+}
+function PanelSettingsHaveSingleOwner {
+    foreach ($relative in ($locators + 'docs/reference/desktop-preferences.md')) {
+        $section = ''
+        $keys = @()
+        foreach ($line in [IO.File]::ReadAllLines((Join-Path $root $relative))) {
+            if ($line -match '^## ') { $section = $line }
+            if ($line -match '本地候选数|AI 补充候选数|page_size|l2_replacement_slots') {
+                Assert-True ($section -match '^## (?:2 )?候选窗口$') "PanelSettingsHaveSingleOwner: $relative $section"
+                $keys += [regex]::Matches($line, 'page_size|l2_replacement_slots') | ForEach-Object { $_.Value }
+            }
+        }
+        Assert-True (($keys | Sort-Object) -join ',' -eq 'l2_replacement_slots,page_size') "PanelSettingsHaveSingleOwner: $relative $keys"
+    }
+    'PASS PanelSettingsHaveSingleOwner'
+}
 function MissingDictionary {
     Assert-True (Test-Path $entry) 'MissingDictionary: desktop-parity.ps1 entry missing'
     $output = & powershell.exe -NoProfile -File $entry -Phase Test -DictionaryRoot "$temporaryRoot\missing" 2>&1
@@ -81,6 +109,8 @@ function StableCases {
 }
 try {
     $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path $temporaryRoot).FullName
+    LocatorTargetsExist
+    PanelSettingsHaveSingleOwner
     MissingDictionary
     CleanupOnFailure
     LockedCleanup

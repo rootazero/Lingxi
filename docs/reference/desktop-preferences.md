@@ -2,13 +2,15 @@
 
 2027-01-01 修订。按 [设计 §3](../superpowers/specs/2027-01-01-nsh-desktop-candidate-parity-design.md) 和 [Windows 基线](../superpowers/specs/2026-11-25-windows-macos-preferences-parity-design.md) 对照 [macOS 类别](../../apple/macos/Sources/InputController/PreferencesCategories.swift) 与 [装配及动作](../../apple/macos/Sources/InputController/PreferencesWindowController.swift)。Windows 入口为 [Preferences](../../nsh/desktop/Preferences.tsx) 和 [Workbench](../../nsh/desktop/Workbench.tsx)，字段见 [Windows 配置](../../platform-only/windows/src/types.rs) 和 [AI 配置](../../platform-only/windows/src/ai.rs)。
 
+默认 820 × 600，最小 780 × 540，见 [NSH 窗口配置](../../nsh/desktop/nsh.json)。[逐页实测记录](../superpowers/verification/2027-01-01-nsh-desktop-candidate-parity.md)区分原生窗口、离屏测试与缺口。
+
 表中默认值指新安装。除标为草稿、只读或明确操作外，开关、选择及滑块松开立即经 `applySettings` 保存。显示宿主返回值，写盘失败显示原因，离线发布失败在高级页重试。切页只挂载当前正文，草稿保留，清理、覆盖和授权确认失效。隐私和 AI 设置只作用于输入预览，Windows 系统输入法仅使用已发布的离线配置。测试名均相对 `nsh/desktop`，每页通用检查见 `Preferences.test.tsx`、`NativeUi.test.tsx`，配置重开见 `native.test.ts`。
 
 ## 1 通用
 
 |分组与控件|值域、默认与字段|生效、反馈与验证|
 |---|---|---|
-|候选 · 翻页键|`pagingKeys` 默认两组，可只用 `- =`、`[ ]` 或仅方向及 Page Up/Down|组合翻页，系统和预览消费，见 `Workbench.test.tsx`|
+|候选 · 翻页键|`pagingKeys` 默认两组，可只用 `- =`、`[ ]` 或仅方向及 Page Up/Down|组合时按启用的键组执行[横排展开、移动与翻页](../architecture/desktop-candidate-navigation.md)，见 `Workbench.test.tsx`|
 |隐私与按应用控制 · 隐私模式、暂停学习|`privacyMode`、`learning_paused` 默认关|前者阻止 AI、录音和历史等，后者暂停学习，离线输入保留|
 |主动选词调频次数|`selection_threshold` 关闭或 1–4 次，默认 2|下一次组合按主动选词计数，未保存有提示|
 |灵犀输入预览 · 禁用 AI、禁用学习、禁用输入历史|`workbenchDisableAi`、`workbenchDisableLearning`、`workbenchDisableHistory` 默认关。禁用 AI 的 TypeScript 字段 `workbenchDisableAi` 绑定 Rust `workbench_disable_ai`，持久化 JSON 键为 `workbenchDisableAI`|仅预览，Windows 无 macOS 应用标识列表，不收集其他应用记录|
@@ -76,7 +78,7 @@
 
 ## 9 高级
 
-系统输入法显示发布结果，失败时重试发布，已发布不代表当前应用已采纳。文件位置通过宿主打开配置文件位置或数据目录，缺文件或系统错误显示原因，不显示配置内容，无宿主时明确不可用。请求调优只读，不支持自定义参数，可在云服务改响应速度。见 `NativeUi.test.tsx` 的隔离 Explorer 用例。
+系统输入法显示发布结果，失败时重试发布，已发布不代表当前应用已采纳。文件位置通过宿主打开配置文件位置或数据目录，缺文件或系统错误显示原因，不显示配置内容，无宿主时明确不可用。请求调优只读，不支持自定义参数，可在云服务改响应速度。真实打开仅由用户主动触发。`NativeUi.test.tsx` 只验证隔离文件、目录的解析结果与缺文件提示，不启动资源管理器。
 
 ## 10 关于
 

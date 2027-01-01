@@ -43,7 +43,7 @@ public struct OwnCommitReceipt: Equatable, Sendable {
 
     /// 插入后立即采样客户端：安全输入时不回读任何文档内容，直接 nil。
     /// 回读只取刚写入的那一段，结果只进本地 Rust 运行时，不出设备。
-    static func capture(text: String, client: any IMKTextInput, secure: Bool) -> OwnCommitReceipt? {
+    static func capture(text: String, client: any IMKTextInput, secure: Bool, expectedStart: Int? = nil) -> OwnCommitReceipt? {
         let logger = OSLog(subsystem: "com.lingxi.inputmethod", category: "TrackBEdge")
         guard !secure else {
             os_log(.error, log: logger, "[RECEIPT] capture rejected: secure=true")
@@ -51,6 +51,10 @@ public struct OwnCommitReceipt: Equatable, Sendable {
         }
         let selectedRange = client.selectedRange()
         os_log(.error, log: logger, "[RECEIPT] capture: text.count=%{public}d selectedRange=%{public}@", text.utf16.count, NSStringFromRange(selectedRange))
+        if let expectedStart {
+            guard selectedRange.location != NSNotFound, selectedRange.location >= text.utf16.count,
+                  selectedRange.location - text.utf16.count == expectedStart else { return nil }
+        }
         let result = verify(text: text, postInsertSelection: selectedRange) { range in
             client.attributedSubstring(from: range)?.string
         }

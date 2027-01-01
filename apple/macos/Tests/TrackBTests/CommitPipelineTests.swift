@@ -19,6 +19,25 @@ final class CommitPipelineTests: XCTestCase {
         XCTAssertEqual(receipt?.range.length, 8)
     }
 
+    func testRepeatedTextRejectedAtUnchangedCursor() {
+        let client = cloudClient()
+        func insert() -> OwnCommitReceipt? {
+            let context = CommitContext(client: client, targetToken: 7,
+                adjacent: .unknown(targetToken: 7, selection: client.selectedRange()), secure: false)
+            guard case .inserted(let receipt) = CommitPipeline().insert(plan("你好"), context: context) else {
+                XCTFail("expected one insertion attempt")
+                return nil
+            }
+            return receipt
+        }
+        XCTAssertNotNil(insert())
+        client.dropsInsertions = true
+        let secondReceipt = insert()
+        XCTAssertNil(secondReceipt)
+        XCTAssertEqual(client.document, "你好")
+        XCTAssertEqual(client.insertions, ["你好", "你好"])
+    }
+
     func testUnavailableReadbackDoesNotRetryInsertionOrInventProof() {
         let client = cloudClient()
         client.reportsSelection = false

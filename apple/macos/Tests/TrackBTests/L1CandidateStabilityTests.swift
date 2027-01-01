@@ -68,10 +68,7 @@ struct L1CandidateStabilityTests {
         h.type(" ")
         #expect(h.client.insertions == ["倪"])
         try h.host.persist()
-        let rows = try String(contentsOf: currentLearningTable("selection-preferences-v1.tsv", in: h.learningDirectory), encoding: .utf8)
-            .split(separator: "\n").filter { !$0.hasPrefix("#") }
-        #expect(rows.count == 1)
-        #expect(rows.first?.hasPrefix("ni\t倪\tV\t1\t") == true)
+        try verifySingleSupplement(h)
     }
 
     @Test(arguments: ["new_generation", "same_generation"])

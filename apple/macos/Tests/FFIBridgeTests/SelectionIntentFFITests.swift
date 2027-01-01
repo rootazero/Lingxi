@@ -28,6 +28,9 @@ struct SelectionIntentFFITests {
             let index = try #require(input.candidates.firstIndex { $0.text == "豪" })
             let committed = try backend.process(.select(index: UInt32(index), nowMs: 2), selectionIntent: intent)
             #expect(committed.commit == "豪")
+            let document = NSMutableString(capacity: 0)
+            document.append(try #require(committed.commit))
+            try backend.finishSelection(token: committed.selectionToken, accepted: document.isEqual(to: "豪"))
             // A failed selection cannot consume a stale input or add a third vote.
             #expect(throws: BridgeError.self) {
                 try backend.selectL2Candidate(tokenID: 99, generation: input.generation, selectionIntent: .explicit)

@@ -3515,7 +3515,8 @@ public final class InputController: IMKInputController {
             switch semantic {
             case .moveSelection, .movePage:
                 rebindL2AfterNavigation(from: lastAppliedGeneration, to: frame.generation)
-                if !frame.candidates.isEmpty { selectionIntentTracker.navigated() }
+                if case .movePage = semantic { selectionIntentTracker.invalidate() }
+                else if !frame.candidates.isEmpty { selectionIntentTracker.navigated() }
                 navigation?.rebase(generation: frame.generation)
             default:
                 navigation?.invalidateCandidates()
@@ -4248,7 +4249,7 @@ public final class InputController: IMKInputController {
     }
     private var adjacentTextTracker: AdjacentTextTracker?
 
-    /// Formats after candidate learning and inserts once. Receipt failure never retries IMK.
+    /// Format once and verify the actual text before settling learning. Never retry IMK.
     func insertCommittedText(_ text: String, client: any IMKTextInput, secure: Bool,
                                      origin: String, format: UtilityFormatPolicy = .eligible)
         -> (text: String, receipt: OwnCommitReceipt?)? {
@@ -4291,7 +4292,7 @@ public final class InputController: IMKInputController {
         clearExpressionChain()
         guard let client else { invalidateL3ProducedSpans(reason: 1); return }
         let secure = secureInputProvider()
-        let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
+        let expectedStart = secure ? nil : L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
         guard let inserted = insertCommittedText(text, client: client, secure: secure, origin: "l1") else { return }
         // 标点状态只从实际上屏结果推进（成对引号 / 数字后小数点）。
         advancePunctuationState(committed: inserted.text, source: .l1)
@@ -4325,6 +4326,11 @@ public final class InputController: IMKInputController {
         let (activation, presentationRevision) = hostContext.sync {
             (currentActivation, wubiPrivacyPresentationRevision)
         }
+        let selectionHost = bridge
+        var pendingToken = frame.selectionToken
+        defer {
+            if pendingToken != 0 { try? selectionHost?.finishSelection(token: pendingToken, accepted: false) }
+        }
         let wubi = isWubiActive
         l2VerifiedFeedbackReceipt = nil
         auxiliaryActive = frame.auxiliaryView?.isActive == true
@@ -4357,13 +4363,21 @@ public final class InputController: IMKInputController {
 
         // 1) 提交是**唯一**写文档通道（§7.1）。Committed 预编辑段绝不走 setMarkedText。
         if let commit = frame.commit, !commit.isEmpty {
-            let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
+            let expectedStart = secure ? nil : L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
             let origin = source == .l1 ? "l1" : source == .l2Candidate ? "l2" : "association"
             guard let inserted = insertCommittedText(commit, client: client, secure: secure,
                 origin: origin, format: enterConfirmed ? .raw : .eligible) else { return nil }
             // 必须在 setMarkedText 之前采样：此时插入点紧跟刚写入的实际文本。
             receipt = inserted.receipt
-            guard hostContext.sync({ canPublishWubiFrame() }) else { return receipt }
+            guard hostContext.sync({ canPublishWubiFrame() }) else { return nil }
+            if pendingToken != 0 {
+                let accepted = receipt != nil && !secure && !secureInputProvider() && hostContext.sync {
+                    currentActivation == activation && session?.client === client && bridge === selectionHost
+                }
+                try? selectionHost?.finishSelection(token: pendingToken, accepted: accepted)
+                pendingToken = 0
+                if !accepted { receipt = nil }
+            }
             recordOwnCommittedText(inserted.text)
             privacyRefresh = refreshPrivacyPolicy(client: client, repaint: false) ?? privacyRefresh
             if let receipt, let expectedStart, receipt.range.location == UInt64(expectedStart),

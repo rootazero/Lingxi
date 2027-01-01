@@ -363,7 +363,7 @@ final class InputControllerL2SettingsFailureTests: XCTestCase {
         controller.lastPrivacyDecision = InputPrivacyDecision(aiAllowed: true, learningAllowed: true)
         let origin = "https://api.deepseek.com"
         let first = L2Settings(aiMasterEnabled: true, l2Enabled: true, provider: .cloud)
-        let consent = L2Consent(origin: origin, policyRevision: 1, fieldScope: "test", granted: true)
+        let consent = L2Consent(origin: origin, target: try CloudEndpoint(origin).consentTarget, policyRevision: 1, fieldScope: "test", granted: true)
         try controller.applyL2Settings(first, consent: consent)
         XCTAssertEqual(failSwitch.writes, 1)
         let acceptedBytes = try Data(contentsOf: file)

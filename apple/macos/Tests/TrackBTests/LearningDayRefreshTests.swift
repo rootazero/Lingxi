@@ -200,6 +200,7 @@ final class LearningConfigDecoderTests: XCTestCase {
         let decoder = JSONDecoder()
         let config = try decoder.decode(LingxiConfiguration.self, from: json.data(using: .utf8)!)
         
+        XCTAssertEqual(LingxiConfiguration.default.selectionThreshold, 2)
         XCTAssertEqual(config.selectionThreshold, 2, "Absent selection_threshold should default to 2")
     }
     

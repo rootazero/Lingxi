@@ -575,6 +575,7 @@ final class CloudL2SettingsTests: XCTestCase {
         h.localL2.holdExactCandidate()
         defer { h.localL2.releaseCandidate() }
         h.type("shihaizhe")
+        XCTAssertTrue(try h.coordinator.manualLookup())
         h.wake()
         await h.settle { h.localL2.requests.count == 1 }
         h.localL2.releaseCandidate()
@@ -669,6 +670,7 @@ final class CloudL2SettingsTests: XCTestCase {
         h.localL2.holdExactCandidate()
         defer { h.localL2.releaseCandidate() }
         h.type("shihaizhe")
+        XCTAssertTrue(try h.coordinator.manualLookup())
         h.wake()
         await h.settle { h.localL2.requests.count == 1 }
         XCTAssertEqual(h.localL2.requests.first?.payload.context?.segments.map(\.text), ["你"])

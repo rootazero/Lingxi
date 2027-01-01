@@ -33,6 +33,46 @@ for key in sorted(rows):
 PY
 }
 
+verify_archives() {
+    python3 - "$@" <<'PY'
+import json, pathlib, sys
+if len(sys.argv) != 4:
+    sys.exit('expected three archive logs')
+for run, log in enumerate(sys.argv[1:], 1):
+    lines = pathlib.Path(log).read_text().splitlines()
+    if sum(line.startswith('test result: ok. 1 passed; 0 failed; 0 ignored;') for line in lines) != 1:
+        sys.exit(f'archive {run}: expected exactly one executed replay')
+    records = {}
+    for line in lines:
+        if not line.startswith('ACCURACY '):
+            continue
+        row = json.loads(line.split(' ', 1)[1])
+        key = row['case'], row['mode'], row['scheme'], row['dictionary']
+        if key in records:
+            sys.exit(f'archive {run}: duplicate configuration')
+        if (row['first_difference'] is not None or row['visited'] <= 0 or
+                row['page_starts'] != list(range(0, row['visited'], 3))):
+            sys.exit(f'archive {run}: order changed or page missing')
+        for stroke in row['keys']:
+            del stroke['ns']
+        records[key] = json.dumps(row, sort_keys=True)
+    if len(records) != 104:
+        sys.exit(f'archive {run}: expected 104 configurations')
+    if run == 1:
+        reference = records
+    else:
+        for key, record in reference.items():
+            if records.get(key) != record:
+                sys.exit(f'archive {run}: record differs for {key}')
+print('verified 104 unique archive configurations across three processes')
+PY
+}
+
+if [[ ${1:-} == --verify-archives ]]; then
+    shift
+    verify_archives "$@"
+    exit
+fi
 if [[ ${1:-} == --verify-replay ]]; then
     verify_replay "$2"
     exit
@@ -78,7 +118,6 @@ done
 guarded build --locked --offline --release -p ffi --example installed_dictionary_latency
 for round in 1 2 3; do
     archive "archive-$round" archived_dictionary_replay
-    [[ $(grep -c '^ACCURACY ' "$logs/archive-$round.log") == 104 ]]
     archive "replay-$round" replay_all_schemes_stable
     verify_replay "$logs/replay-$round.log" > "$logs/replay-$round.windows"
     cmp "$logs/replay-1.windows" "$logs/replay-$round.windows"
@@ -88,19 +127,13 @@ for round in 1 2 3; do
     [[ $(grep -c '^INSTDICT_LATENCY_OP ' "$logs/all-$round.log") == 57 ]]
 done
 
+verify_archives "$logs"/archive-{1,2,3}.log
+
 # Probe metrics have different units. A full sequence is not a single keystroke.
 python3 - "$logs" <<'PY'
 import json, pathlib, re, sys
 root = pathlib.Path(sys.argv[1])
 for run in range(1, 4):
-    archive = (root / f'archive-{run}.log').read_text().splitlines()
-    for line in archive:
-        if not line.startswith('ACCURACY '):
-            continue
-        row = json.loads(line.split(' ', 1)[1])
-        if (row['first_difference'] is not None or row['visited'] <= 0 or
-                row['page_starts'] != list(range(0, row['visited'], 3))):
-            sys.exit(f'archive {run}: order changed or page missing')
     replay = (root / f'replay-{run}.log').read_text()
     engine = re.findall(r'^ENGINE \w+ domain=\w+ n=[1-9]\d* p99_ns=(\d+)$', replay, re.M)
     if len(engine) != 16 or max(map(int, engine)) > 5_000_000:

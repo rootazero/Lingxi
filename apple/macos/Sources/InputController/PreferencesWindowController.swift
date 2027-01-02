@@ -1778,8 +1778,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                 self.voiceHotkeyStatusLabel.stringValue = "与 AI 补查快捷键冲突，请换一个组合。"
                 return
             }
-            self.voiceSettings.hotkey = hotkey
-            self.saveVoiceSettings()
+            self.saveVoiceSetting(\.hotkey, hotkey)
         }
         let reset = NSButton(title: "恢复默认 Fn/Globe", target: self, action: #selector(resetVoiceHotkey(_:)))
         reset.setAccessibilityIdentifier("Preferences.voiceHotkeyReset")
@@ -1798,7 +1797,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         voiceOverlayDismissDelayPopup.action = #selector(voiceSettingsChanged(_:))
         voiceOverlayDismissDelayPopup.setAccessibilityLabel("完成后胶囊显示时长")
         voiceOverlayDismissDelayPopup.setAccessibilityIdentifier("Preferences.voiceOverlayDismissDelay")
-        voiceModePopup.addItems(withTitles: ["系统识别", "本地小模型（实验）", "云端识别"])
+        voiceModePopup.addItems(withTitles: Self.voiceModes.map(Self.voiceModeTitle))
         voiceModePopup.target = self
         voiceModePopup.action = #selector(voiceModeChanged)
         voiceModePopup.setAccessibilityIdentifier("Preferences.voiceMode")
@@ -1917,6 +1916,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     private static let voiceModes: [VoiceRecognitionMode] = [.system, .localModel, .cloud]
 
+    private static func voiceModeTitle(_ mode: VoiceRecognitionMode) -> String {
+        switch mode {
+        case .system: "系统识别"
+        case .localModel: "本地小模型（实验）"
+        case .cloud: "云端识别"
+        }
+    }
+
     private func updateVoiceModeControls() {
         let mode = voiceSettings.recognitionMode
         voiceModePopup.selectItem(at: voiceSettingsUnreadable ? -1 : Self.voiceModes.firstIndex(of: mode) ?? 0)
@@ -1964,8 +1971,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     @objc private func voiceModeChanged() {
         let index = voiceModePopup.indexOfSelectedItem
         guard Self.voiceModes.indices.contains(index) else { return }
-        voiceSettings.recognitionMode = Self.voiceModes[index]
-        saveVoiceSettings(changesRoute: true)
+        guard saveVoiceSetting(\.recognitionMode, Self.voiceModes[index], changesRoute: true) else { return }
         updateVoiceModeControls()
         reloadVoiceModels()
     }
@@ -1977,8 +1983,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         panel.allowsMultipleSelection = false
         panel.directoryURL = voiceSettings.localModelDirectory
         guard panel.runModal() == .OK, let directory = panel.url else { return }
-        voiceSettings.localModelDirectory = directory
-        saveVoiceSettings(changesRoute: true)
+        guard saveVoiceSetting(\.localModelDirectory, directory, changesRoute: true) else { return }
         updateVoiceModeControls()
     }
 
@@ -2131,13 +2136,19 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    private func reloadVoiceModels() {
+    private func reloadVoiceModels(persistCanonicalLocale: Bool = true) {
         voiceRefreshTask?.cancel()
         guard voiceSettings.recognitionMode != .localModel else { return }
-        voiceRefreshTask = Task { [weak self] in await self?.refreshVoiceModels() }
+        voiceRefreshTask = Task { [weak self] in
+            await self?.refreshVoiceModels(persistCanonicalLocale: persistCanonicalLocale)
+        }
     }
 
     public func refreshVoiceModels() async {
+        await refreshVoiceModels(persistCanonicalLocale: true)
+    }
+
+    private func refreshVoiceModels(persistCanonicalLocale: Bool) async {
         let mode = voiceSettings.recognitionMode
         guard mode != .localModel else { return }
         let controller = speechModelController
@@ -2147,9 +2158,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let status = await controller.status(locale: canonical ?? Locale(identifier: identifier))
         guard !Task.isCancelled, mode == voiceSettings.recognitionMode, identifier == voiceSettings.selectedLocaleIdentifier else { return }
         let selectedIdentifier = canonical?.identifier(.bcp47) ?? identifier
-        if selectedIdentifier != identifier && !voiceSettingsUnreadable {
-            voiceSettings.selectedLocaleIdentifier = selectedIdentifier
-            saveVoiceSettings()
+        if persistCanonicalLocale && selectedIdentifier != identifier && !voiceSettingsUnreadable {
+            guard saveVoiceSetting(\.selectedLocaleIdentifier, selectedIdentifier) else { return }
         }
         voiceLocalePopup.removeAllItems()
         for locale in locales {
@@ -2184,57 +2194,88 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
     }
 
-    private func saveVoiceSettings(changesRoute: Bool = false) {
-        do {
-            try voiceSettings.hotkey.validate()
-            if changesRoute {
-                try InputController.saveCloudChange(store: configStore) { try voiceSettingsStore.save(voiceSettings) }
-            } else {
-                try voiceSettingsStore.save(voiceSettings)
+    @discardableResult
+    private func saveVoiceSetting<Value: Equatable>(_ field: WritableKeyPath<VoiceSettings, Value>, _ value: Value,
+                                                    changesRoute: Bool = false) -> Bool {
+        let displayed = voiceSettings
+        var merged: VoiceSettings?
+        var stale = false
+        func write() throws {
+            var latest: VoiceSettings
+            do { latest = try voiceSettingsStore.load() }
+            catch {
+                guard voiceSettingsUnreadable, field == \VoiceSettings.recognitionMode else { throw error }
+                latest = displayed
             }
-            voiceSettingsUnreadable = false
-            voicePipeline?.applySavedSettings(voiceSettings, refreshRoute: changesRoute)
-            refreshVoiceRouteSummary()
-            refreshVoiceHotkeyStatus()
-        } catch {
-            refreshVoiceControls()
-            refreshVoiceRouteSummary()
-            voiceRouteLabel.stringValue = cloudPauseReason ?? "保存语音设置失败，请检查设置后重试。"
+            // An old window may edit its delay or hotkey, but cannot restore a different route.
+            guard latest[keyPath: field] == displayed[keyPath: field],
+                  latest.recognitionMode == displayed.recognitionMode ||
+                    field == \VoiceSettings.hotkey || field == \VoiceSettings.overlayDismissDelaySeconds else { return }
+            stale = latest != displayed
+            latest[keyPath: field] = value
+            try latest.hotkey.validate()
+            try voiceSettingsStore.save(latest)
+            merged = latest
         }
+        do {
+            if changesRoute { try InputController.saveCloudChange(store: configStore, write) }
+            else { try write() }
+            guard let merged else {
+                restoreVoiceControls(message: "语音设置已在其他窗口更改，请重新选择。")
+                return false
+            }
+            let routeChanged = changesRoute || (stale && (displayed.enabled != merged.enabled ||
+                VoiceRecognitionPlan(settings: displayed, revision: 0) != VoiceRecognitionPlan(settings: merged, revision: 0)))
+            voicePipeline?.applySavedSettings(merged, refreshRoute: routeChanged)
+            if stale {
+                refreshVoiceControls()
+                reloadVoiceModels(persistCanonicalLocale: false)
+            } else {
+                voiceSettings = merged
+                voiceSettingsUnreadable = false
+                refreshVoiceRouteSummary()
+                refreshVoiceHotkeyStatus()
+            }
+            return true
+        } catch {
+            restoreVoiceControls(message: "保存语音设置失败。" + (cloudPauseReason ?? "请检查设置后重试。"))
+            return false
+        }
+    }
+
+    private func restoreVoiceControls(message: String) {
+        refreshVoiceControls()
+        // A failed write must not trigger another save while rebuilding the locale menu.
+        reloadVoiceModels(persistCanonicalLocale: false)
+        voiceRouteLabel.stringValue = message
     }
 
     @objc private func voiceSettingsChanged(_ sender: Any?) {
-        var changesRoute = true
-        if sender as? NSButton === voiceEnabledButton, voiceSettings.enabled != (voiceEnabledButton.state == .on) {
-            voiceSettings.enabled = voiceEnabledButton.state == .on
+        if sender as? NSButton === voiceEnabledButton {
+            saveVoiceSetting(\.enabled, voiceEnabledButton.state == .on, changesRoute: true)
         } else if sender as? NSButton === voiceRefinementButton {
+            let enabled = voiceRefinementButton.state == .on
             switch voiceSettings.recognitionMode {
-            case .system: voiceSettings.refinementEnabled = voiceRefinementButton.state == .on
-            case .localModel: voiceSettings.localModelRefinementEnabled = voiceRefinementButton.state == .on
+            case .system: saveVoiceSetting(\.refinementEnabled, enabled, changesRoute: true)
+            case .localModel: saveVoiceSetting(\.localModelRefinementEnabled, enabled, changesRoute: true)
             case .cloud: return
             }
-        } else {
-            changesRoute = false
+        } else if let dismissDelay = voiceOverlayDismissDelayPopup.selectedItem?.representedObject as? Int {
+            saveVoiceSetting(\.overlayDismissDelaySeconds, VoiceSettings.normalizedOverlayDismissDelaySeconds(dismissDelay))
         }
-        if let dismissDelay = voiceOverlayDismissDelayPopup.selectedItem?.representedObject as? Int {
-            voiceSettings.overlayDismissDelaySeconds = VoiceSettings.normalizedOverlayDismissDelaySeconds(dismissDelay)
-        }
-        saveVoiceSettings(changesRoute: changesRoute)
     }
 
     @objc private func voiceLocaleChanged(_ sender: Any?) {
-        guard let identifier = voiceLocalePopup.selectedItem?.representedObject as? String else { return }
-        voiceSettings.selectedLocaleIdentifier = identifier
-        saveVoiceSettings(changesRoute: true)
+        guard let identifier = voiceLocalePopup.selectedItem?.representedObject as? String,
+              saveVoiceSetting(\.selectedLocaleIdentifier, identifier, changesRoute: true) else { return }
         updateVoiceModeControls()
         reloadVoiceModels()
     }
 
     @objc private func resetVoiceHotkey(_ sender: Any?) {
         voiceHotkeyRecorder.cancelRecording()
-        voiceSettings.hotkey = .functionGlobe
-        voiceHotkeyRecorder.hotkey = .functionGlobe
-        saveVoiceSettings()
+        saveVoiceSetting(\.hotkey, .functionGlobe)
+        voiceHotkeyRecorder.hotkey = voiceSettings.hotkey
     }
 
     @objc private func downloadVoiceModel(_ sender: Any?) {
@@ -3010,6 +3051,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             L3：\(state(saved.l3AutoSentenceCorrection))，\(grant(saved.l3AutoConsentIsValid))
             翻译：随 AI 总开关（\(state(saved.aiEnabled))），\(grant(TranslationSettingsController.isApproved(saved)))
             语音：\(state(voice.enabled))，润色：\(state(VoiceRecognitionPlan(settings: voice, revision: 0).refinementEnabled))，\(grant(saved.voiceCloudConsent?.authorizes(endpoint) == true))
+            识别方式：\(Self.voiceModeTitle(voice.recognitionMode))，录音上传：\(state(voice.enabled && voice.recognitionMode == .cloud))
             录音目的地址：\(audioTarget)
             录音模型：\(audio?.model ?? "未设置")　密钥：\((audio?.apiKey ?? "").isEmpty ? "未设置" : "已设置")
             录音授权：\(grant(audio?.isAuthorized == true))　字段：\(VoiceASRConfiguration.Consent.requiredFieldScope)

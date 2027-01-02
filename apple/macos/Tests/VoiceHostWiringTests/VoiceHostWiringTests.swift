@@ -145,7 +145,7 @@ private actor WiringReplayRefiner: VoiceRefining {
 }
 
 @MainActor
-private func voicePreferenceViews(_ view: NSView) -> [NSView] {
+func voicePreferenceViews(_ view: NSView) -> [NSView] {
     [view] + view.subviews.flatMap(voicePreferenceViews)
 }
 
@@ -1143,5 +1143,59 @@ extension VoiceHostWiringTests {
             #expect(try store.load().localModelRefinementEnabled)
             #expect(try !store.load().refinementEnabled)
         }
+    }
+}
+
+private struct DownloadableVoiceInventory: SpeechAssetInventory {
+    func supportedLocales() async -> [Locale] { [Locale(identifier: "en-US"), Locale(identifier: "zh-CN")] }
+    func canonicalLocale(for locale: Locale) async -> Locale? { locale }
+    func status(for locale: Locale) async -> SpeechModelStatus { .requiresDownload }
+    func download(locale: Locale) async throws -> SpeechModelStatus { .ready }
+}
+
+extension VoiceHostWiringTests {
+    @Test(arguments: [false, true])
+    func failedVoiceSaveRestoresLanguageAndDownloadControls(editRefinement: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = root.appending(path: "settings")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = VoiceSettingsStore(fileURL: folder.appending(path: "voice.json"))
+        let config = LingxiConfigurationStore(fileURL: root.appending(path: "config.json"))
+        try config.save(.default)
+        let original = VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: true, overlayPlacement: .bottomCenter)
+        try store.save(original)
+        let editor = PreferencesWindowController(configStore: config, activeController: { nil },
+            presentation: .headless, voiceSettingsStore: store,
+            speechModelController: SpeechModelController(assetInventory: DownloadableVoiceInventory()))
+        defer { editor.close() }
+        editor.show(category: .voice)
+        let views = voicePreferenceViews(try #require(editor.window?.contentView))
+        func control(_ name: String) -> NSView? {
+            views.first { $0.accessibilityIdentifier() == "Preferences.voice" + name }
+        }
+        let locale = try #require(control("Locale") as? NSPopUpButton)
+        let download = try #require(control("ModelDownload") as? NSButton)
+        let route = try #require(control("Route") as? NSTextField)
+        let delay = try #require(control("OverlayDismissDelay") as? NSPopUpButton)
+        let refinement = try #require(control("Refinement") as? NSButton)
+        try await waitForWiring { locale.isEnabled && download.isEnabled }
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        if editRefinement {
+            refinement.performClick(nil)
+        } else {
+            delay.selectItem(at: 3)
+            NSApp.sendAction(try #require(delay.action), to: delay.target, from: delay)
+        }
+        for _ in 0..<100 where !download.isEnabled { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(try store.load() == original)
+        #expect(delay.selectedItem?.representedObject as? Int == original.overlayDismissDelaySeconds)
+        #expect(route.stringValue.contains("保存语音设置失败"))
+        #expect(refinement.state == .on)
+        #expect(config.cloudSuspended == editRefinement)
+        #expect(locale.isEnabled && locale.numberOfItems == 2)
+        #expect(download.isEnabled)
     }
 }

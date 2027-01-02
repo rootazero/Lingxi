@@ -618,3 +618,78 @@ private struct VoiceTestEnvironment: VoiceEnvironment {
     func isSecureInputEnabled() -> Bool { false }
     func currentTarget() -> VoiceTargetToken? { adapter.currentTarget() }
 }
+
+extension VoiceCloudConsentTests {
+    @Test func staleWindowCannotRestoreCloudRecognition() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try configuredStore()
+        try authorizeAudio(store)
+        let voice = pipeline(store, FakeCloudTransport())
+        defer { voice.cancel() }
+        var original = voice.host.settings
+        original.recognitionMode = .cloud
+        voice.update(settings: original)
+        let settings = voice.settingsStore
+        func editor() -> PreferencesWindowController {
+            let editor = PreferencesWindowController(configStore: store, activeController: { nil },
+                presentation: .headless, voiceSettingsStore: settings)
+            editor.show(category: .voice)
+            return editor
+        }
+        let first = editor(), second = editor()
+        defer { first.close(); second.close() }
+        first.configureVoice(pipeline: voice)
+        func change(_ editor: PreferencesWindowController, _ name: String, to index: Int) throws {
+            let views = voicePreferenceViews(try #require(editor.window?.contentView))
+            let popup = try #require(views.first { $0.accessibilityIdentifier() == "Preferences.voice" + name } as? NSPopUpButton)
+            popup.selectItem(at: index)
+            NSApp.sendAction(try #require(popup.action), to: popup.target, from: popup)
+        }
+        try change(second, "Mode", to: 0)
+        try #require(try settings.load().recognitionMode == .system)
+        try change(first, "OverlayDismissDelay", to: 3)
+        let merged = try settings.load()
+        #expect(merged.recognitionMode == .system)
+        #expect(merged.overlayDismissDelaySeconds == 30)
+        #expect(first.voiceSettings == merged)
+        #expect(voice.host.settings.recognitionMode == .system)
+        #expect(try store.load().voiceASR?.isAuthorized == true)
+        #expect(!store.cloudSuspended)
+        try change(first, "Mode", to: 1)
+        try change(second, "Mode", to: 2)
+        #expect(try settings.load().recognitionMode == .localModel)
+        #expect(second.voiceSettings.recognitionMode == .localModel)
+        let controls = voicePreferenceViews(try #require(second.window?.contentView))
+        let route = try #require(controls.first { $0.accessibilityIdentifier() == "Preferences.voiceRoute" } as? NSTextField)
+        #expect(route.stringValue.contains("请重新选择"))
+        #expect(!store.cloudSuspended)
+        #expect(try settings.load().overlayDismissDelaySeconds == 30)
+        try change(second, "Mode", to: 2)
+        #expect(try settings.load().recognitionMode == .cloud)
+    }
+
+    @Test func recoveryDistinguishesCloudModeFromRetainedAudioConsent() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try configuredStore()
+        try authorizeAudio(store)
+        let settings = VoiceSettingsStore(fileURL: directory.appending(path: "voice.json"))
+        let editor = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { nil },
+                                                  voiceSettingsStore: settings)
+        defer { editor.close() }
+        #expect(throws: (any Error).self) { try store.withCloudWrite { throw CocoaError(.fileWriteNoPermission) } }
+        func summary(_ mode: VoiceRecognitionMode) throws -> String {
+            try settings.save(VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false, recognitionMode: mode))
+            var message: String?
+            editor.confirmCloudRecovery { message = $0; return false }
+            #expect(store.cloudSuspended)
+            return try #require(message)
+        }
+        let system = try summary(.system)
+        let cloud = try summary(.cloud)
+        #expect(system.contains("识别方式：系统识别"))
+        #expect(system.contains("录音上传：关"))
+        #expect(cloud.contains("识别方式：云端识别"))
+        #expect(cloud.contains("录音上传：开"))
+        #expect(system.contains("录音授权：已授权") && cloud.contains("录音授权：已授权"))
+    }
+}

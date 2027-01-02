@@ -316,6 +316,48 @@ fn voice_privacy_secure_input_cancels_preparing_and_finalizing_sessions() {
 }
 
 #[test]
+fn voice_finish_wire_types_set_deadlines_and_reject_unknown_types() {
+    for (kind, deadline) in [
+        ("finish", 2100),
+        ("finish_local_model", 2100),
+        ("finish_cloud", 20100),
+    ] {
+        let host = lx_voice_create();
+        assert!(!host.is_null());
+        start(host);
+        voice_event(
+            host,
+            7,
+            2,
+            50,
+            json!({"type": "hypothesis", "text": "预览"}),
+        );
+        let invalid = voice_event(host, 7, 3, 100, json!({"type": "finish_unknown"}));
+        assert_eq!(status(&invalid), "invalid_request");
+        let first = voice_event(host, 7, 3, 100, json!({"type": kind}));
+        assert_eq!(status(&first), "ok", "{kind}");
+        let wake = &first["effects"][0];
+        assert_eq!(wake["deadline_ms"], deadline);
+        let terminal = voice_event(
+            host,
+            7,
+            4,
+            deadline,
+            json!({"type": "timer_fired", "generation": wake["generation"]}),
+        );
+        if kind == "finish" {
+            assert_eq!(terminal["final_source"], "preview_fallback");
+        } else {
+            assert_eq!(terminal["state"], "failed");
+            assert!(terminal["final"].is_null());
+            assert!(terminal["raw"].is_null());
+        }
+        // SAFETY: host came from lx_voice_create and has not been destroyed.
+        unsafe { lx_voice_destroy(host) };
+    }
+}
+
+#[test]
 fn voice_repeated_finish_preserves_first_wake() {
     let host = lx_voice_create();
     assert!(!host.is_null());

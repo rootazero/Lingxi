@@ -17,11 +17,11 @@ pub(crate) struct ActiveSession {
     pub(crate) started_at_ms: u64,
     pub(crate) first_preview_ms: Option<u64>,
     pub(crate) finish_ms: Option<u64>,
-    /// Finalizing 的绝对截止时间，由 Task 8 写入。
+    /// 首次结束时固定的绝对截止时间。
     pub(crate) deadline_ms: Option<u64>,
-    /// Finalizing WakeAt 对应的 generation，由 Task 8 写入。
+    /// Finalizing WakeAt 对应的 generation。
     pub(crate) wake_generation: Option<Generation>,
-    /// Finalizing 进入时的 preview 文本，用于超时降级读取。
+    /// 仅系统识别保留首次结束时的预览，供超时回退。
     pub(crate) finalizing_preview: Option<String>,
 }
 

@@ -184,6 +184,8 @@ public enum VoiceWireCodec {
         case let .hypothesis(text): return ["type": AnyEncodable("hypothesis"), "text": AnyEncodable(text)]
         case let .committed(text): return ["type": AnyEncodable("committed"), "text": AnyEncodable(text)]
         case .finish: return ["type": AnyEncodable("finish")]
+        case .finishLocalModel: return ["type": AnyEncodable("finish_local_model")]
+        case .finishCloud: return ["type": AnyEncodable("finish_cloud")]
         case let .final(text): return ["type": AnyEncodable("final"), "text": AnyEncodable(text)]
         case let .refine(text, locale): return ["type": AnyEncodable("refine"), "text": AnyEncodable(text), "locale": AnyEncodable(locale)]
         case .cancel: return ["type": AnyEncodable("cancel")]
@@ -202,6 +204,8 @@ public enum VoiceWireCodec {
         case "hypothesis": return .hypothesis(try string(value, "text"))
         case "committed": return .committed(try string(value, "text"))
         case "finish": return .finish
+        case "finish_local_model": return .finishLocalModel
+        case "finish_cloud": return .finishCloud
         case "final": return .final(try string(value, "text"))
         case "refine": return .refine(text: try string(value, "text"), localeIdentifier: try string(value, "locale"))
         case "cancel": return .cancel

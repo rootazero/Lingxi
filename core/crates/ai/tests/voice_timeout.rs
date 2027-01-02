@@ -111,6 +111,112 @@ fn repeated_finish_keeps_the_first_deadline() {
     assert_eq!(wake_info(&repeated), None);
 }
 
+fn runtime_with_preview() -> AiRuntime {
+    let mut rt = AiRuntime::default();
+    rt.apply_voice(start(1));
+    rt.apply_voice(voice_input(
+        1,
+        2,
+        0,
+        VoicePayload::Hypothesis("预览".into()),
+    ));
+    rt
+}
+
+fn assert_final_timeout(frame: &ai::VoiceFrame) {
+    assert!(is_applied(frame));
+    assert!(
+        matches!(frame_state(frame), VoiceState::Failed(f) if f.code.as_str() == "final_timeout")
+    );
+    assert!(frame.final_text.is_none());
+    assert!(frame.summary.as_ref().unwrap().final_origin.is_none());
+}
+
+#[test]
+fn cloud_first_finish_owns_deadline() {
+    let mut rt = runtime_with_preview();
+    let first = rt.apply_voice(voice_input(1, 3, 100, VoicePayload::FinishCloud));
+    let (generation, deadline) = wake_info(&first).unwrap();
+    assert_eq!(deadline, 20100);
+    let repeated = rt.apply_voice(finish(1, 4, 500));
+    assert!(is_applied(&repeated));
+    assert!(repeated.effects.is_empty());
+    let early = rt.apply_voice(timer_fired(1, 5, 2100, generation));
+    assert!(is_dropped(&early, DropReason::TimerEarlyOrStale));
+    let terminal = rt.apply_voice(timer_fired(1, 6, deadline, generation));
+    assert_final_timeout(&terminal);
+    assert_eq!(terminal.summary.unwrap().finish_to_final_ms, Some(20000));
+
+    rt.apply_voice(start(2));
+    let next = rt.apply_voice(voice_input(2, 2, 20200, VoicePayload::FinishCloud));
+    let (next_generation, next_deadline) = wake_info(&next).unwrap();
+    assert_ne!(next_generation, generation);
+    let old = rt.apply_voice(timer_fired(1, 7, next_deadline, generation));
+    assert!(is_dropped(&old, DropReason::StaleSession));
+    let stale = rt.apply_voice(timer_fired(2, 3, next_deadline, generation));
+    assert!(is_dropped(&stale, DropReason::TimerEarlyOrStale));
+    assert_final_timeout(&rt.apply_voice(timer_fired(2, 4, next_deadline, next_generation)));
+}
+
+#[test]
+fn local_model_timeout_rejects_preview_while_system_keeps_it() {
+    for policy in [VoicePayload::FinishLocalModel, VoicePayload::Finish] {
+        let mut rt = runtime_with_preview();
+        let first = rt.apply_voice(voice_input(1, 3, 100, policy.clone()));
+        let (generation, deadline) = wake_info(&first).unwrap();
+        assert_eq!(deadline, 2100);
+        let repeated = rt.apply_voice(voice_input(1, 4, 500, VoicePayload::FinishCloud));
+        assert!(repeated.effects.is_empty());
+        let terminal = rt.apply_voice(timer_fired(1, 5, deadline, generation));
+        if policy == VoicePayload::Finish {
+            let text = terminal.final_text.unwrap();
+            assert_eq!(text.origin, FinalOrigin::PreviewFallback);
+            assert_eq!(text.text, "预览");
+        } else {
+            assert_final_timeout(&terminal);
+        }
+    }
+}
+
+#[test]
+fn final_before_timer_respects_first_deadline() {
+    for (policy, deadline) in [
+        (VoicePayload::Finish, 2100),
+        (VoicePayload::FinishLocalModel, 2100),
+        (VoicePayload::FinishCloud, 20100),
+    ] {
+        for now in [deadline - 1, deadline, deadline + 1] {
+            let mut rt = runtime_with_preview();
+            let first = rt.apply_voice(voice_input(1, 3, 100, policy.clone()));
+            let (generation, _) = wake_info(&first).unwrap();
+            let terminal =
+                rt.apply_voice(voice_input(1, 4, now, VoicePayload::Final("终稿".into())));
+            if now < deadline {
+                let text = terminal.final_text.unwrap();
+                assert_eq!(text.origin, FinalOrigin::Recognized);
+                assert_eq!(text.text, "终稿");
+            } else if policy == VoicePayload::Finish {
+                assert_eq!(
+                    terminal.final_text.unwrap().origin,
+                    FinalOrigin::PreviewFallback
+                );
+            } else {
+                assert_final_timeout(&terminal);
+            }
+            let late = rt.apply_voice(timer_fired(1, 5, now.max(deadline), generation));
+            assert!(is_dropped(&late, DropReason::AfterTerminal));
+            assert!(late.final_text.is_none());
+        }
+    }
+}
+
+#[test]
+fn cloud_deadline_saturates() {
+    let mut rt = runtime_with_preview();
+    let first = rt.apply_voice(voice_input(1, 3, u64::MAX - 1, VoicePayload::FinishCloud));
+    assert_eq!(wake_info(&first).unwrap().1, u64::MAX);
+}
+
 #[test]
 fn finalizing_timeout_with_preview_yields_preview_fallback() {
     let mut rt = AiRuntime::default();

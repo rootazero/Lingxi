@@ -38,6 +38,8 @@ pub enum VoicePayload {
     Hypothesis(String),
     Committed(String),
     Finish,
+    FinishLocalModel,
+    FinishCloud,
     Final(String),
     Refine { text: String, locale: String },
     Cancel,

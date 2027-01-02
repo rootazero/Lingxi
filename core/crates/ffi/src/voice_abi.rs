@@ -304,6 +304,8 @@ fn decode_voice_payload(value: &Value) -> Result<VoicePayload, &'static str> {
         Some("hypothesis") => Ok(VoicePayload::Hypothesis(string(object, "text")?)),
         Some("committed") => Ok(VoicePayload::Committed(string(object, "text")?)),
         Some("finish") => Ok(VoicePayload::Finish),
+        Some("finish_local_model") => Ok(VoicePayload::FinishLocalModel),
+        Some("finish_cloud") => Ok(VoicePayload::FinishCloud),
         Some("final") => Ok(VoicePayload::Final(string(object, "text")?)),
         Some("refine") => Ok(VoicePayload::Refine {
             text: string(object, "text")?,

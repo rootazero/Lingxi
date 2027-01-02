@@ -23,6 +23,8 @@ pub const MAX_FAILURE_CODE_BYTES: usize = 64;
 pub const MAX_VOICE_EFFECTS: usize = 4;
 /// Finalizing 等待 final 的绝对时长，不因 preview 延长。
 pub const VOICE_FINAL_TIMEOUT_MS: u64 = 2000;
+/// 云端从首次结束起共用这一期限，含本机收尾和网络转录。
+pub(crate) const VOICE_CLOUD_FINAL_TIMEOUT_MS: u64 = 20_000;
 // Reserved for Task 9 RequestRegistry capacity.
 #[allow(dead_code)]
 pub(crate) const MAX_TRACK_B_PENDING: usize = 1;

@@ -40,6 +40,25 @@ struct VoiceWireCodecTests {
     }
 
     @Test
+    func testFinishWireTypesAndUnknownTypeRejection() throws {
+        let cases: [(VoicePayload, String)] = [
+            (.finish, "finish"),
+            (.finishLocalModel, "finish_local_model"),
+            (.finishCloud, "finish_cloud")
+        ]
+        for (payload, type) in cases {
+            let data = try VoiceWireCodec.encode(payload: payload, sessionID: 9, sequence: 1, nowMilliseconds: 2)
+            let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(object["payload"] as? [String: String] == ["type": type])
+            #expect(try VoiceWireCodec.decodeInput(data).payload == payload)
+        }
+        let unknown = Data(#"{"kind":"voice_input","session_id":9,"sequence":1,"now_ms":2,"payload":{"type":"finish_unknown"}}"#.utf8)
+        #expect(throws: VoiceWireCodecError.self) {
+            try VoiceWireCodec.decodeInput(unknown)
+        }
+    }
+
+    @Test
     func testDeliveryEncodesEveryProviderStatus() throws {
         let cases: [(VoiceProviderStatus, [String: Any])] = [
             (.succeeded(text: "ok"), ["status": "succeeded", "text": "ok"]),

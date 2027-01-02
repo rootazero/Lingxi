@@ -78,6 +78,8 @@ public enum VoicePayload: Equatable, Sendable {
     case hypothesis(String)
     case committed(String)
     case finish
+    case finishLocalModel
+    case finishCloud
     case final(String)
     case refine(text: String, localeIdentifier: String)
     case cancel

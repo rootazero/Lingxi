@@ -10,6 +10,12 @@ use crate::{
     VoiceStage, VoiceState,
 };
 
+enum FinishPolicy {
+    System,
+    LocalModel,
+    Cloud,
+}
+
 impl AiRuntime {
     /// 安全输入收紧时终止活动会话，并回收该会话的语音 Provider 请求。
     pub(crate) fn cancel_active_voice_for_privacy(&mut self) -> Vec<SchedulerEffect> {
@@ -124,7 +130,11 @@ impl AiRuntime {
                 None,
                 None,
             ),
-            VoicePayload::Finish => self.apply_finish(sequence, now_ms),
+            VoicePayload::Finish => self.apply_finish(sequence, now_ms, FinishPolicy::System),
+            VoicePayload::FinishLocalModel => {
+                self.apply_finish(sequence, now_ms, FinishPolicy::LocalModel)
+            }
+            VoicePayload::FinishCloud => self.apply_finish(sequence, now_ms, FinishPolicy::Cloud),
             VoicePayload::Final(text) => self.apply_final(sequence, now_ms, text),
             VoicePayload::Refine { .. } => self.invalid_state_frame(),
             VoicePayload::TimerFired { generation } => {
@@ -145,7 +155,12 @@ impl AiRuntime {
         }
     }
 
-    fn apply_finish(&mut self, sequence: Sequence, now_ms: u64) -> VoiceFrame {
+    fn apply_finish(
+        &mut self,
+        sequence: Sequence,
+        now_ms: u64,
+        policy: FinishPolicy,
+    ) -> VoiceFrame {
         let Some(session) = self.session_store.active_mut() else {
             return self.invalid_state_frame();
         };
@@ -161,7 +176,11 @@ impl AiRuntime {
         }
         let session_id = session.session_id;
         let wake_gen = self.generation;
-        let deadline_ms = now_ms.saturating_add(crate::VOICE_FINAL_TIMEOUT_MS);
+        let timeout_ms = match policy {
+            FinishPolicy::System | FinishPolicy::LocalModel => crate::VOICE_FINAL_TIMEOUT_MS,
+            FinishPolicy::Cloud => crate::constants::VOICE_CLOUD_FINAL_TIMEOUT_MS,
+        };
+        let deadline_ms = now_ms.saturating_add(timeout_ms);
         // Capture preview BEFORE clearing hypothesis — hypothesis text survives even when
         // committed is empty (clear_hypothesis discards it; committed stays "").
         let preview = session.transcript.preview().to_owned();
@@ -175,7 +194,7 @@ impl AiRuntime {
         session.finish_ms = Some(now_ms);
         session.deadline_ms = Some(deadline_ms);
         session.wake_generation = Some(wake_gen);
-        session.finalizing_preview = Some(preview);
+        session.finalizing_preview = matches!(policy, FinishPolicy::System).then_some(preview);
         session.state = VoiceState::Finalizing;
         let cancel_effects = self.cancel_voice_requests(session_id);
         let mut frame = self.frame(VoiceOutcome::Applied, preview_for_frame, None);
@@ -267,6 +286,15 @@ impl AiRuntime {
     }
 
     fn apply_final(&mut self, sequence: Sequence, now_ms: u64, text: String) -> VoiceFrame {
+        // The final callback may reach us before the host has delivered its due timer.
+        if let Some(session) = self.session_store.active()
+            && session
+                .deadline_ms
+                .is_some_and(|deadline| now_ms >= deadline)
+            && let Some(generation) = session.wake_generation
+        {
+            return self.apply_timer_fired(sequence, now_ms, generation);
+        }
         // Step 1: capacity check
         if let Err(rejection) = Self::check_text_limit(&text) {
             return self.frame(VoiceOutcome::Rejected(rejection), None, None);

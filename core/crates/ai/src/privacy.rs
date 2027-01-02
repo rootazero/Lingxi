@@ -75,7 +75,7 @@ impl PrivacyPolicy {
             return false;
         }
         let lower = text.to_ascii_lowercase();
-        if contains_spoken_email(&lower) {
+        if contains_spoken_email(text, &lower) {
             return false;
         }
         let normalized = normalize_voice_text(&lower);
@@ -154,33 +154,70 @@ fn contains_voice_number(normalized: &str) -> bool {
 
 // A final segment can split a spoken separator into several tokens. Accept
 // adjacent pieces of the separator, but never a substring of an ordinary word.
-fn after_spoken_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+fn split_spoken_word<'a>(text: &'a str, word: &str) -> Option<(&'a str, &'a str)> {
     let mut remaining = word;
+    let mut start = 0;
     let mut offset = 0;
     for token in text.split_inclusive(|c: char| !c.is_ascii_alphabetic()) {
         let letters = token.trim_end_matches(|c: char| !c.is_ascii_alphabetic());
-        remaining = remaining
-            .strip_prefix(letters)
-            .or_else(|| word.strip_prefix(letters))
-            .unwrap_or(word);
-        if remaining.is_empty() {
-            return Some(&text[offset + letters.len()..]);
+        if remaining == word || !remaining.starts_with(letters) {
+            start = offset;
+            remaining = word;
+        }
+        remaining = remaining.strip_prefix(letters).unwrap_or(word);
+        let tail = &text[offset + letters.len()..];
+        // “a T-shirt” is not a split “at”.
+        if remaining.is_empty() && (start == offset || !tail.starts_with(['-', '‐', '‑'])) {
+            return Some((&text[..start], tail));
+        }
+        if !tail.starts_with(char::is_whitespace) || remaining.is_empty() {
+            remaining = word;
         }
         offset += token.len();
     }
     None
 }
 
-fn contains_spoken_email(lower: &str) -> bool {
-    let Some(domain) = after_spoken_word(lower, "at") else {
+fn is_decimal_point(before: &str, after: &str) -> bool {
+    before.trim_end().ends_with(char::is_numeric)
+        && after.trim_start().starts_with(char::is_numeric)
+}
+
+fn is_domain_point(before: &str, after: &str) -> bool {
+    let left = before.trim_end();
+    let right = after.trim_start();
+    if !left.ends_with(char::is_alphanumeric)
+        || !right.starts_with(char::is_alphanumeric)
+        || is_decimal_point(left, right)
+    {
+        return false;
+    }
+    // A trailing period and a new capitalized sentence ("noon. Bring lunch.").
+    let mut letters = right.chars();
+    !(left == before
+        && right != after
+        && letters.next().is_some_and(char::is_uppercase)
+        && letters.next().is_some_and(char::is_lowercase)
+        && right.split_whitespace().nth(1).is_some())
+}
+
+fn contains_spoken_email(text: &str, lower: &str) -> bool {
+    let Some((_, domain)) = split_spoken_word(lower, "at") else {
         return false;
     };
-    after_spoken_word(domain, "dot").is_some()
-        || domain.contains('点')
-        || domain.match_indices(['.', '．', '。']).any(|(index, dot)| {
-            domain[..index].ends_with(char::is_alphanumeric)
-                && domain[index + dot.len()..].starts_with(char::is_alphanumeric)
-        })
+    let mut rest = domain;
+    while let Some((before, after)) = split_spoken_word(rest, "dot") {
+        if !is_decimal_point(before, after) {
+            return true;
+        }
+        rest = after;
+    }
+    // ASCII case folding preserves byte offsets. Keep case for sentence breaks.
+    let original = &text[text.len() - domain.len()..];
+    domain.contains('点')
+        || original
+            .match_indices(['.', '．', '。'])
+            .any(|(index, dot)| is_domain_point(&original[..index], &original[index + dot.len()..]))
 }
 
 fn normalize_voice_text(text: &str) -> String {
@@ -362,6 +399,41 @@ mod tests {
             "Version 1.2 arrives at noon.",
             "Meet me at noon. Bring lunch.",
             "Look at the dotted line.",
+        ] {
+            assert!(PrivacyPolicy::allows_voice_audio(text));
+        }
+    }
+
+    #[test]
+    fn spaced_domain_separators_are_rejected_for_voice_only() {
+        for text in [
+            "alice at example .com",
+            "alice at example. com",
+            "alice at example. Com",
+            "alice at example . com",
+            "alice a t example ． org",
+            "alice at example 。net",
+            "alice at example d o t com",
+            "Look at 1 dot 2, contact alice at example dot com",
+        ] {
+            assert!(!PrivacyPolicy::allows_voice_audio(text));
+            assert_eq!(PrivacyPolicy::sanitize_for_cloud(text), text);
+        }
+    }
+
+    #[test]
+    fn prices_and_versions_are_not_spoken_domains() {
+        for text in [
+            "I bought a T-shirt for $19.99.",
+            "I bought a T-shirt from shop.example.",
+            "I bought a T‑shirt from shop.example.",
+            "Meet at 1.30 today.",
+            "Look at version 1.2.3 today.",
+            "Look at version 1 dot 2 dot 3 today.",
+            "Look at the price: 19 d ot 99.",
+            "Look at the price: $19 . 99.",
+            "Look at the price: $19.99.",
+            "Look at the dotless line.",
         ] {
             assert!(PrivacyPolicy::allows_voice_audio(text));
         }

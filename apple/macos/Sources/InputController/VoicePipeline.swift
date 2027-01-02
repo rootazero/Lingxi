@@ -481,24 +481,7 @@ final class VoiceProviderFactory {
     }
 
     nonisolated static func allowsVoiceAudio(_ text: String) -> Bool {
-        guard RustVoiceBridge.allowsVoiceAudio(text) else { return false }
-        var normalized = ""
-        for character in text.lowercased() where character.isLetter || character.isNumber {
-            switch character {
-            case "幺": normalized += "1"
-            case "洞": normalized += "0"
-            case "两", "兩": normalized += "2"
-            default:
-                if let value = character.wholeNumberValue, (0...9).contains(value) { normalized += String(value) }
-                else { normalized.append(character) }
-            }
-        }
-        for (digit, word) in ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"].enumerated() {
-            normalized = normalized.replacingOccurrences(of: word, with: String(digit))
-        }
-        normalized = normalized.replacingOccurrences(of: "oh", with: "0")
-        // Keep original keywords such as “one-time code” alongside the normalized digits.
-        return InputPrivacyPolicy.sensitiveKinds(in: text + "\n" + normalized).isEmpty
+        RustVoiceBridge.allowsVoiceAudio(text) && !InputPrivacyPolicy.containsSensitiveVoiceInput(text)
     }
 
     func makeProvider(for plan: VoiceRecognitionPlan) throws -> any SpeechProvider {

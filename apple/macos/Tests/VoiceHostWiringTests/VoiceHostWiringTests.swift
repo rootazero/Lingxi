@@ -1035,8 +1035,12 @@ extension VoiceHostWiringTests {
         @Test func inFlightDeadlineCancelsAndIgnoresLateFinal() async throws { try await exercise("timeout") }
         @Test(arguments: ["secureCapture", "secureUpload"])
         func transientSecureInputCancelsTake(_ change: String) async throws { try await exercise(change) }
-        @Test(arguments: ["code", "spoken", "password", "english", "mixed"])
+        @Test(arguments: ["code", "spoken", "password", "english", "mixed", "duration", "twoCodes",
+                          "splitDigits", "punctuation", "groups", "noPeriod", "splitPassword", "splitKey",
+                          "splitPrefix", "mixedKey", "splitOTP", "adjacentOTP", "adjacentPrefix", "adjacentCode"])
         func sensitiveAudioNeverUploads(_ change: String) async throws { try await exercise(change) }
+        @Test(arguments: ["bill", "price", "version", "short", "ordinary", "meeting", "phone", "words", "road", "year", "spokenPrice"])
+        func ordinaryAudioUploadsOnce(_ change: String) async throws { try await exercise(change) }
         @Test func revokeBetweenCheckAndSend() async throws {
             for change in ["revoke", "address", "cancel", "focus", "secure", "stale", "deadline", "publish", "inFlight"] {
                 try await exercise(change)
@@ -1089,7 +1093,23 @@ extension VoiceHostWiringTests {
             let bytesForTranscription = Mutex(0)
             let sensitive = ["private": "12345678901", "code": "验证码是 123456", "spoken": "验证码是幺二三四五六",
                              "password": "口令是蓝色", "english": "verification code one two three four",
-                             "mixed": "one-time code one, two 三 four"]
+                             "mixed": "one-time code one, two 三 four",
+                             "duration": "Verification code one two three four five six. 120 seconds remaining.",
+                             "twoCodes": "校验码一二三四五。六七八九零，勿泄露。",
+                             "splitDigits": "Security code o ne tw o 三 f our fiv e six! 120 seconds.",
+                             "punctuation": "验证码幺、二，three-４ 五 六。120 秒有效。",
+                             "noPeriod": "OTP one two three four five six 120 seconds left.",
+                             "groups": "OTP: one two three, four five six, 120 seconds left.",
+                             "splitPassword": "口 令是蓝色", "splitKey": "my api key is here",
+                             "splitPrefix": "A K I A example", "mixedKey": "我的api key在这里",
+                             "splitOTP": "O T P o ne two three four", "adjacentOTP": "O T P1234",
+                             "adjacentPrefix": "A K I A1234", "adjacentCode": "Verification codeone two three four"]
+            let ordinary = ["bill": "I paid a bill.", "price": "I bought a T-shirt for $19.99.",
+                            "version": "Look at version 1.2.3 today.", "short": "OTP expires in 120 seconds.",
+                            "ordinary": "Someone brought eight books to the office.", "meeting": "Meet me at noon. Bring lunch.",
+                            "phone": "Verification code on phone 120 seconds later.", "words": "We bypass words.",
+                            "road": "We took a road trip.", "year": "I ate a hot potato in 2024.",
+                            "spokenPrice": "Look at the price: 19 dot 99."]
             let prepare: @MainActor @Sendable () throws -> Void = {
                 if change == "prepare" {
                     var stale = try store.load()
@@ -1120,7 +1140,7 @@ extension VoiceHostWiringTests {
             let host = VoiceHost(bridge: try RustVoiceBridge(), capture: capture, providerFactory: { plan in
                 let provider = try factory.makeProvider(for: plan)
                 try #require(provider is CloudSpeechProvider)
-                let checker = WiringChecker(text: sensitive[change] ?? "本机检查", onPrepare: prepare)
+                let checker = WiringChecker(text: sensitive[change] ?? ordinary[change] ?? "本机检查", onPrepare: prepare)
                 return CloudSpeechProvider(router: apple, backend: checker, allowsVoiceAudio: VoiceProviderFactory.allowsVoiceAudio,
                                            onWarning: { _ in }) { audio, take in
                     bytesForTranscription.withLock { $0 += audio.wav.count }
@@ -1182,7 +1202,7 @@ extension VoiceHostWiringTests {
             if sensitive[change] != nil { #expect(bytesForTranscription.withLock { $0 } == 0) }
             let refinementCount = refinement.startCount
             let commits = output.texts
-            if change == "authorized" || change == "replace" {
+            if change == "authorized" || change == "replace" || ordinary[change] != nil {
                 #expect(bytesForTranscription.withLock { $0 } > 0)
                 #expect(uploadCount == (change == "replace" ? 2 : 1) && refinementCount == 0)
                 #expect(commits == ["测试终稿"])

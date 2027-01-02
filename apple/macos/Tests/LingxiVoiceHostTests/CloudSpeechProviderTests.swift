@@ -194,6 +194,15 @@ private final class Fixture: Sendable {
         #expect(ordinary.recording.sent.withLock { $0.count == 1 })
     }
 
+    @Test func domainSplitAtDotNeverSends() async throws {
+        for (middle, end) in [("at example", ".com"), ("at example.", "org"), ("at example", " . net"),
+                              ("a t example", "．com"), ("at example", "。 org"), ("at example d", "ot com")] {
+            let fixture = Fixture([result("alice", end: 3_000), result(middle, start: 3_000, end: 6_000),
+                                   result(end, start: 6_000)])
+            try await fixture.requireRejection(fixture.run([sound()]))
+        }
+    }
+
     @Test func mixedSpokenAddressesNeverSend() async throws {
         for transcript in [[result("alice at example.com")],
                            [result("alice", end: 3_000), result("at example d", start: 3_000, end: 6_000),

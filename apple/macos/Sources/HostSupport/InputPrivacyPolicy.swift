@@ -262,3 +262,87 @@ public enum InputPrivacyPolicy {
         return sum % 10 == 0
     }
 }
+
+extension InputPrivacyPolicy {
+    /// Cloud ASR may split a spoken keyword or digit across final segments.
+    public static func containsSensitiveVoiceInput(_ text: String) -> Bool {
+        guard sensitiveKinds(in: text).isEmpty else { return true }
+        let lower = text.lowercased()
+        let compact = lower.filter { $0.isLetter || $0.isNumber }
+        let words = lower.split { !$0.isASCII || (!$0.isLetter && !$0.isNumber) }
+        if containsSpokenKeyword(spokenCredentials, words: words, compact: compact) { return true }
+        guard otpKeywords.contains(where: { lower.contains($0) }) ||
+              containsSpokenKeyword(spokenCodeKeywords, words: words, compact: compact) else { return false }
+        return containsSpokenCode(lower)
+    }
+
+    private static let spokenCredentials = (tokenKeywords + tokenPrefixes).filter { $0.allSatisfy(\.isLetter) }
+    private static let spokenCodeKeywords = otpKeywords.map { $0.filter { $0.isLetter || $0.isNumber } }
+
+    private static func containsSpokenKeyword(_ keywords: [String], words: [Substring], compact: String) -> Bool {
+        // Chinese keywords can occur inside continuous text. English fragments must
+        // match whole words, so “paid a” and “a road” cannot create key prefixes.
+        for keyword in keywords where compact.contains(keyword) {
+            if !keyword.allSatisfy(\.isASCII) { return true }
+            for start in words.indices where keyword.hasPrefix(words[start]) {
+                var rest = keyword[...]
+                for word in words[start...] {
+                    if word.hasPrefix(rest) {
+                        let suffix = word.dropFirst(rest.count)
+                        if suffix.isEmpty || suffix.first?.isNumber == true { return true }
+                    }
+                    guard rest.hasPrefix(word) else { break }
+                    rest = rest.dropFirst(word.count)
+                }
+            }
+        }
+        return false
+    }
+
+    private static let digitWords = ["zero", "oh", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+
+    private static func containsSpokenCode(_ text: String) -> Bool {
+        // Keep both counts: pauses may separate digits within one code, two codes,
+        // or a code and its duration. Only consecutive digit words can join.
+        var letters: [Character] = []
+        var starts = Set<Int>()
+        var pauses = Set<Int>()
+        for character in text {
+            if character.isLetter || character.isNumber {
+                letters.append(character)
+            } else {
+                starts.insert(letters.count)
+                if !character.isWhitespace && character != "-" { pauses.insert(letters.count) }
+            }
+        }
+        var remaining = letters[...]
+        var count = 0
+        var group = 0
+        func isCode() -> Bool { (4...8).contains(count) || (4...8).contains(group) }
+        while let character = remaining.first {
+            let index = remaining.startIndex
+            let startsWord = index == 0 || starts.contains(index) || !letters[index - 1].isASCII
+            if pauses.contains(index) || (startsWord && character.isNumber && character.isASCII) {
+                if isCode() { return true }
+                group = 0
+            }
+            if "幺洞两兩".contains(character) || character.wholeNumberValue.map({ (0...9).contains($0) }) == true {
+                remaining = remaining.dropFirst()
+            } else if let word = digitWords.first(where: { remaining.starts(with: $0) }),
+                      startsWord || count > 0 || spokenCodeKeywords.contains(where: {
+                          letters[..<index].suffix($0.count).elementsEqual($0)
+                      }) {
+                remaining = remaining.dropFirst(word.count)
+            } else {
+                if isCode() { return true }
+                count = 0
+                group = 0
+                remaining = remaining.dropFirst()
+                continue
+            }
+            count += 1
+            group += 1
+        }
+        return isCode()
+    }
+}

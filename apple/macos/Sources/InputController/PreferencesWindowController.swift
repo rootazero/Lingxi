@@ -2853,6 +2853,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     public func showWindow() {
         readStoredValue()
         refreshVoiceControls()
+        if selectedCategory == .voice { reloadVoiceModels() }
         guard presentation == .normal else { return }
         
         // 保存原始策略并提升为 .regular 以允许窗口接受键盘焦点和粘贴

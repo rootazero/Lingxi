@@ -74,7 +74,11 @@ impl PrivacyPolicy {
         {
             return false;
         }
-        let normalized = normalize_voice_text(text);
+        let lower = text.to_ascii_lowercase();
+        if contains_spoken_email(&lower) {
+            return false;
+        }
+        let normalized = normalize_voice_text(&lower);
         !normalized.contains('@')
             && sanitize_for_cloud(&normalized) == normalized
             && !contains_voice_number(&normalized)
@@ -148,40 +152,54 @@ fn contains_voice_number(normalized: &str) -> bool {
     false
 }
 
+// A final segment can split a spoken separator into several tokens. Accept
+// adjacent pieces of the separator, but never a substring of an ordinary word.
+fn after_spoken_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    let mut remaining = word;
+    let mut offset = 0;
+    for token in text.split_inclusive(|c: char| !c.is_ascii_alphabetic()) {
+        let letters = token.trim_end_matches(|c: char| !c.is_ascii_alphabetic());
+        remaining = remaining
+            .strip_prefix(letters)
+            .or_else(|| word.strip_prefix(letters))
+            .unwrap_or(word);
+        if remaining.is_empty() {
+            return Some(&text[offset + letters.len()..]);
+        }
+        offset += token.len();
+    }
+    None
+}
+
+fn contains_spoken_email(lower: &str) -> bool {
+    let Some(domain) = after_spoken_word(lower, "at") else {
+        return false;
+    };
+    after_spoken_word(domain, "dot").is_some()
+        || domain.contains('点')
+        || domain.match_indices(['.', '．', '。']).any(|(index, dot)| {
+            domain[..index].ends_with(char::is_alphanumeric)
+                && domain[index + dot.len()..].starts_with(char::is_alphanumeric)
+        })
+}
+
 fn normalize_voice_text(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
-    let lower = text.to_ascii_lowercase();
-    // Preserve literal domain separators before punctuation is removed. A sentence-final
-    // period alone ("Meet me at noon.") is not evidence of a spoken address.
-    let spoken_mail = lower.contains(" dot ")
-        || lower.contains('点')
-        || lower.match_indices(['.', '．', '。']).any(|(index, dot)| {
-            lower[..index].ends_with(char::is_alphanumeric)
-                && lower[index + dot.len()..].starts_with(char::is_alphanumeric)
-        });
-    for word in lower.split_inclusive(|c: char| !c.is_ascii_alphabetic()) {
-        let letters = word.trim_end_matches(|c: char| !c.is_ascii_alphabetic());
-        output.push_str(if letters == "at" && spoken_mail {
-            "@"
-        } else {
-            letters
-        });
-        if let Some(c) = word.chars().last().filter(|c| !c.is_ascii_alphabetic()) {
-            match c {
-                '零' | '〇' | '洞' => output.push('0'),
-                '一' | '幺' | '壹' => output.push('1'),
-                '二' | '两' | '兩' | '贰' => output.push('2'),
-                '三' | '叁' => output.push('3'),
-                '四' | '肆' => output.push('4'),
-                '五' | '伍' => output.push('5'),
-                '六' | '陆' => output.push('6'),
-                '七' | '柒' => output.push('7'),
-                '八' | '捌' => output.push('8'),
-                '九' | '玖' => output.push('9'),
-                '０'..='９' => output.push(char::from(b'0' + (c as u32 - '０' as u32) as u8)),
-                _ if c.is_alphanumeric() => output.push(c),
-                _ => {}
-            }
+    for c in text.chars() {
+        match c {
+            '零' | '〇' | '洞' => output.push('0'),
+            '一' | '幺' | '壹' => output.push('1'),
+            '二' | '两' | '兩' | '贰' => output.push('2'),
+            '三' | '叁' => output.push('3'),
+            '四' | '肆' => output.push('4'),
+            '五' | '伍' => output.push('5'),
+            '六' | '陆' => output.push('6'),
+            '七' | '柒' => output.push('7'),
+            '八' | '捌' => output.push('8'),
+            '九' | '玖' => output.push('9'),
+            '０'..='９' => output.push(char::from(b'0' + (c as u32 - '０' as u32) as u8)),
+            _ if c.is_alphanumeric() => output.push(c),
+            _ => {}
         }
     }
     output.replace("艾特", "@")
@@ -339,8 +357,21 @@ mod tests {
     }
 
     #[test]
+    fn earlier_version_number_is_not_a_spoken_domain() {
+        for text in [
+            "Version 1.2 arrives at noon.",
+            "Meet me at noon. Bring lunch.",
+            "Look at the dotted line.",
+        ] {
+            assert!(PrivacyPolicy::allows_voice_audio(text));
+        }
+    }
+
+    #[test]
     fn mixed_spoken_email_is_rejected_for_voice_only() {
         for text in [
+            "alice a t example dot com",
+            "alice at example d ot com",
             "alice at example.com",
             "Alice AT mail.example.org",
             "alice at example．com",

@@ -2541,7 +2541,10 @@ public final class InputController: IMKInputController {
             }
         }
         let probe = Self.inputRouteProbeEnabled && event.type == .keyDown
-        let secure = probe && secureInputProvider()
+        let pipeline = voicePipeline
+        let checksVoice = event.type == .keyDown && MainActor.assumeIsolated { pipeline?.host.currentTake != nil }
+        let secure = (probe || checksVoice) && secureInputProvider()
+        if checksVoice && secure { MainActor.assumeIsolated { pipeline?.invalidateSecureTake() } }
         if probe, secure != inputRouteProbeWasSecure {
             inputRouteProbeWasSecure = secure
             Self.inputRouteProbeLog.notice("secure-input=\(secure, privacy: .public)")
@@ -3657,6 +3660,7 @@ public final class InputController: IMKInputController {
         nonisolated(unsafe) let controller = self
         MainActor.assumeIsolated {
             if secureChanged {
+                if secure { controller.voicePipeline?.invalidateSecureTake() }
                 trackB.secureChanged(secure)
                 controller.refreshCloudPolicy()
             }

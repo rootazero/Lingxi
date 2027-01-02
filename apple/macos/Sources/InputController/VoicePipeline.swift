@@ -187,10 +187,11 @@ public final class VoicePipeline: NSObject {
             overlay.show()
             return
         }
+        let previousTake = host.currentTake
         let saved = Self.loadSettings(from: settingsStore)
         if saved != host.settings { applySavedSettings(saved, refreshRoute: false) }
         refreshRefinementRoute()
-        guard host.settings.enabled else { return }
+        guard host.settings.enabled, host.currentTake == previousTake else { return }
         let anchor = targetAdapter.currentOverlayAnchor()
         overlay.updateModelStatus(.ready)
         overlay.start(anchor: anchor, replacingCurrentTake: replacingCurrentTake)
@@ -245,6 +246,12 @@ public final class VoicePipeline: NSObject {
         refreshRefinementRoute(loadPolicy: false)
     }
 
+    func invalidateSecureTake() {
+        guard host.currentTake != nil else { return }
+        refinementRouter?.suspendCloud()
+        host.cancel()
+    }
+
     public func setHotkeyRecording(_ recording: Bool) {
         isRecordingHotkey = recording
         if !recording { hotkeyMonitor?.stop() }
@@ -259,6 +266,10 @@ public final class VoicePipeline: NSObject {
     /// The global tap needs an Accessibility grant that ad-hoc rebuilds silently invalidate;
     /// IMK events need no grant. When the tap runs it already owns the key, so skip here.
     public func handleInputMethodModifierFlags(_ flags: UInt) {
+        if host.currentTake != nil, targetAdapter.isSecureInputEnabled() {
+            invalidateSecureTake()
+            return
+        }
         guard let hotkeyMonitor, isActivated, !isRecordingHotkey, host.settings.enabled,
               host.settings.hotkey == .functionGlobe else { return }
         switch hotkeyMonitor.status {
@@ -360,7 +371,7 @@ public final class VoicePipeline: NSObject {
             let settings = routeStore.load()
             routeProvider = settings.provider
             routeAIEnabled = settings.aiMasterEnabled && (settings.provider == .local || settings.l2Enabled)
-            routeConfigurationRevision = max(routeConfigurationRevision &+ 1, settings.behaviorRevision)
+            routeConfigurationRevision = max(routeConfigurationRevision, settings.behaviorRevision)
         }
         host.configurationRevision = routeConfigurationRevision
         guard let router = refinementRouter else { return }
@@ -404,18 +415,18 @@ public final class VoicePipeline: NSObject {
                 cloudModel: model,
                 voiceConsent: saved?.voiceCloudConsent,
                 savedGate: { [weak self, routeProvider] in
-                    if routeProvider == .local {
-                        guard let current = routeStore.savedConfiguration() else { return false }
-                        return current.aiEnabled && current.provider == .local
-                    }
-                    guard let self, let store, let saved,
+                    let configuration = routeProvider == .local ? routeStore.savedConfiguration() : try? store?.loadIfPresent()
+                    guard let self, let current = configuration, current.aiEnabled, current.provider == routeProvider,
+                          InputPrivacyPolicy.evaluate(bundleID: self.targetAdapter.currentBundleID,
+                                                      isSecure: self.targetAdapter.isSecureInputEnabled(),
+                                                      context: nil, configuration: current).aiAllowed else { return false }
+                    if routeProvider == .local { return true }
+                    guard let store, let saved,
                           !store.cloudSuspended,
                           let voice = try? self.settingsStore.load(), voice.enabled,
                           VoiceRecognitionPlan(settings: voice, revision: plan.revision) == plan, plan.refinementEnabled,
-                          !self.targetAdapter.isSecureInputEnabled(),
                           self.targetAdapter.currentTarget() == self.refinementRouter?.routeState.target,
-                          let current = try? store.load(), current.aiEnabled, current.l2Enabled,
-                          current.provider == .cloud, !current.privacyMode, current.behaviorRevision == saved.behaviorRevision,
+                          current.l2Enabled, current.behaviorRevision == saved.behaviorRevision,
                           current.cloudEndpoint == endpoint, current.cloudModel == model,
                           current.cloudApiKey == saved.cloudApiKey, !(current.cloudApiKey ?? "").isEmpty,
                           current.voiceCloudConsent == saved.voiceCloudConsent else { return false }
@@ -469,6 +480,27 @@ final class VoiceProviderFactory {
         self.configuration = configuration
     }
 
+    nonisolated static func allowsVoiceAudio(_ text: String) -> Bool {
+        guard RustVoiceBridge.allowsVoiceAudio(text) else { return false }
+        var normalized = ""
+        for character in text.lowercased() where character.isLetter || character.isNumber {
+            switch character {
+            case "幺": normalized += "1"
+            case "洞": normalized += "0"
+            case "两", "兩": normalized += "2"
+            default:
+                if let value = character.wholeNumberValue, (0...9).contains(value) { normalized += String(value) }
+                else { normalized.append(character) }
+            }
+        }
+        for (digit, word) in ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"].enumerated() {
+            normalized = normalized.replacingOccurrences(of: word, with: String(digit))
+        }
+        normalized = normalized.replacingOccurrences(of: "oh", with: "0")
+        // Keep original keywords such as “one-time code” alongside the normalized digits.
+        return InputPrivacyPolicy.sensitiveKinds(in: text + "\n" + normalized).isEmpty
+    }
+
     func makeProvider(for plan: VoiceRecognitionPlan) throws -> any SpeechProvider {
         switch plan.mode {
         case .system:
@@ -482,7 +514,7 @@ final class VoiceProviderFactory {
                   (try? pipeline?.asrAdmission?.validate(take: take, revision: plan.revision)) != nil else {
                 throw SpeechFailure.recognition(reason: "audio_authorization")
             }
-            return CloudSpeechProvider(allowsVoiceAudio: RustVoiceBridge.allowsVoiceAudio, onWarning: { [weak self] take in
+            return CloudSpeechProvider(allowsVoiceAudio: Self.allowsVoiceAudio, onWarning: { [weak self] take in
                 Task { @MainActor in
                     guard let pipeline = self?.pipeline, pipeline.host.currentTake == take,
                           case .capturing = pipeline.host.state else { return }

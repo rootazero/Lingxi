@@ -196,13 +196,17 @@ private final class Fixture: Sendable {
 
     @Test func mixedSpokenAddressesNeverSend() async throws {
         for transcript in [[result("alice at example.com")],
+                           [result("alice", end: 3_000), result("at example d", start: 3_000, end: 6_000),
+                            result("ot com", start: 6_000)],
                            [result("alice", end: 5_000), result("AT mail.example.org", start: 5_000)]] {
             let fixture = Fixture(transcript)
             try await fixture.requireRejection(fixture.run([sound()]))
         }
-        let positive = Fixture([result("Meet me at noon.")])
-        _ = try await positive.run([sound()])
-        #expect(positive.recording.sent.withLock { $0.count == 1 })
+        for ordinary in ["Meet me at noon.", "Version 1.2 arrives at noon."] {
+            let positive = Fixture([result(ordinary)])
+            _ = try await positive.run([sound()])
+            #expect(positive.recording.sent.withLock { $0.count == 1 })
+        }
     }
 
     @Test func microsecondGapsCannotHideSamples() async throws {
@@ -324,9 +328,13 @@ extension CloudSpeechProviderTests {
         }
         input.continuation.finish()
         await provider.stop(take: take)
-        let count = await events.reduce(0) { count, event in
-            if case .final(take, "service") = event { return count + 1 }
-            return count
+        var count = 0
+        for await event in events {
+            count += 1
+            guard case .final(take, "service") = event else {
+                Issue.record("Unexpected event in service replay")
+                continue
+            }
         }
         #expect(count == 1)
         #expect(recording.sent.withLock { $0.count == 1 })

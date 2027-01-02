@@ -198,7 +198,8 @@ struct LocalModelSpeechProviderTests {
 
     @Test func languageAndCorruptModelFailPreparation() async throws {
         let fixture = try HelperFixture("ok")
-        try #require(FileManager.default.isExecutableFile(atPath: realHelper.path))
+        try #require(FileManager.default.isExecutableFile(atPath: realHelper.path),
+                     "Run bash apple/macos/Scripts/build-voice-helper.sh before standalone Swift tests")
         let provider = LocalModelSpeechProvider(helperURL: realHelper, modelDirectory: fixture.directory)
         for language in ["fr-FR", "zh-CN"] {
             await #expect(throws: SpeechFailure.modelUnavailable) { _ = try await provider.prepare(locale: Locale(identifier: language)) }

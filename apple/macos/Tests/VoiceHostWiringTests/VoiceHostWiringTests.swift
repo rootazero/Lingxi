@@ -168,7 +168,8 @@ final class WiringTextInput: NSObject, IMKTextInput {
     func overrideKeyboard(withKeyboardNamed keyboardUniqueName: String!) {}
     func selectMode(_ modeIdentifier: String!) {}
     func supportsUnicode() -> Bool { true }
-    func bundleIdentifier() -> String! { "com.lingxi.inputmethod.test" }
+    var bundleID: String? = "com.lingxi.inputmethod.test"
+    func bundleIdentifier() -> String! { bundleID }
     func windowLevel() -> CGWindowLevel { 0 }
     func supportsProperty(_ property: TSMDocumentPropertyTag) -> Bool { false }
     func uniqueClientIdentifierString() -> String! { "wiring-client" }
@@ -815,6 +816,7 @@ private final class WiringASRProtocol: URLProtocol {
     struct State: Sendable {
         var uploads = 0
         var hold = false
+        var replyOnCancel = false
         var cancelled = false
     }
     static let state = Mutex(State())
@@ -823,12 +825,18 @@ private final class WiringASRProtocol: URLProtocol {
     override func startLoading() {
         let hold = Self.state.withLock { $0.uploads += 1; return $0.hold }
         guard !hold else { return }
+        reply()
+    }
+    private func reply() {
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(#"{"text":"测试终稿"}"#.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
-    override func stopLoading() { Self.state.withLock { $0.cancelled = true } }
+    override func stopLoading() {
+        if Self.state.withLock({ $0.replyOnCancel }) { reply() }
+        Self.state.withLock { $0.cancelled = true }
+    }
 }
 
 private final class WiringASRCapture: AudioCapturing, Sendable {
@@ -872,7 +880,12 @@ private actor WiringChecker: SpeechRecognitionBackend, SpeechRecognitionSession 
 private final class WiringASRClock: VoiceClock, Sendable {
     let time = Mutex<UInt64>(100)
     var nowMilliseconds: UInt64 { time.withLock { $0 } }
-    func sleep(milliseconds: UInt64) async { try? await Task.sleep(for: .seconds(30)) }
+    func sleep(milliseconds: UInt64) async {
+        let deadline = nowMilliseconds + milliseconds
+        while !Task.isCancelled && nowMilliseconds < deadline {
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+    }
 }
 
 private actor WiringTierRefiner: VoiceRefining {
@@ -942,6 +955,51 @@ extension VoiceHostWiringTests {
         #expect(output.texts == ["测试原文"])
     }
 
+    @Test(arguments: [VoiceRecognitionMode.system, .localModel], ["unknown", "disabled", "during", "allowed"])
+    func cloudRefinementChecksLiveClient(_ mode: VoiceRecognitionMode, _ scenario: String) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
+        var saved = LingxiConfiguration.default
+        saved.aiEnabled = true
+        saved.l2Enabled = true
+        saved.provider = .cloud
+        saved.aiDisabledBundleIDs = ["com.lingxi.blocked"]
+        try saved.updateCloud(endpoint: "https://audio.example/v1", model: "text", key: .set("test"))
+        saved.voiceCloudConsent = .init(origin: "https://audio.example", target: "https://audio.example/v1/chat/completions", policyRevision: 1, granted: true)
+        try store.save(saved)
+        let client = WiringTextInput()
+        if scenario == "unknown" { client.bundleID = nil }
+        if scenario == "disabled" { client.bundleID = "com.lingxi.blocked" }
+        let transport = FakeCloudTransport()
+        let router = VoiceRefinementRouter(local: WiringRouteRefiner(), cloudTransport: transport)
+        let adapter = VoicePipelineTargetAdapter(secureInputProvider: { false })
+        adapter.activate(client: client)
+        let environment = WiringEnvironment(target: try #require(adapter.currentTarget()))
+        let output = WiringOutput()
+        let settings = VoiceSettings(selectedLocaleIdentifier: "zh-CN", refinementEnabled: true,
+            recognitionMode: mode, localModelRefinementEnabled: true, localModelDirectory: directory)
+        let voice = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice.json"))
+        try voice.save(settings)
+        let host = VoiceHost(bridge: try RustVoiceBridge(), capture: WiringCapture(),
+            providerFactory: { _ in WiringProvider(finalOnStop: "测试原文") }, environment: environment,
+            output: output, clock: WiringReplayClock(), refiner: router, settings: settings)
+        let pipeline = VoicePipeline(host: host, settingsStore: voice, targetAdapter: adapter,
+            refinementRouter: router, cloudSettingsStore: CloudAISettingsStore(configStore: store),
+            routeSettingsStore: L2SettingsStore(configStore: store), overlayPresentation: .headless)
+        defer { pipeline.cancel() }
+        pipeline.start()
+        router.replaceCloudTransport(transport)
+        try await waitForWiring { host.state == .capturing(preview: "") }
+        pipeline.stop()
+        try await waitForWiring { host.currentTake == nil || transport.task != nil }
+        #expect(transport.startCount == (["allowed", "during"].contains(scenario) ? 1 : 0))
+        if scenario == "during" { client.bundleID = "com.lingxi.blocked" }
+        if transport.task != nil { transport.complete(.success("测试原文。")) }
+        try await waitForWiring { host.currentTake == nil }
+        #expect(output.texts == [scenario == "allowed" ? "测试原文。" : "测试原文"])
+    }
+
     @Test func systemAndLocalModelUseOnlyTheirOwnRefinementPreference() async throws {
         for mode in [VoiceRecognitionMode.system, .localModel] {
             for enabled in [false, true] {
@@ -973,6 +1031,12 @@ extension VoiceHostWiringTests {
     @Suite(.serialized) @MainActor
     struct CloudRoute {
         @Test func authorizedAudioProducesExactlyOneFinal() async throws { try await exercise("authorized") }
+        @Test func secondCloudReleaseStopsReplacement() async throws { try await exercise("replace") }
+        @Test func inFlightDeadlineCancelsAndIgnoresLateFinal() async throws { try await exercise("timeout") }
+        @Test(arguments: ["secureCapture", "secureUpload"])
+        func transientSecureInputCancelsTake(_ change: String) async throws { try await exercise(change) }
+        @Test(arguments: ["code", "spoken", "password", "english", "mixed"])
+        func sensitiveAudioNeverUploads(_ change: String) async throws { try await exercise(change) }
         @Test func revokeBetweenCheckAndSend() async throws {
             for change in ["revoke", "address", "cancel", "focus", "secure", "stale", "deadline", "publish", "inFlight"] {
                 try await exercise(change)
@@ -998,7 +1062,12 @@ extension VoiceHostWiringTests {
             if change != "textOnly" { try saved.voiceASR?.setConsent(granted: true) }
             try store.save(saved)
             let confirmed = try #require(saved.voiceASR)
-            let settings = VoiceSettings(selectedLocaleIdentifier: "zh-CN", refinementEnabled: true,
+            let hotkey = VoiceHotkey(keyCode: 40, modifiers: 1 << 20)
+            let driver = FakeVoiceHotkeyEventTapDriver()
+            let monitor = VoiceHotkeyMonitor(hotkey: hotkey, driver: driver)
+            let press = VoiceHotkeyMonitorEvent.keyDown(keyCode: 40, modifiers: 1 << 20)
+            let release = VoiceHotkeyMonitorEvent.keyUp(keyCode: 40, modifiers: 1 << 20)
+            let settings = VoiceSettings(selectedLocaleIdentifier: "zh-CN", refinementEnabled: true, hotkey: hotkey,
                                          recognitionMode: .cloud, localModelRefinementEnabled: true)
             let voice = VoiceSettingsStore(fileURL: dir.appendingPathComponent("voice.json"))
             try voice.save(settings)
@@ -1014,9 +1083,14 @@ extension VoiceHostWiringTests {
             let router = VoiceRefinementRouter(local: WiringRouteRefiner(), cloudTransport: refinement)
             let config = URLSessionConfiguration.ephemeral
             config.protocolClasses = [WiringASRProtocol.self]
-            WiringASRProtocol.state.withLock { $0 = .init(hold: change == "inFlight") }
+            let hold = ["inFlight", "timeout", "secureUpload", "replace"].contains(change)
+            WiringASRProtocol.state.withLock { $0 = .init(hold: hold, replyOnCancel: change == "timeout") }
             let factory = VoiceProviderFactory(capture: capture, modelController: SpeechModelController(), configuration: config)
-            let checker = WiringChecker(text: change == "private" ? "12345678901" : "本机检查") {
+            let bytesForTranscription = Mutex(0)
+            let sensitive = ["private": "12345678901", "code": "验证码是 123456", "spoken": "验证码是幺二三四五六",
+                             "password": "口令是蓝色", "english": "verification code one two three four",
+                             "mixed": "one-time code one, two 三 four"]
+            let prepare: @MainActor @Sendable () throws -> Void = {
                 if change == "prepare" {
                     var stale = try store.load()
                     stale.aiEnabled = false
@@ -1046,21 +1120,32 @@ extension VoiceHostWiringTests {
             let host = VoiceHost(bridge: try RustVoiceBridge(), capture: capture, providerFactory: { plan in
                 let provider = try factory.makeProvider(for: plan)
                 try #require(provider is CloudSpeechProvider)
-                return CloudSpeechProvider(router: apple, backend: checker, allowsVoiceAudio: RustVoiceBridge.allowsVoiceAudio,
+                let checker = WiringChecker(text: sensitive[change] ?? "本机检查", onPrepare: prepare)
+                return CloudSpeechProvider(router: apple, backend: checker, allowsVoiceAudio: VoiceProviderFactory.allowsVoiceAudio,
                                            onWarning: { _ in }) { audio, take in
+                    bytesForTranscription.withLock { $0 += audio.wav.count }
                     try await veto()
                     return try await factory.transcribe(audio, take: take, plan: plan)
                 }
             }, environment: WiringEnvironment(), output: output, clock: clock, refiner: router, settings: settings)
             let pipeline = VoicePipeline(host: host, settingsStore: voice, targetAdapter: adapter,
                 refinementRouter: router, cloudSettingsStore: CloudAISettingsStore(configStore: store),
-                routeSettingsStore: L2SettingsStore(configStore: store), overlayPresentation: .headless)
+                routeSettingsStore: L2SettingsStore(configStore: store), overlayPresentation: .headless, hotkeyMonitor: monitor)
             factory.pipeline = pipeline
-            defer { pipeline.cancel() }
+            defer { pipeline.deactivate() }
+            func pulseSecureInput() {
+                secure.withLock { $0 = true }
+                pipeline.handleInputMethodModifierFlags(0)
+                secure.withLock { $0 = false }
+                #expect(host.currentTake == nil)
+            }
             _ = host.addStateObserver { state in
                 if case .publishing = state, change == "publish" { clock.time.withLock { $0 = 20_100 } }
             }
-            pipeline.start()
+            if change == "replace" {
+                pipeline.activate(client: WiringTextInput())
+                #expect(driver.send(press))
+            } else { pipeline.start() }
             router.replaceCloudTransport(refinement)
             let tests = VoiceHostWiringTests()
             try await tests.waitForWiring {
@@ -1070,23 +1155,39 @@ extension VoiceHostWiringTests {
             let noCapture = ["textOnly", "local", "prepare"].contains(change)
             #expect(capture.starts.withLock { $0 } == (noCapture ? 0 : 1), "\(change)")
             if !noCapture {
-                pipeline.stop()
-                pipeline.stop()
-                if change == "inFlight" {
+                if change == "secureCapture" { pulseSecureInput() }
+                if change == "replace" { #expect(driver.send(release)) }
+                else {
+                    pipeline.stop()
+                    pipeline.stop()
+                }
+                if hold {
                     try await tests.waitForWiring { WiringASRProtocol.state.withLock { $0.uploads == 1 } }
-                    try editor.saveVoiceASRConsent(confirmed: confirmed, granted: false)
+                    switch change {
+                    case "replace":
+                        WiringASRProtocol.state.withLock { $0.hold = false }
+                        #expect(driver.send(press))
+                        try await tests.waitForWiring { host.state == .capturing(preview: "") }
+                        #expect(driver.send(release))
+                        #expect(host.state == .finalizing(preview: ""))
+                    case "timeout": clock.time.withLock { $0 = 20_100 }
+                    case "secureUpload": pulseSecureInput()
+                    default: try editor.saveVoiceASRConsent(confirmed: confirmed, granted: false)
+                    }
                     try await tests.waitForWiring { WiringASRProtocol.state.withLock { $0.cancelled } }
                 }
             }
             try await tests.waitForWiring { host.currentTake == nil }
             let uploadCount = WiringASRProtocol.state.withLock { $0.uploads }
+            if sensitive[change] != nil { #expect(bytesForTranscription.withLock { $0 } == 0) }
             let refinementCount = refinement.startCount
             let commits = output.texts
-            if change == "authorized" {
-                #expect(uploadCount == 1 && refinementCount == 0)
+            if change == "authorized" || change == "replace" {
+                #expect(bytesForTranscription.withLock { $0 } > 0)
+                #expect(uploadCount == (change == "replace" ? 2 : 1) && refinementCount == 0)
                 #expect(commits == ["测试终稿"])
             } else {
-                #expect(uploadCount == (["inFlight", "publish"].contains(change) ? 1 : 0), "\(change)")
+                #expect(uploadCount == (hold || change == "publish" ? 1 : 0), "\(change)")
                 #expect(commits.isEmpty && refinementCount == 0, "\(change)")
             }
         }
@@ -1154,6 +1255,27 @@ private struct DownloadableVoiceInventory: SpeechAssetInventory {
 }
 
 extension VoiceHostWiringTests {
+    @Test(arguments: [VoiceRecognitionMode.system, .cloud])
+    func ordinaryPreferencesReopenReloadsVoiceLanguages(_ mode: VoiceRecognitionMode) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = VoiceSettingsStore(fileURL: root.appending(path: "voice.json"))
+        let config = LingxiConfigurationStore(fileURL: root.appending(path: "config.json"))
+        try config.save(.default)
+        try store.save(VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: true, recognitionMode: mode))
+        let editor = PreferencesWindowController(configStore: config, activeController: { nil },
+            presentation: .headless, voiceSettingsStore: store,
+            speechModelController: SpeechModelController(assetInventory: DownloadableVoiceInventory()))
+        defer { editor.close() }
+        editor.show(category: .voice)
+        let views = voicePreferenceViews(try #require(editor.window?.contentView))
+        let menu = try #require(views.first { $0.accessibilityIdentifier() == "Preferences.voiceLocale" } as? NSPopUpButton)
+        try await waitForWiring { menu.isEnabled }
+        editor.close()
+        editor.showWindow()
+        try await waitForWiring { menu.isEnabled && menu.numberOfItems == 2 }
+    }
+
     @Test(arguments: [false, true])
     func failedVoiceSaveRestoresLanguageAndDownloadControls(editRefinement: Bool) async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

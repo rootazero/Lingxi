@@ -1,0 +1,113 @@
+// Shared only by tests in the disposable Windows checkout.
+import { expect, open } from "nsh/test";
+// The Windows target runs the test file and the app in different processes.
+let command = 0;
+async function probe(app: App, op: string) {
+  const id = ++command;
+  const prefix = "probe/" + id + "/";
+  await app.host.send("preview", {id, op});
+  const response = () => app.texts().find(text => text.startsWith(prefix));
+  await app.waitUntil(() => response() !== undefined);
+  return decodeURIComponent(response()!.slice(prefix.length));
+}
+
+const mode: string = "__MODE__";
+const real = mode === "Independent" || mode === "Verified";
+const fixture = (shared = true) => open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600,
+  host: { params: { verifiedHistory: true, previewRun: shared ? "__RUN__" : "" } } });
+type App = Awaited<ReturnType<typeof fixture>>;
+
+async function focus(app: App) {
+  await app.waitFor("拼音输入框");
+  await app.press("拼音输入框");
+  if (real) {
+    expect(await probe(app, "ready")).toBe("ready");
+    expect(await probe(app, "arm")).toBe("armed");
+  } else {
+    await app.waitUntil(() => app.texts().some(t => t.includes("已回退到基础 L1 输入")));
+    expect(await probe(app, "ready")).toBe("blocked");
+  }
+}
+async function send(app: App, key: string, native = true) {
+  if (!real) { await app.keyboard.press(key); return; }
+  const seq = await probe(app, key);
+  if (!/^[1-9]\d*$/.test(seq)) throw new Error(`blocked ${key}`);
+  if (key === "burst") await app.waitFor("编码：nihao");
+  await app.waitFor("release/" + seq + "/" + (key === "lookup" ? "ControlLeft" : "done"));
+  const lines = (await probe(app, "trace")).split("\n").filter(s => s.split(" ")[1] === seq).map(s => s.split(" ").slice(2).join(" "));
+  const releases = key === "lookup" ? 2 : key === "burst" ? 5 : 1;
+  const presses = key === "repeat" ? 2 : releases;
+  expect(lines.filter(s => s.startsWith("ui key_up ")).length).toBe(releases);
+  expect(lines.filter(s => s.startsWith("ui key_down ")).length).toBe(presses);
+  for (const stage of ["sent", "subclass 100", "in key_down", "out key_down", "ui key_down", "subclass 101"]) {
+    if (!lines.some(s => s.startsWith(stage))) throw new Error(`missing ${stage} on ${key}`);
+  }
+  const capture = lines.find(s => s.startsWith("request "))?.split("capture=")[1];
+  if (!capture || !/^[1-9]\d*$/.test(capture)) throw new Error("missing capture identity");
+  for (const entry of lines) {
+    if (/^(in|out) /.test(entry)) expect(entry.endsWith(" capture=" + capture)).toBe(true);
+    if (/^ui (key_down|key_up|text) /.test(entry)) expect(entry.includes(" session=" + capture + " ")).toBe(true);
+  }
+  const keys = lines.filter(s => /^subclass 10[01] /.test(s));
+  // Windows may pack consecutive key-downs into LOWORD(lParam).
+  let downs = 0;
+  for (const event of keys) {
+    expect(event.includes(` tag=${seq} `)).toBe(true);
+    const count = Number(event.split(" count=")[1]);
+    if (event.startsWith("subclass 100 ")) {
+      expect(count === 1 || (key === "repeat" && count === 2)).toBe(true);
+      downs += count;
+    } else expect(count).toBe(1);
+  }
+  expect(downs).toBe(presses);
+  expect(keys.filter(s => s.startsWith("subclass 101 ")).length).toBe(releases);
+  if (key === "burst") {
+    expect(lines.filter(s => s.startsWith("in text ")).map(s => s.split(" ")[2]).join("")).toBe("nihao");
+    expect(lines.filter(s => s.startsWith("ui text ")).length).toBe(5);
+  }
+  if (["n","i","h","a","o","v","space","1","2","9","0","repeat"].includes(key)) {
+    expect(lines.filter(s => s.startsWith("ui text ")).length).toBe(key === "repeat" ? 2 : 1);
+  }
+  if (native) {
+    expect(lines.some(s => s.startsWith("verified ") && s.endsWith("false"))).toBe(false);
+    expect(lines.some(s => s.startsWith("verified ") && s.endsWith("true"))).toBe(true);
+    expect(lines.some(s => s.startsWith("host generation="))).toBe(true);
+  }
+}
+
+export async function control(app: App, name: string) {
+  const window = app.window("input-preview").state();
+  const state = { name, size: window?.contentBounds.size, focused: window?.focused,
+    shows: app.shows(name), layout: app.layout(name), scroll: app.layout("输入预览内容") };
+  await probe(app, "ui control " + JSON.stringify(state));
+  await probe(app,"save");
+  return app.press(name);
+}
+
+let owner: App | undefined;
+export async function previewKey(app: App, native: boolean, key: string) {
+  if (key === "ctrl+shift+p" || key === "Escape") return app.keyboard.press(key);
+  if (!owner) {
+    expect(await probe(app,"ready")).toBe("ready");
+    owner = app;
+    if (real) expect(await probe(app,"arm")).toBe("armed");
+  }
+  if (owner !== app) throw new Error("unexpected preview owner");
+  if (!real) {
+    // Capture both sides of the original simulator call without sending OS input.
+    expect(await probe(app,"ready")).toBe("ready");
+    await probe(app, "ui simulate " + key);
+    await app.keyboard.press(key);
+    await probe(app, "ui returned " + key);
+    return;
+  }
+  await send(app, key === "ctrl+/" ? "lookup" : key.toLowerCase(), native);
+}
+
+export async function releasePreview(app: App) {
+  if (owner !== app) return;
+  owner = undefined;
+  expect(await probe(app,"stop")).toBe("stopped");
+  expect(await probe(app,"save")).toBe("saved");
+}
+export { mode, real, fixture, focus, send, probe };

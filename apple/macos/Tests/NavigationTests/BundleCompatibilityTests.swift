@@ -126,7 +126,19 @@ final class BundleCompatibilityTests: XCTestCase {
         return exe
     }
 
-    /// 在夹具里建一个只含头文件与 Package.swift 的最小 git 仓库并提交，返回仓库根。
+    private func installVoiceHelper(_ fixture: Fixture, repo: URL, contents: URL) throws {
+        let source = repo.appendingPathComponent("apple/macos/.build/voice-helper/LingxiVoiceHelper")
+        if !FileManager.default.fileExists(atPath: source.path) {
+            let executable = try makeExecutable(names: [], into: fixture, at: "helper/LingxiVoiceHelper")
+            try FileManager.default.createDirectory(at: source.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: executable, to: source)
+        }
+        let helpers = contents.appendingPathComponent("Helpers")
+        try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: source, to: helpers.appendingPathComponent("LingxiVoiceHelper"))
+    }
+
+    /// 在夹具里建一个最小 git 仓库并提交，返回仓库根。
     private func makeGitRepo(in fixture: Fixture) throws -> URL {
         let repo = fixture.path("repo")
         let headerDir = repo.appendingPathComponent("core/crates/ffi/include")
@@ -135,6 +147,14 @@ final class BundleCompatibilityTests: XCTestCase {
         let macos = repo.appendingPathComponent("apple/macos")
         try FileManager.default.createDirectory(at: macos, withIntermediateDirectories: true)
         try "// fixture package\n".write(to: macos.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
+        try FileManager.default.copyItem(at: repoRoot.appendingPathComponent("apple/macos/LingxiHost.entitlements"),
+                                         to: macos.appendingPathComponent("LingxiHost.entitlements"))
+        for path in ["VoiceRuntime/NOTICE.txt", "LocalContextModel/LICENSE-Apache-2.0.txt"] {
+            let destination = macos.appendingPathComponent("Resources/\(path)")
+            try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: repoRoot.appendingPathComponent("apple/macos/Resources/\(path)"), to: destination)
+        }
+        try Data("apple/macos/.build/\n".utf8).write(to: repo.appendingPathComponent(".gitignore"))
         for args in [["init", "-q"], ["add", "-A"],
                      ["-c", "user.name=t10", "-c", "user.email=t10@example.invalid", "commit", "-q", "-m", "fixture"]] {
             let result = try run("/usr/bin/git", args, cwd: repo)
@@ -164,6 +184,7 @@ final class BundleCompatibilityTests: XCTestCase {
         try copyRuntimeNotices(to: resources)
         try copyBundleIcons(to: resources)
         try writeBundleInfo(to: contents)
+        try installVoiceHelper(fixture, repo: repo, contents: contents)
         try Data("APPL????".utf8).write(to: contents.appendingPathComponent("PkgInfo"))
         let manifest = resources.appendingPathComponent("navigation-build.json")
         let emit = try bash(verifier, ["--emit-manifest", "--bundle", app.path, "--manifest", manifest.path,
@@ -183,6 +204,12 @@ final class BundleCompatibilityTests: XCTestCase {
     }
 
     private func copyRuntimeNotices(to resources: URL) throws {
+        let voice = resources.appendingPathComponent("VoiceRuntime")
+        try FileManager.default.createDirectory(at: voice, withIntermediateDirectories: true)
+        for path in ["VoiceRuntime/NOTICE.txt", "LocalContextModel/LICENSE-Apache-2.0.txt"] {
+            let source = repoRoot.appendingPathComponent("apple/macos/Resources/\(path)")
+            try FileManager.default.copyItem(at: source, to: voice.appendingPathComponent(source.lastPathComponent))
+        }
         let result = try run("/usr/bin/env", ["python3", "-I", scriptsDir.appendingPathComponent("prepare-local-context-model.py").path,
                                                "--copy-runtime-notices", resources.appendingPathComponent("LocalContextModel").path])
         XCTAssertEqual(result.status, 0, "ORT notice fixture copy failed: \(result.output)")
@@ -538,7 +565,7 @@ final class BundleCompatibilityTests: XCTestCase {
         let initResult = try run("/usr/bin/git", ["init", "-q", "-b", "main"], cwd: tree)
         XCTAssertEqual(initResult.status, 0, "git init 失败: \(initResult.output)")
         let gitignore = tree.appendingPathComponent(".gitignore")
-        try Data("core/target/release/libffi.a\n".utf8).write(to: gitignore, options: .atomic)
+        try Data("core/target/release/libffi.a\napple/macos/.build/\n".utf8).write(to: gitignore, options: .atomic)
         for args in [["config", "user.name", "t10-fixture"],
                      ["config", "user.email", "t10-fixture@example.invalid"],
                      ["add", "-A"],
@@ -720,6 +747,7 @@ final class BundleCompatibilityTests: XCTestCase {
         try FileManager.default.createDirectory(at: macos, withIntermediateDirectories: true)
         try Data("APPL????".utf8).write(to: contents.appendingPathComponent("PkgInfo"))
         try writeBundleInfo(to: contents)
+        try installVoiceHelper(fixture, repo: treeRoot, contents: contents)
         try copyRuntimeNotices(to: resources)
         try copyBundleIcons(to: resources)
         try FileManager.default.copyItem(at: exe, to: macos.appendingPathComponent("LingxiHost"))

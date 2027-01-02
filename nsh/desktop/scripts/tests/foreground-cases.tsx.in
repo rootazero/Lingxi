@@ -1,0 +1,160 @@
+import { expect, open, test } from "nsh/test";
+import { mode, real, fixture, focus, send, probe } from "./ForegroundDriver";
+type App = Awaited<ReturnType<typeof fixture>>;
+
+async function load(app: App) {
+  await app.press("加载真实原生宿主");
+  await app.waitFor("设置分类：统计", {timeout: 20000});
+}
+async function history(app: App, stage: string) {
+  await app.press("设置分类：统计");
+  await app.waitUntil(() => app.texts().some(t => t.includes(`活跃输入：${real ? 1 : 0} 天。`)));
+  await app.press("设置分类：通用");
+  await app.scroll("preferences-page-scroll", 1000);
+  await app.press("刷新历史计数");
+  if (real) {
+    await app.waitUntil(() => app.texts().some(t => /^1 条 · [1-9]/.test(t)));
+    expect(await probe(app,stage)).toBe("read");
+  } else await app.waitFor("0 条 · 0 字节");
+}
+async function finish(app: App) {
+  try {
+    expect(await probe(app,"stop")).toBe("stopped");
+    expect(await probe(app,"save")).toBe("saved");
+  } finally { app.dispose(); }
+}
+
+test(`${mode} preview input and history`, async () => {
+  const app = await fixture();
+  try {
+    await load(app);
+    await app.keyboard.press("ctrl+shift+p");
+    await focus(app);
+    let prefix = "";
+    for (const key of "nihao") {
+      prefix += key;
+      await send(app, key);
+      await app.waitFor(`编码：${prefix}`);
+    }
+    await app.waitFor("第 1 项 · 快捷键 1 · 你好");
+    await send(app, "space");
+    await app.waitFor("已提交：你好");
+    if (real) {
+      expect((await probe(app,"trace")).split("\n").filter(line => line.includes("commit=你好 receipts=1")).length).toBe(1);
+    }
+    await app.press("设置");
+    await app.waitFor("设置分类：统计");
+    expect(await probe(app,"ready")).toBe("blocked");
+    await history(app,"first");
+    expect(await probe(app,"complete")).toBe("recorded");
+  } finally { await finish(app); }
+});
+
+test(`${mode} reopen and clear isolated history`, async () => {
+  const reopened = await fixture();
+  try {
+    await load(reopened);
+    expect(await probe(reopened,"prior")).toBe("recorded");
+    await history(reopened,"reopened");
+    await reopened.press("清空输入历史");
+    await reopened.press("确认清空输入历史");
+    await reopened.waitFor("0 条 · 0 字节");
+  } finally { await finish(reopened); }
+});
+
+if (real) {
+  test("independent rapid nihao", async () => {
+    const app = await fixture(false);
+    try {
+      await load(app);
+      await app.keyboard.press("ctrl+shift+p");
+      await focus(app);
+      await send(app,"burst");
+      await app.waitFor("第 1 项 · 快捷键 1 · 你好");
+      await send(app,"space");
+      await app.waitFor("已提交：你好");
+      expect((await probe(app,"trace")).split("\n").filter(line => line.includes("commit=你好 receipts=1")).length).toBe(1);
+    } finally { await finish(app); }
+  });
+  test("independent toolbar focus change and repeated input", async () => {
+    const app = await fixture(false);
+    try {
+      await load(app);
+      await app.keyboard.press("ctrl+shift+p");
+      await focus(app);
+      await send(app,"v");
+      await send(app,"space");
+      await app.waitFor("Emoji／符号资源不可用");
+      await app.press("关闭工具栏");
+      await app.press("设置");
+      await app.waitFor("设置分类：统计");
+      expect(await probe(app,"ready")).toBe("blocked");
+      expect(await probe(app,"stop")).toBe("stopped");
+      expect(await probe(app,"save")).toBe("saved");
+      await app.keyboard.press("ctrl+shift+p");
+      await focus(app);
+      await send(app,"repeat");
+      await app.waitFor("编码：nn");
+      expect((await probe(app,"trace")).includes("repeat=true")).toBe(true);
+    } finally { await finish(app); }
+  });
+  for (const digit of ["1","2"]) {
+    test(`independent marked item ${digit}`, async () => {
+      const app = await open("./Workbench.fixture.tsx", {platform:"windows",width:820,height:720,
+        host:{params:{aiWords:true,twoAiWords:true,secondPrimary:true,width:580}}});
+      try {
+        await focus(app);
+        await app.waitFor("AI 推荐 · 第 2 项 · 快捷键 2 · 你号");
+        await send(app,digit,false);
+        await app.waitFor("已提交：" + (digit === "1" ? "你好" : "你号"));
+        const events = (await probe(app,"trace")).split("\n");
+        expect(events.filter(line => line.includes(" ui primary ")).length).toBe(digit === "1" ? 0 : 1);
+        expect(events.filter(line => line.includes(" ui fixture_commit ")).length).toBe(1);
+      } finally { await finish(app); }
+    });
+  }
+  for (const end of ["9","0","space","click"]) {
+    test(`independent supplement ${end}`, async () => {
+      const app = await open("./Workbench.fixture.tsx", {platform:"windows",width:820,height:720,
+        host: {params:{aiWords:true,twoAiWords:true,width:580}}});
+      const press = (key: string) => send(app,key,false);
+      try {
+        await app.waitFor("拼音输入框");
+        await app.press("展开更多候选");
+        const words = ["你好","你号","尼好","尼号","拟好","泥蒿","倪好","妮好"];
+        const label = (i: number) => `第 ${i+1} 项 · 快捷键 ${i+1} · ${words[i]}`;
+        for (let i=0;i<8;i++) await app.waitFor(label(i));
+        expect(app.shows("id:candidate-ai-1")).toBe(false);
+        await app.press("收起候选");
+        await focus(app);
+        for (let i=1;i<8;i++) {
+          await press("tab");
+          expect(app.accessibility(label(i))?.selected).toBe(true);
+        }
+        expect(app.shows("id:candidate-ai-1")).toBe(false);
+        await press("lookup");
+        await app.waitFor("AI 候选 · 第 9 项 · 快捷键 9 · 妮你");
+        await app.waitFor("AI 候选 · 第 10 项 · 快捷键 0 · 你妮");
+        if (end === "click") await app.press("id:candidate-ai-1");
+        else if (end === "space") {
+          for (const [key,token] of [["tab","42"],["right","43"],["left","42"],["left","-"],["tab","42"],["tab","43"]]) {
+            await press(key);
+            const last = (await probe(app,"trace")).split("\n").filter(s => s.includes("ui key_up")).pop();
+            expect(last?.includes(`selected=${token} `)).toBe(true);
+          }
+          await press("space");
+        } else await press(end);
+        await app.waitFor(`已提交：${end === "9" || end === "click" ? "妮你" : "你妮"}`);
+        const events = (await probe(app,"trace")).split("\n");
+        const published = events.filter(line => line.includes(" ui publication "));
+        expect(published.length).toBe(1);
+        const token = end === "9" || end === "click" ? "42" : "43";
+        expect(published[0].includes(" ui publication " + token + " ")).toBe(true);
+        const commits = events.filter(line => line.includes(" ui fixture_commit "));
+        expect(commits.length).toBe(1);
+        expect(commits[0].split("generation=")[1]).toBe(published[0].split("generation=")[1]);
+        expect(app.shows("id:candidate-ai-1")).toBe(false);
+      } finally { await finish(app); }
+    });
+  }
+}

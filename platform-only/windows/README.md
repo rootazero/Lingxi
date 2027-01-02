@@ -226,12 +226,10 @@ If `nsh` is not on `PATH`, use `& "$env:LOCALAPPDATA\nsh\bin\nsh.exe" run` inste
 Use a disposable checkout with isolated application data and the development dictionaries staged.
 Run `nsh test --offline` from `nsh/desktop` for the default suite. It tests the controlled
 input events and verifies that a background window can still commit a local candidate.
-To verify native input capture on an unlocked test desktop, run this separate check in
-PowerShell. It requires the owned Win32 preview to receive keyboard events and fails on
-fallback. Keep the preview in focus. This check does not open Explorer.
-An active desktop alone cannot prove that a synthetic NSH keystroke reached
-the Win32 input handler. Record foreground failures separately from headless
-results. See the [native test report](../../docs/eval/2027-01-01-candidate-ranking-native.md#windows-test).
+Keep this original PowerShell run as a simulator control. Its keyboard case rejects
+fallback. On NSH 0.12.0 a synthetic key can return without a Win32 keyboard
+message. For actual native capture, use [the independent tests below](#independent-delivery-and-readback-on-windows-test).
+Record the control separately from headless results. This check does not open Explorer.
 
 ```powershell
 $test = "Foreground-$([guid]::NewGuid().ToString('N')).test.tsx"
@@ -243,6 +241,90 @@ try {
     Remove-Item -LiteralPath $test
 }
 ```
+
+### Independent delivery and readback on Windows-test
+
+2027-01-02 revision. See the [results and limits](../../docs/eval/2027-01-02-windows-foreground.md).
+From the development worktree run `bash nsh/desktop/scripts/tests/foreground-pack.sh /path/to/main`.
+The printed private directory contains the committed sources and five test resources
+in `src.tar`, a per-file manifest, a two-line run ID and commit marker, and SHA-256 checksums.
+Transfer only these four files to a fresh directory with the same random name on
+the verified Windows-test VM. Compare the checksum file with the original, verify
+the three hashes before extraction, and run `tar.exe -xf src.tar` there. Keep the
+archive private and delete it after use. Never stage it in Git or package it with the app.
+
+Use ordinary PowerShell 7 in that directory. Pre-stage the pinned Windows x64 NSH
+0.12.0 executable at `tools\nsh\bin\nsh.exe` and an offline Cargo cache at `cargo`,
+including the generated workspace's target dependencies. Keep the installed
+Rust toolchain available via PATH and RUSTUP_HOME. Set the temporary directory
+before running the script self-tests. Each phase runs in a fresh process.
+
+```powershell
+$root = $PWD.Path
+$id = (Get-Content .\origin.txt)[0]
+$scripts = "$root\nsh\desktop\scripts\tests"
+$env:TEMP = $env:TMP = [IO.Directory]::CreateDirectory("$root\tmp").FullName
+function Invoke-PreviewTest([string]$script, [string[]]$options) {
+    & pwsh.exe -NoProfile -NonInteractive -File "$scripts\$script.ps1" @options
+    if ($LASTEXITCODE -ne 0) { throw "$script failed, inspect the phase log" }
+}
+Invoke-PreviewTest foreground.tests @()
+$run = @('-Root',$root,'-RunId',$id)
+```
+
+The original development build hit the existing load deadlines on this VM.
+For the measured rerun, apply the following only to the disposable
+Cargo home before starting Default. Keep it unchanged through all phases.
+Allow for a cold rebuild. This keeps all test cases, checks and timeouts.
+
+```powershell
+$config = Join-Path $root 'cargo\config.toml'
+if (Test-Path $config) { throw 'Start with a fresh test cache configuration' }
+'dict','format','engine','ffi','sha2','pinyin','lm','learning','lingxi-dictionaries','lingxi-windows' |
+    ForEach-Object { "[profile.dev.package.$_]"; 'opt-level = 3' } |
+    Set-Content -LiteralPath $config
+```
+
+```powershell
+Invoke-PreviewTest foreground ($run + @('-Phase','Default'))
+Invoke-PreviewTest foreground ($run + @('-Phase','Headless'))
+Invoke-PreviewTest foreground-observe ($run + @('-Mode','Background'))
+```
+
+Use a dedicated, active, unlocked test desktop with Caps Lock off and no held
+keys. The driver checks a stable US or Simplified Chinese layout (04090409 or
+08040804) and verifies the sample's virtual keys and slash scan code before
+delivery. It never changes the layout. IME interception fails the message checks.
+Record the client size, DPI and zoom. Start each command below separately from a
+visible, ordinary PowerShell window. The starter must acquire foreground normally.
+Keep the desktop idle and exclusive. A hidden task can show a window without
+activating it. Neither the starter nor the driver forces activation.
+
+```powershell
+# Diagnostic controls. Retain both logs and exit codes, including failures.
+Invoke-PreviewTest foreground-launch ($run + @('-Mode','Foreground'))
+Invoke-PreviewTest foreground-launch ($run + @('-Mode','Simulator'))
+
+# Independent delivery, then the complete native suite with verified preview keys.
+1..3 | ForEach-Object {
+    Invoke-PreviewTest foreground-launch ($run + @('-Mode','Independent'))
+}
+Invoke-PreviewTest foreground-launch ($run + @('-Mode','Verified'))
+```
+
+Foreground runs the unmodified NSH tests. Simulator records the simulator's
+calls and the first focus loss in a disposable copy. Verified runs the same
+NativeUi and Keyboard cases with the same assertions, replacing preview key
+delivery only. Setup shortcuts remain NSH actions. Independent additionally
+checks real history after reopening, repeat counts, rapid input and marked
+candidates. Only the latter two modes use SendInput. A control failure must
+remain visible alongside the corresponding verified result.
+
+Run serially. The observer instruments only the checked disposable copy, records
+the fixed sample in per-run logs and traces, then restores the sources. Discard
+an interrupted copy. After three successful independent runs repeat Default,
+Headless and Foreground. Retain sanitized evidence before removing the marked
+test directory and its temporary processes and tasks.
 
 ## Explorer acceptance on Windows
 

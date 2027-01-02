@@ -57,6 +57,7 @@
 | 操作 | 实现与验证 |
 | --- | --- |
 | Windows 输入预览、展开及选词 | [控制器](../../nsh/desktop/workbenchController.ts)、[装行](../../nsh/desktop/candidate/candidate-layout.ts)、[显示和命中](../../nsh/desktop/CandidateView.tsx)、[原生回归](../../nsh/desktop/NativeUi.test.tsx) |
+| Windows 前台按键与写入核验 | [捕获与队列](../../nsh/desktop/src/window_input.rs)、[隔离测试准备](../../nsh/desktop/scripts/tests/foreground-pack.sh)、[默认和原生套件](../../nsh/desktop/scripts/tests/foreground.ps1)、[活动桌面启动](../../nsh/desktop/scripts/tests/foreground-launch.ps1)、[模拟与实键对照](../../nsh/desktop/scripts/tests/foreground-observe.ps1)、[输入与选择断言](../../nsh/desktop/scripts/tests/foreground-driver.ts.in)、[宿主回执反例](../../platform-only/windows/tests/host_input.rs)、[六项失败与验证边界](../eval/2027-01-02-windows-foreground.md) |
 | 系统候选与受控回包 | [TSF 路由](../../platform-only/windows/tsf/src/runtime.rs)、[系统授权](../../platform-only/windows/tsf/src/system_l2.rs)、[隔离宿主](../../platform-only/windows/tsf/tests/fixtures/run-l2-candidate-host.ps1) |
 | Apple 展开与选择 | [macOS 导航](../../apple/macos/Sources/InputController/CandidateNavigationCoordinator.swift)、[iOS 展示项](../../apple/ios/Sources/LingxiIOSLayout/IOSCandidatePresentation.swift)、[触摸](../../apple/ios/LingxiKeyboard/CandidateStripView.swift)、[读屏](../../apple/ios/LingxiKeyboard/KeyboardAccessibility.swift) |
 | 回归与复测 | [合成用例](../../nsh/desktop/scripts/tests/candidate-parity.json)、[脚本自测](../../nsh/desktop/scripts/tests/desktop-parity.test.ps1)、[词库预检和采样](../../nsh/desktop/scripts/tests/desktop-parity.ps1) |

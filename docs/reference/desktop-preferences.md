@@ -2,6 +2,8 @@
 
 2027-01-01 修订。按 [设计 §3](../superpowers/specs/2027-01-01-nsh-desktop-candidate-parity-design.md) 和 [Windows 基线](../superpowers/specs/2026-11-25-windows-macos-preferences-parity-design.md) 对照 [macOS 类别](../../apple/macos/Sources/InputController/PreferencesCategories.swift) 与 [装配及动作](../../apple/macos/Sources/InputController/PreferencesWindowController.swift)。Windows 入口为 [Preferences](../../nsh/desktop/Preferences.tsx) 和 [Workbench](../../nsh/desktop/Workbench.tsx)，字段见 [Windows 配置](../../platform-only/windows/src/types.rs) 和 [AI 配置](../../platform-only/windows/src/ai.rs)。
 
+2027-01-02 修订。输入预览失去前台捕获后仍可走基础 L1。看到「已提交」只表示预览回显。核实写入时，使用启用历史和学习的隔离宿主，核对整个组合的捕获证明、预览输出回执、历史条数和重开读回。后台回退的空白测试目录应保持零条、零活跃天。此检查不涵盖向外部应用上屏。Windows 上 NSH 0.12.0 的模拟按键可以返回成功却没有进入预览的窗口子类。验收时从可见的普通权限窗口启动，使用 `Independent` 核对独立输入和读回，用 `Verified` 复跑完整前台用例。见[复跑步骤](../../platform-only/windows/README.md#independent-delivery-and-readback-on-windows-test)及[分项实测](../eval/2027-01-02-windows-foreground.md)。
+
 默认 820 × 600，最小 780 × 540，见 [NSH 窗口配置](../../nsh/desktop/nsh.json)。[逐页实测记录](../superpowers/verification/2027-01-01-nsh-desktop-candidate-parity.md)区分原生窗口、离屏测试与缺口。
 
 表中默认值指新安装。除标为草稿、只读或明确操作外，开关、选择及滑块松开立即经 `applySettings` 保存。显示宿主返回值，写盘失败显示原因，离线发布失败在高级页重试。切页只挂载当前正文，草稿保留，清理、覆盖和授权确认失效。隐私和 AI 设置只作用于输入预览，Windows 系统输入法仅使用已发布的离线配置。测试名均相对 `nsh/desktop`，每页通用检查见 `Preferences.test.tsx`、`NativeUi.test.tsx`，配置重开见 `native.test.ts`。

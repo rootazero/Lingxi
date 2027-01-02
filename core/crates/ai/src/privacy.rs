@@ -155,6 +155,7 @@ fn contains_voice_number(normalized: &str) -> bool {
 // A final segment can split a spoken separator into several tokens. Accept
 // adjacent pieces of the separator, but never a substring of an ordinary word.
 fn split_spoken_word<'a>(text: &'a str, word: &str) -> Option<(&'a str, &'a str)> {
+    const HYPHENS: [char; 3] = ['-', '‐', '‑'];
     let mut remaining = word;
     let mut start = 0;
     let mut offset = 0;
@@ -167,10 +168,11 @@ fn split_spoken_word<'a>(text: &'a str, word: &str) -> Option<(&'a str, &'a str)
         remaining = remaining.strip_prefix(letters).unwrap_or(word);
         let tail = &text[offset + letters.len()..];
         // “a T-shirt” is not a split “at”.
-        if remaining.is_empty() && (start == offset || !tail.starts_with(['-', '‐', '‑'])) {
+        if remaining.is_empty() && (start == offset || !tail.starts_with(HYPHENS)) {
             return Some((&text[..start], tail));
         }
-        if !tail.starts_with(char::is_whitespace) || remaining.is_empty() {
+        let joins_parts = tail.starts_with(char::is_whitespace) || tail.starts_with(HYPHENS);
+        if !joins_parts || remaining.is_empty() {
             remaining = word;
         }
         offset += token.len();
@@ -418,6 +420,27 @@ mod tests {
         ] {
             assert!(!PrivacyPolicy::allows_voice_audio(text));
             assert_eq!(PrivacyPolicy::sanitize_for_cloud(text), text);
+        }
+    }
+
+    #[test]
+    fn hyphenated_spoken_separators_are_rejected_for_voice_only() {
+        for joiner in ["-", "‐", "‑", " - ", " "] {
+            for at in ["at".to_owned(), format!("a{joiner}t")] {
+                for dot in [
+                    ".".to_owned(),
+                    format!(" d{joiner}ot "),
+                    format!(" do{joiner}t "),
+                    format!(" d{joiner}o{joiner}t "),
+                ] {
+                    let text = format!("alice {at} example{dot}com");
+                    assert!(!PrivacyPolicy::allows_voice_audio(&text));
+                    assert_eq!(PrivacyPolicy::sanitize_for_cloud(&text), text);
+                }
+            }
+            assert!(PrivacyPolicy::allows_voice_audio(&format!(
+                "Look at version 1 d{joiner}o{joiner}t 2 today."
+            )));
         }
     }
 

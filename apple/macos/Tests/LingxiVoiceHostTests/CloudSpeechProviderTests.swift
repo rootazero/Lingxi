@@ -194,6 +194,18 @@ private final class Fixture: Sendable {
         #expect(ordinary.recording.sent.withLock { $0.count == 1 })
     }
 
+    @Test func hyphenatedSpokenAddressesNeverSend() async throws {
+        for parts in [["alice at example d-", "o-", "t com"], ["alice a-", "t example", ".com"],
+                      ["alice a‑t", " example d", "‐ot com"], ["alice a - t", " example do-", "t com"]] {
+            for transcript in [[result(parts.joined())],
+                               [result(parts[0], end: 3_000), result(parts[1], start: 3_000, end: 6_000),
+                                result(parts[2], start: 6_000)]] {
+                let fixture = Fixture(transcript)
+                try await fixture.requireRejection(fixture.run([sound()]))
+            }
+        }
+    }
+
     @Test func domainSplitAtDotNeverSends() async throws {
         for (middle, end) in [("at example", ".com"), ("at example.", "org"), ("at example", " . net"),
                               ("a t example", "．com"), ("at example", "。 org"), ("at example d", "ot com")] {

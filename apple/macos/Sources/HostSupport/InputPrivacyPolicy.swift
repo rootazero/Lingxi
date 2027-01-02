@@ -272,24 +272,32 @@ extension InputPrivacyPolicy {
         let words = lower.split { !$0.isASCII || (!$0.isLetter && !$0.isNumber) }
         if containsSpokenKeyword(spokenCredentials, words: words, compact: compact) { return true }
         guard otpKeywords.contains(where: { lower.contains($0) }) ||
-              containsSpokenKeyword(spokenCodeKeywords, words: words, compact: compact) else { return false }
+              containsSpokenKeyword(spokenCodeKeywords, words: words, compact: compact, allowDigitWords: true)
+        else { return false }
         return containsSpokenCode(lower)
     }
 
     private static let spokenCredentials = (tokenKeywords + tokenPrefixes).filter { $0.allSatisfy(\.isLetter) }
     private static let spokenCodeKeywords = otpKeywords.map { $0.filter { $0.isLetter || $0.isNumber } }
 
-    private static func containsSpokenKeyword(_ keywords: [String], words: [Substring], compact: String) -> Bool {
-        // Chinese keywords can occur inside continuous text. English fragments must
-        // match whole words, so “paid a” and “a road” cannot create key prefixes.
+    private static func containsSpokenKeyword(_ keywords: [String], words: [Substring], compact: String,
+                                              allowDigitWords: Bool = false) -> Bool {
+        // Only try English word starts, so “paid a” and “a road” cannot create key prefixes.
         for keyword in keywords where compact.contains(keyword) {
             if !keyword.allSatisfy(\.isASCII) { return true }
-            for start in words.indices where keyword.hasPrefix(words[start]) {
+            for start in words.indices where words[start].first == keyword.first {
                 var rest = keyword[...]
-                for word in words[start...] {
+                for index in words[start...].indices {
+                    let word = words[index]
                     if word.hasPrefix(rest) {
                         let suffix = word.dropFirst(rest.count)
                         if suffix.isEmpty || suffix.first?.isNumber == true { return true }
+                        // The first digit can straddle words too, as in “O T Po-ne”.
+                        if allowDigitWords {
+                            let tail = words[index...].lazy.flatMap { $0 }.dropFirst(rest.count)
+                            if digitWords.contains(where: { tail.starts(with: $0) }) { return true }
+                        }
+                        break
                     }
                     guard rest.hasPrefix(word) else { break }
                     rest = rest.dropFirst(word.count)

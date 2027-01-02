@@ -860,18 +860,21 @@ private final class WiringASRCapture: AudioCapturing, Sendable {
 private actor WiringChecker: SpeechRecognitionBackend, SpeechRecognitionSession {
     nonisolated let results: AsyncThrowingStream<SpeechRecognitionResult, Error>
     let continuation: AsyncThrowingStream<SpeechRecognitionResult, Error>.Continuation
-    let text: String
+    let parts: [String]
     let onPrepare: @MainActor @Sendable () throws -> Void
-    init(text: String, onPrepare: @escaping @MainActor @Sendable () throws -> Void) {
-        self.text = text
+    init(parts: [String], onPrepare: @escaping @MainActor @Sendable () throws -> Void) {
+        self.parts = parts
         self.onPrepare = onPrepare
         (results, continuation) = AsyncThrowingStream.makeStream()
     }
     func prepare(locale: Locale) async throws -> SpeechModelStatus { try await onPrepare(); return .ready }
     func start(locale: Locale, audio: AsyncStream<AudioSegment>) async throws -> any SpeechRecognitionSession { self }
     func finalizeAndFinishThroughEndOfInput() async throws {
-        continuation.yield(SpeechRecognitionResult(range: .init(startMicroseconds: 0, endMicroseconds: 10_000),
-                                                    text: text, isFinal: true))
+        for (index, part) in parts.enumerated() {
+            let range = SpeechTimeRange(startMicroseconds: Int64(index * 10_000 / parts.count),
+                                        endMicroseconds: Int64((index + 1) * 10_000 / parts.count))
+            continuation.yield(SpeechRecognitionResult(range: range, text: part, isFinal: true))
+        }
         continuation.finish()
     }
     func cancelAndFinishNow() async { continuation.finish() }
@@ -1041,6 +1044,28 @@ extension VoiceHostWiringTests {
         func sensitiveAudioNeverUploads(_ change: String) async throws { try await exercise(change) }
         @Test(arguments: ["bill", "price", "version", "short", "ordinary", "meeting", "phone", "words", "road", "year", "spokenPrice"])
         func ordinaryAudioUploadsOnce(_ change: String) async throws { try await exercise(change) }
+        @Test func spokenDigitsAfterSplitKeywordsNeverUpload() async throws {
+            for parts in [["O T Pone two three four"], ["O-T-Po", "ne two three four"],
+                          ["Verifi", "cation co", "deone two three four"], ["Security-codeoh", "two 三 four"]] {
+                try await exercise("splitKeyword", blockedParts: parts)
+            }
+        }
+
+        @Test func spokenCodeKeywordAndDigitBoundaries() {
+            let digits = ["zero", "oh", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+            for keyword in ["O T P", "O-T-P", "O TP", "OT P", "securitycode", "verifi cation co de"] {
+                for joiner in ["", " ", "-"] {
+                    for digit in digits {
+                        for first in [digit, digit.map { String($0) }.joined(separator: "-")] {
+                            let text = "\(keyword)\(joiner)\(first) two three four"
+                            let allowed = VoiceProviderFactory.allowsVoiceAudio(text)
+                            #expect(!allowed)
+                        }
+                    }
+                }
+            }
+        }
+
         @Test func revokeBetweenCheckAndSend() async throws {
             for change in ["revoke", "address", "cancel", "focus", "secure", "stale", "deadline", "publish", "inFlight"] {
                 try await exercise(change)
@@ -1050,7 +1075,7 @@ extension VoiceHostWiringTests {
             for change in ["textOnly", "local", "prepare", "private"] { try await exercise(change) }
         }
 
-        private func exercise(_ change: String) async throws {
+        private func exercise(_ change: String, blockedParts: [String]? = nil) async throws {
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: dir) }
             let store = LingxiConfigurationStore(fileURL: dir.appendingPathComponent("config.json"))
@@ -1140,7 +1165,8 @@ extension VoiceHostWiringTests {
             let host = VoiceHost(bridge: try RustVoiceBridge(), capture: capture, providerFactory: { plan in
                 let provider = try factory.makeProvider(for: plan)
                 try #require(provider is CloudSpeechProvider)
-                let checker = WiringChecker(text: sensitive[change] ?? ordinary[change] ?? "本机检查", onPrepare: prepare)
+                let parts = blockedParts ?? [sensitive[change] ?? ordinary[change] ?? "本机检查"]
+                let checker = WiringChecker(parts: parts, onPrepare: prepare)
                 return CloudSpeechProvider(router: apple, backend: checker, allowsVoiceAudio: VoiceProviderFactory.allowsVoiceAudio,
                                            onWarning: { _ in }) { audio, take in
                     bytesForTranscription.withLock { $0 += audio.wav.count }
@@ -1199,7 +1225,7 @@ extension VoiceHostWiringTests {
             }
             try await tests.waitForWiring { host.currentTake == nil }
             let uploadCount = WiringASRProtocol.state.withLock { $0.uploads }
-            if sensitive[change] != nil { #expect(bytesForTranscription.withLock { $0 } == 0) }
+            if blockedParts != nil || sensitive[change] != nil { #expect(bytesForTranscription.withLock { $0 } == 0) }
             let refinementCount = refinement.startCount
             let commits = output.texts
             if change == "authorized" || change == "replace" || ordinary[change] != nil {

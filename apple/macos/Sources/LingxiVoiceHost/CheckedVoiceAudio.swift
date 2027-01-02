@@ -94,18 +94,25 @@ struct VoiceAudioPreflight: Sendable {
     func checked(transcript: SpeechTranscript, language: String?, allowsVoiceAudio: (String) -> Bool) throws -> CheckedVoiceAudio {
         guard forwarded == samples.count, samples.contains(where: { $0 != 0 }),
               let ranges = transcript.completeFinalRanges, coversSignal(ranges),
-              allowsVoiceAudio(transcript.finalText) else { throw SpeechFailure.recognition(reason: "audio_privacy") }
+              allowsVoiceAudio(transcript.finalText),
+              ranges.count == 1 || allowsVoiceAudio(transcript.finalText(separator: " "))
+        else { throw SpeechFailure.recognition(reason: "audio_privacy") }
         return CheckedVoiceAudio(samples: samples, language: language)
     }
 
     private func coversSignal(_ ranges: [SpeechTimeRange]) -> Bool {
+        // A sample falls every 125 half-microseconds. Use the first sample at or after
+        // each boundary, allowing only the 0.5 µs error of Apple's timestamp conversion.
+        func sampleIndex(_ microseconds: Int64) -> Int {
+            let halfMicroseconds = max(0, 2 * microseconds - 1)
+            return Int((halfMicroseconds + 124) / 125)
+        }
         var covered = 0
         for range in ranges {
             guard range.startMicroseconds >= 0, range.endMicroseconds > range.startMicroseconds,
                   range.endMicroseconds <= 60_000_000 else { return false }
-            // Convert the rounded Apple timestamps back to samples. A single missing sample matters.
-            let start = Int((range.startMicroseconds * 16_000 + 500_000) / 1_000_000)
-            let end = Int((range.endMicroseconds * 16_000 + 500_000) / 1_000_000)
+            let start = sampleIndex(range.startMicroseconds)
+            let end = sampleIndex(range.endMicroseconds)
             guard start >= covered, end > start, end <= samples.count,
                   samples[covered..<start].allSatisfy({ $0 == 0 }) else { return false }
             covered = end

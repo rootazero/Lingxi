@@ -412,9 +412,11 @@ struct SpeechTranscript {
         return finals.keys.sorted()
     }
 
-    var finalText: String {
-        finals.sorted { $0.key < $1.key }.map(\.value).joined()
+    func finalText(separator: String) -> String {
+        finals.sorted { $0.key < $1.key }.map(\.value).joined(separator: separator)
     }
+
+    var finalText: String { finalText(separator: "") }
 
     var previewText: String {
         finalText + (volatile?.text ?? "")

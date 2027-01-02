@@ -169,6 +169,42 @@ private final class Fixture: Sendable {
         }
     }
 
+    @Test func splitSpokenNumbersNeverSend() async throws {
+        for (first, second) in [("one three eight", "zero zero one three eight zero zero zero"),
+                                ("one three eig", "ht zero zero one three eight zero zero zero")] {
+            let fixture = Fixture([result(first, end: 5_000), result(second, start: 5_000)])
+            try await fixture.requireRejection(fixture.run([sound()]))
+        }
+    }
+
+    @Test func mixedSpokenAddressesNeverSend() async throws {
+        for transcript in [[result("alice at example.com")],
+                           [result("alice", end: 5_000), result("AT mail.example.org", start: 5_000)]] {
+            let fixture = Fixture(transcript)
+            try await fixture.requireRejection(fixture.run([sound()]))
+        }
+        let positive = Fixture([result("Meet me at noon.")])
+        _ = try await positive.run([sound()])
+        #expect(positive.recording.sent.withLock { $0.count == 1 })
+    }
+
+    @Test func microsecondGapsCannotHideSamples() async throws {
+        for transcript in [[result(start: 30)], [result(end: 5_000), result(start: 5_030)],
+                           [result(end: 62), result(start: 64)]] {
+            let fixture = Fixture(transcript)
+            try await fixture.requireRejection(fixture.run([sound()]))
+        }
+        // Sample 1 is at 62.5 µs, so either whole-microsecond rendering must be accepted.
+        for boundary: Int64 in [62, 63] {
+            let fixture = Fixture([result(end: boundary), result(start: boundary)])
+            _ = try await fixture.run([sound()])
+            #expect(fixture.recording.sent.withLock { $0.count == 1 })
+            let silentHead = Fixture([result(start: boundary)])
+            _ = try await silentHead.run([samples([0] + Array(repeating: 800, count: 159))])
+            #expect(silentHead.recording.sent.withLock { $0.count == 1 })
+        }
+    }
+
     @Test func silenceGapsAndTailWindowsFailClosed() async throws {
         for parts in [[], [samples([0, 0])], [samples(Array(repeating: 10, count: 160))],
                       [sound(80), sound(80, 2)], [sound(160, 1)], [sound(), samples([11], 1)],

@@ -124,7 +124,14 @@ impl PrivacyPolicy {
 fn normalize_voice_text(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     let lower = text.to_ascii_lowercase();
-    let spoken_mail = lower.contains(" dot ") || lower.contains('点');
+    // Preserve literal domain separators before punctuation is removed. A sentence-final
+    // period alone ("Meet me at noon.") is not evidence of a spoken address.
+    let spoken_mail = lower.contains(" dot ")
+        || lower.contains('点')
+        || lower.match_indices(['.', '．', '。']).any(|(index, dot)| {
+            lower[..index].ends_with(char::is_alphanumeric)
+                && lower[index + dot.len()..].starts_with(char::is_alphanumeric)
+        });
     for word in lower.split_inclusive(|c: char| !c.is_ascii_alphabetic()) {
         let letters = word.trim_end_matches(|c: char| !c.is_ascii_alphabetic());
         output.push_str(match letters {
@@ -290,6 +297,20 @@ mod tests {
         assert!(PrivacyPolicy::allows_voice_audio("Meet me at noon."));
         let raw = "电话一三八 零零一三 八零零零";
         assert_eq!(PrivacyPolicy::sanitize_for_cloud(raw), raw);
+    }
+
+    #[test]
+    fn mixed_spoken_email_is_rejected_for_voice_only() {
+        for text in [
+            "alice at example.com",
+            "Alice AT mail.example.org",
+            "alice at example．com",
+            "alice at example。com",
+        ] {
+            assert!(!PrivacyPolicy::allows_voice_audio(text));
+            assert_eq!(PrivacyPolicy::sanitize_for_cloud(text), text);
+        }
+        assert!(PrivacyPolicy::allows_voice_audio("Meet me at noon."));
     }
 
     #[test]

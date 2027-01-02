@@ -25,17 +25,22 @@ mkdir -p "$results"
 list=$(mktemp "$results/macos-list.XXXXXX")
 trap 'rm -f "$list"' EXIT
 python3 -m voice_eval.manifest list >"$list"
+outputs=()
 for route in speech dictation; do
   for pace in fast realtime; do
     echo "== apple-$route $pace" >&2
-    "$bin" --list "$list" --route "$route" --pace "$pace" >"$results/macos-apple-$route-$pace.jsonl"
+    output="$results/macos-apple-$route-$pace.jsonl"
+    "$bin" --list "$list" --route "$route" --pace "$pace" >"$output"
+    outputs+=("$output")
   done
 done
 if [[ -n ${LINGXI_VOICE_MODEL_DIR:-} ]]; then
   for pace in fast realtime; do
     echo "== local-x-asr $pace" >&2
+    output="$results/macos-local-x-asr-$pace.jsonl"
     "$bin" --list "$list" --route local --pace "$pace" --model-directory "$LINGXI_VOICE_MODEL_DIR" \
-      --helper "$package/.build/voice-helper/LingxiVoiceHelper" >"$results/macos-local-x-asr-$pace.jsonl"
+      --helper "$package/.build/voice-helper/LingxiVoiceHelper" >"$output"
+    outputs+=("$output")
   done
 fi
-ls -1 "$results"/macos-*.jsonl
+printf '%s\n' "${outputs[@]}"

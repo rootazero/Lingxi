@@ -226,12 +226,10 @@ If `nsh` is not on `PATH`, use `& "$env:LOCALAPPDATA\nsh\bin\nsh.exe" run` inste
 Use a disposable checkout with isolated application data and the development dictionaries staged.
 Run `nsh test --offline` from `nsh/desktop` for the default suite. It tests the controlled
 input events and verifies that a background window can still commit a local candidate.
-To verify native input capture on an unlocked test desktop, run this separate check in
-PowerShell. It requires the owned Win32 preview to receive keyboard events and fails on
-fallback. Keep the preview in focus. This check does not open Explorer.
-An active desktop alone cannot prove that a synthetic NSH keystroke reached
-the Win32 input handler. Record foreground failures separately from headless
-results. See the [native test report](../../docs/eval/2027-01-01-candidate-ranking-native.md#windows-test).
+Keep this original PowerShell run as a simulator control. Its keyboard case rejects
+fallback. On NSH 0.12.0 a synthetic key can return without a Win32 keyboard
+message. For actual native capture, use [the independent tests below](#independent-delivery-and-readback-on-windows-test).
+Record the control separately from headless results. This check does not open Explorer.
 
 ```powershell
 $test = "Foreground-$([guid]::NewGuid().ToString('N')).test.tsx"
@@ -272,23 +270,55 @@ function Invoke-PreviewTest([string]$script, [string[]]$options) {
 }
 Invoke-PreviewTest foreground.tests @()
 $run = @('-Root',$root,'-RunId',$id)
+```
+
+The original development build hit the existing load deadlines on this VM.
+For the measured rerun, apply the following only to the disposable
+Cargo home before starting Default. Keep it unchanged through all phases.
+Allow for a cold rebuild. This keeps all test cases, checks and timeouts.
+
+```powershell
+$config = Join-Path $root 'cargo\config.toml'
+if (Test-Path $config) { throw 'Start with a fresh test cache configuration' }
+'dict','format','engine','ffi','sha2','pinyin','lm','learning','lingxi-dictionaries','lingxi-windows' |
+    ForEach-Object { "[profile.dev.package.$_]"; 'opt-level = 3' } |
+    Set-Content -LiteralPath $config
+```
+
+```powershell
 Invoke-PreviewTest foreground ($run + @('-Phase','Default'))
 Invoke-PreviewTest foreground ($run + @('-Phase','Headless'))
 Invoke-PreviewTest foreground-observe ($run + @('-Mode','Background'))
 ```
 
-The next commands require a dedicated, active, unlocked desktop with the US
-keyboard layout, Caps Lock off and no held keys. Keep other applications closed.
-Record window size, zoom, DPI and the pre-test state. The child driver never
-activates a window. A focus change invalidates the run. A foreground suite failure
-must remain in its log even when diagnosing the independent path separately.
+Use a dedicated, active, unlocked test desktop with Caps Lock off and no held
+keys. The driver checks a stable US or Simplified Chinese layout (04090409 or
+08040804) and verifies the sample's virtual keys and slash scan code before
+delivery. It never changes the layout. IME interception fails the message checks.
+Record the client size, DPI and zoom. Start each command below separately from a
+visible, ordinary PowerShell window. The starter must acquire foreground normally.
+Keep the desktop idle and exclusive. A hidden task can show a window without
+activating it. Neither the starter nor the driver forces activation.
 
 ```powershell
-Invoke-PreviewTest foreground ($run + @('-Phase','Foreground'))
+# Diagnostic controls. Retain both logs and exit codes, including failures.
+Invoke-PreviewTest foreground-launch ($run + @('-Mode','Foreground'))
+Invoke-PreviewTest foreground-launch ($run + @('-Mode','Simulator'))
+
+# Independent delivery, then the complete native suite with verified preview keys.
 1..3 | ForEach-Object {
-    Invoke-PreviewTest foreground-observe ($run + @('-Mode','Independent'))
+    Invoke-PreviewTest foreground-launch ($run + @('-Mode','Independent'))
 }
+Invoke-PreviewTest foreground-launch ($run + @('-Mode','Verified'))
 ```
+
+Foreground runs the unmodified NSH tests. Simulator records the simulator's
+calls and the first focus loss in a disposable copy. Verified runs the same
+NativeUi and Keyboard cases with the same assertions, replacing preview key
+delivery only. Setup shortcuts remain NSH actions. Independent additionally
+checks real history after reopening, repeat counts, rapid input and marked
+candidates. Only the latter two modes use SendInput. A control failure must
+remain visible alongside the corresponding verified result.
 
 Run serially. The observer instruments only the checked disposable copy, records
 the fixed sample in per-run logs and traces, then restores the sources. Discard

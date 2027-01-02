@@ -1,61 +1,7 @@
-// Copied to a unique *.test.tsx in a disposable VM checkout only.
 import { expect, open, test } from "nsh/test";
-// The Windows target runs the test file and the app in different processes.
-let command = 0;
-async function probe(app: App, op: string) {
-  const id = ++command;
-  const prefix = "probe/" + id + "/";
-  await app.host.send("preview", {id, op});
-  const response = () => app.texts().find(text => text.startsWith(prefix));
-  await app.waitUntil(() => response() !== undefined);
-  return decodeURIComponent(response()!.slice(prefix.length));
-}
-
-const mode: string = "__MODE__";
-const real = mode === "Independent";
-const fixture = (shared = true) => open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600,
-  host: { params: { verifiedHistory: true, previewRun: shared ? "__RUN__" : "" } } });
+import { mode, real, fixture, focus, send, probe } from "./ForegroundDriver";
 type App = Awaited<ReturnType<typeof fixture>>;
 
-async function focus(app: App) {
-  await app.waitFor("拼音输入框");
-  await app.press("拼音输入框");
-  if (real) {
-    expect(await probe(app, "ready")).toBe("ready");
-    expect(await probe(app, "arm")).toBe("armed");
-  } else {
-    await app.waitUntil(() => app.texts().some(t => t.includes("已回退到基础 L1 输入")));
-    expect(await probe(app, "ready")).toBe("blocked");
-  }
-}
-async function send(app: App, key: string, native = true) {
-  if (!real) { await app.keyboard.press(key); return; }
-  const seq = await probe(app, key);
-  if (!/^[1-9]\d*$/.test(seq)) throw new Error(`blocked ${key}`);
-  await app.waitFor("release/" + seq + "/" + (key === "lookup" ? "ControlLeft" : "done"));
-  const lines = (await probe(app, "trace")).split("\n").filter(s => s.split(" ")[1] === seq).map(s => s.split(" ").slice(2).join(" "));
-  expect(lines.filter(s => s.startsWith("ui key_up ")).length).toBe(key === "lookup" ? 2 : 1);
-  for (const stage of ["sent", "subclass 100", "in key_down", "out key_down", "ui key_down", "subclass 101"]) {
-    if (!lines.some(s => s.startsWith(stage))) throw new Error(`missing ${stage} on ${key}`);
-  }
-  const capture = lines.find(s => s.startsWith("request "))?.split("capture=")[1];
-  if (!capture || !/^[1-9]\d*$/.test(capture)) throw new Error("missing capture identity");
-  for (const entry of lines) {
-    if (/^(in|out) /.test(entry)) expect(entry.endsWith(" capture=" + capture)).toBe(true);
-    if (/^ui (key_down|key_up|text) /.test(entry)) expect(entry.includes(" session=" + capture + " ")).toBe(true);
-  }
-  const keys = lines.filter(s => /^subclass 10[01] /.test(s));
-  expect(keys.length).toBe(key === "lookup" ? 4 : key === "repeat" ? 3 : 2);
-  for (const event of keys) expect(event.includes(` tag=${seq} `)).toBe(true);
-  if (["n","i","h","a","o","v","space","1","2","9","0","repeat"].includes(key)) {
-    expect(lines.filter(s => s.startsWith("ui text ")).length).toBe(key === "repeat" ? 2 : 1);
-  }
-  if (native) {
-    expect(lines.some(s => s.startsWith("verified ") && s.endsWith("false"))).toBe(false);
-    expect(lines.some(s => s.startsWith("verified ") && s.endsWith("true"))).toBe(true);
-    expect(lines.some(s => s.startsWith("host generation="))).toBe(true);
-  }
-}
 async function load(app: App) {
   await app.press("加载真实原生宿主");
   await app.waitFor("设置分类：统计", {timeout: 20000});
@@ -117,6 +63,19 @@ test(`${mode} reopen and clear isolated history`, async () => {
 });
 
 if (real) {
+  test("independent rapid nihao", async () => {
+    const app = await fixture(false);
+    try {
+      await load(app);
+      await app.keyboard.press("ctrl+shift+p");
+      await focus(app);
+      await send(app,"burst");
+      await app.waitFor("第 1 项 · 快捷键 1 · 你好");
+      await send(app,"space");
+      await app.waitFor("已提交：你好");
+      expect((await probe(app,"trace")).split("\n").filter(line => line.includes("commit=你好 receipts=1")).length).toBe(1);
+    } finally { await finish(app); }
+  });
   test("independent toolbar focus change and repeated input", async () => {
     const app = await fixture(false);
     try {

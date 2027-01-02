@@ -19,13 +19,27 @@ public static class PreviewInput {
         [FieldOffset(12)] public uint flags;
         [FieldOffset(24)] public UIntPtr tag;
     }
-    [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
     [DllImport("user32")] static extern bool GetGUIThreadInfo(uint thread,ref Gui gui);
     [DllImport("user32")] static extern IntPtr OpenInputDesktop(int flags,bool inherit,int access);
     [DllImport("user32")] static extern bool CloseDesktop(IntPtr handle);
     [DllImport("user32",EntryPoint="GetUserObjectInformationA",ExactSpelling=true)] static extern bool GetUserObjectInformation(IntPtr h,int index,byte[] buffer,int length,out int size);
-    [DllImport("user32")] static extern IntPtr GetKeyboardLayout(uint thread);
+    [DllImport("user32")] public static extern IntPtr GetKeyboardLayout(uint thread);
+    [DllImport("user32",CharSet=CharSet.Unicode)] static extern short VkKeyScanEx(char letter,IntPtr layout);
+    [DllImport("user32",CharSet=CharSet.Unicode)] static extern uint MapVirtualKeyEx(uint code,uint mode,IntPtr layout);
+    public static bool SampleLayout(IntPtr layout) {
+        long id=layout.ToInt64();
+        if(id!=0x04090409 && id!=0x08040804) return false;
+        foreach(char ch in "nihaov0129 ") {
+            if(VkKeyScanEx(ch,layout)!=char.ToUpperInvariant(ch)) return false;
+        }
+        return VkKeyScanEx('/',layout)==191 && MapVirtualKeyEx(53,1,layout)==191;
+    }
+    public static long Layout(long window,int owner) {
+        uint tid=GetWindowThreadProcessId(new IntPtr(window),out int pid);
+        return tid!=0 && pid==owner ? GetKeyboardLayout(tid).ToInt64() : 0;
+    }
     [DllImport("user32")] static extern short GetAsyncKeyState(int vk);
     [DllImport("user32")] static extern short GetKeyState(int vk);
     [DllImport("user32")] static extern uint SendInput(uint count,Input[] input,int size);
@@ -45,15 +59,15 @@ public static class PreviewInput {
                 String.Equals(System.Text.Encoding.ASCII.GetString(name,0,bytes-1),"Default",StringComparison.OrdinalIgnoreCase);
         } finally { CloseDesktop(d); }
     }
-    public static bool Focused(long window,int owner) {
+    public static bool Focused(long window,int owner,long layout) {
         var h=new IntPtr(window);
         int pid;
         if(h==IntPtr.Zero || h!=GetForegroundWindow()) return false;
         uint tid=GetWindowThreadProcessId(h,out pid);
         var g=new Gui{size=Marshal.SizeOf<Gui>()};
         if(tid==0 || pid!=owner || !GetGUIThreadInfo(tid,ref g) || g.active!=h || g.focus!=h || (g.flags & ~1)!=0) return false;
-        // Fixed sample assumes en-US and no held modifiers, menus or IME conversion.
-        if((GetKeyboardLayout(tid).ToInt64()&65535)!=0x409 || (GetKeyState(20)&1)!=0) return false;
+        // Verify the actual sample mapping. IME interception must still fail the message assertions.
+        if(!SampleLayout(new IntPtr(layout)) || GetKeyboardLayout(tid).ToInt64()!=layout || (GetKeyState(20)&1)!=0) return false;
         foreach(int key in new[]{16,17,18,91,92}) if(GetAsyncKeyState(key)<0) return false;
         return true;
     }
@@ -66,16 +80,16 @@ public static class PreviewInput {
         if(down.Count!=0 || events.Length<2 || events[events.Length-1]>=0) throw new Exception("unreleased key");
         return events.Length;
     }
-    public static int Deliver(long window,int pid,int[] events,long seq) {
+    public static int Deliver(long window,int pid,int[] events,long seq,long layout) {
         var inputs=new Input[CheckBatch(events)];
         for(int i=0;i<inputs.Length;i++) {
             int vk=Math.Abs(events[i]);
             inputs[i]=new Input {type=1,vk=(ushort)(vk==191?0:vk),scan=(ushort)(vk==191?53:0),
                 flags=(uint)((events[i]<0?2:0) | (vk==191?8:0) | ((vk==37 || vk==39)?1:0)), tag=(UIntPtr)seq};
         }
-        if(!Active() || !Focused(window,pid)) throw new Exception("lost target");
+        if(!Active() || !Focused(window,pid,layout)) throw new Exception("lost target");
         int sent=(int)SendInput((uint)inputs.Length,inputs,40);
-        if(!Active() || !Focused(window,pid)) throw new Exception("target changed during dispatch");
+        if(!Active() || !Focused(window,pid,layout)) throw new Exception("target changed during dispatch");
         return sent;
     }
 }
@@ -89,12 +103,13 @@ function Assert-InteractiveDesktop {
 function Invoke-CheckedKey($Driver, $Now, $Key, [scriptblock]$Send) {
     if ($Driver.Stopped) { throw 'stopped' }
     $Driver.Stopped = $true
-    foreach ($field in 'Process','Created','Window','Session','Capture','Active','Focus','Safe') {
+    foreach ($field in 'Process','Created','Window','Session','Capture','Layout','Active','Focus','Safe') {
         if (!$Now[$field] -or $Now[$field] -ne $Driver.Target[$field]) { throw "invalid target $field" }
     }
     $keys = @{n=78;i=73;h=72;a=65;o=79;v=86;space=32;tab=9;left=37;right=39;'1'=49;'2'=50;'9'=57;'0'=48}
     if ($Key -ceq 'lookup') { $batch = @(17,191,-191,-17) }
     elseif ($Key -ceq 'repeat') { $batch = @(78,78,-78) }
+    elseif ($Key -ceq 'burst') { $batch = @(78,-78,73,-73,72,-72,65,-65,79,-79) }
     elseif ($keys.ContainsKey($Key)) { $vk = $keys[$Key]; $batch = @($vk,(-$vk)) }
     else { throw 'unknown key' }
     if ((& $Send $batch) -ne $batch.Count) { throw 'partial SendInput' }
@@ -131,10 +146,11 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     $sequence++
     if ($seq -ne $sequence -or $hostProcess.HasExited) { throw 'stale sequence' }
     $live = Get-Process -Id $Owner
-    $state = @{Process=$live.Id; Created=$live.StartTime.ToFileTimeUtc(); Window=$window; Capture=$capture
-        Session=$live.SessionId; Active=[PreviewInput]::Active(); Focus=[PreviewInput]::Focused($window,$Owner)
+    $layout = [PreviewInput]::Layout($window,$Owner)
+    $state = @{Layout=$layout; Process=$live.Id; Created=$live.StartTime.ToFileTimeUtc(); Window=$window; Capture=$capture
+        Session=$live.SessionId; Active=[PreviewInput]::Active(); Focus=[PreviewInput]::Focused($window,$Owner,$layout)
         Safe=($live.Path -eq $exe -and $created -eq $live.StartTime.ToFileTimeUtc())}
     if (!$driver) { $driver = @{Target=$state;Stopped=$false} }
-    Invoke-CheckedKey $driver $state $key { param($events) [PreviewInput]::Deliver($window,$Owner,$events,$seq) }
+    Invoke-CheckedKey $driver $state $key { param($events) [PreviewInput]::Deliver($window,$Owner,$events,$seq,$layout) }
     [Console]::WriteLine("sent $seq")
 }

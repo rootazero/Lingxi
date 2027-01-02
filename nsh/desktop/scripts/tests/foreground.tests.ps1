@@ -31,10 +31,10 @@ Reject nonzero { Assert-TestReport $ok 1 @('sample') } 'exit'
 Reject partial { Assert-TestReport @($ok[0], '✓ 2 tests: 2 passed, 0 failed') 0 @() } 'count'
 
 . "$PSScriptRoot/foreground-input.ps1"
-$target = @{ Process=123; Created=456; Window=789; Session=2; Capture=4; Active=$true; Focus=$true; Safe=$true }
-foreach ($case in @('wrongPid','reusedPid','wrongHwnd','inactiveSession','lostFocus','unknownInput','newCapture')) {
+$target = @{ Process=123; Created=456; Window=789; Session=2; Capture=4; Layout=0x08040804; Active=$true; Focus=$true; Safe=$true }
+foreach ($case in @('wrongPid','reusedPid','wrongHwnd','inactiveSession','lostFocus','unknownInput','newCapture','changedLayout')) {
     $now = $target.Clone()
-    $field = @{wrongPid='Process';reusedPid='Created';wrongHwnd='Window';inactiveSession='Active';lostFocus='Focus';unknownInput='Safe';newCapture='Capture'}[$case]
+    $field = @{wrongPid='Process';reusedPid='Created';wrongHwnd='Window';inactiveSession='Active';lostFocus='Focus';unknownInput='Safe';newCapture='Capture';changedLayout='Layout'}[$case]
     $now[$field] = 0
     $driver = @{Target=$target;Stopped=$false;Sent=0}
     Reject $case { Invoke-CheckedKey $driver $now 'n' { $driver.Sent++; 2 } } 'target'
@@ -51,12 +51,20 @@ foreach ($key in 'n','i','h','a','o','space','tab','left','right','lookup','1','
     $driver = @{Target=$target;Stopped=$false}
     Invoke-CheckedKey $driver $target $key { param($events) [PreviewInput]::CheckBatch($events) }
 }
+if ([PreviewInput]::SampleLayout([IntPtr]::Zero)) { throw 'unknown layout accepted' }
+if (![PreviewInput]::SampleLayout([PreviewInput]::GetKeyboardLayout(0))) { throw 'sample requires a compatible test layout' }
+'PASS fixed layout and key mapping'
 Reject mismatchedUp { [PreviewInput]::CheckBatch(@(78,-79)) } 'unreleased'
 Reject strayUp { [PreviewInput]::CheckBatch(@(-78,-78)) } 'unreleased'
 Invoke-CheckedKey $driver $target 'lookup' {
     param($events)
     if (($events -join ',') -ne '17,191,-191,-17') { throw 'wrong lookup sequence' }
     $events.Count
+}
+Invoke-CheckedKey $driver $target 'burst' {
+    param($events)
+    if (($events -join ',') -ne '78,-78,73,-73,72,-72,65,-65,79,-79') { throw 'wrong burst sequence' }
+    [PreviewInput]::CheckBatch($events)
 }
 'PASS fixed key batches'
 Assert-History @('你好') @('你好') 0

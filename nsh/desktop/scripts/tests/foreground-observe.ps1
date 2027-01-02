@@ -1,16 +1,16 @@
 #Requires -Version 7
 # Scoped to a disposable, manifest-checked copy. Run serially after the unmodified suites.
 param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$RunId,
-    [Parameter(Mandatory)][ValidateSet('Background','Independent')][string]$Mode)
+    [Parameter(Mandatory)][ValidateSet('Background','Independent','Simulator','Verified')][string]$Mode)
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/foreground.ps1" -Root $Root -RunId $RunId
 Initialize-TestCopy $Root $RunId
 . "$PSScriptRoot/foreground-input.ps1" -Root $Root -RunId $RunId
-if ($Mode -eq 'Independent') { Assert-InteractiveDesktop }
+if ($Mode -ne 'Background') { Assert-InteractiveDesktop }
 $desktop = "$Root\nsh\desktop"
 $original = @{}
 $manifest = Get-Content "$Root\manifest.txt"
-function Instrument($relative, $anchor, $replacement) {
+function Instrument($relative, $anchor, $replacement, $count = 1) {
     $file = Join-Path $Root $relative
     Assert-RunPath $Root $file
     if (!$original.ContainsKey($file)) {
@@ -18,8 +18,7 @@ function Instrument($relative, $anchor, $replacement) {
         $original[$file] = [IO.File]::ReadAllBytes($file)
     }
     $source = [IO.File]::ReadAllText($file)
-    if ($source.IndexOf($anchor,[StringComparison]::Ordinal) -lt 0 -or
-        $source.IndexOf($anchor,[StringComparison]::Ordinal) -ne $source.LastIndexOf($anchor,[StringComparison]::Ordinal)) { throw "stale probe $anchor" }
+    if ([regex]::Matches($source,[regex]::Escape($anchor)).Count -ne $count) { throw "stale probe $anchor" }
     [IO.File]::WriteAllText($file, $source.Replace($anchor,$replacement))
 }
 $token = [guid]::NewGuid().ToString('N')
@@ -42,7 +41,8 @@ $ui = 'nsh/desktop/Workbench.tsx'
 $fixture = 'nsh/desktop/AiWorkbench.fixture.tsx'
 $hostSource = 'platform-only/windows/src/host.rs'
 $probe = "$desktop\src\foreground_probe.rs"
-if (Test-Path $probe) { throw 'unexpected probe' }
+$driverModule = "$desktop\ForegroundDriver.ts"
+if ((Test-Path $probe) -or (Test-Path $driverModule)) { throw 'unexpected probe' }
 try {
     Copy-Item -LiteralPath "$PSScriptRoot/foreground-probe.rs.in" -Destination $probe
     Instrument $bridge 'mod window_input;' 'mod window_input; mod foreground_probe;'
@@ -75,7 +75,7 @@ pub(crate) fn verified_workbench_target(
     Instrument $window 'inbox.message(message, key.0, bits.0, modifiers())' @'
                     if (0x100..=0x109).contains(&message) {
                         let tag = unsafe { windows::Win32::UI::WindowsAndMessaging::GetMessageExtraInfo() }.0;
-                        crate::foreground_probe::note(&format!("subclass {message:x} tag={tag} vk={}", key.0));
+                        crate::foreground_probe::note(&format!("subclass {message:x} tag={tag} vk={} count={}", key.0, bits.0 & 0xffff));
                     }
                     inbox.message(message, key.0, bits.0, modifiers())
 '@
@@ -156,18 +156,45 @@ function commitFrame(text: string): DesktopSnapshot {
     foregroundProbe(`ui primary ${token} generation=${generation}`);
     promotedSelections.update(count => count + 1);
 '@
-    $source = [IO.File]::ReadAllText("$PSScriptRoot/foreground-cases.tsx.in").Replace('__RUN__',$token).Replace('__MODE__',$Mode)
-    [IO.File]::WriteAllText("$desktop\$test", $source)
-    $flag = if ($Mode -eq 'Independent') { '--foreground' } else { '--headless' }
+    $source = [IO.File]::ReadAllText("$PSScriptRoot/foreground-driver.ts.in").Replace('__RUN__',$token).Replace('__MODE__',$Mode)
+    [IO.File]::WriteAllText($driverModule, $source)
+    $cases = @($test)
+    $flag = if ($Mode -eq 'Background') { '--headless' } else { '--foreground' }
+    $full = $Mode -in 'Simulator','Verified'
+    if ($full) {
+        # Same test bodies, expectations, timers and file selection as Foreground.
+        Copy-Item -LiteralPath Keyboard.acceptance.tsx -Destination $test
+        $cases = @('NativeUi.test.tsx',$test)
+        foreach ($name in 'NativeUi.test.tsx','WorkbenchKeyboard.fixture.ts') {
+            $path = "nsh/desktop/$name"
+            $native = $name -eq 'NativeUi.test.tsx'
+            $import = 'import { control, previewKey, releasePreview } from "./ForegroundDriver";'
+            $anchor = if ($native) { 'import { expect, open, test }' } else { 'import { expect, open }' }
+            Instrument $path $anchor ($import + [Environment]::NewLine + $anchor)
+            Instrument $path 'app.keyboard.press(' ('previewKey(app, ' + $native.ToString().ToLowerInvariant() + ', ') $(if ($native) {16} else {3})
+            # An explicit refocus starts a new driver, even if the HWND is unchanged.
+            Instrument $path 'await app.press("拼音输入框");' 'await releasePreview(app); await app.press("拼音输入框");' $(if ($native) {5} else {2})
+            Instrument $path 'app.dispose();' 'try { await releasePreview(app); } finally { app.dispose(); }' $(if ($native) {10} else {1})
+            if ($native) {
+                Instrument $path 'await app.press("设置");' 'await releasePreview(app); await app.press("设置");' 3
+                Instrument $path 'app.press("fixture-control-slash")' 'control(app, "fixture-control-slash")'
+            } else {
+                Instrument $path 'app.press(actions[key])' 'control(app, actions[key])'
+            }
+        }
+    } else {
+        Copy-Item -LiteralPath "$PSScriptRoot/foreground-cases.tsx.in" -Destination $test
+    }
     Write-Host $log
-    & "$env:NSH_HOME\bin\nsh.exe" test --offline --target windows $flag $test *> $log
+    & "$env:NSH_HOME\bin\nsh.exe" test --offline --target windows $flag @cases *> $log
     $code = $LASTEXITCODE
     $code | Set-Content "$log.exit"
     $required = @("$Mode preview input and history","$Mode reopen and clear isolated history")
     if ($Mode -eq 'Independent') {
-        $required += 'independent toolbar focus change and repeated input','independent marked item 1','independent marked item 2'
+        $required += 'independent rapid nihao','independent toolbar focus change and repeated input','independent marked item 1','independent marked item 2'
         $required += '9','0','space','click' | ForEach-Object { "independent supplement $_" }
     }
+    if ($full) { $required = @(Get-NativeCases) + $keyboardCase }
     Assert-TestReport (Get-Content $log) $code $required
     if ($Mode -eq 'Independent') {
         $reads = foreach ($stage in 'first','reopened') {
@@ -180,5 +207,5 @@ function commitFrame(text: string): DesktopSnapshot {
     Get-Content $log -Tail 1
 } finally {
     foreach ($file in $original.Keys) { [IO.File]::WriteAllBytes($file, $original[$file]) }
-    foreach ($file in $probe,"$desktop\$test") { if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file } }
+    foreach ($file in $probe,$driverModule,"$desktop\$test") { if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file } }
 }

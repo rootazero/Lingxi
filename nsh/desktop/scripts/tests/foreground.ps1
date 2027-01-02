@@ -89,10 +89,8 @@ function Initialize-TestCopy($Directory, $Id) {
     if ((Get-FileHash $exe).Hash -ne '168B7B7B90958E200042FCAA034DB5E4EC73E8E81057E4D2FA455E92068560C0' -or (& $exe --version) -notlike 'nsh 0.12.0 *') { throw 'wrong NSH' }
 }
 
-if ($MyInvocation.InvocationName -eq '.') { return }
-if (!$Phase) { throw 'phase required' }
-Initialize-TestCopy $Root $RunId
-$required = @(
+function Get-NativeCases {
+    @(
     'native candidate supplement overflow keeps L1 accessible',
     'native Workbench preview selects a supplement without renumbering originals',
     'native preferences keeps ten pages and scheme choices usable at 820x600',
@@ -106,7 +104,14 @@ $required = @(
     'native candidate disclosure keeps original words reachable',
     'native preview keeps expanded L1 on capture retry and clears it on focus loss',
     'collapsed preview keeps the live page and commits the visible seventh word once'
-)
+    )
+}
+$keyboardCase = 'foreground Win32 capture reaches both supplements and returns to L1'
+
+if ($MyInvocation.InvocationName -eq '.') { return }
+if (!$Phase) { throw 'phase required' }
+Initialize-TestCopy $Root $RunId
+$required = @(Get-NativeCases)
 $arguments = @('test','--offline')
 $copy = $null
 $log = "$Root\$Phase-$([guid]::NewGuid().ToString('N')).log"
@@ -119,7 +124,7 @@ try {
         $copy = "Foreground-$([guid]::NewGuid()).test.tsx"
         Copy-Item -LiteralPath Keyboard.acceptance.tsx -Destination $copy
         $arguments += '--target','windows','--foreground','NativeUi.test.tsx',$copy
-        $required += 'foreground Win32 capture reaches both supplements and returns to L1'
+        $required += $keyboardCase
     }
     & "$env:NSH_HOME\bin\nsh.exe" @arguments *> $log
     $code = $LASTEXITCODE

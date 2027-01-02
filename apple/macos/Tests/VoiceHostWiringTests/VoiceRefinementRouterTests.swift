@@ -28,6 +28,36 @@ private extension VoiceRefinementRouteState {
 
 @Suite
 struct VoiceRefinementRouterTests {
+    @Test @MainActor
+    func disabledAIDoesNotRunLocalRefinement() async {
+        let router = VoiceRefinementRouter(local: StubRefiner(), cloudTransport: FakeCloudTransport())
+        let target = VoiceTargetToken()
+        let id = UUID()
+        router.update(state: .init(voiceEnabled: true, refinementEnabled: true, aiEnabled: false,
+            provider: .local, configurationRevision: 1, secureInputEnabled: false, target: target))
+        router.begin(requestID: id, take: .init(sessionID: UUID(), takeID: UUID(), generation: 1), target: target)
+        #expect(!router.canUseResult(requestID: id))
+    }
+
+    @Test @MainActor
+    func recognitionModeGatesRefinementAtDispatch() async throws {
+        let receiver = FakeCloudTransport()
+        let router = VoiceRefinementRouter(local: StubRefiner(), cloudTransport: receiver)
+        let target = VoiceTargetToken()
+        for mode in [VoiceRecognitionMode.system, .localModel, .cloud] {
+            for enabled in [true, false] {
+                let id = UUID()
+                router.update(state: .init(voiceEnabled: true, refinementEnabled: enabled,
+                    aiEnabled: true, provider: .local, configurationRevision: 1, secureInputEnabled: false,
+                    target: target, recognitionMode: mode))
+                router.begin(requestID: id, take: .init(sessionID: UUID(), takeID: UUID(), generation: 1), target: target)
+                let result = try? await router.refine(text: "Hello", locale: Locale(identifier: "en-US"), requestID: id)
+                #expect(result == (enabled && mode != .cloud ? "Hello" : nil))
+            }
+        }
+        #expect(receiver.startCount == 0)
+    }
+
     @Test
     @MainActor
     func routeTimeoutTracksLocalAndCloudSnapshots() {

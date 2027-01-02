@@ -76,7 +76,7 @@ public final class CloudL2Transport: Sendable {
 
         do {
             let (data, response) = try await session.data(for: request,
-                delegate: NoRedirects())
+                delegate: CloudNoRedirects())
 
             guard let httpResponse = response as? HTTPURLResponse else {
                 throw CloudTransportFailure.invalidResponse
@@ -120,7 +120,7 @@ public final class CloudL2Transport: Sendable {
     public func check(_ action: CloudServiceCheck, request: URLRequest) async throws -> CloudServiceCheck.Response {
         do {
             try Task.checkCancellation()
-            let (bytes, response) = try await session.bytes(for: request, delegate: NoRedirects())
+            let (bytes, response) = try await session.bytes(for: request, delegate: CloudNoRedirects())
             defer { bytes.task.cancel() }
             guard let http = response as? HTTPURLResponse else { throw CloudServiceCheck.Failure.network }
             guard (200..<300).contains(http.statusCode) else { throw action.failure(status: http.statusCode) }
@@ -137,13 +137,13 @@ public final class CloudL2Transport: Sendable {
         catch let error as CloudServiceCheck.Failure { throw error }
         catch { throw CloudServiceCheck.Failure.network }
     }
+}
 
-    private final class NoRedirects: NSObject, URLSessionTaskDelegate, Sendable {
-        func urlSession(_ session: URLSession, task: URLSessionTask,
-                        willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest,
-                        completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-            completionHandler(nil)
-        }
+class CloudNoRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }

@@ -33,6 +33,7 @@ public final class VoicePipeline: NSObject {
     public let targetAdapter: VoicePipelineTargetAdapter
     public private(set) var refinementRouter: VoiceRefinementRouter?
     private(set) var asrAdmission: VoiceASRAdmission?
+    public var onCloudRecordingWarning: ((VoiceTake) -> Void)?
     private let modelController: SpeechModelController?
     private let cloudSettingsStore: CloudAISettingsStore?
     private let routeSettingsStore: L2SettingsStore?
@@ -76,6 +77,9 @@ public final class VoicePipeline: NSObject {
         self.hotkeyMonitor = hotkeyMonitor ?? VoiceHotkeyMonitor(hotkey: host.settings.hotkey)
         super.init()
         Self.pipelines.add(self)
+        host.cloudAdmission = { [weak self] take, plan in
+            (try? self?.asrAdmission?.validate(take: take, revision: plan.revision)) != nil
+        }
         Self.startupLog.notice("created \(String(describing: ObjectIdentifier(self)), privacy: .public) enabled=\(host.settings.enabled)")
         self.hotkeyMonitor?.onStart = { [weak self] in
             guard let self else { return }
@@ -123,13 +127,11 @@ public final class VoicePipeline: NSObject {
                 settingsStore: cloudSettingsStore
             )
         )
+        let factory = VoiceProviderFactory(capture: capture, modelController: modelController)
         let host = VoiceHost(
             bridge: try RustVoiceBridge(),
             capture: capture,
-            providerFactory: { plan in
-                guard plan.mode == .system else { throw SpeechFailure.modelUnavailable }
-                return AppleSpeechProvider(modelController: modelController, audioCapture: capture)
-            },
+            providerFactory: factory.makeProvider(for:),
             environment: environment,
             output: output,
             clock: VoicePipelineClock(),
@@ -145,6 +147,7 @@ public final class VoicePipeline: NSObject {
             cloudSettingsStore: cloudSettingsStore,
             routeSettingsStore: routeSettingsStore
         )
+        factory.pipeline = self
         capture.onAudioLevel = { [weak self] take, level in
             Task { @MainActor [weak self] in
                 guard let self, self.host.currentTake == take else { return }
@@ -356,7 +359,7 @@ public final class VoicePipeline: NSObject {
         if loadPolicy, refinementRouter != nil {
             let settings = (routeSettingsStore ?? L2SettingsStore()).load()
             routeProvider = settings.provider
-            routeAIEnabled = settings.aiMasterEnabled && settings.l2Enabled
+            routeAIEnabled = settings.aiMasterEnabled && (settings.provider == .local || settings.l2Enabled)
             routeConfigurationRevision = max(routeConfigurationRevision &+ 1, settings.behaviorRevision)
         }
         host.configurationRevision = routeConfigurationRevision
@@ -396,6 +399,7 @@ public final class VoicePipeline: NSObject {
                 configurationRevision: routeConfigurationRevision,
                 secureInputEnabled: targetAdapter.isSecureInputEnabled(),
                 target: targetAdapter.currentTarget(),
+                recognitionMode: plan.mode,
                 cloudEndpoint: endpoint,
                 cloudModel: model,
                 voiceConsent: saved?.voiceCloudConsent,
@@ -445,6 +449,56 @@ public final class VoicePipeline: NSObject {
         start()
     }
 
+}
+
+@MainActor
+final class VoiceProviderFactory {
+    weak var pipeline: VoicePipeline?
+    private let capture: any AudioCapturing
+    private let modelController: SpeechModelController
+    private let configuration: URLSessionConfiguration
+
+    init(capture: any AudioCapturing, modelController: SpeechModelController,
+         configuration: URLSessionConfiguration = .ephemeral) {
+        self.capture = capture
+        self.modelController = modelController
+        self.configuration = configuration
+    }
+
+    func makeProvider(for plan: VoiceRecognitionPlan) throws -> any SpeechProvider {
+        switch plan.mode {
+        case .system:
+            return AppleSpeechProvider(modelController: modelController, audioCapture: capture)
+        case .localModel:
+            guard let directory = plan.localModelDirectory else { throw SpeechFailure.modelUnavailable }
+            let helper = Bundle.main.bundleURL.appending(path: "Contents/Helpers/LingxiVoiceHelper")
+            return LocalModelSpeechProvider(helperURL: helper, modelDirectory: directory)
+        case .cloud:
+            guard let take = pipeline?.host.currentTake,
+                  (try? pipeline?.asrAdmission?.validate(take: take, revision: plan.revision)) != nil else {
+                throw SpeechFailure.recognition(reason: "audio_authorization")
+            }
+            return CloudSpeechProvider(allowsVoiceAudio: RustVoiceBridge.allowsVoiceAudio, onWarning: { [weak self] take in
+                Task { @MainActor in
+                    guard let pipeline = self?.pipeline, pipeline.host.currentTake == take,
+                          case .capturing = pipeline.host.state else { return }
+                    pipeline.onCloudRecordingWarning?(take)
+                }
+            }, transcribe: { [weak self] audio, take in
+                guard let self else { throw CancellationError() }
+                return try await self.transcribe(audio, take: take, plan: plan)
+            })
+        }
+    }
+
+    func transcribe(_ audio: CheckedVoiceAudio, take: VoiceTake, plan: VoiceRecognitionPlan) async throws -> String {
+        guard let admission = pipeline?.asrAdmission else { throw VoiceASRAdmission.Failure.unavailable }
+        let service = try admission.validate(take: take, revision: plan.revision)
+        let transport = VoiceASRTransport(configuration: configuration) {
+            try admission.remainingMilliseconds(take: take, revision: plan.revision)
+        }
+        return try await transport.transcribe(wav: audio.wav, language: audio.language, configuration: service)
+    }
 }
 
 @MainActor

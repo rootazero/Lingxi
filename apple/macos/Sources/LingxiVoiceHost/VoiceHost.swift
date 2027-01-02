@@ -141,6 +141,29 @@ public final class VoiceHost {
         cleanupOperations[take]?.released ?? true
     }
     public var onStateChange: ((VoiceHostState) -> Void)?
+    public var cloudAdmission: ((VoiceTake, VoiceRecognitionPlan) -> Bool)?
+    private var cloudDeadline: (take: VoiceTake, milliseconds: UInt64)?
+
+    public func remainingCloudMilliseconds(for take: VoiceTake) -> UInt64 {
+        guard isCurrent(take), let cloudDeadline, cloudDeadline.take == take else { return 0 }
+        let now = clock.nowMilliseconds
+        return now < cloudDeadline.milliseconds ? cloudDeadline.milliseconds - now : 0
+    }
+
+    private func validateCloudAdmission(for take: VoiceTake, requireDeadline: Bool) -> Bool {
+        guard let session, isCurrent(take) else { return false }
+        guard session.plan.mode == .cloud, let cloudAdmission else { return true }
+        guard cloudAdmission(take, session.plan) else {
+            if isCurrent(take) { fail(reason: "audio_authorization") }
+            return false
+        }
+        guard isCurrent(take) else { return false }
+        if requireDeadline && remainingCloudMilliseconds(for: take) == 0 {
+            fail(reason: "final_timeout")
+            return false
+        }
+        return true
+    }
 
     private var stateObservers: [UUID: (VoiceHostState) -> Void] = [:]
 
@@ -287,6 +310,12 @@ public final class VoiceHost {
             do {
                 let frame = try bridge.process(VoiceInput(take: take, nowMilliseconds: stoppedAt, payload: session.finishPayload))
                 guard isCurrent(take) else { return }
+                if session.plan.mode == .cloud {
+                    for case let .wakeAt(_, deadline) in frame.effects {
+                        cloudDeadline = (take, deadline)
+                        break
+                    }
+                }
                 consume(frame, take: take)
                 guard isCurrent(take), case .finalizing = state else { return }
                 scheduleStopCleanup(take: take, effects: frame.effects)
@@ -371,6 +400,7 @@ public final class VoiceHost {
                     recorder?.record(.firstAcceptedPCM, take: eventTake)
                 }
             }
+            guard validateCloudAdmission(for: take, requireDeadline: false) else { return }
             let audio = try capture.start(take: take)
             guard validateTarget(for: take) else { return }
             let events = try await provider.start(take: take, locale: locale, audio: audio)
@@ -493,6 +523,7 @@ public final class VoiceHost {
                     return
                 }
             }
+            guard validateCloudAdmission(for: take, requireDeadline: true) else { return }
             processFinal(text, take: take)
         case let .failed(eventTake, failure):
             guard eventTake == take else { return }
@@ -728,6 +759,7 @@ public final class VoiceHost {
             cancel()
             return
         }
+        guard validateCloudAdmission(for: take, requireDeadline: true) else { return }
         let result = await output.publish(value, context: VoiceOutputContext(take: take, target: target))
         guard !Task.isCancelled,
               isCurrent(take),

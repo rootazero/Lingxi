@@ -39,6 +39,7 @@ public final class CloudRewriteTransportAdapter: VoiceCloudTransport {
 }
 
 public struct VoiceRefinementRouteState: Sendable {
+    public let recognitionMode: VoiceRecognitionMode
     public let voiceEnabled: Bool
     public let refinementEnabled: Bool
     public let aiEnabled: Bool
@@ -59,11 +60,13 @@ public struct VoiceRefinementRouteState: Sendable {
         configurationRevision: UInt64,
         secureInputEnabled: Bool,
         target: VoiceTargetToken?,
+        recognitionMode: VoiceRecognitionMode = .system,
         cloudEndpoint: String = CloudAIConfiguration.defaultEndpoint,
         cloudModel: String = CloudAIConfiguration.defaultModel,
         voiceConsent: VoiceCloudConsent? = nil,
         savedGate: @escaping @MainActor @Sendable () -> Bool = { false }
     ) {
+        self.recognitionMode = recognitionMode
         self.voiceEnabled = voiceEnabled
         self.refinementEnabled = refinementEnabled
         self.aiEnabled = aiEnabled
@@ -169,7 +172,8 @@ public final class VoiceRefinementRouter: VoiceRefining, VoiceRefinementLifecycl
     }
 
     public func update(state: VoiceRefinementRouteState, cloudTransport: (any VoiceCloudTransport)? = nil) {
-        let changedRoute = self.state.voiceEnabled != state.voiceEnabled
+        let changedRoute = self.state.recognitionMode != state.recognitionMode
+            || self.state.voiceEnabled != state.voiceEnabled
             || self.state.refinementEnabled != state.refinementEnabled
             || self.state.aiEnabled != state.aiEnabled
             || self.state.provider != state.provider
@@ -390,8 +394,8 @@ public final class VoiceRefinementRouter: VoiceRefining, VoiceRefinementLifecycl
     }
 
     private func isRouteEnabled(_ state: VoiceRefinementRouteState) -> Bool {
-        state.voiceEnabled && state.refinementEnabled
-            && (state.provider == .local || (state.aiEnabled
-                && state.voiceConsent?.authorizes(state.cloudEndpoint) == true && state.savedGate()))
+        state.recognitionMode != .cloud && state.voiceEnabled && state.refinementEnabled
+            && state.aiEnabled && !state.secureInputEnabled
+            && (state.provider == .local || (state.voiceConsent?.authorizes(state.cloudEndpoint) == true && state.savedGate()))
     }
 }

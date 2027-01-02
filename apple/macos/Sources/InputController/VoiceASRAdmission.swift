@@ -29,6 +29,12 @@ final class VoiceASRAdmission {
         guard (try? validate(take: take, revision: plan.revision)) != nil else { return nil }
     }
 
+    func remainingMilliseconds(take: VoiceTake, revision: UInt64) throws -> UInt64 {
+        _ = try validate(take: take, revision: revision)
+        guard let host = pipeline?.host, case .finalizing = host.state else { throw Failure.unavailable }
+        return host.remainingCloudMilliseconds(for: take)
+    }
+
     func validate(take: VoiceTake, revision: UInt64) throws -> VoiceASRConfiguration {
         guard let pipeline, take == self.take, revision == plan.revision,
               !store.cloudSuspended, let current = try? store.loadIfPresent(),

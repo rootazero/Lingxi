@@ -3,11 +3,16 @@ import CloudAI
 import Foundation
 import HostSupport
 import InputMethodKit
-import LingxiVoiceHost
+@testable import LingxiVoiceHost
+import AVFAudio
+import RustVoiceBridgeFFI
+import Synchronization
 import Testing
 @testable import InputController
 
 actor WiringProvider: SpeechProvider {
+    private let finalOnStop: String?
+    init(finalOnStop: String? = nil) { self.finalOnStop = finalOnStop }
     private var continuations: [VoiceTake: AsyncStream<SpeechEvent>.Continuation] = [:]
 
     func prepare(locale: Locale) async throws -> SpeechModelStatus { .ready }
@@ -22,7 +27,9 @@ actor WiringProvider: SpeechProvider {
         continuation?.yield(.final(take, text))
         continuation?.finish()
     }
-    func stop(take: VoiceTake) async {}
+    func stop(take: VoiceTake) async {
+        if let finalOnStop { finish(take: take, text: finalOnStop) }
+    }
     func cancel(take: VoiceTake) async {}
 }
 
@@ -800,5 +807,230 @@ struct VoiceHostWiringTests {
         pipeline.deactivate()
 
         #expect(capture.cancelCount == 0)
+    }
+}
+
+private final class WiringASRProtocol: URLProtocol {
+    struct State: Sendable {
+        var uploads = 0
+        var hold = false
+        var cancelled = false
+    }
+    static let state = Mutex(State())
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let hold = Self.state.withLock { $0.uploads += 1; return $0.hold }
+        guard !hold else { return }
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(#"{"text":"测试终稿"}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() { Self.state.withLock { $0.cancelled = true } }
+}
+
+private final class WiringASRCapture: AudioCapturing, Sendable {
+    let starts = Mutex(0)
+    func start(take: VoiceTake) throws -> AsyncStream<AudioSegment> {
+        starts.withLock { $0 += 1 }
+        let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: false)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 160)!
+        buffer.frameLength = 160
+        buffer.int16ChannelData![0].initialize(repeating: 800, count: 160)
+        let input = AsyncStream<AudioSegment>.makeStream()
+        input.continuation.yield(AudioSegment(buffer: buffer, sequence: 0, hostTime: 0))
+        input.continuation.finish()
+        return input.stream
+    }
+    func stop(take: VoiceTake) async {}
+    func cancel(take: VoiceTake) {}
+    func backpressure(for take: VoiceTake) -> AudioBackpressure? { nil }
+}
+
+private actor WiringChecker: SpeechRecognitionBackend, SpeechRecognitionSession {
+    nonisolated let results: AsyncThrowingStream<SpeechRecognitionResult, Error>
+    let continuation: AsyncThrowingStream<SpeechRecognitionResult, Error>.Continuation
+    let text: String
+    let onPrepare: @MainActor @Sendable () throws -> Void
+    init(text: String, onPrepare: @escaping @MainActor @Sendable () throws -> Void) {
+        self.text = text
+        self.onPrepare = onPrepare
+        (results, continuation) = AsyncThrowingStream.makeStream()
+    }
+    func prepare(locale: Locale) async throws -> SpeechModelStatus { try await onPrepare(); return .ready }
+    func start(locale: Locale, audio: AsyncStream<AudioSegment>) async throws -> any SpeechRecognitionSession { self }
+    func finalizeAndFinishThroughEndOfInput() async throws {
+        continuation.yield(SpeechRecognitionResult(range: .init(startMicroseconds: 0, endMicroseconds: 10_000),
+                                                    text: text, isFinal: true))
+        continuation.finish()
+    }
+    func cancelAndFinishNow() async { continuation.finish() }
+}
+
+private final class WiringASRClock: VoiceClock, Sendable {
+    let time = Mutex<UInt64>(100)
+    var nowMilliseconds: UInt64 { time.withLock { $0 } }
+    func sleep(milliseconds: UInt64) async { try? await Task.sleep(for: .seconds(30)) }
+}
+
+private actor WiringTierRefiner: VoiceRefining {
+    let timeout: Duration = .seconds(1)
+    private(set) var calls = 0
+    func refine(text: String, locale: Locale, requestID: UUID) async throws -> String {
+        calls += 1
+        return text + "。"
+    }
+}
+
+extension VoiceHostWiringTests {
+    @Test func systemAndLocalModelUseOnlyTheirOwnRefinementPreference() async throws {
+        for mode in [VoiceRecognitionMode.system, .localModel] {
+            for enabled in [false, true] {
+                let capture = WiringCapture()
+                let output = WiringOutput()
+                let refiner = WiringTierRefiner()
+                let factory = VoiceProviderFactory(capture: capture, modelController: SpeechModelController())
+                let settings = VoiceSettings(selectedLocaleIdentifier: "zh-CN",
+                    refinementEnabled: mode == .system ? enabled : !enabled, recognitionMode: mode,
+                    localModelRefinementEnabled: mode == .localModel ? enabled : !enabled,
+                    localModelDirectory: FileManager.default.temporaryDirectory)
+                let host = VoiceHost(bridge: try RustVoiceBridge(), capture: capture, providerFactory: { plan in
+                    let selected = try factory.makeProvider(for: plan)
+                    if mode == .system { #expect(selected is AppleSpeechProvider) }
+                    else { #expect(selected is LocalModelSpeechProvider) }
+                    return WiringProvider(finalOnStop: "测试原文")
+                }, environment: WiringEnvironment(), output: output, clock: WiringReplayClock(),
+                   refiner: refiner, settings: settings)
+                host.start()
+                try await waitForWiring { host.state == .capturing(preview: "") }
+                host.stop()
+                try await waitForWiring { host.currentTake == nil }
+                #expect(await refiner.calls == (enabled ? 1 : 0))
+                #expect(output.texts == [enabled ? "测试原文。" : "测试原文"])
+            }
+        }
+    }
+
+    @Suite(.serialized) @MainActor
+    struct CloudRoute {
+        @Test func authorizedAudioProducesExactlyOneFinal() async throws { try await exercise("authorized") }
+        @Test func revokeBetweenCheckAndSend() async throws {
+            for change in ["revoke", "address", "cancel", "focus", "secure", "stale", "deadline", "publish", "inFlight"] {
+                try await exercise(change)
+            }
+        }
+        @Test func preCaptureAndPreflightVetoes() async throws {
+            for change in ["textOnly", "local", "prepare", "private"] { try await exercise(change) }
+        }
+
+        private func exercise(_ change: String) async throws {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let store = LingxiConfigurationStore(fileURL: dir.appendingPathComponent("config.json"))
+            var saved = LingxiConfiguration.default
+            saved.aiEnabled = true
+            saved.l2Enabled = true
+            saved.provider = change == "local" ? .local : .cloud
+            let address = "https://audio.example/v1/chat/completions?team=a"
+            try saved.updateCloud(endpoint: "https://audio.example/v1?team=a", model: "text", key: .set("text-key"))
+            saved.voiceCloudConsent = .init(origin: "https://audio.example", target: address, policyRevision: 1, granted: true)
+            try #require(saved.voiceCloudConsent?.authorizes(saved.cloudEndpoint) == true)
+            try saved.updateVoiceASR(endpoint: address, model: "audio", key: .set("audio-key"))
+            if change != "textOnly" { try saved.voiceASR?.setConsent(granted: true) }
+            try store.save(saved)
+            let confirmed = try #require(saved.voiceASR)
+            let settings = VoiceSettings(selectedLocaleIdentifier: "zh-CN", refinementEnabled: true,
+                                         recognitionMode: .cloud, localModelRefinementEnabled: true)
+            let voice = VoiceSettingsStore(fileURL: dir.appendingPathComponent("voice.json"))
+            try voice.save(settings)
+            let editor = PreferencesWindowController(configStore: store, presentsWindows: false,
+                                                     activeController: { nil }, voiceSettingsStore: voice)
+            let secure = Mutex(false)
+            let adapter = VoicePipelineTargetAdapter(secureInputProvider: { secure.withLock { $0 } })
+            adapter.activate(client: WiringTextInput())
+            let capture = WiringASRCapture()
+            let output = WiringOutput()
+            let clock = WiringASRClock()
+            let refinement = FakeCloudTransport()
+            let router = VoiceRefinementRouter(local: WiringRouteRefiner(), cloudTransport: refinement)
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [WiringASRProtocol.self]
+            WiringASRProtocol.state.withLock { $0 = .init(hold: change == "inFlight") }
+            let factory = VoiceProviderFactory(capture: capture, modelController: SpeechModelController(), configuration: config)
+            let checker = WiringChecker(text: change == "private" ? "12345678901" : "本机检查") {
+                if change == "prepare" {
+                    var stale = try store.load()
+                    stale.aiEnabled = false
+                    try store.save(stale)
+                }
+            }
+            let locale = Locale(identifier: "zh-CN")
+            let apple = AppleTranscriberRouter(capabilities: .init(
+                speechTranscriberAvailable: { true }, speechLocale: { $0 }, dictationLocale: { _ in nil },
+                speechLocales: { [locale] }, dictationLocales: { [] }, speechInstalledLocales: { [locale] },
+                dictationInstalledLocales: { [] }))
+            let veto: @MainActor @Sendable () throws -> Void = {
+                switch change {
+                case "revoke": try editor.saveVoiceASRConsent(confirmed: confirmed, granted: false)
+                case "address": try editor.saveVoiceASR(confirmed: confirmed, endpoint: address + "2", model: "audio", key: .keep)
+                case "cancel": factory.pipeline?.cancel()
+                case "focus": adapter.activate(client: WiringTextInput())
+                case "secure": secure.withLock { $0 = true }
+                case "stale":
+                    var stale = try store.load()
+                    stale.behaviorRevision += 1
+                    try store.save(stale)
+                case "deadline": clock.time.withLock { $0 = 20_100 }
+                default: break
+                }
+            }
+            let host = VoiceHost(bridge: try RustVoiceBridge(), capture: capture, providerFactory: { plan in
+                let provider = try factory.makeProvider(for: plan)
+                try #require(provider is CloudSpeechProvider)
+                return CloudSpeechProvider(router: apple, backend: checker, allowsVoiceAudio: RustVoiceBridge.allowsVoiceAudio,
+                                           onWarning: { _ in }) { audio, take in
+                    try await veto()
+                    return try await factory.transcribe(audio, take: take, plan: plan)
+                }
+            }, environment: WiringEnvironment(), output: output, clock: clock, refiner: router, settings: settings)
+            let pipeline = VoicePipeline(host: host, settingsStore: voice, targetAdapter: adapter,
+                refinementRouter: router, cloudSettingsStore: CloudAISettingsStore(configStore: store),
+                routeSettingsStore: L2SettingsStore(configStore: store), overlayPresentation: .headless)
+            factory.pipeline = pipeline
+            defer { pipeline.cancel() }
+            _ = host.addStateObserver { state in
+                if case .publishing = state, change == "publish" { clock.time.withLock { $0 = 20_100 } }
+            }
+            pipeline.start()
+            router.replaceCloudTransport(refinement)
+            let tests = VoiceHostWiringTests()
+            try await tests.waitForWiring {
+                if case .capturing = host.state { return true }
+                return host.currentTake == nil
+            }
+            let noCapture = ["textOnly", "local", "prepare"].contains(change)
+            #expect(capture.starts.withLock { $0 } == (noCapture ? 0 : 1), "\(change)")
+            if !noCapture {
+                pipeline.stop()
+                pipeline.stop()
+                if change == "inFlight" {
+                    try await tests.waitForWiring { WiringASRProtocol.state.withLock { $0.uploads == 1 } }
+                    try editor.saveVoiceASRConsent(confirmed: confirmed, granted: false)
+                    try await tests.waitForWiring { WiringASRProtocol.state.withLock { $0.cancelled } }
+                }
+            }
+            try await tests.waitForWiring { host.currentTake == nil }
+            let uploadCount = WiringASRProtocol.state.withLock { $0.uploads }
+            let refinementCount = refinement.startCount
+            let commits = output.texts
+            if change == "authorized" {
+                #expect(uploadCount == 1 && refinementCount == 0)
+                #expect(commits == ["测试终稿"])
+            } else {
+                #expect(uploadCount == (["inFlight", "publish"].contains(change) ? 1 : 0), "\(change)")
+                #expect(commits.isEmpty && refinementCount == 0, "\(change)")
+            }
+        }
     }
 }

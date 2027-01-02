@@ -197,6 +197,13 @@ LxStatus lx_host_select_candidate_v2_with_intent(lx_host *host,
                                                  uint32_t intent,
                                                  const LxFrame **out_frame);
 
+/** Finish the nonzero write token once with lx_host_finish_selection. */
+LxStatus lx_host_select_candidate_v2_deferred(lx_host *host,
+                                              const struct LxAiEvent *event,
+                                              uint32_t intent,
+                                              const LxFrame **out_frame,
+                                              uint64_t *out_token);
+
 /**
  * `lx_host_ai_deliver`：收一条物理 Provider 返回，发布一个 borrowed batch。
  * # Safety
@@ -244,6 +251,14 @@ LxStatus lx_host_select_l2_candidate_with_intent(lx_host *host,
                                                  uint64_t expected_generation,
                                                  uint32_t intent,
                                                  const LxFrame **out);
+
+/** Finish the nonzero write token once with lx_host_finish_selection. */
+LxStatus lx_host_select_l2_candidate_deferred(lx_host *host,
+                                              uint64_t token_id,
+                                              uint64_t expected_generation,
+                                              uint32_t intent,
+                                              const LxFrame **out,
+                                              uint64_t *out_token);
 
 /**
  * `lx_host_promoted_l2`：读取当前 generation 的 promoted 视图。
@@ -352,6 +367,15 @@ LxStatus lx_host_select_l2_promotion_target_with_intent(lx_host *host,
                                                         uint64_t stable_id,
                                                         uint32_t intent,
                                                         const LxFrame **out_frame);
+
+/** Finish the nonzero write token once with lx_host_finish_selection. */
+LxStatus lx_host_select_l2_promotion_target_deferred(lx_host *host,
+                                                     uint64_t expected_generation,
+                                                     uint64_t display_revision,
+                                                     uint64_t stable_id,
+                                                     uint32_t intent,
+                                                     const LxFrame **out_frame,
+                                                     uint64_t *out_token);
 
 /**
  * 建立宿主并挂上可选领域词典（additive 入口，`lx_host_create` 的 ABI/行为不变）。

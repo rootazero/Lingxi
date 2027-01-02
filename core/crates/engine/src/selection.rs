@@ -38,6 +38,8 @@ impl TryFrom<u32> for SelectionThreshold {
 }
 
 impl SelectionThreshold {
+    pub(crate) const ONCE: Self = Self(Some(NonZeroU8::MIN));
+
     /// Votes needed to establish a preference, or `None` when promotion is off.
     pub fn required_votes(self) -> Option<NonZeroU8> {
         self.0
@@ -63,6 +65,16 @@ pub struct SelectionTarget {
 pub struct SelectionPreference {
     pub target: SelectionTarget,
     pub established_tick: u32,
+}
+
+impl SelectionPreference {
+    /// Most recent promotion first. Equal legacy ticks use the canonical reading and text.
+    pub fn compare_rank(&self, other: &Self) -> std::cmp::Ordering {
+        other
+            .established_tick
+            .cmp(&self.established_tick)
+            .then_with(|| self.target.cmp(&other.target))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,7 +111,7 @@ impl ActiveSelection {
 }
 
 /// Only the bounded exact paths and currently selectable targets compete.
-/// Ineligible stored targets still advance the round, so old votes cannot resurrect.
+/// Keep the latest known promotion tick as provenance for pending votes.
 pub fn selection_context(
     mut readings: Vec<Vec<u16>>,
     stored: &[SelectionPreference],
@@ -119,11 +131,7 @@ pub fn selection_context(
     let winner = matching
         .into_iter()
         .filter(|row| eligible.contains(&row.target))
-        .max_by(|a, b| {
-            a.established_tick
-                .cmp(&b.established_tick)
-                .then_with(|| b.target.cmp(&a.target))
-        })
+        .min_by(|a, b| a.compare_rank(b))
         .cloned();
     SelectionContext {
         readings,

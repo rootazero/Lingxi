@@ -157,3 +157,58 @@ fn manual_without_pinyin_preserves_debounce() {
         1
     );
 }
+
+#[test]
+fn manual_lookup_reuses_a_full_page_supplement_without_moving_space() {
+    let host = Host::new();
+    let wake = cloud_wake(&host, false);
+    let generation = host.inner().generation;
+    host.inner().set_first_row_count(generation, 2).unwrap();
+    let numbered_before = projected_texts(&host);
+    assert!(numbered_before.len() >= host.inner().page_size as usize);
+    let space_before = host.inner().current_selection().unwrap();
+    let mut action = 0;
+    let mut batch = ptr::null();
+    let manual = |now, action: &mut u32, batch: &mut _| unsafe {
+        lx_host_ai_manual_l2(host.0, &wake.identity, now, action, batch)
+    };
+    assert_eq!(manual(1101, &mut action, &mut batch), LxStatus::Ok);
+    assert_eq!(action, crate::ai_abi::LX_AI_L2_DISPATCHED);
+    let effects = unsafe { copy_wire_effects(batch) };
+    let request = effects
+        .iter()
+        .find(|e| e.kind == crate::ai_wire::L2_REQUEST_KIND)
+        .unwrap();
+    let stamp = crate::ai_wire::decode_l2_request(&request.payload)
+        .unwrap()
+        .stamp;
+    let result = host.result(&stamp, L2_ONLY_WORD);
+    assert_eq!(
+        host.deliver_with_identity_at(&result, request.identity, 1102)
+            .0,
+        LxStatus::Ok
+    );
+    let token = host.inner().overlay_token_ids()[0];
+    assert_eq!(manual(1103, &mut action, &mut batch), LxStatus::Ok);
+    assert_eq!(action, crate::ai_abi::LX_AI_L2_DISPLAYED);
+    assert_eq!(unsafe { (*batch).effect_count }, 0);
+    assert_eq!(
+        host.deliver_with_identity_at(&result, request.identity, 1104)
+            .0,
+        LxStatus::StaleResult
+    );
+    let numbered_after = projected_texts(&host);
+    let space_after = host.inner().current_selection().unwrap();
+    assert_eq!(numbered_after, numbered_before);
+    assert_eq!(space_after, space_before);
+    let mut frame = ptr::null();
+    let select = |out: &mut _| unsafe {
+        crate::ai_abi::lx_host_select_l2_candidate_with_intent(host.0, token, generation, 1, out)
+    };
+    assert_eq!(select(&mut frame), LxStatus::Ok);
+    assert_eq!(
+        host.inner().engine.last_commit().unwrap().text,
+        L2_ONLY_WORD
+    );
+    assert_eq!(select(&mut frame), LxStatus::StaleResult);
+}

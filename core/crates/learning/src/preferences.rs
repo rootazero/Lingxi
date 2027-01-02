@@ -4,14 +4,29 @@ use std::collections::BTreeMap;
 use engine::constants::MAX_SELECTION_THRESHOLD;
 use engine::{ActiveSelection, SelectionPreference, SelectionTarget};
 
-use crate::constants::{MAX_SELECTION_CHALLENGERS, MAX_SELECTION_PREFERENCE_KEYS};
+use crate::constants::{
+    MAX_SELECTION_CHALLENGERS, MAX_SELECTION_HISTORY, MAX_SELECTION_OVERFLOW,
+    MAX_SELECTION_PREFERENCE_KEYS, MAX_SELECTION_SYLLABLES, MAX_SELECTION_TEXT_BYTES,
+};
 
-const PREFERENCE_EXPIRY_DAYS: u32 = 30;
+pub(crate) const MAX_ROWS: usize = MAX_SELECTION_PREFERENCE_KEYS
+    * (1 + MAX_SELECTION_HISTORY + MAX_SELECTION_CHALLENGERS)
+    + MAX_SELECTION_OVERFLOW * MAX_SELECTION_CHALLENGERS;
+
+pub(crate) fn valid_target(syllables: &[u16], text: &str) -> bool {
+    (1..=MAX_SELECTION_SYLLABLES).contains(&syllables.len())
+        && text.len() <= MAX_SELECTION_TEXT_BYTES
+        && text.chars().count() == syllables.len()
+        && text.chars().all(format::ai_contract::is_han)
+        && syllables.iter().all(|&id| engine::syllable(id).is_some())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreferenceRole {
     Established,
+    History,
     Pending,
+    Overflow,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,111 +50,28 @@ struct Vote {
 #[derive(Default)]
 struct Bucket {
     preferred: Option<SelectionPreference>,
+    history: Vec<SelectionPreference>,
     pending: BTreeMap<String, Vote>,
     last_tick: u32,
-    last_day: Option<u32>,
 }
 
 impl Bucket {
-    fn trim_challenger(&mut self) {
-        let victim = self
-            .pending
-            .iter()
-            .min_by(|(a_text, a), (b_text, b)| {
-                a.count
-                    .cmp(&b.count)
-                    .then(a.last_tick.cmp(&b.last_tick))
-                    .then(a_text.cmp(b_text))
-            })
-            .map(|(text, _)| text.clone());
-        if let Some(text) = victim {
-            self.pending.remove(&text);
-        }
-    }
-}
-
-#[derive(Default)]
-pub struct SelectionPreferences {
-    buckets: BTreeMap<Vec<u16>, Bucket>,
-    day: Option<u32>,
-}
-
-impl SelectionPreferences {
-    pub fn set_day(&mut self, day: u32) {
-        let next = self.day.map_or(day, |old| old.max(day));
-        if self.day.is_none() {
-            for bucket in self.buckets.values_mut() {
-                bucket.last_day = Some(next);
+    fn trim_challengers(&mut self) {
+        while self.pending.len() > MAX_SELECTION_CHALLENGERS {
+            let victim = self
+                .pending
+                .iter()
+                .min_by_key(|(text, vote)| (vote.count, vote.last_tick, *text))
+                .map(|(text, _)| text.clone());
+            if let Some(text) = victim {
+                self.pending.remove(&text);
             }
         }
-        self.day = Some(next);
     }
 
-    fn preference_active(&self, bucket: &Bucket) -> bool {
-        match (self.day, bucket.last_day) {
-            (Some(day), Some(last_day)) => day.saturating_sub(last_day) < PREFERENCE_EXPIRY_DAYS,
-            _ => true,
-        }
-    }
-
-    pub fn query(&self, readings: &[Vec<u16>]) -> Vec<SelectionPreference> {
-        readings
-            .iter()
-            .filter_map(|key| {
-                let bucket = self.buckets.get(key)?;
-                bucket
-                    .preferred
-                    .as_ref()
-                    .filter(|_| self.preference_active(bucket))
-                    .cloned()
-            })
-            .collect()
-    }
-
-    pub fn refresh_passive(&mut self, syllables: &[u16], text: &str, tick: u32) {
-        let Some(bucket) = self.buckets.get_mut(syllables) else {
-            return;
-        };
-        let active = match (self.day, bucket.last_day) {
-            (Some(day), Some(last_day)) => day.saturating_sub(last_day) < PREFERENCE_EXPIRY_DAYS,
-            _ => true,
-        };
-        if active
-            && bucket
-                .preferred
-                .as_ref()
-                .is_some_and(|preferred| preferred.target.text == text)
-        {
-            bucket.last_tick = tick;
-            bucket.last_day = self.day;
-        }
-    }
-    pub fn observe(&mut self, selection: &ActiveSelection, tick: u32) {
-        let Some(required) = selection.threshold.required_votes() else {
-            return;
-        };
-        let key = &selection.target.syllables;
-        if selection
-            .context
-            .winner
-            .as_ref()
-            .is_some_and(|p| p.target == selection.target)
-        {
-            if let Some(bucket) = self.buckets.get_mut(key) {
-                bucket.last_tick = tick;
-                bucket.last_day = self.day;
-            }
-            return;
-        }
-        if !self.buckets.contains_key(key) && self.buckets.len() >= MAX_SELECTION_PREFERENCE_KEYS {
-            self.evict_coldest();
-        }
-        let bucket = self.buckets.entry(key.clone()).or_default();
-        bucket.last_tick = tick;
-        bucket
-            .pending
-            .retain(|_, vote| vote.round_tick == selection.context.round_tick);
-        let vote = bucket
+    fn observe(&mut self, selection: &ActiveSelection, tick: u32, required: u8) -> bool {
+        self.last_tick = tick;
+        let vote = self
             .pending
             .entry(selection.target.text.clone())
             .or_insert(Vote {
@@ -149,22 +81,257 @@ impl SelectionPreferences {
             });
         vote.count = vote.count.saturating_add(1).min(MAX_SELECTION_THRESHOLD);
         vote.last_tick = tick;
-        if vote.count < required.get() {
-            if bucket.pending.len() > MAX_SELECTION_CHALLENGERS {
-                bucket.trim_challenger();
+        if vote.count < required {
+            self.trim_challengers();
+            return false;
+        }
+        let winner = SelectionPreference {
+            target: selection.target.clone(),
+            established_tick: tick,
+        };
+        self.history.retain(|p| p.target != selection.target);
+        if let Some(old) = self.preferred.replace(winner)
+            && old.target != selection.target
+        {
+            self.history.insert(0, old);
+            self.history.truncate(MAX_SELECTION_HISTORY);
+        }
+        self.pending.clear();
+        true
+    }
+
+    fn append_rows(
+        &self,
+        key: &[u16],
+        pending_role: PreferenceRole,
+        rows: &mut Vec<PreferenceRow>,
+    ) {
+        for (role, preferred) in self
+            .preferred
+            .iter()
+            .map(|p| (PreferenceRole::Established, p))
+            .chain(self.history.iter().map(|p| (PreferenceRole::History, p)))
+        {
+            rows.push(PreferenceRow {
+                syllables: key.to_vec(),
+                text: preferred.target.text.clone(),
+                role,
+                count: 0,
+                round_tick: 0,
+                established_tick: preferred.established_tick,
+                last_explicit_tick: self.last_tick,
+            });
+        }
+        rows.extend(self.pending.iter().map(|(text, vote)| PreferenceRow {
+            syllables: key.to_vec(),
+            text: text.clone(),
+            role: pending_role,
+            count: vote.count,
+            round_tick: vote.round_tick,
+            established_tick: 0,
+            last_explicit_tick: vote.last_tick,
+        }));
+    }
+
+    fn load(&mut self, row: PreferenceRow) {
+        if row.role != PreferenceRole::History {
+            self.last_tick = self.last_tick.max(row.last_explicit_tick);
+        }
+        match row.role {
+            PreferenceRole::Established | PreferenceRole::History => {
+                let incoming = SelectionPreference {
+                    target: SelectionTarget {
+                        syllables: row.syllables,
+                        text: row.text,
+                    },
+                    established_tick: row.established_tick,
+                };
+                if row.role == PreferenceRole::History {
+                    self.history.push(incoming);
+                } else if self
+                    .preferred
+                    .as_ref()
+                    .is_none_or(|old| incoming.compare_rank(old).is_lt())
+                {
+                    self.preferred = Some(incoming);
+                }
+            }
+            PreferenceRole::Pending | PreferenceRole::Overflow => {
+                let incoming = Vote {
+                    count: row.count,
+                    round_tick: row.round_tick,
+                    last_tick: row.last_explicit_tick,
+                };
+                if self.pending.get(&row.text).is_none_or(|old| {
+                    (incoming.round_tick, incoming.count, incoming.last_tick)
+                        > (old.round_tick, old.count, old.last_tick)
+                }) {
+                    self.pending.insert(row.text, incoming);
+                }
+            }
+        }
+    }
+
+    fn finish_load(&mut self) {
+        self.trim_challengers();
+        // A missing or damaged P row must not turn an H row into a new winner.
+        let Some(head) = self.preferred.as_mut() else {
+            self.history.clear();
+            return;
+        };
+        // Old ties use the same canonical winner in storage and in the candidate list.
+        self.history
+            .retain(|p| p.established_tick <= head.established_tick);
+        if let Some(best) = self.history.iter_mut().min_by(|a, b| a.compare_rank(b))
+            && best.compare_rank(head).is_lt()
+        {
+            std::mem::swap(head, best);
+        }
+        self.history.retain(|p| p.target != head.target);
+        self.history.sort_by(SelectionPreference::compare_rank);
+        let mut unique = Vec::new();
+        for row in self.history.drain(..) {
+            if !unique
+                .iter()
+                .any(|p: &SelectionPreference| p.target == row.target)
+            {
+                unique.push(row);
+                if unique.len() == MAX_SELECTION_HISTORY {
+                    break;
+                }
+            }
+        }
+        self.history = unique;
+    }
+}
+
+#[derive(Default)]
+pub struct SelectionPreferences {
+    buckets: BTreeMap<Vec<u16>, Bucket>,
+    overflow: BTreeMap<Vec<u16>, Bucket>,
+}
+
+impl SelectionPreferences {
+    pub(crate) fn promoted(&self, row: &engine::PersonalExpression) -> bool {
+        self.buckets.get(&row.syllables).is_some_and(|bucket| {
+            bucket
+                .preferred
+                .iter()
+                .chain(&bucket.history)
+                .any(|p| p.target.text == row.text)
+        })
+    }
+
+    pub(crate) fn references(&self, row: &engine::PersonalExpression) -> bool {
+        self.promoted(row)
+            || [&self.buckets, &self.overflow].iter().any(|table| {
+                table
+                    .get(&row.syllables)
+                    .is_some_and(|b| b.pending.contains_key(&row.text))
+            })
+    }
+
+    pub(crate) fn forget(&mut self, row: &engine::PersonalExpression) {
+        for table in [&mut self.buckets, &mut self.overflow] {
+            let Some(bucket) = table.get_mut(&row.syllables) else {
+                continue;
+            };
+            bucket.pending.remove(&row.text);
+            bucket.history.retain(|p| p.target.text != row.text);
+            if bucket
+                .preferred
+                .as_ref()
+                .is_some_and(|p| p.target.text == row.text)
+            {
+                bucket.preferred = (!bucket.history.is_empty()).then(|| bucket.history.remove(0));
+            }
+            if bucket.preferred.is_none() && bucket.pending.is_empty() {
+                table.remove(&row.syllables);
+            }
+        }
+    }
+
+    pub fn query(&self, readings: &[Vec<u16>]) -> Vec<SelectionPreference> {
+        let mut rows: Vec<_> = readings
+            .iter()
+            .filter_map(|key| self.buckets.get(key))
+            .flat_map(|bucket| bucket.preferred.iter().chain(&bucket.history))
+            .cloned()
+            .collect();
+        rows.sort_by(SelectionPreference::compare_rank);
+        rows.dedup();
+        rows
+    }
+
+    pub fn observe(&mut self, selection: &ActiveSelection, tick: u32) {
+        let Some(required) = selection.threshold.required_votes() else {
+            return;
+        };
+        let key = &selection.target.syllables;
+        if !valid_target(key, &selection.target.text) {
+            return;
+        }
+        if selection
+            .context
+            .winner
+            .as_ref()
+            .is_some_and(|p| p.target == selection.target)
+        {
+            if let Some(bucket) = self.buckets.get_mut(key) {
+                bucket.last_tick = tick;
             }
             return;
         }
-        bucket.preferred = Some(SelectionPreference {
-            target: selection.target.clone(),
-            established_tick: tick,
-        });
-        bucket.last_day = self.day;
-        self.reset_round(&selection.context.readings);
+        let won = if let Some(bucket) = self.buckets.get_mut(key) {
+            bucket.observe(selection, tick, required.get())
+        } else {
+            // Keep a surviving overflow vote even if another bucket was lost on load.
+            let mut bucket = self.overflow.remove(key).unwrap_or_default();
+            let won = bucket.observe(selection, tick, required.get());
+            if self.buckets.len() >= MAX_SELECTION_PREFERENCE_KEYS
+                && let Some((victim, has_head)) = self.coldest()
+            {
+                if !won && has_head {
+                    self.overflow.insert(key.clone(), bucket);
+                    self.trim_overflow();
+                    return;
+                }
+                self.buckets.remove(&victim);
+            }
+            self.buckets.insert(key.clone(), bucket);
+            won
+        };
+        if won {
+            if tick == u32::MAX {
+                self.make_room_for_saturated_promotion(&selection.target);
+            }
+            self.reset_round(&selection.context.readings);
+        }
+    }
+
+    // Only the promotion order needs space when the shared commit counter saturates.
+    // Move the contiguous newest ranks down to the first gap, leaving usage ticks intact.
+    fn make_room_for_saturated_promotion(&mut self, winner: &SelectionTarget) {
+        let mut older: Vec<_> = self
+            .buckets
+            .values_mut()
+            .flat_map(|bucket| bucket.preferred.iter_mut().chain(&mut bucket.history))
+            .filter(|p| &p.target != winner)
+            .collect();
+        older.sort_unstable_by(|a, b| a.compare_rank(b));
+        let mut upper = u32::MAX;
+        for p in older {
+            if p.established_tick < upper {
+                break;
+            }
+            upper -= 1;
+            p.established_tick = upper;
+        }
     }
 
     fn reset_round(&mut self, readings: &[Vec<u16>]) {
         for key in readings {
+            self.overflow.remove(key);
             let remove = self.buckets.get_mut(key).is_some_and(|bucket| {
                 bucket.pending.clear();
                 bucket.preferred.is_none()
@@ -175,132 +342,94 @@ impl SelectionPreferences {
         }
     }
 
-    fn evict_coldest(&mut self) {
-        let victim = self
-            .buckets
+    fn coldest(&self) -> Option<(Vec<u16>, bool)> {
+        self.buckets
             .iter()
-            .min_by(|(a_key, a), (b_key, b)| a.last_tick.cmp(&b.last_tick).then(a_key.cmp(b_key)))
-            .map(|(key, _)| key.clone());
-        if let Some(key) = victim {
-            self.buckets.remove(&key);
+            .min_by_key(|(key, bucket)| (bucket.preferred.is_some(), bucket.last_tick, *key))
+            .map(|(key, bucket)| (key.clone(), bucket.preferred.is_some()))
+    }
+
+    fn trim_overflow(&mut self) {
+        while self.overflow.len() > MAX_SELECTION_OVERFLOW {
+            let victim = self
+                .overflow
+                .iter()
+                .min_by_key(|(key, bucket)| {
+                    let best = bucket
+                        .pending
+                        .values()
+                        .map(|vote| vote.count)
+                        .max()
+                        .unwrap_or(0);
+                    (best, bucket.last_tick, *key)
+                })
+                .map(|(key, _)| key.clone());
+            if let Some(key) = victim {
+                self.overflow.remove(&key);
+            }
         }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.buckets.is_empty()
+        self.buckets.is_empty() && self.overflow.is_empty()
     }
 
     pub fn clear(&mut self) -> bool {
-        let changed = !self.buckets.is_empty();
+        let changed = !self.is_empty();
         self.buckets.clear();
+        self.overflow.clear();
         changed
     }
 
     pub fn rows(&self) -> Vec<PreferenceRow> {
         let mut rows = Vec::new();
         for (key, bucket) in &self.buckets {
-            if let Some(preferred) = &bucket.preferred {
-                rows.push(PreferenceRow {
-                    syllables: key.clone(),
-                    text: preferred.target.text.clone(),
-                    role: PreferenceRole::Established,
-                    count: 0,
-                    round_tick: 0,
-                    established_tick: preferred.established_tick,
-                    last_explicit_tick: bucket.last_tick,
-                });
-            }
-            rows.extend(bucket.pending.iter().map(|(text, vote)| PreferenceRow {
-                syllables: key.clone(),
-                text: text.clone(),
-                role: PreferenceRole::Pending,
-                count: vote.count,
-                round_tick: vote.round_tick,
-                established_tick: 0,
-                last_explicit_tick: vote.last_tick,
-            }));
+            bucket.append_rows(key, PreferenceRole::Pending, &mut rows);
+        }
+        for (key, bucket) in &self.overflow {
+            bucket.append_rows(key, PreferenceRole::Overflow, &mut rows);
         }
         rows
     }
 
     /// Rows have already passed the owning TSV boundary's structural validation.
-    pub(crate) fn dated_rows(&self) -> Vec<crate::tsv::DatedPreferenceRow> {
-        self.rows()
-            .into_iter()
-            .map(|row| {
-                let last_day = self
-                    .buckets
-                    .get(&row.syllables)
-                    .and_then(|bucket| bucket.last_day);
-                crate::tsv::DatedPreferenceRow { row, last_day }
-            })
-            .collect()
-    }
-
-    pub(crate) fn load_dated(&mut self, dated: crate::tsv::DatedPreferenceRow) {
-        let key = dated.row.syllables.clone();
-        let preferred = dated.row.role == PreferenceRole::Established;
-        self.load(dated.row);
-        if preferred && let Some(bucket) = self.buckets.get_mut(&key) {
-            bucket.last_day = dated.last_day;
-        }
-    }
-
     pub fn load(&mut self, row: PreferenceRow) {
-        let bucket = self.buckets.entry(row.syllables.clone()).or_default();
-        bucket.last_tick = bucket.last_tick.max(row.last_explicit_tick);
-        match row.role {
-            PreferenceRole::Established => {
-                let incoming = SelectionPreference {
-                    target: SelectionTarget {
-                        syllables: row.syllables,
-                        text: row.text,
-                    },
-                    established_tick: row.established_tick,
-                };
-                let replace = bucket.preferred.as_ref().is_none_or(|old| {
-                    incoming.established_tick > old.established_tick
-                        || incoming.established_tick == old.established_tick
-                            && incoming.target < old.target
-                });
-                if replace {
-                    bucket.preferred = Some(incoming);
-                }
-            }
-            PreferenceRole::Pending => {
-                let incoming = Vote {
-                    count: row.count,
-                    round_tick: row.round_tick,
-                    last_tick: row.last_explicit_tick,
-                };
-                let replace = bucket.pending.get(&row.text).is_none_or(|old| {
-                    (incoming.round_tick, incoming.count, incoming.last_tick)
-                        > (old.round_tick, old.count, old.last_tick)
-                });
-                if replace {
-                    bucket.pending.insert(row.text, incoming);
-                }
-            }
-        }
+        let buckets = if row.role == PreferenceRole::Overflow {
+            &mut self.overflow
+        } else {
+            &mut self.buckets
+        };
+        buckets.entry(row.syllables.clone()).or_default().load(row);
     }
 
     pub fn finish_load(&mut self) -> u32 {
         let before = self.row_count();
-        for bucket in self.buckets.values_mut() {
-            while bucket.pending.len() > MAX_SELECTION_CHALLENGERS {
-                bucket.trim_challenger();
-            }
+        for bucket in self.buckets.values_mut().chain(self.overflow.values_mut()) {
+            bucket.finish_load();
         }
+        self.buckets
+            .retain(|_, bucket| bucket.preferred.is_some() || !bucket.pending.is_empty());
         while self.buckets.len() > MAX_SELECTION_PREFERENCE_KEYS {
-            self.evict_coldest();
+            let Some((victim, _)) = self.coldest() else {
+                break;
+            };
+            self.buckets.remove(&victim);
         }
+        self.overflow
+            .retain(|key, _| !self.buckets.contains_key(key));
+        self.trim_overflow();
         u32::try_from(before.saturating_sub(self.row_count())).unwrap_or(u32::MAX)
     }
 
     fn row_count(&self) -> usize {
         self.buckets
             .values()
-            .map(|bucket| bucket.pending.len() + usize::from(bucket.preferred.is_some()))
+            .chain(self.overflow.values())
+            .map(|bucket| {
+                bucket.pending.len()
+                    + usize::from(bucket.preferred.is_some())
+                    + bucket.history.len()
+            })
             .sum()
     }
 }

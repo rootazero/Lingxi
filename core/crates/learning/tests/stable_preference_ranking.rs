@@ -160,7 +160,7 @@ fn xian_preferences_can_be_reclaimed_after_n_votes() {
 }
 
 #[test]
-fn one_different_target_vote_does_not_extend_incumbent_expiry() {
+fn one_different_target_vote_keeps_incumbent_across_day_thirty() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = engine(dir.path(), false);
     e.set_selection_threshold(SelectionThreshold::try_from(2).unwrap());
@@ -176,8 +176,11 @@ fn one_different_target_vote_does_not_extend_incumbent_expiry() {
     e.reset();
     e.set_learning_day(30);
     type_keys(&mut e, "haohao");
-    assert_eq!(head(&e), "好好");
-    assert_eq!(e.current_selection_preference(), None);
+    assert_eq!(head(&e), "豪豪");
+    assert_eq!(
+        e.current_selection_preference().unwrap().target.text,
+        "豪豪"
+    );
 }
 
 #[test]
@@ -285,12 +288,15 @@ fn active_composition_keeps_preference_and_candidate_identities_across_day_thirt
     assert_eq!(e.frame(), before);
     e.handle(KeyEvent::Escape);
     type_keys(&mut e, "haohao");
-    assert_eq!(head(&e), "好好");
-    assert_eq!(e.current_selection_preference(), None);
+    assert_eq!(head(&e), "豪豪");
+    assert_eq!(
+        e.current_selection_preference().unwrap().target.text,
+        "豪豪"
+    );
 }
 
 #[test]
-fn learning_disabled_does_not_lose_the_latest_host_date() {
+fn learning_pause_across_day_thirty_preserves_preference() {
     for date_first in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let mut e = calendar_engine(dir.path(), false);
@@ -308,13 +314,16 @@ fn learning_disabled_does_not_lose_the_latest_host_date() {
         }
         e.set_learning(true);
         type_keys(&mut e, "haohao");
-        assert_eq!(head(&e), "好好");
-        assert_eq!(e.current_selection_preference(), None);
+        assert_eq!(head(&e), "豪豪");
+        assert_eq!(
+            e.current_selection_preference().unwrap().target.text,
+            "豪豪"
+        );
     }
 }
 
 #[test]
-fn calendar_preference_expires_on_day_thirty_and_rollback_stays_expired() {
+fn calendar_preference_survives_day_thirty_and_rollback() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = calendar_engine(dir.path(), false);
     e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
@@ -332,13 +341,19 @@ fn calendar_preference_expires_on_day_thirty_and_rollback_stays_expired() {
     e.reset();
     e.set_learning_day(30);
     type_keys(&mut e, "haohao");
-    assert_eq!(head(&e), "好好");
-    assert_eq!(e.current_selection_preference(), None);
+    assert_eq!(head(&e), "豪豪");
+    assert_eq!(
+        e.current_selection_preference().unwrap().target.text,
+        "豪豪"
+    );
     e.reset();
     e.set_learning_day(1);
     type_keys(&mut e, "haohao");
-    assert_eq!(head(&e), "好好");
-    assert_eq!(e.current_selection_preference(), None);
+    assert_eq!(head(&e), "豪豪");
+    assert_eq!(
+        e.current_selection_preference().unwrap().target.text,
+        "豪豪"
+    );
 }
 
 #[test]
@@ -361,7 +376,7 @@ fn unknown_day_keeps_active_preference_without_calendar_expiry() {
 }
 
 #[test]
-fn legacy_preference_uses_first_calendar_day_as_baseline() {
+fn legacy_undated_preference_survives_first_calendar_day() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(
         dir.path().join("selection-preferences-v1.tsv"),
@@ -451,4 +466,379 @@ fn zero_threshold_never_promotes_and_hides_existing_preferences_until_reenabled(
     e.set_selection_threshold(SelectionThreshold::try_from(2).unwrap());
     type_keys(&mut e, "haohao");
     assert_eq!(head(&e), "豪豪");
+}
+
+#[test]
+fn one_pending_vote_keeps_every_candidate_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let dictionary = engine::Dictionary::parse_tsv(
+        "先\txian\t10000\n线\txian\t102\n县\txian\t101\n现\txian\t100\n",
+    )
+    .unwrap();
+    let mut e = Engine::new(
+        Base::from_dictionary(dictionary),
+        EngineConfig::new(InputScheme::QuanPin),
+    )
+    .with_learner(Box::new(FileLearner::open(
+        dir.path(),
+        LearnerConfig::default(),
+    )));
+    e.set_selection_threshold(SelectionThreshold::try_from(2).unwrap());
+    type_keys(&mut e, "xian");
+    let cold = e.candidates(0, 100);
+    assert_eq!(
+        cold.iter().map(|c| e.resolve(&c.text)).collect::<Vec<_>>(),
+        ["先", "线", "县", "现"]
+    );
+    assert_eq!(
+        choose(&mut e, "现").confirmed_expression.unwrap().text,
+        "现"
+    );
+    e.reset();
+    type_keys(&mut e, "xian");
+    assert_eq!(e.current_selection_preference(), None);
+    assert_eq!(e.candidates(0, 100), cold);
+}
+
+#[test]
+fn confirming_an_existing_sentence_keeps_the_base_identity_and_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::new(
+        Base::from_tsv("我\two\t100\n爱\tai\t100\n").unwrap(),
+        EngineConfig::new(InputScheme::QuanPin),
+    )
+    .with_learner(Box::new(FileLearner::open(
+        dir.path(),
+        LearnerConfig::default(),
+    )));
+    e.set_selection_threshold(SelectionThreshold::try_from(2).unwrap());
+    type_keys(&mut e, "woai");
+    let cold = e.candidates(0, usize::MAX);
+    assert_eq!(cold[0].kind, CandidateKind::Sentence);
+    assert_eq!(cold[0].key_span, 4);
+    for _ in 0..2 {
+        let confirmed = choose(&mut e, "我爱").confirmed_expression.unwrap();
+        assert_eq!(confirmed.syllables, reading("wo ai"));
+        e.reset();
+        type_keys(&mut e, "woai");
+        assert_eq!(e.candidates(0, usize::MAX), cold);
+    }
+}
+
+#[test]
+fn promoting_a_word_moves_only_that_word_even_with_a_leading_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::new(Base::from_tsv(
+        "好好好\thao hao hao\t10000\n豪豪豪\thao hao hao\t10\n好好\thao hao\t1000\n豪豪\thao hao\t1\n好\thao\t100\n",
+    ).unwrap(), EngineConfig::new(InputScheme::QuanPin))
+        .with_learner(Box::new(FileLearner::open(dir.path(), LearnerConfig::default())));
+    e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+    type_keys(&mut e, "haohaohao");
+    let mut expected = e.candidates(0, usize::MAX);
+    assert_eq!(e.resolve(&expected[0].text), "好好好");
+    assert_eq!(e.resolve(&expected[1].text), "好好");
+    let at = expected
+        .iter()
+        .position(|c| e.resolve(&c.text) == "豪豪豪")
+        .unwrap();
+    expected[..=at].rotate_right(1);
+    choose(&mut e, "豪豪豪");
+    e.reset();
+    type_keys(&mut e, "haohaohao");
+    assert_eq!(e.candidates(0, usize::MAX), expected);
+}
+
+#[test]
+fn unpreferred_personal_expression_cannot_displace_a_rare_exact_word() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("expressions-v1.tsv"),
+        "# learning v1 tick=4\nhao hao\t豪豪\t4\t4\n",
+    )
+    .unwrap();
+    let mut e = Engine::new(
+        Base::from_tsv("好好\thao hao\t1\n我\two\t100000000\n").unwrap(),
+        EngineConfig::new(InputScheme::QuanPin),
+    )
+    .with_learner(Box::new(FileLearner::open(
+        dir.path(),
+        LearnerConfig::default(),
+    )));
+    type_keys(&mut e, "haohao");
+    let frame = e.frame();
+    assert_eq!(e.resolve(&frame.candidates[0].text), "好好");
+    assert_eq!(e.resolve(&frame.candidates[1].text), "豪豪");
+    assert!(matches!(
+        frame.candidates[1].kind,
+        CandidateKind::PersonalExpression { .. }
+    ));
+}
+
+#[test]
+fn new_expression_preserves_the_static_emoji_and_word_order() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("expressions-v1.tsv"),
+        "# learning v1 tick=1\nhao hao\t浩浩\t1\t1\n",
+    )
+    .unwrap();
+    let build = || {
+        let emoji = engine::emoji::EmojiIndex::parse(&format!(
+            "{}\n好好\t👌\n",
+            engine::emoji::EMOJI_RESOURCE_HEADER
+        ))
+        .unwrap();
+        Engine::new(
+            Base::from_tsv("好好\thao hao\t100\n豪豪\thao hao\t10\n")
+                .unwrap()
+                .with_emoji(emoji),
+            EngineConfig::new(InputScheme::QuanPin),
+        )
+    };
+    let mut cold = build();
+    type_keys(&mut cold, "haohao");
+    let mut e = build().with_learner(Box::new(FileLearner::open(
+        dir.path(),
+        LearnerConfig::default(),
+    )));
+    type_keys(&mut e, "haohao");
+    let mut after = e.candidates(0, usize::MAX);
+    assert_eq!(
+        after.iter().map(|c| e.resolve(&c.text)).collect::<Vec<_>>(),
+        ["好好", "浩浩", "豪豪", "👌"]
+    );
+    assert!(matches!(
+        after.remove(1).kind,
+        CandidateKind::PersonalExpression { .. }
+    ));
+    assert_eq!(after, cold.candidates(0, usize::MAX));
+}
+
+#[test]
+fn ordinary_passive_and_pending_selections_do_not_create_expression_aliases() {
+    for (tsv, kind) in [
+        ("我\two\t100\n爱\tai\t100\n", CandidateKind::Sentence),
+        ("我爱\two ai\t100\n", CandidateKind::Word),
+    ] {
+        for intent in [SelectionIntent::Passive, SelectionIntent::Explicit] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut e = Engine::new(
+                Base::from_tsv(tsv).unwrap(),
+                EngineConfig::new(InputScheme::QuanPin),
+            )
+            .with_learner(Box::new(FileLearner::open(
+                dir.path(),
+                LearnerConfig::default(),
+            )));
+            e.set_selection_threshold(SelectionThreshold::try_from(2).unwrap());
+            type_keys(&mut e, "woai");
+            assert_eq!(e.frame().candidates[0].kind, kind);
+            let frame = e.handle_with_selection_intent(KeyEvent::Select(0), intent);
+            assert_eq!(frame.commit.as_deref(), Some("我爱"));
+            assert_eq!(
+                frame.confirmed_expression.unwrap().syllables,
+                reading("wo ai")
+            );
+            e.persist().unwrap();
+            let (rows, report) = learning::tsv::read::load(dir.path());
+            assert_eq!(report, learning::LoadReport::default());
+            assert_eq!(rows.tick, 1);
+            assert!(!rows.counts.is_empty() && !rows.ngrams.is_empty());
+            assert_eq!(
+                rows.preferences.len(),
+                usize::from(intent == SelectionIntent::Explicit)
+            );
+            assert!(rows.expressions.is_empty(), "{kind:?} {intent:?}");
+        }
+    }
+}
+
+#[test]
+fn ordered_promotions_survive_reload() {
+    fn open(dir: &Path) -> Engine {
+        let dict = engine::Dictionary::parse_tsv(
+            "好\thao\t1000\n号\thao\t500\n豪\thao\t200\n浩\thao\t100\n",
+        )
+        .unwrap();
+        Engine::new(
+            Base::from_dictionary(dict),
+            EngineConfig::new(InputScheme::QuanPin),
+        )
+        .with_learner(Box::new(FileLearner::open(dir, LearnerConfig::default())))
+    }
+    fn order(e: &mut Engine) -> Vec<usize> {
+        type_keys(e, "hao");
+        let result = e
+            .candidates(0, 4)
+            .iter()
+            .map(|candidate| {
+                ["好", "号", "豪", "浩"]
+                    .iter()
+                    .position(|&text| text == e.resolve(&candidate.text))
+                    .unwrap()
+            })
+            .collect();
+        e.reset();
+        result
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = open(dir.path());
+    assert_eq!(order(&mut e), [0, 1, 2, 3]);
+    for text in ["豪", "浩", "豪"] {
+        type_keys(&mut e, "hao");
+        choose(&mut e, text);
+    }
+    assert_eq!(order(&mut e), [2, 0, 1, 3]);
+    for text in ["浩", "豪"] {
+        type_keys(&mut e, "hao");
+        choose(&mut e, text);
+        assert_eq!(order(&mut e), [2, 0, 1, 3]);
+    }
+    type_keys(&mut e, "hao");
+    choose(&mut e, "浩");
+    let indices = order(&mut e);
+    assert_eq!(indices, [3, 2, 0, 1]);
+    e.persist().unwrap();
+    let reopened = order(&mut open(dir.path()));
+    assert_eq!(reopened, indices);
+    let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
+    assert!(learner.clear_statistics().unwrap());
+    assert_eq!(order(&mut open(dir.path())), [0, 1, 2, 3]);
+}
+
+#[test]
+fn competing_readings_merge_in_commit_order_after_restart() {
+    fn open(dir: &Path) -> Engine {
+        let dict = engine::Dictionary::parse_tsv(
+            "先\txian\t1000\n现\txian\t500\n西安\txi an\t200\n喜安\txi an\t100\n",
+        )
+        .unwrap();
+        let mut e = Engine::new(
+            Base::from_dictionary(dict),
+            EngineConfig::new(InputScheme::QuanPin),
+        )
+        .with_learner(Box::new(FileLearner::open(dir, LearnerConfig::default())));
+        e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+        e
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = open(dir.path());
+    for (keys, text) in [
+        ("xian", "现"),
+        ("xi'an", "喜安"),
+        ("xian", "先"),
+        ("xi'an", "西安"),
+    ] {
+        type_keys(&mut e, keys);
+        choose(&mut e, text);
+    }
+    e.persist().unwrap();
+    for (keys, expected) in [
+        ("xian", vec!["西安", "先", "喜安", "现"]),
+        ("xi'an", vec!["西安", "喜安"]),
+    ] {
+        let mut reopened = open(dir.path());
+        type_keys(&mut reopened, keys);
+        let candidates = reopened.candidates(0, expected.len());
+        let actual: Vec<_> = candidates
+            .iter()
+            .map(|c| reopened.resolve(&c.text))
+            .collect();
+        assert_eq!(actual, expected);
+        assert_eq!(
+            reopened.current_selection_preference().unwrap().target.text,
+            expected[0]
+        );
+    }
+}
+
+#[test]
+fn a_current_sentence_keeps_an_older_word_in_competition() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = Engine::new(
+        Base::from_tsv("我爱\two ai\t1000\n我\two\t100\n哎\tai\t100\n").unwrap(),
+        EngineConfig::new(InputScheme::QuanPin),
+    )
+    .with_learner(Box::new(FileLearner::open(
+        dir.path(),
+        LearnerConfig::default(),
+    )));
+    e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+    for text in ["我爱", "我哎", "我爱"] {
+        type_keys(&mut e, "woai");
+        choose(&mut e, text);
+        type_keys(&mut e, "woai");
+        assert_eq!(head(&e), text);
+        assert_eq!(e.current_selection_preference().unwrap().target.text, text);
+        e.reset();
+    }
+}
+
+#[test]
+fn explicit_same_reading_segments_never_promote_parts_before_or_after_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut e = engine(dir.path(), false);
+    e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+    type_keys(&mut e, "haohao");
+    assert!(choose(&mut e, "好").commit.is_none());
+    assert_eq!(choose(&mut e, "豪").commit.as_deref(), Some("好豪"));
+    type_keys(&mut e, "hao");
+    let before = (head(&e), e.current_selection_preference());
+    e.persist().unwrap();
+    let mut reopened = engine(dir.path(), false);
+    reopened.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+    type_keys(&mut reopened, "hao");
+    assert_eq!(
+        before,
+        (head(&reopened), reopened.current_selection_preference())
+    );
+    assert_eq!(before, ("好".into(), None));
+    type_keys(&mut reopened, "hao");
+    assert_eq!(head(&reopened), "好豪");
+    let (rows, report) = learning::tsv::read::load(dir.path());
+    assert_eq!(report.skipped_lines, 0);
+    assert!(
+        rows.preferences
+            .iter()
+            .all(|row| row.syllables != reading("hao"))
+    );
+    assert_eq!(rows.preferences.len(), 1);
+    let whole = &rows.preferences[0];
+    assert_eq!(whole.text, "好豪");
+    assert_eq!(whole.syllables, reading("hao hao"));
+    assert_eq!(
+        whole.role,
+        learning::preferences::PreferenceRole::Established
+    );
+}
+
+#[test]
+fn saturated_tick_preserves_successive_promotions_across_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("selection-preferences-v1.tsv"),
+        "# learning v1 tick=4294967295\nhao\t好\tP\t0\t0\t4294967295\t4294967295\n",
+    )
+    .unwrap();
+    for (current, next) in [("好", "豪"), ("豪", "好"), ("好", "豪")] {
+        let mut e = engine(dir.path(), false);
+        e.set_selection_threshold(SelectionThreshold::try_from(1).unwrap());
+        type_keys(&mut e, "hao");
+        assert_eq!(
+            e.current_selection_preference().unwrap().target.text,
+            current
+        );
+        assert_eq!(choose(&mut e, next).commit.as_deref(), Some(next));
+        type_keys(&mut e, "hao");
+        assert_eq!(head(&e), next);
+        let before = e.current_selection_preference();
+        e.persist().unwrap();
+        let mut reopened = engine(dir.path(), false);
+        type_keys(&mut reopened, "hao");
+        assert_eq!(head(&reopened), next);
+        assert_eq!(reopened.current_selection_preference(), before);
+        let (rows, report) = learning::tsv::read::load(dir.path());
+        assert_eq!(report.skipped_lines, 0);
+        assert_eq!(rows.preferences.len(), 2);
+    }
 }

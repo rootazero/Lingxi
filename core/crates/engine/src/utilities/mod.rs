@@ -248,6 +248,32 @@ impl UtilitySession {
         }
     }
 
+    /// A same-target, non-secure clock update can only affect the inline overlay.
+    /// Some reports whether the host needs a new frame. None requires full processing.
+    pub fn process_host_clock(
+        &mut self,
+        engine: &mut Engine,
+        snapshot: &DateTimeSnapshot,
+        context: UtilityContext,
+    ) -> Option<bool> {
+        if context.secure || self.target_token != context.target_token {
+            return None;
+        }
+        self.formatted = None;
+        self.update_clock(snapshot);
+        Some(self.publish_inline(engine))
+    }
+
+    fn update_clock(&mut self, snapshot: &DateTimeSnapshot) {
+        if self.frozen {
+            self.deferred_snapshot = Some(snapshot.clone());
+        } else if self.snapshot.as_ref() != Some(snapshot) {
+            self.snapshot = Some(snapshot.clone());
+            self.revision = self.revision.wrapping_add(1);
+            self.refresh_items();
+        }
+    }
+
     pub fn process(
         &mut self,
         engine: &mut Engine,
@@ -417,16 +443,7 @@ impl UtilitySession {
                 self.revision = self.revision.wrapping_add(1);
                 self.refresh_items();
             }
-            UtilityEvent::DateTime(snapshot) => {
-                if self.frozen {
-                    self.deferred_snapshot = Some(snapshot.clone());
-                }
-                if !self.frozen && self.snapshot.as_ref() != Some(&snapshot) {
-                    self.snapshot = Some(snapshot);
-                    self.revision = self.revision.wrapping_add(1);
-                    self.refresh_items();
-                }
-            }
+            UtilityEvent::DateTime(snapshot) => self.update_clock(&snapshot),
             UtilityEvent::FormatCommit {
                 text,
                 han_latin,
@@ -697,7 +714,7 @@ impl UtilitySession {
         }
     }
 
-    fn publish_inline(&self, engine: &mut Engine) {
+    fn publish_inline(&self, engine: &mut Engine) -> bool {
         use crate::{Candidate, CandidateKind, TextRef};
         let candidates = if self.inline {
             self.items
@@ -713,7 +730,7 @@ impl UtilitySession {
         } else {
             Vec::new()
         };
-        engine.set_utility_candidates(candidates, self.calculator_raw.clone());
+        engine.replace_utility_candidates(candidates, self.calculator_raw.clone())
     }
 
     pub fn frame_snapshot(&self) -> UtilityFrame {

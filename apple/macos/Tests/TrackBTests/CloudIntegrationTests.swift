@@ -85,15 +85,20 @@ final class CloudL2IntegrationTests: XCTestCase {
         XCTAssertEqual(h.localL2.requests.count, 1)
         XCTAssertTrue(try lookup(h))
         var displayed: FrameSnapshot?
-        h.coordinator.lookupFeedback = { [weak h] _ in displayed = h?.panel.currentFrame }
+        var manualResult: String?
+        h.coordinator.lookupFeedback = { [weak h] _ in
+            displayed = h?.panel.currentFrame
+            manualResult = h?.panel.l2Supplements.first?.text
+        }
         h.wake()
         XCTAssertEqual(h.localL2.requests.count, 1)
         h.localL2.releaseCandidate()
         h.localL2.holdExactCandidate()
         for _ in 0..<1000 where !h.localL2.isHoldingCandidate { await Task.yield() }
         XCTAssertTrue(h.localL2.isHoldingCandidate)
-        XCTAssertEqual(displayed?.candidates.first?.text, "浩浩浩")
-        XCTAssertNotNil(displayed?.promotionSnapshot)
+        XCTAssertEqual(manualResult, "浩浩浩")
+        XCTAssertEqual(displayed?.candidates, original.candidates)
+        XCTAssertNil(displayed?.promotionSnapshot)
         XCTAssertEqual(h.localL2.requests.count, 2)
         let visible = try XCTUnwrap(h.panel.currentFrame)
         XCTAssertNil(visible.promotionSnapshot)
@@ -122,9 +127,12 @@ final class CloudL2IntegrationTests: XCTestCase {
             for _ in 0..<1000 where h.bridge.l2Deliveries < 2 { await Task.yield() }
             XCTAssertEqual(h.bridge.l2Deliveries, 2)
             XCTAssertEqual(h.bridge.l2DeliveryErrors, [])
-            XCTAssertTrue(try XCTUnwrap(h.panel.visibleSnapshot).isPromotionProjection)
-            XCTAssertEqual(h.panel.currentFrame?.candidates.first?.text, "浩浩浩")
-            XCTAssertNotEqual(displayed?.promotionSnapshot?.displayRevision, h.panel.currentFrame?.promotionSnapshot?.displayRevision)
+            XCTAssertFalse(try XCTUnwrap(h.panel.visibleSnapshot).isPromotionProjection)
+            XCTAssertEqual(h.panel.currentFrame?.candidates, original.candidates)
+            XCTAssertTrue(h.panel.l2Supplements.isEmpty, "The follow-up is automatic and the row is full")
+            XCTAssertTrue(try lookup(h))
+            XCTAssertEqual(h.panel.l2Supplements.first?.text, "浩浩浩")
+            XCTAssertNotNil(h.panel.l2SelectionPayload(at: 0))
             XCTAssertEqual(h.client.insertions.count, count)
         }
     }
@@ -180,12 +188,13 @@ final class CloudL2IntegrationTests: XCTestCase {
         let first = try XCTUnwrap(frame.candidates.first?.text)
         XCTAssertTrue(h.host.setFirstRowCount(generation: frame.generation, firstRowCount: 1))
         XCTAssertTrue(try lookup(h))
-        for _ in 0..<1000 where h.panel.visibleSnapshot?.isPromotionProjection != true { await Task.yield() }
-        let installed = try XCTUnwrap(h.host.l2PromotionSnapshot(generation: frame.generation))
-        XCTAssertTrue(installed.slots.first?.aiPromoted == true)
-        let projection = try XCTUnwrap(h.panel.visibleSnapshot)
-        XCTAssertTrue(projection.isPromotionProjection)
-        XCTAssertEqual(projection.aiPromotedIndices, [0])
+        await h.settle { h.bridge.l2Deliveries == 1 }
+        XCTAssertEqual(h.bridge.l2Deliveries, 1)
+        XCTAssertNil(h.host.l2PromotionSnapshot(generation: frame.generation))
+        XCTAssertFalse(try XCTUnwrap(h.panel.visibleSnapshot).isPromotionProjection)
+        XCTAssertEqual(h.panel.currentFrame?.candidates, frame.candidates)
+        XCTAssertEqual(h.panel.l2Supplements.first?.text, "浩浩浩")
+        let originalPayload = try XCTUnwrap(h.panel.l2SelectionPayload(at: 0))
         func press(_ code: UInt16, _ text: String) throws {
             let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                 timestamp: 0, windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text,
@@ -212,10 +221,10 @@ final class CloudL2IntegrationTests: XCTestCase {
             let shown = try XCTUnwrap(panel.currentFrame)
             XCTAssertGreaterThan(shown.highlight, 0)
             expected = highlighted(shown)
-            if !horizontal { XCTAssertEqual(expected, first) }
+            if !horizontal { XCTAssertNotEqual(expected, first) }
             if returnToAI {
                 try press(123, "\u{f702}")
-                XCTAssertEqual(highlighted(try XCTUnwrap(panel.currentFrame)), "浩浩浩")
+                XCTAssertEqual(highlighted(try XCTUnwrap(panel.currentFrame)), first)
                 expected = first
             }
             XCTAssertEqual(h.controller.selectionIntentTracker.intent(for: .keyboard), .explicit)
@@ -227,6 +236,9 @@ final class CloudL2IntegrationTests: XCTestCase {
         } else {
             h.coordinator.invalidateRecentHistory()
         }
+        XCTAssertTrue(h.panel.l2Supplements.isEmpty)
+        XCTAssertTrue(h.controller.selectCandidate(payload: originalPayload))
+        XCTAssertEqual(h.client.insertions.count, insertions)
         let restored = try XCTUnwrap(h.panel.currentFrame)
         XCTAssertNil(restored.promotionSnapshot)
         XCTAssertEqual(h.panel.visibleSnapshot?.isPromotionProjection, false)
@@ -238,7 +250,7 @@ final class CloudL2IntegrationTests: XCTestCase {
             XCTAssertEqual(panel.currentViewport?.start, expandedStart)
         }
         XCTAssertEqual(h.controller.selectionIntentTracker.intent(for: .keyboard),
-                       navigate && !returnToAI ? .explicit : .passive)
+                       navigate ? .explicit : .passive)
         h.type(" ")
         XCTAssertEqual(h.client.insertions.count, insertions + 1)
         XCTAssertEqual(h.client.insertions.last, expected)
@@ -684,6 +696,12 @@ final class CloudL2IntegrationTests: XCTestCase {
         XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1, "Debounce must dispatch one controlled provider request")
         XCTAssertEqual(h.bridge.l2Deliveries, 1, "Dispatch alone does not prove provider reply delivery")
         XCTAssertEqual(h.bridge.l2DeliveryErrors, [], "L2 provider result must decode through real FFI")
+        if !manual {
+            XCTAssertTrue(h.panel.l2Supplements.isEmpty, "Automatic results cannot take a full numbered row")
+            XCTAssertEqual(h.panel.currentFrame?.candidates, l1.candidates)
+            XCTAssertTrue(try lookup(h))
+            XCTAssertEqual(cloudHostStubProtocol.recorded.count, 1, "Manual lookup reuses the verified reply")
+        }
         let requests = h.bridge.batches.flatMap(\.effects).compactMap { effect -> AIL2Request? in
             if case let .l2Request(_, _, _, request) = effect { return request }; return nil
         }

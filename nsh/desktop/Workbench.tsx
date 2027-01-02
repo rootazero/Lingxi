@@ -41,6 +41,11 @@ function aiSettingsDraft(preferences: AiPreferences): AiSettingsDraft {
 import { voiceStatus } from "./voiceStatus";
 import type { DictionaryResourceAction, DictionaryUpdateAction, DictionaryUpdateState } from "./dictionaryUpdates";
 
+function normalizeSelectionThreshold(settings: DesktopSettings): DesktopSettings {
+  const value = settings.selectionThreshold;
+  return Number.isInteger(value) && value >= 0 && value <= 4 ? settings : { ...settings, selectionThreshold: 2 };
+}
+
 function editingText(snapshot: DesktopSnapshot): string {
   const kind = snapshot.preedit.some((item) => item.kind === 2) ? 2 : 1;
   return snapshot.preedit.filter((item) => item.kind === kind).map((item) => item.text).join("") || snapshot.rawInput;
@@ -88,7 +93,7 @@ export function Workbench(props: {
   libraryDialog?: typeof LibraryDialog;
 }) {
   const host = props.host;
-  const settings = signal(props.settings);
+  const settings = signal(normalizeSelectionThreshold(props.settings));
   const aiPreferences = signal<AiPreferences>(host.aiPreferences());
   const aiDraft = signal<AiSettingsDraft>(aiSettingsDraft(aiPreferences()));
   const checkResult = signal<CloudCheckResult>({ models: [], message: "" });
@@ -160,12 +165,14 @@ export function Workbench(props: {
   const dictionaryUpdates = signal<DictionaryUpdateState | null>(null);
 
   const lookupFeedback = signal<{ generation: number; message: string; request?: string; polled?: boolean } | null>(null);
+  const manualGeneration = signal<number | null>(null);
   function manualLookup() {
     if (!inputPreviewFocused() || !snapshot().preedit.length || inputState().mode !== "chinese") return;
     const generation = snapshot().generation;
     let action: number | null;
     try { action = host.beginManualL2(generation); }
     catch { lookupFeedback.set({ generation, message: "补查失败" }); return; }
+    if (action === 1 || action === 2 || action === 3) manualGeneration.set(generation);
     if (action !== 1 && action !== 2) {
       lookupFeedback.set(action === 3 ? null : { generation, message: action === 0 ? "当前无法补查" : "补查失败" });
       return;
@@ -196,6 +203,7 @@ export function Workbench(props: {
 
   function releaseNativeCapture() {
     lookupFeedback.set(null);
+    manualGeneration.set(null);
     highlightedAi.set(null);
     captureGeneration += 1;
     releaseKeymap();
@@ -598,7 +606,7 @@ export function Workbench(props: {
   function applySettings(next: DesktopSettings) {
     invalidatePickerContext();
     const result = host.applySettings(next);
-    settings.set(result.settings);
+    settings.set(normalizeSelectionThreshold(result.settings));
     controller.adoptSnapshot(result.snapshot);
     synchronize();
     settingsError.set(result.persistenceError);
@@ -610,7 +618,7 @@ export function Workbench(props: {
     cancelCloudCheck();
     invalidatePickerContext();
     const result = host.reloadConfig();
-    settings.set(result.settings);
+    settings.set(normalizeSelectionThreshold(result.settings));
     controller.adoptSnapshot(result.snapshot);
     const ai = host.aiPreferences();
     aiPreferences.set(ai);
@@ -868,7 +876,8 @@ export function Workbench(props: {
                 ? `${snapshot().displayPinyin || editingText(snapshot())} · ${snapshot().auxiliaryCode || "辅助码"}`
                 : snapshot().displayPinyin || editingText(snapshot())}
               aiWords={aiState().words}
-              aiPromoted={aiState().promoted}
+              markedIndices={aiState().markedIndices}
+              manualLookup={manualGeneration() === snapshot().generation}
               highlightedAi={highlightedAi()}
               onNavigation={reportCandidateNavigation}
               onFirstRow={(generation, count) => host.setAiFirstRow(generation, count)}

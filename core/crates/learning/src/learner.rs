@@ -32,6 +32,11 @@ pub struct FileLearner {
 }
 
 impl FileLearner {
+    /// Bounded four-row view shared with short alias lookup.
+    pub fn personal_expressions(&self, syllables: &[u16]) -> Vec<engine::PersonalExpression> {
+        self.tables.personal_expressions(syllables)
+    }
+
     /// 加载入口：读活动代（兼容旧版根目录 TSV）；坏行、坏文件、超容量都只记进 `load_report`。
     /// `persist_every_commits` 夹到 ≥ 1：为 0 时打开即提示落盘、每次上屏都提示，没有意义。
     pub fn open(dir: &Path, config: LearnerConfig) -> FileLearner {
@@ -129,6 +134,11 @@ impl FileLearner {
         Ok(had_statistics)
     }
 
+    fn mark_commit(&mut self) {
+        self.needs_persist = true;
+        self.since_persist = self.since_persist.saturating_add(1);
+    }
+
     /// 加载没完成时不允许覆盖磁盘数据（与 `persist` 同一道闸）。
     fn refuse_when_load_blocked(&self) -> Result<(), LearnError> {
         if self.report.blocked_files.is_empty() {
@@ -154,12 +164,12 @@ impl Learner for FileLearner {
     }
 
     fn on_active_selections(&mut self, selections: &[engine::ActiveSelection]) {
-        self.needs_persist |= !selections.is_empty();
+        self.needs_persist |= selections.len() == 1;
         self.tables.on_active_selections(selections);
     }
 
-    fn personal_expressions(&self, syllables: &[u16]) -> Vec<engine::PersonalExpression> {
-        self.tables.personal_expressions(syllables)
+    fn personal_expression_index(&self) -> Option<&dyn engine::PersonalExpressionIndex> {
+        Some(self.tables.personal_expression_index())
     }
 
     fn clear_personal_expressions(&mut self) -> Result<bool, LearnError> {
@@ -202,9 +212,23 @@ impl Learner for FileLearner {
     }
 
     fn on_commit(&mut self, commit: &Commit) {
-        self.needs_persist = true;
         self.tables.apply(commit, &self.config);
-        self.since_persist = self.since_persist.saturating_add(1);
+        self.mark_commit();
+    }
+
+    fn on_expression_commit(
+        &mut self,
+        commit: &Commit,
+        has_base: &dyn Fn(&engine::PersonalExpression) -> bool,
+    ) {
+        self.tables
+            .apply_with_admission(commit, &self.config, Some(has_base));
+        self.mark_commit();
+    }
+
+    fn on_ordinary_commit(&mut self, commit: &Commit) {
+        self.tables.apply_with_admission(commit, &self.config, None);
+        self.mark_commit();
     }
 
     fn persist_hint(&self) -> bool {

@@ -75,12 +75,6 @@ pub struct DatedExpressionRow {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct DatedPreferenceRow {
-    pub row: crate::preferences::PreferenceRow,
-    pub last_day: Option<u32>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct Wubi86Row {
     pub code: String,
     pub text: String,
@@ -92,7 +86,6 @@ pub enum LoadRow {
     Expression(engine::PersonalExpression),
     DatedExpression(DatedExpressionRow),
     Preference(crate::preferences::PreferenceRow),
-    DatedPreference(DatedPreferenceRow),
     Tick(u32),
     Day(u32),
     Word(WordRow),
@@ -103,7 +96,7 @@ pub enum LoadRow {
     Wubi86(Wubi86Row),
 }
 
-/// 全部学习表的行与逻辑 tick。`dated_*` 是 v2 的精确证据投影；v1 字段保留给旧格式。
+/// 全部学习表的行与逻辑 tick。`dated_*` 是带日期世代的精确证据投影；v1 字段保留给旧格式。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rows {
     pub tick: u32,
@@ -111,7 +104,6 @@ pub struct Rows {
     pub expressions: Vec<engine::PersonalExpression>,
     pub dated_expressions: Vec<DatedExpressionRow>,
     pub preferences: Vec<crate::preferences::PreferenceRow>,
-    pub dated_preferences: Vec<DatedPreferenceRow>,
     pub words: Vec<WordRow>,
     pub counts: Vec<CountRow>,
     pub dated_counts: Vec<DatedCountRow>,
@@ -123,8 +115,7 @@ pub struct Rows {
 impl Rows {
     pub(crate) fn accept(&mut self, row: LoadRow) -> bool {
         use crate::constants::{
-            MAX_COUNTS, MAX_PERSONAL_EXPRESSIONS, MAX_SELECTION_CHALLENGERS,
-            MAX_SELECTION_PREFERENCE_KEYS, MAX_TRANSITIONS, MAX_USER_WORDS,
+            MAX_COUNTS, MAX_PERSONAL_EXPRESSIONS, MAX_TRANSITIONS, MAX_USER_WORDS,
         };
         match row {
             LoadRow::Wubi86(row) => {
@@ -160,9 +151,7 @@ impl Rows {
                 self.expressions.push(row);
             }
             LoadRow::Preference(row) => {
-                if self.preferences.len()
-                    >= MAX_SELECTION_PREFERENCE_KEYS * (1 + MAX_SELECTION_CHALLENGERS)
-                {
+                if self.preferences.len() >= crate::preferences::MAX_ROWS {
                     return false;
                 }
                 self.preferences.push(row);
@@ -195,15 +184,6 @@ impl Rows {
                 }
                 self.expressions.push(row.expression.clone());
                 self.dated_expressions.push(row);
-            }
-            LoadRow::DatedPreference(row) => {
-                if self.preferences.len()
-                    >= MAX_SELECTION_PREFERENCE_KEYS * (1 + MAX_SELECTION_CHALLENGERS)
-                {
-                    return false;
-                }
-                self.preferences.push(row.row.clone());
-                self.dated_preferences.push(row);
             }
         }
         true

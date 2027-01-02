@@ -2041,10 +2041,14 @@ final class RecordingInsertionClient: NSObject, IMKTextInput {
         onNextMarkedText = nil
         callback?()
     }
-    func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
+    private var document: NSString { inserted.joined() as NSString }
+    func selectedRange() -> NSRange { NSRange(location: document.length, length: 0) }
     func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
-    func attributedSubstring(from range: NSRange) -> NSAttributedString! { NSAttributedString(string: "") }
-    func length() -> Int { 0 }
+    func attributedSubstring(from range: NSRange) -> NSAttributedString! {
+        guard NSMaxRange(range) <= document.length else { return nil }
+        return NSAttributedString(string: document.substring(with: range))
+    }
+    func length() -> Int { document.length }
     func characterIndex(for point: NSPoint, tracking mappingMode: IMKLocationToOffsetMappingMode,
                         inMarkedRange: UnsafeMutablePointer<ObjCBool>!) -> Int { NSNotFound }
     func attributes(forCharacterIndex index: Int, lineHeightRectangle lineRect: NSRectPointer!) -> [AnyHashable: Any]! {

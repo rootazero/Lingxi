@@ -5,6 +5,45 @@ use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+#[test]
+fn preferences_location_dispatch_validates_paths_and_propagates_opener_result() {
+    let root = std::env::temp_dir().join(format!("lingxi-open-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let directory = root.join("中文 空格");
+    let file = directory.join("config.json");
+    let host = create_host(
+        DesktopConfig::default(),
+        root.join("missing.lx").display().to_string(),
+        String::new(),
+        root.join("learning").display().to_string(),
+        file.display().to_string(),
+    );
+    for target in ["file", "../other"] {
+        let error = dispatch_preferences_location(&host, target, |_, _| panic!("unexpected open"))
+            .unwrap_err();
+        if target == "file" {
+            assert_eq!(error, "配置文件不存在");
+        }
+    }
+    let mut calls = Vec::new();
+    dispatch_preferences_location(&host, "directory", |path, select_file| {
+        assert!(path.is_dir());
+        calls.push((path.to_owned(), select_file));
+        Ok(())
+    })
+    .unwrap();
+    ConfigStore::at(file.clone()).save(&DesktopConfig::default()).unwrap();
+    let result = dispatch_preferences_location(&host, "file", |path, select_file| {
+        assert!(path.is_file());
+        calls.push((path.to_owned(), select_file));
+        Err("打开失败".into())
+    });
+    assert_eq!(result, Err("打开失败".into()));
+    assert_eq!(calls, [(directory, false), (file, true)]);
+    drop(host);
+    fs::remove_dir_all(root).unwrap();
+}
+
 struct Cancellation(Arc<AtomicUsize>);
 impl crate::ai::AiRequestCancellation for Cancellation {
     fn cancel(&self) -> Result<(), String> {

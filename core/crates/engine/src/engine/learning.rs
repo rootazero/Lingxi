@@ -1,7 +1,7 @@
 //! 学习接线（spec §7.4、§7.5、§8.1、§8.3）：挂 learner、学习开关、全覆盖上屏的回调、落盘委托与
 //! 落盘提示、合成清空后的可见性同步、显式快照维护与末词重解析。引擎自身不做文件 I/O。
 use super::Engine;
-use crate::commit::{LastWord, confirmed_expression, joined_word};
+use crate::commit::{ExpressionReading, LastWord, confirmed_expression};
 use crate::error::Error;
 use crate::learner::{
     Commit, CommittedSegment, Learner, LearningStatistics, MaintainOutcome, SegmentSource,
@@ -72,6 +72,7 @@ impl Engine {
     /// 输入场景关闭，离开后恢复（spec §7.5 宿主契约）。
     pub fn set_learning(&mut self, enabled: bool) {
         if !enabled {
+            self.composition.invalidate_segment_learning();
             self.clear_expression_memory();
         }
         let changed = self.learning != enabled;
@@ -210,7 +211,7 @@ impl Engine {
         &mut self,
         segments: Vec<CommittedSegment>,
         last: Option<LastWord>,
-        active_selection: Option<crate::ActiveSelection>,
+        intent: crate::SelectionIntent,
     ) {
         if self.draft_destination {
             self.composition.clear();
@@ -219,10 +220,10 @@ impl Engine {
         }
         self.pending_usage = Some(usage_delta(&segments, EnglishCommitKind::Candidate));
         self.pending_confirmed_expression =
-            self.finish_commit_gated(segments, last, true, active_selection);
+            self.finish_commit_gated(segments, last, true, intent, ExpressionReading::Exact);
     }
 
-    /// 同 [`Self::finish_commit`]，但 `allow_learning == false` 时跳过 `Learner::on_commit`
+    /// 同 [`Self::finish_commit`]，但 `allow_learning == false` 时跳过学习回调
     /// 与脏标记：合成清空、末词、`settle` 等 Track A 收尾照旧。L2 候选默认走这条路径，
     /// 只有宿主显式上报用户学习开关（且引擎学习本身开启）才允许把 AI 词写进学习层。
     pub(super) fn finish_commit_gated(
@@ -230,46 +231,50 @@ impl Engine {
         segments: Vec<CommittedSegment>,
         last: Option<LastWord>,
         allow_learning: bool,
-        active_selection: Option<crate::ActiveSelection>,
+        intent: crate::SelectionIntent,
+        reading: ExpressionReading,
     ) -> Option<crate::ConfirmedExpression> {
         if self.draft_destination {
             self.composition.clear();
             self.relattice();
             return None;
         }
-        let confirmed = (allow_learning && self.learning)
+        let allow_learning =
+            allow_learning && self.learning && self.composition.can_learn_segments();
+        let confirmed = allow_learning
             .then(|| confirmed_expression(&segments))
             .flatten();
-        if confirmed.is_none() {
-            self.clear_expression_memory();
+        // A selectable output can be a commit fact without authorizing a reading,
+        // even for a locked prefix or a later expression-memory receipt.
+        let pending = confirmed
+            .as_ref()
+            .filter(|_| reading != ExpressionReading::Ineligible);
+        let (record_expression, active_selection) = pending.map_or((false, None), |fact| {
+            self.commit_selection(
+                fact,
+                &segments,
+                intent,
+                reading == ExpressionReading::Normalized,
+            )
+        });
+        let commit = (allow_learning && self.learner.is_some()).then(|| Commit {
+            context: self.last_commit.as_ref().map(|w| w.text.clone()),
+            joined: reading.joined_word(&segments, &self.lexicon()),
+            segments,
+            confirmed: confirmed.clone(),
+        });
+        self.complete_output(super::deferred::Output::Phonetic {
+            last,
+            pending: pending.cloned(),
+            commit,
+            record_expression,
+            active_selection,
+        });
+        if self.capturing_selection {
+            None
+        } else {
+            confirmed
         }
-        self.expression_memory.pending = confirmed.clone();
-        let context = self.last_commit.as_ref().map(|w| w.text.clone());
-        let active_selections: Vec<_> = self
-            .composition
-            .segments
-            .iter()
-            .filter_map(|segment| segment.active_selection.clone())
-            .chain(active_selection)
-            .collect();
-        self.composition.clear();
-        self.last_commit = last;
-        if allow_learning && self.learning && self.learner.is_some() {
-            let joined = joined_word(&segments, &self.lexicon());
-            let commit = Commit {
-                segments,
-                context,
-                joined,
-                confirmed: confirmed.clone(),
-            };
-            if let Some(learner) = self.learner.as_mut() {
-                learner.on_commit(&commit);
-                learner.on_active_selections(&active_selections);
-            }
-            self.dirty = true;
-        }
-        self.settle();
-        confirmed
     }
 
     /// 合成刚清空后的收尾：应用 learner 推迟的轻量可见性变更，epoch 变了就重解析末词 id，
@@ -605,7 +610,8 @@ mod tests {
         drop(obs);
         assert_eq!(view(&engine), before, "合成、preedit 与候选一字不动");
         assert!(weight_of(&engine, "豪") > 0.0, "统计也没被动过");
-        assert_ne!(engine.context(), Context::Start, "Deferred 连前文都不动");
+        assert!(engine.last_commit.is_some(), "Deferred 连前文都不动");
+        assert_eq!(engine.context(), Context::Start);
     }
 
     #[test]
@@ -763,20 +769,16 @@ mod tests {
         );
         type_keys(&mut engine, "haode");
         select_first(&mut engine);
-        assert!(
-            matches!(engine.context(), Context::Word(_)),
-            "上屏后引擎记着前文"
-        );
-        assert!(
-            matches!(engine.lattice.context(), Context::Word(_)),
-            "增量建图的起点词图也带着旧前文"
-        );
+        assert!(engine.last_commit.is_some(), "上屏后引擎记着前文");
+        assert_eq!(engine.context(), Context::Start);
+        assert_eq!(engine.lattice.context(), Context::Start);
 
         assert_eq!(
             engine.clear_learning_statistics().unwrap(),
             MaintainOutcome::Unchanged
         );
-        assert_eq!(engine.context(), Context::Start, "前文被清掉");
+        assert!(engine.last_commit.is_none());
+        assert_eq!(engine.context(), Context::Start);
         assert_eq!(
             engine.lattice.context(),
             Context::Start,

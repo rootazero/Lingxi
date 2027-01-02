@@ -163,9 +163,6 @@ pub(crate) struct CandidateEvidence {
     pub(crate) stable: StableEvidence,
     pub(crate) canonical_reading: Vec<u16>,
     pub(crate) established_tick: Option<u32>,
-    /// Score of a complete exact word without personal learning; only it may rank first
-    /// unless an established preference exists.
-    pub(crate) unlearned: Option<f32>,
     resource_anchor: Option<String>,
 }
 
@@ -185,7 +182,6 @@ impl CandidateEvidence {
             stable,
             canonical_reading: Vec::new(),
             established_tick: None,
-            unlearned: None,
             resource_anchor: None,
         }
     }
@@ -207,7 +203,6 @@ impl CandidateEvidence {
 
 pub(crate) fn compare_evidence(a: &CandidateEvidence, b: &CandidateEvidence) -> Ordering {
     coverage_cmp(&a.coverage, &b.coverage)
-        .then_with(|| b.established_tick.cmp(&a.established_tick))
         .then_with(|| {
             b.coverage
                 .standard_reading
@@ -257,10 +252,6 @@ pub(crate) fn merge_evidence(mut entries: Vec<CandidateEvidence>) -> Vec<Candida
         }
         old.score.effective = effective;
         old.established_tick = preferred;
-        old.unlearned = match (old.unlearned, entry.unlearned) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        };
         true
     });
     entries
@@ -288,31 +279,6 @@ pub(crate) fn sort_evidence(entries: &mut [CandidateEvidence]) {
     sort::by_reference(entries, compare_evidence);
 }
 
-/// Personal learning reorders candidates, but only an established selection preference
-/// (reached after the configured number of explicit picks) replaces the first word.
-fn keep_incumbent_head(entries: &mut [CandidateEvidence]) {
-    let Some(head) = entries.first() else {
-        return;
-    };
-    let (Some(head_score), None) = (head.unlearned, head.established_tick) else {
-        return;
-    };
-    let incumbent = entries
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| {
-            coverage_cmp(&entry.coverage, &head.coverage).is_eq()
-                && entry.coverage.standard_reading == head.coverage.standard_reading
-        })
-        .filter_map(|(index, entry)| Some((index, entry.unlearned?)))
-        .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)));
-    if let Some((index, score)) = incumbent
-        && score > head_score
-    {
-        entries[..=index].rotate_right(1);
-    }
-}
-
 /// librime's reliable-phrase rule: a sentence composed on the fly does not lead when the main or
 /// user dictionary has an exact word over every syllable (化妆盒, not 化妆+和). Domain words keep
 /// competing by score, and an established selection preference still leads.
@@ -320,7 +286,7 @@ fn prefer_reliable_phrase(entries: &mut [CandidateEvidence]) {
     let Some(head) = entries.first() else {
         return;
     };
-    if head.candidate.kind != CandidateKind::Sentence || head.established_tick.is_some() {
+    if head.candidate.kind != CandidateKind::Sentence {
         return;
     }
     let phrase = entries.iter().position(|entry| {
@@ -336,13 +302,21 @@ fn prefer_reliable_phrase(entries: &mut [CandidateEvidence]) {
     }
 }
 
+fn wins_same_text(entry: &CandidateEvidence, previous: &CandidateEvidence) -> bool {
+    previous
+        .established_tick
+        .cmp(&entry.established_tick)
+        .then_with(|| compare_evidence(entry, previous))
+        .is_lt()
+}
+
 pub(crate) fn sort_and_dedupe(entries: Vec<CandidateEvidence>) -> Vec<CandidateEvidence> {
-    let entries = merge_evidence(entries);
+    let mut entries = merge_evidence(entries);
     let mut best = HashMap::<&str, usize>::with_capacity(entries.len());
     for (index, entry) in entries.iter().enumerate() {
         best.entry(entry.text())
             .and_modify(|old| {
-                if compare_evidence(entry, &entries[*old]).is_lt() {
+                if wins_same_text(entry, &entries[*old]) {
                     *old = index;
                 }
             })
@@ -352,25 +326,26 @@ pub(crate) fn sort_and_dedupe(entries: Vec<CandidateEvidence>) -> Vec<CandidateE
     let mut keep = vec![false; entries.len()];
     best.values().for_each(|&index| keep[index] = true);
     drop(best);
-    let mut entries = entries
-        .into_iter()
-        .enumerate()
-        .filter_map(|(index, entry)| keep[index].then_some(entry))
-        .collect::<Vec<_>>();
+    let mut keep = keep.into_iter();
+    entries.retain(|_| keep.next() == Some(true));
     sort_evidence(&mut entries);
-    keep_incumbent_head(&mut entries);
     prefer_reliable_phrase(&mut entries);
+    expose_leading_prefix(&mut entries);
+    entries
+}
+
+fn expose_leading_prefix(entries: &mut [CandidateEvidence]) {
     // An exact whole-word leader exposes the longest exact word prefix for partial selection.
     // Sentence leaders keep their N-best paths first; shorter prefixes/chars keep their order.
     let Some(leader) = entries.first() else {
-        return entries;
+        return;
     };
     let exact_word_leader = leader.candidate.kind == CandidateKind::Word
         && leader.coverage.full
         && leader.coverage.complete
         && leader.coverage.exact_reading;
     if !exact_word_leader {
-        return entries;
+        return;
     }
     if let Some(index) = entries.iter().position(|entry| {
         entry.candidate.kind == CandidateKind::Word
@@ -383,7 +358,6 @@ pub(crate) fn sort_and_dedupe(entries: Vec<CandidateEvidence>) -> Vec<CandidateE
     }) {
         entries[1..=index].rotate_right(1);
     }
-    entries
 }
 
 /// A promoted partial word must cover a strictly shorter span whose text is a leading prefix of
@@ -395,23 +369,29 @@ fn is_leading_prefix(prefix: &CandidateEvidence, leader: &CandidateEvidence) -> 
 }
 
 pub(crate) fn sort_and_place_resources(
-    entries: Vec<CandidateEvidence>,
+    mut entries: Vec<CandidateEvidence>,
     policy: ResourcePolicy,
 ) -> Vec<CandidateEvidence> {
     let mut raw = Vec::new();
     let mut english = Vec::new();
     let mut emoji = Vec::new();
-    let mut core = Vec::new();
-    for entry in entries {
+    let mut personal = Vec::new();
+    for entry in entries.extract_if(.., |entry| match entry.candidate.kind {
+        CandidateKind::Raw | CandidateKind::English | CandidateKind::Emoji => true,
+        CandidateKind::PersonalExpression { .. } => {
+            entry.coverage.full && entry.coverage.exact_reading
+        }
+        _ => false,
+    }) {
         match entry.candidate.kind {
             CandidateKind::Raw => raw.push(entry),
             CandidateKind::English => english.push(entry),
             CandidateKind::Emoji => emoji.push(entry),
-            _ => core.push(entry),
+            _ => personal.push(entry),
         }
     }
 
-    let mut output = sort_and_dedupe(core);
+    let mut output = sort_and_dedupe(entries);
     let converted = output
         .iter()
         .any(|entry| entry.coverage.full && entry.coverage.complete);
@@ -445,7 +425,48 @@ pub(crate) fn sort_and_place_resources(
         };
         output.insert(usize::min(2, output.len()), entry);
     }
+    if !personal.is_empty() {
+        insert_personal_expressions(&mut output, personal);
+    }
+    // Stable sorting the promoted prefix is equivalent to replaying each move to front.
+    if output.iter().any(|entry| entry.established_tick.is_some()) {
+        output.sort_by(|a, b| match (a.established_tick, b.established_tick) {
+            (Some(left), Some(right)) => right
+                .cmp(&left)
+                .then_with(|| a.canonical_reading.cmp(&b.canonical_reading))
+                .then_with(|| a.stable.text.cmp(&b.stable.text)),
+            (left, right) => right.cmp(&left),
+        });
+    }
     output
+}
+
+fn insert_personal_expressions(
+    output: &mut Vec<CandidateEvidence>,
+    personal: Vec<CandidateEvidence>,
+) {
+    let mut additions = sort_and_dedupe(personal);
+    // Identity merging may reorder rows. Restore first admission before replaying promotions.
+    additions.sort_by_key(|entry| entry.stable.generation);
+    additions.retain(|entry| {
+        let Some(index) = output.iter().position(|base| base.text() == entry.text()) else {
+            return true;
+        };
+        let base = &output[index];
+        // A prefix or spelling correction can display the same text but commit a different reading.
+        let same_identity = base.coverage.full
+            && base.coverage.complete
+            && base.coverage.exact_reading
+            && base.coverage.key_span == entry.coverage.key_span
+            && base.canonical_reading == entry.canonical_reading;
+        if same_identity || !wins_same_text(entry, base) {
+            return false;
+        }
+        output.remove(index);
+        true
+    });
+    let at = usize::from(!output.is_empty());
+    output.splice(at..at, additions);
 }
 
 fn full_span_chinese(entry: &CandidateEvidence, policy: ResourcePolicy) -> bool {
@@ -558,6 +579,34 @@ mod tests {
 
     fn complete(span: u16) -> CoverageEvidence {
         CoverageEvidence::new(span, true, true, false, false, true)
+    }
+
+    #[test]
+    fn placement_reuses_the_core_table_even_with_a_raw_resource() {
+        let mut entries = Vec::with_capacity(12);
+        entries.push(entry(
+            "好",
+            CandidateKind::Char,
+            complete(3),
+            SourceTier::Primary,
+            0.0,
+            Some(1),
+            0,
+        ));
+        entries.push(entry(
+            "hao",
+            CandidateKind::Raw,
+            complete(3),
+            SourceTier::Raw,
+            0.0,
+            None,
+            1,
+        ));
+        let table = entries.as_ptr();
+        let result = sort_and_place_resources(entries, ResourcePolicy::Normal);
+        assert_eq!(result.as_ptr(), table);
+        assert_eq!(result[0].text(), "好");
+        assert_eq!(result[1].text(), "hao");
     }
 
     #[test]
@@ -901,10 +950,10 @@ mod tests {
 
     #[test]
     fn exact_word_over_every_syllable_outranks_a_higher_scored_sentence() {
-        // 化妆盒 must not lose to the composed 化妆+和, even when the unlearned
+        // 化妆盒 must not lose to the composed 化妆+和, even when the static
         // sentence score is higher (librime's reliable-phrase rule).
         let reading = vec![1, 2, 3];
-        let mut sentence = entry(
+        let sentence = entry(
             "化妆和",
             CandidateKind::Sentence,
             complete(11),
@@ -914,8 +963,7 @@ mod tests {
             0,
         )
         .with_reading(reading.clone());
-        sentence.unlearned = Some(-14.0);
-        let mut word = entry(
+        let word = entry(
             "化妆盒",
             CandidateKind::Word,
             complete(11),
@@ -925,7 +973,6 @@ mod tests {
             1,
         )
         .with_reading(reading);
-        word.unlearned = Some(-15.0);
         let entries = sort_and_dedupe(vec![sentence, word]);
 
         assert_eq!(

@@ -80,7 +80,13 @@ impl Dictionary {
         len: KeyLen,
         out: &mut Vec<WordId>,
     ) {
+        // 全部音节已固定时，当前块只有这个键和它的扩展。键按字典序排列，
+        // 等长查询遇到第一个扩展即可停止。小块提前线扫时仍须逐项检查。
+        let exact_block = pos == specs.len() && len == KeyLen::Equal;
         for entry in &self.index[range] {
+            if exact_block && usize::from(entry.key_len) > specs.len() {
+                break;
+            }
             if !len.accepts(usize::from(entry.key_len), specs.len()) {
                 continue;
             }
@@ -222,6 +228,30 @@ mod tests {
             dict.lookup(&[exact("hao"), SyllableSpec::SEPARATOR])
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn exact_lengths_precede_extensions_in_each_matching_block() {
+        let mut entries = two_syllable_entries(9, 0u16..350);
+        entries.extend(two_syllable_entries(10, 0u16..350));
+        for (id, text) in [(9, "甲"), (9, "乙"), (11, "丙")] {
+            entries.push(Entry {
+                syllables: vec![id],
+                text: text.into(),
+                weight: 1,
+            });
+        }
+        let dict = Dictionary::from_entries(entries.clone()).unwrap();
+        for spec in [SyllableSpec::range(9, 11), SyllableSpec::exact(10)] {
+            assert_lookup_matches_brute_force(&dict, &entries, &[spec]);
+            let longer = dict.lookup_prefix(&[spec], usize::MAX);
+            assert_eq!(longer.len(), if spec.lo == 9 { 700 } else { 350 });
+            assert!(
+                longer
+                    .iter()
+                    .all(|&id| dict.text(id).unwrap().starts_with('w'))
+            );
+        }
     }
 
     #[test]

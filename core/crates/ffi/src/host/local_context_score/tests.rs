@@ -338,6 +338,7 @@ fn approved_local_scores_stage_full_l1_index_and_stably_apply_without_tokens() {
         .apply_l2_promotion(inner.generation, ready.display_revision, ready.stable_id)
         .unwrap();
     let projection = inner.l2_promotion_snapshot(inner.generation).unwrap();
+    assert!(projection.slots[2].ai_promoted);
     assert_eq!(
         projection
             .slots
@@ -345,9 +346,9 @@ fn approved_local_scores_stage_full_l1_index_and_stably_apply_without_tokens() {
             .map(|s| s.target)
             .collect::<Vec<_>>(),
         vec![
-            l2_promotion::SlotTarget::L1 { base_index: 2 },
             l2_promotion::SlotTarget::L1 { base_index: 0 },
             l2_promotion::SlotTarget::L1 { base_index: 1 },
+            l2_promotion::SlotTarget::L1 { base_index: 2 },
             l2_promotion::SlotTarget::L1 { base_index: 3 },
         ]
     );
@@ -1101,11 +1102,19 @@ fn stale_timer_preserves_local_score_request_identity() {
 
 #[test]
 fn decoder_stages_until_score_and_deduplicates_visible_l1() {
+    for with_winner in [false, true] {
+        verify_decoder_markers(with_winner);
+    }
+}
+
+fn verify_decoder_markers(with_winner: bool) {
     use crate::ai_wire::local_decode::{LOCAL_DECODE_RESULT_KIND, encode_local_decode};
     use ai::l2_contract::{L2DecodeCandidate, L2DecodeResult};
     let mut f = Fixture::new();
     let mut scores = f.request();
-    scores.scores[0].with_context = 0.0;
+    if !with_winner {
+        scores.scores[0].with_context = 0.0;
+    }
     let decoded = L2DecodeResult {
         schema_version: format::constants::AI_CONTRACT_SCHEMA,
         request: scores.request.clone(),
@@ -1153,7 +1162,14 @@ fn decoder_stages_until_score_and_deduplicates_visible_l1() {
         .map(|c| c.text.as_str())
         .collect();
     assert_eq!(words, ["浩"]);
-    assert!(!f.inner().promotion_pending());
+    let inner = f.inner();
+    let ready = inner.l2_promotion_readiness(inner.generation).unwrap();
+    inner
+        .apply_l2_promotion(inner.generation, ready.display_revision, ready.stable_id)
+        .unwrap();
+    let slots = inner.l2_promotion_snapshot(inner.generation).unwrap().slots;
+    assert!(slots[0].ai_promoted);
+    assert_eq!(slots[2].ai_promoted, with_winner);
     assert_eq!(f.inner().overlay_token_ids().len(), 1);
     let diagnostics = L2_DIAGNOSTICS.take();
     assert!(
@@ -1162,7 +1178,7 @@ fn decoder_stages_until_score_and_deduplicates_visible_l1() {
             .any(|line| line.contains("reason=legal_zero_candidates")),
         "{diagnostics:?}"
     );
-    for reason in ["first_row_deduped", "publication_ready"] {
+    for reason in ["native_l1_deduped", "publication_ready"] {
         assert!(
             diagnostics.iter().any(|line| {
                 line.contains(&format!("event=prepare reason={reason} "))

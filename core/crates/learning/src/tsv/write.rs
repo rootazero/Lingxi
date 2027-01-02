@@ -232,6 +232,28 @@ mod tests {
     }
 
     #[test]
+    fn v1_render_counts_history_and_overflow_as_dropped_and_roundtrips_active_rows() {
+        let preferences = [
+            "hao\t好\tP\t0\t0\t4\t4",
+            "hao\t豪\tV\t1\t4\t0\t5",
+            "hao\t号\tH\t0\t0\t1\t2",
+            "hao\t浩\tO\t1\t4\t0\t6",
+        ]
+        .map(|line| crate::tsv::preferences::parse_current(line).unwrap());
+        let rendered = render(&Rows {
+            tick: 6,
+            preferences: preferences.to_vec(),
+            ..Rows::default()
+        });
+        assert_eq!(rendered.dropped, 2);
+        let dir = tempfile::tempdir().unwrap();
+        write_all(dir.path(), &rendered).unwrap();
+        let (loaded, report) = crate::tsv::read::load(dir.path());
+        assert_eq!(report.skipped_lines, 0);
+        assert_eq!(loaded.preferences, &preferences[..2]);
+    }
+
+    #[test]
     fn render_keeps_headers_and_counts_dropped_rows() {
         let rows = Rows {
             preferences: Vec::new(),

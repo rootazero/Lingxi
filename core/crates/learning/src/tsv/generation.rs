@@ -4,9 +4,8 @@ use super::load_report::{LoadBlockReason, LoadReport};
 use super::validation::{context_word_ok, word_ok};
 use super::write::write_atomic;
 use super::{
-    COUNTS_FILE, DatedCountRow, DatedExpressionRow, DatedNgramRow, DatedPreferenceRow,
-    EXPRESSIONS_FILE, NGRAM_FILE, PREFERENCES_FILE, Rows, STATISTICS_CLEAR_FILE, WORDS_FILE,
-    WordRow,
+    COUNTS_FILE, DatedCountRow, DatedExpressionRow, DatedNgramRow, EXPRESSIONS_FILE, NGRAM_FILE,
+    PREFERENCES_FILE, Rows, STATISTICS_CLEAR_FILE, WORDS_FILE, WordRow,
 };
 use engine::{LearnError, syllable_id};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read};
@@ -24,7 +23,11 @@ const FILES: [&str; 5] = [
     PREFERENCES_FILE,
 ];
 
+const CURRENT_VERSION: &str = "v3";
+const LEGACY_EXPIRY_DAYS: u32 = 30;
+
 struct Manifest {
+    version: &'static str,
     generation: u64,
     tick: u32,
     day: Option<u32>,
@@ -56,7 +59,7 @@ pub fn load_into(dir: &Path, mut accept: impl FnMut(LoadRow) -> bool) -> LoadRep
             None => {
                 report.block(
                     CURRENT_MANIFEST,
-                    LoadBlockReason::UnsupportedVersion("v2 manifest".into()),
+                    LoadBlockReason::UnsupportedVersion("learning manifest".into()),
                     "invalid or truncated current manifest".into(),
                 );
                 return report;
@@ -83,7 +86,12 @@ pub fn load_into(dir: &Path, mut accept: impl FnMut(LoadRow) -> bool) -> LoadRep
         }
     };
     let generation_dir = dir.join(format!("{GENERATION_PREFIX}{}", manifest.generation));
-    let expected = header(manifest.tick, manifest.day, manifest.generation);
+    let expected = header(
+        manifest.version,
+        manifest.tick,
+        manifest.day,
+        manifest.generation,
+    );
     let mut readers = Vec::with_capacity(FILES.len() + 1);
     // Validate every table before admitting any row from the generation.
     let tables = FILES
@@ -170,9 +178,11 @@ pub fn load_into(dir: &Path, mut accept: impl FnMut(LoadRow) -> bool) -> LoadRep
                     }
                     LoadRow::DatedExpression(row)
                 }),
-                PREFERENCES_FILE => parse_preference(&line)
-                    .filter(|row| row.row.last_explicit_tick <= manifest.tick)
-                    .map(LoadRow::DatedPreference),
+                PREFERENCES_FILE => match parse_preference(&line, &manifest) {
+                    Some((_, true)) => continue,
+                    Some((row, false)) => Some(LoadRow::Preference(row)),
+                    None => None,
+                },
                 WUBI86_FILE => crate::wubi::parse(&line).map(LoadRow::Wubi86),
                 _ => None,
             };
@@ -200,7 +210,7 @@ pub fn persist(dir: &Path, rows: &Rows) -> Result<u32, LearnError> {
     let destination = dir.join(format!("{GENERATION_PREFIX}{generation}"));
     std::fs::create_dir(&staging).map_err(|source| failure(&staging, source))?;
     let (files, mut dropped) = render(rows, generation);
-    let mut wubi86 = header(rows.tick, rows.day, generation);
+    let mut wubi86 = header(CURRENT_VERSION, rows.tick, rows.day, generation);
     let header_len = wubi86.len();
     for (index, row) in rows.wubi86.iter().enumerate() {
         if index >= crate::wubi::MAX_ENTRIES || !crate::wubi::valid_row(row) {
@@ -219,7 +229,7 @@ pub fn persist(dir: &Path, rows: &Rows) -> Result<u32, LearnError> {
     }
     std::fs::rename(&staging, &destination).map_err(|source| failure(&destination, source))?;
     let mut manifest = format!(
-        "# learning current v2\ngeneration={generation}\ntick={}\nday={}\n",
+        "# learning current {CURRENT_VERSION}\ngeneration={generation}\ntick={}\nday={}\n",
         rows.tick,
         day_text(rows.day)
     );
@@ -291,9 +301,11 @@ fn next_generation(dir: &Path) -> io::Result<u64> {
 
 fn parse_manifest(content: &str) -> Option<Manifest> {
     let mut lines = content.lines();
-    if lines.next()? != "# learning current v2" {
-        return None;
-    }
+    let version = match lines.next()?.strip_prefix("# learning current ")? {
+        "v2" => "v2",
+        CURRENT_VERSION => CURRENT_VERSION,
+        _ => return None,
+    };
     let generation = lines
         .next()?
         .strip_prefix("generation=")?
@@ -329,6 +341,7 @@ fn parse_manifest(content: &str) -> Option<Manifest> {
         return None;
     }
     Some(Manifest {
+        version,
         generation,
         tick,
         day,
@@ -347,15 +360,16 @@ fn parse_day(value: &str) -> Option<Option<u32>> {
         Some(Some(value.parse().ok()?))
     }
 }
-fn header(tick: u32, day: Option<u32>, generation: u64) -> String {
+fn header(version: &str, tick: u32, day: Option<u32>, generation: u64) -> String {
     format!(
-        "# learning v2 tick={tick} day={} generation={generation}\n",
+        "# learning {version} tick={tick} day={} generation={generation}\n",
         day_text(day)
     )
 }
 
 fn render(rows: &Rows, generation: u64) -> ([String; 5], u32) {
-    let mut files = std::array::from_fn(|_| header(rows.tick, rows.day, generation));
+    let mut files =
+        std::array::from_fn(|_| header(CURRENT_VERSION, rows.tick, rows.day, generation));
     let mut dropped = 0u32;
     for row in &rows.words {
         if let Some(line) = super::write::word_line(&row.syllables, &row.text, row.tick) {
@@ -406,13 +420,9 @@ fn render(rows: &Rows, generation: u64) -> ([String; 5], u32) {
             dropped = dropped.saturating_add(1);
         }
     }
-    for row in &rows.dated_preferences {
-        if let Some(line) = super::preferences::line(&row.row) {
-            files[4].push_str(&format!(
-                "{}\t{}\n",
-                line.trim_end_matches('\n'),
-                day_text(row.last_day)
-            ));
+    for row in &rows.preferences {
+        if let Some(line) = super::preferences::line_current(row) {
+            files[4].push_str(&line);
         } else {
             dropped = dropped.saturating_add(1);
         }
@@ -487,10 +497,24 @@ fn parse_expression(line: &str) -> Option<DatedExpressionRow> {
         day: parse_day(day)?,
     })
 }
-fn parse_preference(line: &str) -> Option<DatedPreferenceRow> {
-    let (base, day) = line.rsplit_once('\t')?;
-    Some(DatedPreferenceRow {
-        row: super::preferences::parse(base)?,
-        last_day: parse_day(day)?,
-    })
+/// Only a v2 snapshot can prove a P had already expired. Never use the upgrade date.
+fn parse_preference(
+    line: &str,
+    manifest: &Manifest,
+) -> Option<(crate::preferences::PreferenceRow, bool)> {
+    let (row, expired) = if manifest.version == "v2" {
+        let (base, day) = line.rsplit_once('\t')?;
+        let row = super::preferences::parse(base)?;
+        let expired = manifest
+            .day
+            .zip(parse_day(day)?)
+            .is_some_and(|(snapshot, last)| {
+                row.role == crate::preferences::PreferenceRole::Established
+                    && snapshot.saturating_sub(last) >= LEGACY_EXPIRY_DAYS
+            });
+        (row, expired)
+    } else {
+        (super::preferences::parse_current(line)?, false)
+    };
+    (row.last_explicit_tick <= manifest.tick).then_some((row, expired))
 }

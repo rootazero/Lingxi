@@ -176,9 +176,22 @@ fn both_schemes_reopen_a_new_word_with_the_same_user_identity() {
     }
 }
 
-/// The learned expression remains available as a five-key prefix, without forcing a longer input.
+/// Complete expression recall must not insert a learned prefix into a longer input.
 fn assert_user_word_is_offered(engine: &mut Engine) {
-    let frame = type_keys(engine, "haodeni");
+    let mut cold = Engine::new(
+        sample_base_with_lm(),
+        EngineConfig::new(InputScheme::QuanPin),
+    );
+    type_keys(&mut cold, "haodeni");
+    let longer = type_keys(engine, "haodeni");
+    assert!(!offers_user_haode(engine, &longer));
+    assert_eq!(
+        engine.candidates(0, usize::MAX),
+        cold.candidates(0, usize::MAX)
+    );
+    assert_eq!(engine.current_selection_preference(), None);
+    engine.handle(KeyEvent::Escape);
+    let frame = type_keys(engine, "haode");
     assert!(offers_user_haode(engine, &frame));
     let candidate = frame
         .candidates
@@ -186,13 +199,10 @@ fn assert_user_word_is_offered(engine: &mut Engine) {
         .find(|c| engine.resolve(&c.text) == "豪的")
         .unwrap();
     assert_eq!(candidate.key_span, 5);
-    assert_eq!(engine.current_selection_preference(), None);
     engine.handle(KeyEvent::Escape);
 }
 
-/// 直接选中用户词「豪的」全覆盖上屏：末词 id 带 `USER_WORD_TAG`，且能解析回原文本。先上屏「我」，
-/// 在「我」之后打 `haode`：`<s> → 豪` 不适用（前文是「我」不是句首）；重开后的那次调用里「我」已有
-/// `我 → 豪的`，只会抬高用户词本身，方向有利，测试不会假通过。
+/// The selected personal expression still resolves after an unrelated commit.
 fn assert_last_word_is_user(engine: &mut Engine) {
     type_keys(engine, "wo");
     engine.handle(KeyEvent::Space);
@@ -309,7 +319,7 @@ fn a_base_word_selected_at_sentence_start_takes_first_place() {
 }
 
 #[test]
-fn component_selections_save_expression_without_establishing_a_whole_habit() {
+fn component_selections_save_expression_and_establish_a_whole_habit() {
     let root = tempfile::tempdir().unwrap();
     let mut engine = engine_on(root.path(), LearnerConfig::default());
     assert_ne!(lead_at_start(&mut engine, "haode"), "豪的");
@@ -320,13 +330,12 @@ fn component_selections_save_expression_without_establishing_a_whole_habit() {
             lead_at_start(&mut engine, "haode")
         })
         .collect();
-    assert_eq!(lead_at_start(&mut engine, "haode"), "好的", "{leads:?}");
+    assert!(leads.iter().all(|text| text == "豪的"), "{leads:?}");
     let frame = type_keys(&mut engine, "haode");
     assert!(offers_user_haode(&engine, &frame));
     assert_eq!(
-        engine.current_selection_preference(),
-        None,
-        "the component votes do not create a whole-expression vote"
+        engine.current_selection_preference().unwrap().target.text,
+        "豪的"
     );
 }
 
@@ -585,14 +594,15 @@ fn mid_composition_legacy_id_survives_persist_then_new_expression_uses_its_own_i
         "hidden only after clearing composition"
     );
     // 旧合成结束后，新确认表达使用派生身份，不接管旧词的增量槽。
-    type_keys(&mut engine, "haoda");
+    type_keys(&mut engine, "haode");
     select_text(&mut engine, "豪");
-    select_text(&mut engine, "大");
-    let frame = type_keys(&mut engine, "haoda");
+    select_text(&mut engine, "的");
+    let frame = type_keys(&mut engine, "haode");
+    assert!(offers_user_haode(&engine, &frame));
     let new = frame
         .candidates
         .iter()
-        .find(|c| engine.resolve(&c.text) == "豪大")
+        .find(|c| engine.resolve(&c.text) == "豪的")
         .unwrap()
         .text
         .clone();
@@ -600,7 +610,7 @@ fn mid_composition_legacy_id_survives_persist_then_new_expression_uses_its_own_i
         new, old,
         "new expressions do not reuse legacy delta identities"
     );
-    assert_eq!(engine.resolve(&new), "豪大");
-    select_text(&mut engine, "豪大");
-    assert_eq!(engine.last_commit().unwrap().text, "豪大");
+    assert_eq!(engine.resolve(&new), "豪的");
+    select_text(&mut engine, "豪的");
+    assert_eq!(engine.last_commit().unwrap().text, "豪的");
 }

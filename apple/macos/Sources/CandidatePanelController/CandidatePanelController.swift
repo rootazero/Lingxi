@@ -324,7 +324,9 @@ public final class CandidatePanelController {
     public private(set) var isExpanded = false {
         didSet {
             listView.expanded = isExpanded
-            refreshIfVisible()
+            // hide() has already cleared the content. Do not resize the window to an
+            // empty layout just before withdrawing it from the window server.
+            if listView.snapshot != nil || listView.message != nil { refreshIfVisible() }
         }
     }
 
@@ -752,7 +754,8 @@ public final class CandidatePanelController {
         visible: VisibleCandidateSnapshot,
         numberMetrics: StableNumberMetrics?,
         cursorRect: NSRect,
-        targetScreen: NSScreen?
+        targetScreen: NSScreen?,
+        visibleFrame: NSRect? = nil
     ) {
         let newComposition = beginCompositionIfNeeded()
         dropStaleSupplements(for: frame.generation, newComposition: newComposition)
@@ -766,13 +769,33 @@ public final class CandidatePanelController {
         listView.viewport = viewport
         listView.visibleSnapshot = visible
         listView.numberMetrics = numberMetrics
-        present(cursorRect: cursorRect, targetScreen: targetScreen)
+        present(cursorRect: cursorRect, targetScreen: targetScreen, visibleFrame: visibleFrame)
     }
 
     /// 显示/更新候选面板（Task 8 之前的兼容入口）。
     ///
     /// 竖排与旧测试入口；未显式提供 visible 时清除旧选择快照。
     public func show(frame: FrameSnapshot, cursorRect: NSRect, targetScreen: NSScreen?, visible: VisibleCandidateSnapshot? = nil) {
+        prepareLegacyFrame(frame, visible: visible)
+        present(cursorRect: cursorRect, targetScreen: targetScreen)
+    }
+
+    /// Measure the vertical cells before binding their selection IDs. Only present the bound frame.
+    public func prepareVertical(frame: FrameSnapshot) -> [UInt32] {
+        prepareLegacyFrame(frame, visible: nil)
+        updateTheme()
+        return visibleAbsoluteIndices
+    }
+
+    public func presentVertical(visible: VisibleCandidateSnapshot, cursorRect: NSRect, targetScreen: NSScreen?,
+                                visibleFrame: NSRect?) {
+        guard lastFrame?.generation == visible.generation else { return }
+        lastVisible = visible
+        listView.visibleSnapshot = visible
+        present(cursorRect: cursorRect, targetScreen: targetScreen, visibleFrame: visibleFrame, themePrepared: true)
+    }
+
+    private func prepareLegacyFrame(_ frame: FrameSnapshot, visible: VisibleCandidateSnapshot?) {
         let newComposition = beginCompositionIfNeeded()
         dropStaleSupplements(for: frame.generation, newComposition: newComposition)
         lastFrame = frame
@@ -785,7 +808,6 @@ public final class CandidatePanelController {
         listView.viewport = nil
         listView.visibleSnapshot = visible
         listView.numberMetrics = nil
-        present(cursorRect: cursorRect, targetScreen: targetScreen)
     }
 
     /// 用新帧更新已显示的面板内容；若面板尚未显示则不做任何事。
@@ -798,7 +820,7 @@ public final class CandidatePanelController {
         listView.snapshot = frame
         guard let panel, panel.isVisible else { return }
         refresh(panel: panel, cursorRect: nil, targetScreen: nil)
-        announceHighlightedCandidate()
+        notifyVisibleLayout()
     }
 
     /// Shift ASCII 组合专用的单次面板更新：先安装帧和英文槽，再只做一次布局/定位。
@@ -947,7 +969,7 @@ public final class CandidatePanelController {
 
     // MARK: - 内部
 
-    private func present(cursorRect: NSRect, targetScreen: NSScreen?) {
+    private func updateTheme() {
         // 外观随时间变化重算（浅 / 深色 + Reduce Motion）。
         theme = CandidateTheme.make(
             appearance: CandidateTheme.appearance(for: NSApp?.effectiveAppearance),
@@ -955,69 +977,79 @@ public final class CandidatePanelController {
             accent: accent
         )
         listView.theme = theme
+    }
+
+    private func present(cursorRect: NSRect, targetScreen: NSScreen?, visibleFrame: NSRect? = nil, themePrepared: Bool = false) {
+        if !themePrepared { updateTheme() }
         lastAnchor = (cursorRect, targetScreen)
         let panel = panel ?? makePanel()
         self.panel = panel
-        refresh(panel: panel, cursorRect: cursorRect, targetScreen: targetScreen)
-        if presentation == .offscreen {
-            panel.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
-        }
+        refresh(panel: panel, cursorRect: cursorRect, targetScreen: targetScreen, visibleFrame: visibleFrame)
         // 非激活面板：不抢焦点，直接前置；测试可保留真实布局而跳过此副作用。
         if presentation != .headless {
             panel.orderFrontRegardless()
         }
-        // 首次展示时 `refresh` 早于 orderFront（此时 panel 尚不可见），布局完成后
-        // 在这里补一次真实首行上报；同一 `(generation, count)` 不会重复回调。
-        reportLayoutApplied()
-        announceHighlightedCandidate()
+        // A report can synchronously hide the panel. Never order it front after that callback.
+        notifyVisibleLayout()
     }
 
     /// 在面板可见时按最新状态重算尺寸并重绘。
     private func refreshIfVisible() {
         guard let panel, panel.isVisible else { return }
         refresh(panel: panel, cursorRect: lastAnchor?.cursorRect, targetScreen: lastAnchor?.targetScreen)
-        announceHighlightedCandidate()
+        notifyVisibleLayout()
     }
 
-    private func refresh(panel: NSPanel, cursorRect: NSRect?, targetScreen: NSScreen?) {
-        let screen = targetScreen ?? NSScreen.main
+    private func refresh(panel: NSPanel, cursorRect: NSRect?, targetScreen: NSScreen?, visibleFrame: NSRect? = nil) {
+        let bounds = visibleFrame ?? targetScreen?.visibleFrame
         // L2 可超过 L1 的用户宽度，但与 L1、消息/预编辑共用实际屏幕边界。
-        if let width = targetScreen?.visibleFrame.width {
+        if let width = bounds?.width {
             screenAvailableWidth = width
             listView.enforceScreenWidthLimit = true
             listView.screenWidthLimit = width
         }
         dismissLookupFeedback()
         let size = listView.measuredSize()
-        panel.setContentSize(size)
-        listView.frame = NSRect(origin: .zero, size: size)
-        listView.needsDisplay = true
-
+        // The borderless panel's frame and content have identical sizes.
+        var frame = NSRect(x: panel.frame.minX, y: panel.frame.maxY - size.height, width: size.width, height: size.height)
         // A caret may be a zero-width line. CGRect.isEmpty would skip repositioning it
         // after L2 grows the window, leaving candidates and the chevron off screen.
         if let cursorRect, cursorRect.height > 0 {
-            let visible = screen?.visibleFrame ?? NSRect(x: cursorRect.minX, y: 0, width: 1, height: 1)
+            let visible = bounds ?? NSScreen.main?.visibleFrame ?? NSRect(x: cursorRect.minX, y: 0, width: 1, height: 1)
             let placement = CandidateGeometry.placement(
                 anchor: cursorRect,
                 panelSize: size,
                 visibleFrame: visible,
                 gap: 2
             )
-            panel.setFrame(placement.frame, display: false)
+            frame = placement.frame
         }
+        if presentation == .offscreen { frame.origin = NSPoint(x: -10_000, y: -10_000) }
+        if panel.frame != frame { panel.setFrame(frame, display: false) }
+        let content = NSRect(origin: .zero, size: size)
+        if listView.frame != content { listView.frame = content }
+        listView.needsDisplay = true
+    }
+
+    private func notifyVisibleLayout() {
         reportLayoutApplied()
+        announceHighlightedCandidate()
     }
 
     /// 布局已应用后上报真实首行 L1 条数（Track B 度量）。
     ///
-    /// 只在面板可见、当前帧有候选且布局非空时上报；`(generation, count)` 未变化则
-    /// 不重复回调（Rust 侧本来就幂等，这里再去重以免每次重绘都跨桥）。
+    /// 有效组合没有 L1 时尚无单元布局，显式上报 0，避免与未度量混淆。
     private func reportLayoutApplied() {
-        guard let panel, panel.isVisible,
-              let snapshot = listView.snapshot,
-              let layout = listView.currentLayout() else { return }
-        let count = layout.firstRowCount
-        guard count > 0 else { return }
+        guard let panel, panel.isVisible, let snapshot = listView.snapshot else { return }
+        let count: UInt32
+        if snapshot.candidates.isEmpty {
+            guard snapshot.windowStart == 0, !snapshot.hasMore, !snapshot.truncated,
+                  snapshot.error == nil, !snapshot.markedText.isEmpty else { return }
+            count = 0
+        } else {
+            guard let layout = listView.currentLayout(), layout.firstRowCount > 0 else { return }
+            count = layout.firstRowCount
+        }
         let report = CandidateLayoutReport(generation: snapshot.generation, firstRowCount: count)
         guard report != lastLayoutReport else { return }
         lastLayoutReport = report
@@ -1054,6 +1086,7 @@ public final class CandidatePanelController {
             defer: true
         )
         panel.isFloatingPanel = true
+        panel.animationBehavior = .none
         panel.level = .popUpMenu
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = true
@@ -1146,24 +1179,26 @@ final class CandidateListView: NSView {
     /// L2 补充候选星标与文本之间的间距。
     static let supplementStarSpacing: CGFloat = 4
     var snapshot: FrameSnapshot? {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     var message: String? {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     var preferences = CandidateLayoutPreferences() {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     /// 光标所在屏幕可用宽度上限（logical point）；由面板
     /// ``CandidatePanelController/prepareScreenConstraint(availableWidth:)`` 注入。
     ///
     /// 只在本次几何内把 ``preferences`` 的横排宽度钳入屏幕范围，绝不改写用户配置。
     var screenWidthLimit: CGFloat? {
-        didSet { if oldValue != screenWidthLimit { needsDisplay = true } }
+        didSet { if oldValue != screenWidthLimit { invalidateCandidateLayout() } }
     }
     /// 面板真实屏幕约束；测试可直接注入 `screenWidthLimit` 以验证 L1 派生宽度，
     /// 只有面板展示流程设置该标记时才约束最终 L2 绘制宽度。
-    var enforceScreenWidthLimit = false
+    var enforceScreenWidthLimit = false {
+        didSet { if oldValue != enforceScreenWidthLimit { invalidateCandidateLayout() } }
+    }
     /// 参与布局 / 测量 / 绘制的**有效**配置（用户配置在屏幕宽度内钳制后的值）。
     ///
     /// 屏幕过窄（< ``CandidateScreenConstraint/minimumUsableWidth``）时回退用户配置；
@@ -1173,27 +1208,34 @@ final class CandidateListView: NSView {
         return preferences.constrained(toAvailableWidth: Double(screenWidthLimit)) ?? preferences
     }
     var expanded = false {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     var theme = CandidateTheme.system {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     /// 真实全表 total（由 ``CandidatePanelController/candidateTotal`` 注入）。
     var candidateTotal: UInt32? {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     /// 当帧视口（Task 8）：由 ``CandidatePanelController`` 在 `show(...)` 写入；
     /// 列表绘制优先按 `viewport.items` 排版，不自行重排 prefix。
     var viewport: CandidateViewport? {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     /// 当帧可见集合（Task 8）。
     var visibleSnapshot: VisibleCandidateSnapshot? {
-        didSet { needsDisplay = true }
+        didSet {
+            // Binding click targets changes drawing, but only corrections reserve extra width.
+            if oldValue?.containsCorrections == true || visibleSnapshot?.containsCorrections == true {
+                invalidateCandidateLayout()
+            } else {
+                needsDisplay = true
+            }
+        }
     }
     /// 导航与绘制共享的行内 / 页内单数字编号度量。
     var numberMetrics: StableNumberMetrics? {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     /// L2 补充候选当前使用的数字列宽；由本次布局的 L1 列宽注入，测量与绘制共用。
     private var supplementNumberColumnWidth: CGFloat = 0
@@ -1207,25 +1249,25 @@ final class CandidateListView: NSView {
     var supplements: [L2SupplementCandidate] = [] {
         didSet {
             if let l2Highlight, !supplements.indices.contains(l2Highlight) { self.l2Highlight = nil }
-            needsDisplay = true
+            invalidateCandidateLayout()
         }
     }
     /// 当前高亮的 L2 补充槽下标（`supplements` 下标）；`nil` 表示高亮在 L1。
     ///
     /// 只影响补充槽的选中胶囊与 AX 选中态，绝不改动 L1 `cells` / 编号 / payload。
     var l2Highlight: Int? {
-        didSet { if oldValue != l2Highlight { needsDisplay = true } }
+        didSet { if oldValue != l2Highlight { invalidateCandidateLayout() } }
     }
     /// lead 英文槽（整词精确命中）：由 ``CandidatePanelController/setLeadEnglish(_:)`` 写入。
     ///
     /// 它不进 `supplements`（补充槽上限 / 云端让位规则都与它无关），在 ``currentLayout()``
     /// 中统一插到 L1 第一格之前，因此绘制 / 命中 / AX / 数字槽位天然一致。
     var leadEnglish: L2SupplementCandidate? {
-        didSet { needsDisplay = true }
+        didSet { invalidateCandidateLayout() }
     }
     /// lead 英文槽是否处于焦点（选中胶囊 + AX 选中态）。
     var leadEnglishHighlight = false {
-        didSet { if oldValue != leadEnglishHighlight { needsDisplay = true } }
+        didSet { if oldValue != leadEnglishHighlight { invalidateCandidateLayout() } }
     }
     /// L2 候选不共享 L1 的页面宽度上限；屏幕约束只保留在 `screenWidthLimit`。
     weak var panel: CandidatePanelController?
@@ -1313,6 +1355,13 @@ final class CandidateListView: NSView {
 
     // MARK: 布局
 
+    private var cachedLayout: (column: NumberColumn, layout: CandidatePanelLayout)?
+
+    private func invalidateCandidateLayout() {
+        cachedLayout = nil
+        needsDisplay = true
+    }
+
     /// 当前帧的布局；无候选时为 `nil`。
     ///
     /// 例外 1：零中文候选但有补充槽（本地英文词表）时仍返回补充槽专属布局，
@@ -1321,7 +1370,14 @@ final class CandidateListView: NSView {
     func currentLayout() -> CandidatePanelLayout? {
         let column = snapshot.map { resolveNumberColumn(for: $0) } ?? legacyNumberColumn()
         if let snapshot, !snapshot.candidates.isEmpty {
-            return insertingLeadEnglish(into: layout(for: snapshot, column: column))
+            // 测量、回报、命中和绘制共用当前帧。窗口跨屏时序号列可能随缩放改变。
+            if let cachedLayout, cachedLayout.column == column {
+                supplementNumberColumnWidth = CGFloat(column.width)
+                return cachedLayout.layout
+            }
+            let result = insertingLeadEnglish(into: layout(for: snapshot, column: column))
+            cachedLayout = (column, result)
+            return result
         }
         if let base = supplementOnlyLayout(column: column) { return insertingLeadEnglish(into: base) }
         return leadOnlyLayout(column: column)
@@ -1790,15 +1846,12 @@ final class CandidateListView: NSView {
         if let metrics = column.metrics {
             let fontName = theme.candidateFont.fontName
             let fontSize = Double(theme.candidateFont.pointSize)
+            let measureWidth = metrics.widthMeasurer(fontPostScriptName: fontName, fontSize: fontSize)
             return snapshot.candidates.enumerated().map { offset, candidate in
                 let absolute = snapshot.windowStart &+ UInt32(offset)
                 let displayText = candidate.displayText
-                let width = StableNumberMetrics.cellWidth(
-                    text: displayText,
-                    fontPostScriptName: fontName,
-                    fontSize: fontSize,
-                    numberMetrics: metrics
-                ) ?? (metrics.columnWidth + Double(textWidth(displayText, font: theme.candidateFont)))
+                let width = measureWidth?(displayText)
+                    ?? (metrics.columnWidth + Double(textWidth(displayText, font: theme.candidateFont)))
                 let leading = reservesCorrectionLeading ? Double(CorrectionAccent.textLeadingOffset(for: theme.candidateFont.pointSize)) : 0
                 return CandidateLayoutItem(absoluteIndex: absolute, text: displayText, width: width + leading)
             }

@@ -12,7 +12,7 @@ fn promoted_host(token: bool) -> Host {
             .engine
             .candidates(0, usize::MAX)
             .into_iter()
-            .filter(|c| inner.engine.resolve(&c.text) != TARGET)
+            .take_while(|c| inner.engine.resolve(&c.text) != TARGET)
             .collect();
         inner.override_candidates_for_test(baseline);
         inner.ensure_candidates().unwrap();
@@ -25,8 +25,12 @@ fn promoted_host(token: bool) -> Host {
 
 fn install(host: &Host, request: &DispatchedL2Request) {
     assert_eq!(deliver_promotion(host, request, 950), LxStatus::Ok);
-    apply_pending(host);
-    assert_eq!(highlighted(host), TARGET);
+    if host.inner().promotion_pending() {
+        apply_pending(host);
+    } else {
+        host.inner().publish().unwrap();
+    }
+    assert_eq!(highlighted(host), "好好好");
 }
 
 fn deliver_promotion(host: &Host, request: &DispatchedL2Request, now_ms: u64) -> LxStatus {
@@ -83,10 +87,10 @@ fn verify_stale_selection(token: bool, event: impl FnOnce(u32) -> DecodedEvent) 
     let identity = activate_local_l2(&host, 2);
     let (key, request, follow) = dispatch_initial_local_l2(&host, identity);
     install(&host, &request);
-    assert_eq!(projected_texts(&host).len(), count + usize::from(token));
+    assert_eq!(projected_texts(&host).len(), count);
     dispatch_follow_up(&host, key, &request, follow);
     assert!(!host.inner().projection_active());
-    assert_eq!(highlighted(&host), TARGET);
+    assert_eq!(highlighted(&host), "好好好");
     assert_eq!(process(&host, event(count as u32)), "");
     let restored = highlighted(&host);
     assert_eq!(restored, "好好好");
@@ -110,11 +114,22 @@ fn click_after_follow_up_refreshes_before_commit() {
 }
 
 #[test]
-fn expired_token_last_slot_refreshes_even_beyond_l1() {
-    verify_stale_selection(true, |index| DecodedEvent::Select {
-        index,
-        now_ms: 1301,
-    });
+fn expired_supplement_cannot_commit_after_follow_up() {
+    let host = promoted_host(true);
+    let (key, request, follow) = dispatch_initial_local_l2(&host, activate_local_l2(&host, 2));
+    install(&host, &request);
+    let token = host.inner().overlay_token_ids()[0];
+    dispatch_follow_up(&host, key, &request, follow);
+    let inner = host.inner();
+    assert_eq!(
+        inner.select_l2_candidate_with_intent(
+            token,
+            inner.generation,
+            engine::SelectionIntent::Explicit
+        ),
+        Err(LxStatus::StaleResult)
+    );
+    assert!(inner.engine.last_commit().is_none());
 }
 
 #[test]
@@ -146,7 +161,7 @@ fn verify_restored_target(token: bool, delta: i16) {
     let selected = highlighted(&host);
     let expected = if delta == 0 { &baseline[0] } else { &selected };
     if delta == 1 {
-        assert_eq!(expected, &baseline[0]);
+        assert_eq!(expected, &baseline[1]);
     }
     let old_start = host.inner().window_start;
     host.inner().clear_l2_projection();
@@ -189,7 +204,7 @@ fn zero_delta_republishes_revoked_view_without_cancelling_follow_up() {
     assert!(host.inner().move_selection(2).unwrap());
     host.inner().publish().unwrap();
     let target = highlighted(&host);
-    assert_eq!(target, "号号号");
+    assert_eq!(target, TARGET);
     let second = dispatch_follow_up(&host, key, &request, follow);
     let generation = host.inner().generation;
     let epoch = host.inner().navigation_epoch;
@@ -207,7 +222,7 @@ fn zero_delta_republishes_revoked_view_without_cancelling_follow_up() {
     assert_eq!(highlighted(&host), target);
     assert_eq!(deliver_promotion(&host, &second, 1320), LxStatus::Ok);
     apply_pending(&host);
-    assert_eq!(highlighted(&host), TARGET);
+    assert_eq!(highlighted(&host), target);
     assert_eq!(host.inner().navigation_epoch, epoch);
 }
 

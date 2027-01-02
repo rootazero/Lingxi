@@ -51,6 +51,17 @@ struct Composition {
     uint32_t auxiliaryTrigger = 0;
     // The auxiliary code segment is open.
     bool inAuxiliary = false;
+    uint64_t publication = 0;
+    bool navigated = false;
+
+    constexpr bool acceptsCandidate(uint64_t origin, uint32_t index) const {
+        return active && publication == origin && index >= windowStart &&
+               index - windowStart < candidateCount;
+    }
+
+    constexpr bool explicitSelection(EngineEvent event) const {
+        return event == EngineEvent::Select || (event == EngineEvent::Space && navigated);
+    }
 };
 
 enum class KeyAction {

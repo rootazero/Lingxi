@@ -12,6 +12,21 @@ import InputMethodKit
 /// Mock backend that records setLearningDay calls
 private final class LearningDayMockBackend: HostBackend {
     var learningDayCalls: [UInt32] = []
+    var confirmationFailure: BridgeError?
+    var confirmations: [(UInt64, Bool)] = []
+    var observations: [Bool] = []
+    var persistCount = 0
+
+    func finishSelection(token: UInt64, accepted: Bool) throws -> UInt32 {
+        confirmations.append((token, accepted))
+        if let confirmationFailure { throw confirmationFailure }
+        return accepted && confirmations.count == 10 ? 1 : 0
+    }
+
+    func observeExpressionOutput(receiptID: UInt64, generation: UInt64, fieldScope: UInt64,
+                                 nowMs: UInt64, verified: Bool) throws {
+        observations.append(verified)
+    }
     
     func setLearningDay(_ day: UInt32) throws {
         learningDayCalls.append(day)
@@ -25,7 +40,7 @@ private final class LearningDayMockBackend: HostBackend {
             hasMore: false, truncated: false, persistHint: 0, error: nil)
     }
     func process(_ event: SemanticEvent) throws -> FrameSnapshot { frame }
-    func persist() throws {}
+    func persist() throws { persistCount += 1 }
     func maintain(nowMs: UInt64) throws -> FrameSnapshot { frame }
     func querySlice(expectedGeneration: UInt64, start: UInt32, limit: UInt32) throws -> CandidateSliceSnapshot {
         CandidateSliceSnapshot(generation: 1, sessionId: 0, total: 0, actualStart: 0, items: [], hasMore: false)
@@ -65,6 +80,36 @@ private final class ThrowingLearningBackend: HostBackend {
 @MainActor
 final class LearningDayRefreshTests: XCTestCase {
     
+    func testTenthConfirmedSelectionPersistsBeforeTheNextKey() throws {
+        let backend = LearningDayMockBackend()
+        let harness = try InputControllerTestHarness(test: self, backend: backend)
+        for count: UInt64 in 1...11 {
+            let frame = FrameSnapshot(generation: count, sessionId: 0, preedit: [], candidates: [], commit: "你",
+                                      selectionToken: count, hasMore: false, truncated: false, persistHint: 0, error: nil)
+            _ = harness.controller.apply(frame: frame, client: harness.client)
+            XCTAssertEqual(backend.confirmations.count, Int(count))
+            XCTAssertEqual(backend.confirmations.last?.1, true)
+            XCTAssertEqual(backend.persistCount, count < 10 ? 0 : 1, "commit \(count)")
+        }
+    }
+
+    func testFailedSelectionConfirmationDoesNotObserveOrPersistTheWrite() throws {
+        for status in [BridgeStatus.staleResult, BridgeStatus.internalError] {
+            let backend = LearningDayMockBackend()
+            backend.confirmationFailure = BridgeError(status: status, stage: BridgeStage.event, detail: "failed")
+            let harness = try InputControllerTestHarness(test: self, backend: backend)
+            let frame = FrameSnapshot(generation: 2, sessionId: 0, preedit: [], candidates: [], commit: "你",
+                                      selectionToken: 7, hasMore: false, truncated: false, persistHint: 1, error: nil)
+            let receipt = harness.controller.apply(frame: frame, client: harness.client)
+            XCTAssertEqual(harness.client.document, "你")
+            XCTAssertEqual(backend.confirmations.map(\.0), [7])
+            XCTAssertEqual(backend.confirmations.map(\.1), [true])
+            XCTAssertNil(receipt)
+            XCTAssertTrue(backend.observations.isEmpty)
+            XCTAssertEqual(backend.persistCount, 0)
+        }
+    }
+
     /// Test that activateServer injects learning day via production path
     func testActivateServerInjectsLearningDay() throws {
         let backend = LearningDayMockBackend()
@@ -200,6 +245,7 @@ final class LearningConfigDecoderTests: XCTestCase {
         let decoder = JSONDecoder()
         let config = try decoder.decode(LingxiConfiguration.self, from: json.data(using: .utf8)!)
         
+        XCTAssertEqual(LingxiConfiguration.default.selectionThreshold, 2)
         XCTAssertEqual(config.selectionThreshold, 2, "Absent selection_threshold should default to 2")
     }
     

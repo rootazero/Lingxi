@@ -296,23 +296,42 @@ public final class RustFFIBackend: HostBackend {
         }
         guard let handle else { throw Self.destroyed() }
         var raw = Self.encode(event)
+        var token: UInt64 = 0
         var frame: UnsafePointer<LxFrame>?
-        let status = UInt32(lx_host_process_with_selection_intent(handle, &raw, selectionIntent.rawValue, &frame))
+        let status = UInt32(lx_host_process_deferred(handle, &raw, selectionIntent.rawValue, &frame, &token))
         guard status == LXStatusCode.ok else {
             throw BridgeError.from(status: status, stage: BridgeStage.event)
         }
         guard let frame else { throw Self.destroyed() }
         // 先深拷贝帧，再取展示拼音（getter 会终止上一帧借用，解码已完成）。
-        return try Self.snapshot(handle, frame)
+        return try Self.snapshot(handle, frame, selectionToken: token)
+    }
+
+    @discardableResult
+    public func finishSelection(token: UInt64, accepted: Bool) throws -> UInt32 {
+        guard let handle else { throw Self.destroyed() }
+        let status = UInt32(lx_host_finish_selection(handle, token, accepted ? 1 : 0))
+        guard status == LXStatusCode.ok else {
+            throw BridgeError.from(status: status, stage: BridgeStage.event)
+        }
+        // The write is already acknowledged. Read only the scalar before the next host call.
+        var current: UnsafePointer<LxFrame>?
+        guard accepted, UInt32(lx_host_current_frame(handle, &current)) == LXStatusCode.ok,
+              let current else { return 0 }
+        return current.pointee.persist_hint
     }
 
     public func utilities(_ command: UtilityCommand, context: UtilityContext) throws -> UtilityUpdateSnapshot {
         guard let handle else { throw Self.destroyed() }
         let bytes = try command.encoded(context: context)
         var output: UnsafePointer<LxUtilitiesFrameV1>?
+        var token: UInt64 = 0
         let status = bytes.withUnsafeBytes { buffer in
-            UInt32(lx_host_utilities_v1(handle, buffer.bindMemory(to: UInt8.self).baseAddress,
-                                       UInt32(buffer.count), &output))
+            let data = buffer.bindMemory(to: UInt8.self).baseAddress
+            if case .input = command {
+                return UInt32(lx_host_utilities_v1_deferred(handle, data, UInt32(buffer.count), &output, &token))
+            }
+            return UInt32(lx_host_utilities_v1(handle, data, UInt32(buffer.count), &output))
         }
         guard status == LXStatusCode.ok else {
             throw BridgeError.from(status: status, stage: BridgeStage.event)
@@ -325,7 +344,7 @@ public final class RustFFIBackend: HostBackend {
         }
         // Decode utilities before snapshot() invokes any host getter and ends the borrow.
         let utility = try UtilityFrameSnapshot.decode(payload: Data(bytes: payload, count: Int(raw.payload_len)))
-        return try UtilityUpdateSnapshot(frame: Self.snapshot(handle, frame), utility: utility)
+        return try UtilityUpdateSnapshot(frame: Self.snapshot(handle, frame, selectionToken: token), utility: utility)
     }
 
     public func setStatisticsDay(_ day: UInt32) throws {
@@ -589,29 +608,23 @@ public final class RustFFIBackend: HostBackend {
     }
 
     public func selectWubiChecked(sessionID: UInt64, generation: UInt64, index: UInt32) throws -> FrameSnapshot {
-        guard let handle else { throw Self.destroyed() }
-        var frame: UnsafePointer<LxFrame>?
-        let status = UInt32(lx_host_select_wubi_checked(handle, sessionID, generation, index, &frame))
-        guard status == LXStatusCode.ok else {
-            throw BridgeError.from(status: status, stage: BridgeStage.event)
-        }
-        guard let frame else { throw Self.destroyed() }
-        return try Self.snapshot(handle, frame)
+        try selectWubiChecked(sessionID: sessionID, generation: generation, index: index, allowLearning: false)
     }
 
     public func selectWubiChecked(sessionID: UInt64, generation: UInt64, index: UInt32, allowLearning: Bool) throws -> FrameSnapshot {
         guard let handle else { throw Self.destroyed() }
+        var token: UInt64 = 0
         var frame: UnsafePointer<LxFrame>?
         let status = UInt32(
-            lx_host_select_wubi_checked_learnable(
-                handle, sessionID, generation, index, allowLearning ? 1 : 0, &frame
+            lx_host_select_wubi_checked_deferred(
+                handle, sessionID, generation, index, allowLearning ? 1 : 0, &frame, &token
             )
         )
         guard status == LXStatusCode.ok else {
             throw BridgeError.from(status: status, stage: BridgeStage.event)
         }
         guard let frame else { throw Self.destroyed() }
-        return try Self.snapshot(handle, frame)
+        return try Self.snapshot(handle, frame, selectionToken: token)
     }
 
     public func setScheme(_ scheme: UInt32) throws -> FrameSnapshot {
@@ -701,13 +714,14 @@ public final class RustFFIBackend: HostBackend {
 
     public func selectL2Candidate(tokenID: UInt64, generation: UInt64, selectionIntent: SelectionIntent) throws -> FrameSnapshot {
         guard let handle else { throw Self.destroyed() }
+        var token: UInt64 = 0
         var frame: UnsafePointer<LxFrame>?
-        let status = UInt32(lx_host_select_l2_candidate_with_intent(handle, tokenID, generation, selectionIntent.rawValue, &frame))
+        let status = UInt32(lx_host_select_l2_candidate_deferred(handle, tokenID, generation, selectionIntent.rawValue, &frame, &token))
         guard status == LXStatusCode.ok else {
             throw BridgeError.from(status: status, stage: BridgeStage.frame)
         }
         guard let frame else { throw Self.malformedABI() }
-        return try Self.snapshot(handle, frame)
+        return try Self.snapshot(handle, frame, selectionToken: token)
     }
 
     public func destroy() {
@@ -792,7 +806,7 @@ public final class RustFFIBackend: HostBackend {
     /// 与 `querySlice` / L2 投影解码的 fail-closed 语义一致。
     ///
     /// `internal`（非 public）仅为 `@testable` 的 ABI 头校验测试可见。
-    static func decode(_ frame: UnsafePointer<LxFrame>) throws -> FrameSnapshot {
+    static func decode(_ frame: UnsafePointer<LxFrame>, selectionToken: UInt64 = 0) throws -> FrameSnapshot {
         // 先只读 size/version，旧 v1 帧可能比当前 C 导入类型更短。
         let header = UnsafeRawPointer(frame).assumingMemoryBound(to: UInt32.self)
         let declaredSize = header.pointee
@@ -811,6 +825,7 @@ public final class RustFFIBackend: HostBackend {
                 windowStart: raw.window_start,
                 highlight: raw.highlight,
                 commit: string(from: raw.commit),
+                selectionToken: selectionToken,
                 hasMore: raw.has_more,
                 truncated: raw.truncated,
                 persistHint: raw.persist_hint,
@@ -836,6 +851,7 @@ public final class RustFFIBackend: HostBackend {
             windowStart: raw.window_start,
             highlight: raw.highlight,
             commit: string(from: raw.commit),
+            selectionToken: selectionToken,
             hasMore: raw.has_more,
             truncated: raw.truncated,
             persistHint: raw.persist_hint,
@@ -927,6 +943,7 @@ public final class RustFFIBackend: HostBackend {
         windowStart: UInt32,
         highlight: UInt32,
         commit: String?,
+        selectionToken: UInt64,
         hasMore: UInt32,
         truncated: UInt32,
         persistHint: UInt32,
@@ -955,6 +972,7 @@ public final class RustFFIBackend: HostBackend {
             windowStart: windowStart,
             highlight: highlight,
             commit: commit,
+            selectionToken: selectionToken,
             hasMore: hasMore != 0,
             truncated: truncated != 0,
             persistHint: persistHint,
@@ -1000,9 +1018,9 @@ public final class RustFFIBackend: HostBackend {
     /// 返回 stale / 内部错误时向上抛（**不**绕过 stale 去用旧拼音）；帧的 raw
     /// preedit 与 commit 不受影响。
     private static func snapshot(
-        _ handle: OpaquePointer, _ frame: UnsafePointer<LxFrame>
+        _ handle: OpaquePointer, _ frame: UnsafePointer<LxFrame>, selectionToken: UInt64 = 0
     ) throws -> FrameSnapshot {
-        let decoded = try decode(frame)
+        let decoded = try decode(frame, selectionToken: selectionToken)
         let pinyin = try displayPinyin(handle: handle, generation: decoded.generation)
         // 顺序：帧字段 → 展示拼音 → 投影快照 → 辅助视图。前几步都已 owned-copy，
         // 每多一次 getter 调用只是终止上一份借用，不会丢数据。
@@ -1190,6 +1208,7 @@ extension RustFFIBackend {
             throw BridgeError.from(status: BridgeStatus.invalidArgument, stage: BridgeStage.event)
         }
         guard let handle else { throw Self.destroyed() }
+        var token: UInt64 = 0
         var frame: UnsafePointer<LxFrame>?
         let status: UInt32 = event.payload.withUnsafeBytes { bytes -> UInt32 in
             var raw = LxAiEvent(
@@ -1203,14 +1222,14 @@ extension RustFFIBackend {
                 reserved0: 0,
                 reserved1: 0
             )
-            return UInt32(lx_host_select_candidate_v2_with_intent(handle, &raw, selectionIntent.rawValue, &frame))
+            return UInt32(lx_host_select_candidate_v2_deferred(handle, &raw, selectionIntent.rawValue, &frame, &token))
         }
         guard status == LXStatusCode.ok else {
             throw BridgeError.from(status: status, stage: BridgeStage.frame)
         }
         // 在本次调用返回前深拷贝帧，再取展示拼音（后者会终止帧借用）。
         guard let frame else { throw Self.malformedABI() }
-        return try Self.snapshot(handle, frame)
+        return try Self.snapshot(handle, frame, selectionToken: token)
     }
 
     // MARK: 度量 / promotion 视图（Track B 2026-10-20）
@@ -1310,15 +1329,16 @@ extension RustFFIBackend {
     public func selectL2PromotionTarget(generation: UInt64, displayRevision: UInt64, stableID: UInt64,
                                         selectionIntent: SelectionIntent) throws -> FrameSnapshot {
         guard let handle else { throw Self.destroyed() }
+        var token: UInt64 = 0
         var frame: UnsafePointer<LxFrame>?
         let status = UInt32(
-            lx_host_select_l2_promotion_target_with_intent(handle, generation, displayRevision, stableID, selectionIntent.rawValue, &frame)
+            lx_host_select_l2_promotion_target_deferred(handle, generation, displayRevision, stableID, selectionIntent.rawValue, &frame, &token)
         )
         guard status == LXStatusCode.ok else {
             throw BridgeError.from(status: status, stage: BridgeStage.frame)
         }
         guard let frame else { throw Self.malformedABI() }
-        return try Self.snapshot(handle, frame)
+        return try Self.snapshot(handle, frame, selectionToken: token)
     }
 
     /// Track A `lx_host_can_accept_input_key`：该按键是否应被宿主消费。

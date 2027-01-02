@@ -117,9 +117,26 @@ impl<'a> Lexicon<'a> {
         Lexicon { base, domain, user }
     }
 
+    pub(crate) fn is_personal_expression(&self, id: WordId) -> bool {
+        is_user(id)
+            && self
+                .user
+                .is_some_and(|view| view.is_personal_expression(user_index(id)))
+    }
+
     /// 按 (一元降序, id 升序) 取基础候选，再用扩展候选补足 `base_limit`。
-    /// 用户词全部追加，不参与静态预算。前缀候选传 `usize::MAX`。
+    /// 用户词全部追加，不参与静态预算。前缀候选通过 `unranked_hits` 单独排序。
     pub fn lookup(&self, specs: &[SyllableSpec], base_limit: usize) -> Vec<WordId> {
+        self.lookup_hits(specs, Some(base_limit))
+    }
+
+    /// Prefix ranking computes its own total order. Only bounded lookups need the unigram sort.
+    pub(crate) fn unranked_hits(&self, specs: &[SyllableSpec]) -> Vec<WordId> {
+        self.lookup_hits(specs, None)
+    }
+
+    fn lookup_hits(&self, specs: &[SyllableSpec], ranked_limit: Option<usize>) -> Vec<WordId> {
+        let base_limit = ranked_limit.unwrap_or(usize::MAX);
         let mut base: Vec<(WordId, f32)> = self
             .base
             .lookup(specs)
@@ -132,14 +149,18 @@ impl<'a> Lexicon<'a> {
             base.select_nth_unstable_by(base_limit, by_score);
             base.truncate(base_limit);
         }
-        base.sort_unstable_by(by_score);
+        if ranked_limit.is_some() {
+            base.sort_unstable_by(by_score);
+        }
         let mut out: Vec<WordId> = base.into_iter().map(|(id, _)| id).collect();
         let remaining = base_limit - out.len();
-        if let Some(domain) = self.domain.filter(|_| remaining > 0) {
+        if let Some(domain) = self.domain.filter(|_| remaining > 0)
+            && let ids = domain.lookup(specs)
+            && !ids.is_empty()
+        {
             // A nonempty remainder means every scored base hit is still present.
             let seen: HashSet<&str> = out.iter().filter_map(|&id| self.base.text(id)).collect();
-            let mut hits: Vec<(WordId, f32)> = domain
-                .lookup(specs)
+            let mut hits: Vec<(WordId, f32)> = ids
                 .into_iter()
                 // 下标必须落在领域标记位之外，否则 `domain_id` 会与别的标记撞车。
                 .filter(|&index| index & DOMAIN_WORD_TAG == 0)
@@ -152,7 +173,9 @@ impl<'a> Lexicon<'a> {
                 hits.select_nth_unstable_by(remaining, by_score);
                 hits.truncate(remaining);
             }
-            hits.sort_unstable_by(by_score);
+            if ranked_limit.is_some() {
+                hits.sort_unstable_by(by_score);
+            }
             out.extend(hits.into_iter().map(|(id, _)| id));
         }
         if let Some(user) = self.user {
@@ -526,6 +549,22 @@ mod tests {
         let lexicon = Lexicon::with_domain(&base, Some(&domain), None);
         // base_limit 是整条结果的槽位上限：0 时领域词也没有位置
         assert_eq!(lexicon.lookup(&exact("hao"), 0), []);
+    }
+
+    #[test]
+    fn all_hits_before_ranking_match_sorted_lookup_with_overlaps() {
+        let base = sample_dictionary();
+        let domain = book(&[("好", "hao"), ("昊", "hao")]);
+        let user = book(&[("豪", "hao")]);
+        let lexicon = Lexicon::with_domain(&base, Some(&domain), Some(&user));
+        for reading in ["hao", "ni", "hao de"] {
+            let key = exact(reading);
+            let mut expected = lexicon.lookup(&key, usize::MAX);
+            let mut actual = lexicon.unranked_hits(&key);
+            expected.sort_unstable();
+            actual.sort_unstable();
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]

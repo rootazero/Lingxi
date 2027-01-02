@@ -70,7 +70,6 @@ pub const EXPRESSION_MIN_CHARS: usize = 2;
 pub const EXPRESSION_MAX_CHARS: usize = 16;
 pub const EXPRESSION_MAX_BYTES: usize = 64;
 pub const EXPRESSION_MEMORY_COMMITS: usize = 4;
-pub const EXPRESSION_RESULTS_PER_KEY: usize = 4;
 pub const EXPRESSION_MEMORY_SPANS: usize = 16;
 pub const EXPRESSION_MEMORY_TTL_MS: u64 = 300_000;
 

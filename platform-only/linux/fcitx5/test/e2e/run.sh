@@ -123,6 +123,18 @@ keys nihao; press Escape;                   check escape-cancels "" "$(read_entr
 press shift+a; keys 1;                      check english-outside "A1" "$(read_entry)"
 keys ceshi; press 1;                        check digit-selects "测试" "$(read_entry)"
 
+# Use the client text as the oracle for both page navigation and a repeated selection.
+keys hao; press Page_Down; press 1
+page_two=$(read_entry)
+check next-page-distinct yes "$([[ -n "$page_two" && "$page_two" != 好 ]] && echo yes || echo no)"
+keys hao; press Page_Down; press Page_Up; press 1
+check previous-page-first 好 "$(read_entry)"
+keys haoa; press BackSpace; press Page_Down; press 1
+check retype-page-two "$page_two" "$(read_entry)"
+keys ni; press space; check before-phrase 你 "$(read_entry)"
+keys daoshiwotongzhini; press space
+check stable-phrase-after-commit 到时我通知你 "$(read_entry)"
+
 # Voice: hold Control+Alt+V, play the recording into the virtual microphone, release.
 since() { tail -n "+$(($1 + 1))" "$log"; }
 wait_new() { # pattern timeout_s from_line

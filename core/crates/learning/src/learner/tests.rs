@@ -44,7 +44,7 @@ fn single_commit(text: &str, selected: bool) -> Commit {
 }
 
 #[test]
-fn passive_same_canonical_commit_does_not_revive_expired_preference() {
+fn passive_same_canonical_commit_keeps_preference_after_day_thirty() {
     let root = tempfile::tempdir().unwrap();
     let mut learner = FileLearner::open(root.path(), LearnerConfig::default());
     let reading = vec![syllable_id("hao").unwrap()];
@@ -76,17 +76,20 @@ fn passive_same_canonical_commit_does_not_revive_expired_preference() {
     engine::Learner::set_day(&mut learner, 0);
     engine::Learner::set_day(&mut learner, 30);
     assert!(
-        learner
+        !learner
             .selection_preferences(std::slice::from_ref(&reading))
             .is_empty()
     );
 
     learner.on_commit(&commit);
-    assert!(learner.selection_preferences(&[reading]).is_empty());
+    assert_eq!(
+        learner.selection_preferences(&[reading])[0].target.text,
+        "豪"
+    );
 }
 
 #[test]
-fn passive_same_canonical_commit_refreshes_active_preference() {
+fn passive_same_canonical_commit_does_not_refresh_eviction_tick() {
     let root = tempfile::tempdir().unwrap();
     let mut learner = FileLearner::open(root.path(), LearnerConfig::default());
     let reading = vec![syllable_id("hao").unwrap()];
@@ -116,7 +119,9 @@ fn passive_same_canonical_commit_refreshes_active_preference() {
     }]);
     engine::Learner::set_day(&mut learner, 0);
     engine::Learner::set_day(&mut learner, 29);
+    let before = learner.tables.to_rows().preferences;
     learner.on_commit(&commit);
+    assert_eq!(before, learner.tables.to_rows().preferences);
     engine::Learner::set_day(&mut learner, 58);
     assert_eq!(
         learner
@@ -125,11 +130,14 @@ fn passive_same_canonical_commit_refreshes_active_preference() {
         1
     );
     engine::Learner::set_day(&mut learner, 59);
-    assert!(learner.selection_preferences(&[reading]).is_empty());
+    assert_eq!(
+        learner.selection_preferences(&[reading])[0].target.text,
+        "豪"
+    );
 }
 
 #[test]
-fn confirmed_aggregate_refreshes_active_canonical_preference() {
+fn confirmed_aggregate_does_not_refresh_eviction_tick() {
     let root = tempfile::tempdir().unwrap();
     let mut learner = FileLearner::open(root.path(), LearnerConfig::default());
     let reading = [syllable_id("hao").unwrap(), syllable_id("de").unwrap()];
@@ -148,6 +156,7 @@ fn confirmed_aggregate_refreshes_active_canonical_preference() {
     }]);
     engine::Learner::set_day(&mut learner, 0);
     engine::Learner::set_day(&mut learner, 29);
+    let before = learner.tables.to_rows().preferences;
     learner.on_commit(&Commit {
         segments: Vec::new(),
         context: None,
@@ -158,17 +167,18 @@ fn confirmed_aggregate_refreshes_active_canonical_preference() {
         }),
         joined: None,
     });
+    assert_eq!(before, learner.tables.to_rows().preferences);
     engine::Learner::set_day(&mut learner, 58);
     assert_eq!(learner.selection_preferences(&[reading.to_vec()]).len(), 1);
     engine::Learner::set_day(&mut learner, 59);
     assert!(
-        learner
+        !learner
             .selection_preferences(&[reading.to_vec()])
             .is_empty()
     );
 }
 #[test]
-fn challenger_vote_does_not_refresh_incumbent_last_use() {
+fn challenger_vote_does_not_replace_incumbent_after_thirty_days() {
     let root = tempfile::tempdir().unwrap();
     let mut learner = FileLearner::open(root.path(), LearnerConfig::default());
     let reading = vec![syllable_id("hao").unwrap()];
@@ -203,7 +213,10 @@ fn challenger_vote_does_not_refresh_incumbent_last_use() {
         threshold: SelectionThreshold::try_from(2).unwrap(),
     }]);
     engine::Learner::set_day(&mut learner, 30);
-    assert!(learner.selection_preferences(&[reading]).is_empty());
+    assert_eq!(
+        learner.selection_preferences(&[reading])[0].target.text,
+        "豪"
+    );
 }
 
 #[test]

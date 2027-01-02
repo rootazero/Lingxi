@@ -22,10 +22,11 @@ pub trait Learner {
     }
     /// Applied immediately after on_commit, using that commit's tick without advancing it.
     fn on_active_selections(&mut self, _selections: &[crate::ActiveSelection]) {}
-    /// 按完整规范音节键查询已确认表达，最多四条。
-    fn personal_expressions(&self, _syllables: &[u16]) -> Vec<PersonalExpression> {
-        Vec::new()
+    /// One source for exact windows, short aliases and membership checks.
+    fn personal_expression_index(&self) -> Option<&dyn PersonalExpressionIndex> {
+        None
     }
+
     /// 仅清空新增个人表达及派生索引；旧用户词所有权不变。
     fn clear_personal_expressions(&mut self) -> Result<bool, LearnError> {
         Ok(false)
@@ -51,6 +52,19 @@ pub trait Learner {
     fn personal_log_prob(&self, context: &[&str], word: &str) -> Option<(f32, f32)>;
     /// 一次正向上屏；只在学习开启时由引擎调用，逻辑 tick 在实现里加一。
     fn on_commit(&mut self, commit: &Commit);
+    /// The engine can verify alternate dictionary sources when a personal row is evicted.
+    fn on_expression_commit(
+        &mut self,
+        commit: &Commit,
+        _has_base: &dyn Fn(&PersonalExpression) -> bool,
+    ) {
+        self.on_commit(commit);
+    }
+    /// A base candidate still carries its reading proof and statistics, but must not
+    /// create an expression alias. Learners with expression storage override this.
+    fn on_ordinary_commit(&mut self, commit: &Commit) {
+        self.on_commit(commit);
+    }
     /// 自上次 `persist` 起累计上屏数达到阈值。
     fn persist_hint(&self) -> bool;
     /// 学习统计的只读快照（settings UI Task 6）。默认实现返回 `None`：不认识统计的
@@ -235,6 +249,14 @@ impl Learner for NoLearner {
     fn clear_statistics(&mut self) -> Result<bool, LearnError> {
         Ok(false)
     }
+}
+
+/// Entries within each reading are dense and sorted by the same global admission sequence.
+/// Position and size queries do not materialize expression rows.
+pub trait PersonalExpressionIndex {
+    fn count(&self, reading: &[u16]) -> usize;
+    fn position(&self, reading: &[u16], text: &str) -> Option<usize>;
+    fn entry(&self, reading: &[u16], position: usize) -> Option<(u64, &PersonalExpression)>;
 }
 
 #[cfg(test)]

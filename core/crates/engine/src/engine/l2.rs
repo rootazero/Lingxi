@@ -2,6 +2,7 @@
 #[cfg(test)]
 mod tests;
 use super::Engine;
+use crate::commit::ExpressionReading;
 use crate::l2_token::{L2TokenError, RegisteredL2, issue_id};
 use crate::types::Frame;
 use crate::{CommittedSegment, LastWord, SegmentSource};
@@ -86,25 +87,41 @@ impl Engine {
             .iter()
             .map(|syllable| pinyin::syllable_id(syllable).ok_or(L2TokenError::Reading))
             .collect::<Result<Vec<_>, _>>()?;
+        self.has_local_reading(&candidate.text, &syllables)
+            .then_some(proof)
+            .ok_or(L2TokenError::Reading)
+    }
+
+    fn has_local_reading(&self, text: &str, syllables: &[u16]) -> bool {
         let lexicon = self.lexicon();
-        if lexicon.find(&syllables, &candidate.text).is_some()
-            || candidate
-                .text
-                .chars()
-                .zip(&syllables)
-                .all(|(character, syllable)| {
-                    let mut buffer = [0; 4];
-                    lexicon
-                        .find(
-                            std::slice::from_ref(syllable),
-                            character.encode_utf8(&mut buffer),
-                        )
-                        .is_some()
-                })
-        {
-            Ok(proof)
-        } else {
-            Err(L2TokenError::Reading)
+        lexicon.find(syllables, text).is_some()
+            || text.chars().zip(syllables).all(|(character, syllable)| {
+                let mut buffer = [0; 4];
+                lexicon
+                    .find(
+                        std::slice::from_ref(syllable),
+                        character.encode_utf8(&mut buffer),
+                    )
+                    .is_some()
+            })
+    }
+
+    pub(super) fn l2_expression_reading(&self, entry: &RegisteredL2) -> ExpressionReading {
+        match entry.candidate.proof_kind {
+            ProofKind::BoundedContinuation | ProofKind::ContextSentence => {
+                ExpressionReading::Ineligible
+            }
+            ProofKind::Exact | ProofKind::DeterministicNormalized => {
+                if self.has_local_reading(&entry.candidate.text, &entry.syllables) {
+                    ExpressionReading::Exact
+                } else {
+                    ExpressionReading::Ineligible
+                }
+            }
+            // Coverage validation already proves the complete normalized reading locally.
+            ProofKind::Correction | ProofKind::ExpressionCompletion => {
+                ExpressionReading::Normalized
+            }
         }
     }
 
@@ -331,17 +348,7 @@ impl Engine {
                 }
                 // Legal syllable IDs alone do not prove the candidate's Han reading.
                 // Known words take the fast path; OOV phrases need local single-character readings.
-                if self.lexicon().find(&syllables, &candidate.text).is_none()
-                    && !candidate
-                        .text
-                        .chars()
-                        .zip(&syllables)
-                        .all(|(character, syllable)| {
-                            self.lexicon()
-                                .find(std::slice::from_ref(syllable), &character.to_string())
-                                .is_some()
-                        })
-                {
+                if !self.has_local_reading(&candidate.text, &syllables) {
                     return Err(L2TokenError::Reading);
                 }
 
@@ -602,6 +609,7 @@ impl Engine {
                 .find(&syllables, &candidate.text)
                 .and_then(|id| LastWord::of(id, &lexicon))
         };
+        let reading = self.l2_expression_reading(entry);
         // 3. 与 L1 选择同一条 finish_commit 路径（Frame.commit、末词、settle 一致）。
         self.advance_revision();
         let commit = self.composition.committed_text() + &candidate.text;
@@ -612,23 +620,13 @@ impl Engine {
             source: SegmentSource::L2Candidate,
             selected: true,
         };
-        let normalized_only = !matches!(
-            candidate.proof_kind,
-            ProofKind::Exact | ProofKind::DeterministicNormalized
-        );
-        let active = self.prepare_active_selection(
-            intent,
-            std::slice::from_ref(&selected),
-            self.keys().len(),
-            normalized_only,
-        );
         segments.push(selected);
         self.pending_usage = Some(crate::engine::learning::usage_delta(
             &segments,
             statistics::EnglishCommitKind::Candidate,
         ));
         let confirmed_expression =
-            self.finish_commit_gated(segments, last, learn && self.learning, active);
+            self.finish_commit_gated(segments, last, learn && self.learning, intent, reading);
         // token 消费一次性：提交成功后整批注册表失效（重复选择即 Unknown）。
         self.ai_commits.entries.clear();
         let mut frame = self.frame();

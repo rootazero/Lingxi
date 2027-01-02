@@ -8,6 +8,28 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct ActiveL2SelectionIntentTests {
+    @Test func ordinaryClickVotesOnlyForTheFirstVerifiedWrite() throws {
+        let h = try CloudL2HostHarness(settings: .init(aiMasterEnabled: false, l2Enabled: false),
+                                       consent: nil, seed: false, selectionThreshold: 2)
+        defer {
+            h.panel.hide()
+            try? FileManager.default.removeItem(at: h.learningDirectory.deletingLastPathComponent())
+        }
+        for rejected in [false, true] {
+            h.type("ni")
+            let payload = try #require(h.panel.visibleSelectionPayload(forSlot: 0))
+            h.client.dropsInsertions = rejected
+            #expect(h.controller.selectCandidate(payload: payload))
+            #expect(h.client.document == "你")
+        }
+        #expect(h.client.insertions == ["你", "你"])
+        try h.host.persist()
+        let rows = try String(contentsOf: currentLearningTable("selection-preferences-v1.tsv", in: h.learningDirectory), encoding: .utf8)
+            .split(separator: "\n").filter { !$0.hasPrefix("#") }
+        #expect(rows.count == 1)
+        #expect(rows.first?.hasPrefix("ni\t你\tV\t1\t") == true)
+    }
+
     @Test(arguments: ["click", "direct-space", "navigation-space"])
     func publishedTokenKeepsActionIntentAcrossSpaceRouting(action: String) async throws {
         let response = #"{"schema_version":1,"words":[{"text":"倪","pinyin":"ni","type":"exact","confidence":0.9}]}"#
@@ -45,9 +67,19 @@ struct ActiveL2SelectionIntentTests {
         #expect(h.controller.selectCandidate(payload: payload))
         #expect(h.client.insertions == ["倪"])
         try h.host.persist()
-        let rows = try String(contentsOf: currentLearningTable("selection-preferences-v1.tsv", in: h.learningDirectory), encoding: .utf8)
-            .split(separator: "\n").filter { !$0.hasPrefix("#") }
-        #expect(rows.count == (action == "direct-space" ? 0 : 1))
-        if let row = rows.first { #expect(row.hasPrefix("ni\t倪\tV\t1\t")) }
+        try verifySingleSupplement(h)
     }
+}
+
+@MainActor
+func verifySingleSupplement(_ h: CloudL2HostHarness) throws {
+    #expect(h.client.document == "倪")
+    func rows(_ table: String) throws -> [Substring] {
+        try String(contentsOf: currentLearningTable(table, in: h.learningDirectory), encoding: .utf8)
+            .split(separator: "\n").filter { !$0.hasPrefix("#") }
+    }
+    let heat = try rows("counts.tsv").first { $0.hasPrefix("倪\t") }
+    #expect((heat.flatMap { $0.split(separator: "\t").dropFirst().first }.flatMap { Float($0) } ?? 0) > 0)
+    #expect(try rows("selection-preferences-v1.tsv").isEmpty)
+    #expect(try rows("expressions-v1.tsv").isEmpty)
 }

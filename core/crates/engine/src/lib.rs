@@ -63,8 +63,8 @@ pub use format::commit_contract::AtomicCommitReceipt;
 pub use l2_token::L2TokenError;
 pub use learner::{
     Commit, CommittedSegment, ConfirmedExpression, JoinedWord, LearnError, Learner,
-    LearningStatistics, MaintainOutcome, NoLearner, PersonalExpression, SENTENCE_START,
-    SegmentSource,
+    LearningStatistics, MaintainOutcome, NoLearner, PersonalExpression, PersonalExpressionIndex,
+    SENTENCE_START, SegmentSource,
 };
 pub use lexicon::{Lexicon, UserLexicon};
 // 学习层（learning）只依赖引擎：词典与音节表的类型、函数从这里再导出。

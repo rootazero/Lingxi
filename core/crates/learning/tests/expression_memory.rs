@@ -26,7 +26,7 @@ fn choose(e: &mut Engine, text: &str) {
 fn verified_singletons_join_only_in_memory_until_explicit_selection() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = Engine::new(
-        Base::from_tsv("我\two\t100\n爱\tai\t100\n好\thao\t100\n").unwrap(),
+        Base::from_tsv(engine::testkit::EXPRESSION_RECALL_TSV).unwrap(),
         EngineConfig::new(InputScheme::QuanPin),
     )
     .with_learner(Box::new(FileLearner::open(
@@ -77,7 +77,7 @@ fn verified_singletons_join_only_in_memory_until_explicit_selection() {
 fn failed_statistics_marker_write_preserves_confirmed_chain_and_pending_output() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = Engine::new(
-        Base::from_tsv("我\two\t100\n爱\tai\t100\n好\thao\t100\n").unwrap(),
+        Base::from_tsv(engine::testkit::EXPRESSION_RECALL_TSV).unwrap(),
         EngineConfig::new(InputScheme::QuanPin),
     )
     .with_learner(Box::new(FileLearner::open(
@@ -109,7 +109,7 @@ fn failed_statistics_marker_write_preserves_confirmed_chain_and_pending_output()
 fn successful_statistics_clear_drops_confirmed_chain_and_pending_output() {
     let dir = tempfile::tempdir().unwrap();
     let mut e = Engine::new(
-        Base::from_tsv("我\two\t100\n爱\tai\t100\n好\thao\t100\n").unwrap(),
+        Base::from_tsv(engine::testkit::EXPRESSION_RECALL_TSV).unwrap(),
         EngineConfig::new(InputScheme::QuanPin),
     )
     .with_learner(Box::new(FileLearner::open(
@@ -137,7 +137,7 @@ fn successful_statistics_clear_drops_confirmed_chain_and_pending_output() {
 }
 
 #[test]
-fn durable_and_ephemeral_canonical_bucket_is_deduplicated_and_capped() {
+fn durable_and_ephemeral_canonical_bucket_is_deduplicated_across_pages() {
     let dir = tempfile::tempdir().unwrap();
     let mut learner = FileLearner::open(dir.path(), LearnerConfig::default());
     let key = vec![syllable_id("wo").unwrap(), syllable_id("ai").unwrap()];
@@ -159,7 +159,11 @@ fn durable_and_ephemeral_canonical_bucket_is_deduplicated_and_capped() {
         });
     }
     let mut e = Engine::new(
-        Base::from_tsv("我\two\t100\n窝\two\t100\n爱\tai\t100\n矮\tai\t100\n").unwrap(),
+        Base::from_tsv(&format!(
+            "{}窝\two\t100\n矮\tai\t100\n",
+            engine::testkit::EXPRESSION_RECALL_TSV
+        ))
+        .unwrap(),
         EngineConfig::new(InputScheme::QuanPin),
     )
     .with_learner(Box::new(learner));
@@ -181,24 +185,7 @@ fn durable_and_ephemeral_canonical_bucket_is_deduplicated_and_capped() {
         .filter(|c| matches!(c.kind, CandidateKind::PersonalExpression { .. }))
         .map(|c| e.resolve(&c.text).to_string())
         .collect::<Vec<_>>();
-    assert_eq!(texts.len(), 4);
-    // The current path supplies stronger joint evidence for 我爱; recency breaks ties among
-    // the remaining rows rather than discarding that path evidence merely because it is older.
-    assert_eq!(
-        texts.iter().filter(|t| *t == "我哎").count(),
-        0,
-        "{texts:?}"
-    );
-    let mut expected = vec![
-        "窝哎".to_string(),
-        "窝爱".to_string(),
-        "我爱".to_string(),
-        "窝矮".to_string(),
-    ];
-    expected.sort();
-    let mut sorted = texts.clone();
-    sorted.sort();
-    assert_eq!(sorted, expected);
+    assert_eq!(texts, ["我爱", "我哎", "窝爱", "窝哎", "窝矮"]);
     let mut unique = texts.clone();
     unique.sort();
     unique.dedup();

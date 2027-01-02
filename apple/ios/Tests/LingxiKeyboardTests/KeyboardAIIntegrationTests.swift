@@ -34,7 +34,7 @@ private final class ConfigurationReads: Sendable {
     func release() { let pending = continuations; continuations = []; for item in pending { item.resume(returning: response) } }
 }
 
-private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"浩浩浩浩","pinyin":"hao hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"浩浩浩浩","pinyin":"hao hao hao hao","context_quote":"","model_confidence":0.01}}"#
+private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"好好好好","pinyin":"hao hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"好好好好","pinyin":"hao hao hao hao","context_quote":"","model_confidence":0.01}}"#
 
 @MainActor private final class OfflineCloudOperation: IOSAICloudOperation {
     let response: Data
@@ -83,11 +83,16 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
     var sentTimes: [UInt64] = []
     var restores = 0
     var spaceIntent: IOSSelectionIntent?
+    var confirmationFailure: IOSHostError?
     var restored: IOSFrame?
     let failRestoration: Bool
     init(_ native: RustFFIEngine, failRestoration: Bool) {
         self.native = native
         self.failRestoration = failRestoration
+    }
+    func finishSelection(token: UInt64, accepted: Bool) throws(IOSHostError) {
+        if let confirmationFailure { throw confirmationFailure }
+        try native.finishSelection(token: token, accepted: accepted)
     }
     func process(_ event: IOSInputEvent, selectionIntent: IOSSelectionIntent) throws(IOSHostError) -> IOSFrame {
         events.append(event)
@@ -257,10 +262,17 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         default: try revokeCloudConfiguration(readFailure: change == "readFailure")
         }
     }
-    func aiCell() throws -> CandidateStripLayout.Cell {
+    func supplementCell() throws -> CandidateStripLayout.Cell {
+        if session.aiCoordinator?.publication?.tokenIDs.isEmpty == false {
+            session.aiCoordinator?.manualLookup()
+            render()
+        }
         // Native order keeps every L1 entry. Scroll rather than hiding originals.
         router.scroll(by: 10000); render()
-        return try #require(root.keyboardLayout?.candidateStrip.cells.first { $0.candidate.isAI })
+        return try #require(root.keyboardLayout?.candidateStrip.cells.first {
+            if case .l2 = $0.candidate.target { return $0.hitFrame.width > 0 }
+            return false
+        })
     }
 }
 
@@ -544,8 +556,10 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
             "l2Consent": ["origin": "https://api.deepseek.com", "fieldScope": IOSAIProviderRuntime.l2FieldScope,
                           "policyRevision": 7, "granted": true]] : [:]
         let rig = try AIRig(changes: changes); defer { rig.close() }
-        rig.local.response = reviewedPromotionResponse
-        rig.cloud.response = reviewedPromotionResponse
+        // The marked ordinary word and the new AI token exercise separate admission paths.
+        let mixed = #"{"schema_version":1,"words":[{"text":"浩浩浩浩","pinyin":"hao hao hao hao","type":"exact","confidence":0.9},{"text":"好好好好","pinyin":"hao hao hao hao","type":"exact","confidence":0.9}]}"#
+        rig.local.response = mixed
+        rig.cloud.response = mixed
         rig.controller.access = true
         rig.type()
         let original = try #require(rig.session.candidateTokens.first)
@@ -553,7 +567,12 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         try await rig.publish()
         let owner = try #require(rig.session.aiCoordinator)
         #expect(owner.promotion != nil)
-        let target = try #require(rig.root.keyboardLayout?.candidateStrip.cells.first?.candidate.target)
+        let marked = try #require(rig.root.keyboardLayout?.candidateStrip.cells.first)
+        #expect(marked.candidate.text == l1 && marked.candidate.isAI)
+        guard case .promotion = marked.candidate.target else { Issue.record("Expected the original L1 marker"); return }
+        let supplement = try rig.supplementCell()
+        #expect(supplement.candidate.text == "浩浩浩浩" && supplement.candidate.isAI)
+        let target = supplement.candidate.target
         let counters = [rig.credentials, rig.cloud.prepares, rig.cloud.starts, rig.local.calls]
         #expect(Array(counters.prefix(3)) == (gate == "cloud" ? [1, 1, 1] : [0, 0, 0]))
         switch gate {
@@ -577,7 +596,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         case "enter": #expect(text == "haohaohaohao")
         case "aiTap": #expect(text == (admitted ? "浩浩浩浩" : "haohaohaohao")) // A rejected tap leaves the marked raw composition.
         case "l1Choice": #expect(text == l1 || (!admitted && text == "haohaohaohao"))
-        default: #expect(text == (admitted ? "浩浩浩浩" : l1) + (action == "candidateLiteral" ? "，" : ""))
+        default: #expect(text == l1 + (action == "candidateLiteral" ? "，" : ""))
         }
         #expect([rig.credentials, rig.cloud.prepares, rig.cloud.starts, rig.local.calls] == counters)
         if !admitted {
@@ -718,11 +737,11 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         let obsoleteWake = try #require(rig.timer.entries.last?.action)
         #expect(rig.router.activate(.key(.tab)))
         let projected = try #require(rig.session.frame)
-        #expect(projected.candidates.first?.text == "浩浩浩浩", "Navigation must install the actual native projected frame")
+        #expect(projected.candidates.first?.text == "好好好好", "Navigation must install the actual native projected frame")
         #expect(projected.candidates == rig.session.aiCoordinator?.promotionFrame?.candidates)
         let oldCell = try #require(rig.root.keyboardLayout?.candidateStrip.cells.first)
         let oldElement = try #require((rig.root.accessibilityElements as? [UIAccessibilityElement])?.first {
-            $0.accessibilityLabel == "浩浩浩浩，AI 建议"
+            $0.accessibilityLabel == "好好好好，AI 建议"
         })
         let oldPoint = CGPoint(x: oldCell.hitFrame.x + 2, y: oldCell.hitFrame.y + 2)
         rig.root.beginTouch(id: 84, at: oldPoint)
@@ -734,7 +753,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         obsoleteWake()
         #expect(rig.session.aiCoordinator == nil)
         #expect(rig.session.frame?.preedit == canonical.preedit)
-        // Native withdrawal also releases the L2 reserved row slot; the restored row can be longer.
+        // Withdrawal removes the star and retains all original L1 identities.
         #expect(rig.session.frame?.candidates.prefix(canonical.candidates.count).map(\.text) == canonical.candidates.map(\.text))
         #expect(try rig.native?.promotionReadiness(generation: rig.session.frame!.generation).isInstalled == false)
         #expect(!oldElement.accessibilityActivate())
@@ -776,7 +795,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         rig.controller.access = true; rig.cloud.response = reviewedPromotionResponse
         rig.type(); try await rig.publish()
         #expect(rig.router.activate(.key(.tab)))
-        #expect(rig.session.frame?.candidates.first?.text == "浩浩浩浩")
+        #expect(rig.session.frame?.candidates.first?.text == "好好好好")
         let target = try #require(rig.root.keyboardLayout?.candidateStrip.cells.first?.candidate.target)
         let recorder = try #require(rig.restorationEngine)
         let events = recorder.events.count
@@ -834,29 +853,56 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         #expect(rig.controller.host.textView.text == "haohaohaohaon")
     }
 
+    @Test func automaticMarkersPreserveHitFramesAtRestAndWhileScrolled() async throws {
+        let rig = try AIRig(changes: ["l2_replacement_slots": 2]); defer { rig.close() }
+        rig.local.response = #"{"schema_version":1,"words":[{"text":"好好好好","pinyin":"hao hao hao hao","type":"exact","confidence":0.9},{"text":"浩浩浩浩","pinyin":"hao hao hao hao","type":"exact","confidence":0.9}]}"#
+        rig.controller.fixtureTraits = keyboardTraits(width: 320)
+        rig.type()
+        let original = try #require(rig.root.keyboardLayout?.candidateStrip)
+        rig.router.scroll(by: 45); rig.render()
+        let scrolled = try #require(rig.root.keyboardLayout?.candidateStrip)
+        try #require(scrolled.scrollOffset > 0)
+        try await rig.publish()
+        for baseline in [scrolled, original] {
+            for _ in 0..<2 {
+                rig.render()
+                let displayed = try #require(rig.root.keyboardLayout?.candidateStrip)
+                #expect(displayed.cells.first?.candidate.isAI == true)
+                #expect(displayed.cells.map(\.hitFrame) == baseline.cells.map(\.hitFrame))
+                #expect(displayed.cells.map(\.accessibilityFrame) == baseline.cells.map(\.accessibilityFrame))
+                #expect(displayed.scrollOffset == baseline.scrollOffset)
+            }
+            rig.router.scroll(by: -10000)
+        }
+        let first = try rig.supplementCell()
+        let repeated = try rig.supplementCell()
+        #expect(first == repeated && first.candidate.text == "浩浩浩浩")
+    }
+
     @Test(arguments: ["touch", "voiceOver"])
     func promotedAndRemainingSupplementRenderAndSelectThroughNative(_ selection: String) async throws {
         let rig = try AIRig(changes: ["l2_replacement_slots": 2]); defer { rig.close() }
-        rig.local.response = #"{"schema_version":1,"words":[{"text":"浩浩浩浩","pinyin":"hao hao hao hao","type":"exact","confidence":0.01},{"text":"耗耗耗耗","pinyin":"hao hao hao hao","type":"exact","confidence":0.99}],"decision":{"action":"promote","target":"浩浩浩浩","pinyin":"hao hao hao hao","context_quote":"","model_confidence":0.01}}"#
+        rig.local.response = #"{"schema_version":1,"words":[{"text":"好好好好","pinyin":"hao hao hao hao","type":"exact","confidence":0.01},{"text":"耗耗耗耗","pinyin":"hao hao hao hao","type":"exact","confidence":0.99}],"decision":{"action":"promote","target":"好好好好","pinyin":"hao hao hao hao","context_quote":"","model_confidence":0.01}}"#
         rig.type(); try await rig.publish()
         let owner = try #require(rig.session.aiCoordinator)
+        owner.manualLookup(); rig.render()
         let projection = try #require(owner.promotion)
         let overlay = try #require(owner.publication)
         let remainingIndex = try #require(overlay.candidates.firstIndex { $0.text == "耗耗耗耗" })
         let token = overlay.tokenIDs[remainingIndex]
         #expect(!projection.slots.contains { $0.target == .l2Token(id: token) })
-        #expect(rig.root.keyboardLayout?.candidateStrip.cells.first?.candidate.text == "浩浩浩浩")
+        #expect(rig.root.keyboardLayout?.candidateStrip.cells.first?.candidate.text == "好好好好")
         #expect(rig.root.keyboardLayout?.candidateStrip.cells.filter { $0.candidate.isAI }.count == 2)
         #expect(rig.router.activate(.toggle))
         let cells = try #require(rig.root.keyboardLayout?.candidateStrip.cells)
-        let promoted = try #require(cells.first { $0.candidate.text == "浩浩浩浩" })
+        let promoted = try #require(cells.first { $0.candidate.text == "好好好好" })
         let other = try #require(cells.first { $0.candidate.text == "耗耗耗耗" })
         #expect(promoted.hitFrame.width > 0 && promoted.hitFrame.height > 0)
         #expect(other.hitFrame.width > 0 && other.hitFrame.height > 0)
         #expect(other.candidate.target == .l2(tokenID: token, generation: overlay.frameGeneration))
         #expect(other.candidate.identity == nil && other.candidate.isAI)
         let elements = try #require(rig.root.accessibilityElements as? [UIAccessibilityElement])
-        #expect(elements.contains { $0.accessibilityLabel == "浩浩浩浩，AI 建议" })
+        #expect(elements.contains { $0.accessibilityLabel == "好好好好，AI 建议" })
         let element = try #require(elements.first { $0.accessibilityLabel == "耗耗耗耗，AI 建议" })
         let before = try #require(rig.native).learningStatistics()
         if selection == "voiceOver" { #expect(element.accessibilityActivate()) }
@@ -874,7 +920,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         try rig.native?.persist()
         let rows = try #require(try rig.persistedLearningCounts())
         #expect(rows.split(separator: "\n").filter { $0.contains("耗耗耗耗") }.count == 1)
-        #expect(!rows.contains("浩浩浩浩"))
+        #expect(!rows.contains("好好好好"))
     }
 
     @Test(arguments: ["touch", "voiceOver", "digit"])
@@ -888,7 +934,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         #expect(baseline.cells.filter { $0.hitFrame.width > 0 }.count > 0)
         try await rig.publish()
         #expect(rig.cloud.prepares == 0 && rig.credentials == 0)
-        let cell = try rig.aiCell()
+        let cell = try rig.supplementCell()
         #expect(cell.candidate.text == "浩浩浩浩")
         #expect(cell.candidate.identity == nil, "L2 never borrows an L1 index")
         #expect(rig.session.frame?.preedit == canonical.preedit)
@@ -900,7 +946,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         else {
             let hit: KeyboardRect
             if selection == "digit" {
-                let slot = try #require(rig.root.keyboardLayout?.candidateStrip.cells.firstIndex { $0.candidate.isAI })
+                let slot = try #require(rig.root.keyboardLayout?.candidateStrip.cells.firstIndex { $0.candidate.target == cell.candidate.target })
                 let key = try #require(rig.root.keyboardLayout?.keys.first { $0.action == .candidateSlot(slot) })
                 #expect(key.isEnabled)
                 hit = key.hitFrame
@@ -989,10 +1035,10 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         let expected = try #require(baseline.candidates.first { $0.absoluteIndex == UInt32(index) }).text
         try await rig.publish()
         #expect(rig.router.activate(.key(.tab)))
-        try rig.session.perform(.tab(reverse: promoted), nowMs: rig.now)
+        if promoted { try rig.session.perform(.tab(reverse: true), nowMs: rig.now) }
         rig.render()
         let old = try #require(rig.root.keyboardLayout?.candidateStrip.cells.first(where: { $0.isHighlighted }))
-        #expect(old.candidate.text == (promoted ? "浩浩浩浩" : expected))
+        #expect(old.candidate.text == expected && old.candidate.isAI == promoted)
         let recorder = try #require(rig.restorationEngine)
         if nativeOnly {
             // Native invalidation before the host has republished its navigated frame.
@@ -1020,16 +1066,47 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         #expect(visible.candidate.text == expected)
         #expect(!visible.candidate.isAI)
         #expect(rig.router.activate(.key(.space)))
-        #expect(recorder.spaceIntent == (promoted ? .passive : .explicit))
+        #expect(recorder.spaceIntent == .explicit)
         #expect(rig.controller.host.textView.text == visible.candidate.text)
         #expect(rig.controller.host.textView.text == expected)
         #expect(rig.controller.host.writes.filter { $0 == "insert" }.count == 1)
     }
 
+    @Test func failedSpaceConfirmationClearsInstalledPromotionBeforeNextInput() async throws {
+        let rig = try AIRig(record: true)
+        defer { rig.close() }
+        rig.local.response = reviewedPromotionResponse
+        rig.type()
+        let original = try #require(rig.session.frame?.candidates.first?.text)
+        try await rig.publish()
+        let owner = try #require(rig.session.aiCoordinator)
+        try #require(owner.promotion != nil && owner.promotionFrame != nil)
+        let engine = try #require(rig.restorationEngine)
+        let failure = IOSHostError.ffi(.init(stage: 1, code: 4, recoverable: true, userVisible: false, detail: "stale"))
+        engine.confirmationFailure = failure
+        #expect(!rig.router.activate(.key(.space)))
+        #expect(rig.router.lastError == .engine(failure))
+        #expect(rig.controller.host.textView.text == original)
+        #expect(rig.controller.host.writes.filter { $0 == "insert" }.count == 1)
+        #expect(!rig.session.hasComposition && !rig.session.hasPendingPersistence)
+        #expect(owner.promotion == nil)
+        #expect(owner.promotionFrame == nil)
+        #expect(owner.publication == nil)
+        #expect(rig.root.keyboardLayout?.candidateStrip.panelEchoFrame == nil)
+        #expect(rig.root.keyboardLayout?.candidateStrip.cells.isEmpty == true)
+
+        engine.confirmationFailure = nil
+        rig.type("ni")
+        #expect(rig.session.frame?.markedText == "ni")
+        #expect(rig.router.activate(.key(.space)))
+        #expect(engine.spaceIntent == .passive)
+        #expect(rig.controller.host.textView.text == original + "你")
+    }
+
     @Test(arguments: ["touch", "accessibility", "oldL1", "space", "enter", "tab"])
     func nativePromotionUsesStableSlotsAndOriginalChoice(_ action: String) async throws {
         let rig = try AIRig(); defer { rig.close() }
-        rig.local.response = #"{"schema_version":1,"words":[{"text":"浩浩浩浩","pinyin":"hao hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"浩浩浩浩","pinyin":"hao hao hao hao","context_quote":"","model_confidence":0.01}}"#
+        rig.local.response = #"{"schema_version":1,"words":[{"text":"好好好好","pinyin":"hao hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"好好好好","pinyin":"hao hao hao hao","context_quote":"","model_confidence":0.01}}"#
         rig.type()
         let canonical = rig.session.frame
         let original = try #require(rig.session.candidateTokens.first)
@@ -1039,13 +1116,13 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         let projection = try #require(owner.promotion)
         #expect(rig.session.frame == canonical, "Same-generation native projection is presentation, not replacement of canonical L1")
         #expect(projection.promotedSlot?.aiPromoted == true)
-        #expect(projection.promotedSlot?.target.isL2Token == true)
+        #expect(projection.promotedSlot?.target == .l1Base(index: original.identity.absoluteIndex))
         #expect(try rig.native?.promotionReadiness(generation: projection.frameGeneration).isInstalled == true)
         #expect(projection.slots.contains { $0.target == .l1Base(index: original.identity.absoluteIndex) })
         let cell = try #require(rig.root.keyboardLayout?.candidateStrip.cells.first)
-        #expect(cell.candidate.text == "浩浩浩浩" && cell.candidate.isAI)
+        #expect(cell.candidate.text == "好好好好" && cell.candidate.isAI)
         let element = try #require((rig.root.accessibilityElements as? [UIAccessibilityElement])?.first {
-            $0.accessibilityLabel == "浩浩浩浩，AI 建议"
+            $0.accessibilityLabel == "好好好好，AI 建议"
         })
         switch action {
         case "oldL1": #expect(rig.router.activate(.candidate(original)))
@@ -1062,7 +1139,8 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
             let point = CGPoint(x: cell.hitFrame.x + 2, y: cell.hitFrame.y + 2)
             rig.root.beginTouch(id: 9, at: point); rig.root.endTouch(id: 9, at: point)
         }
-        let expected = action == "oldL1" || action == "tab" ? originalText : action == "enter" ? "haohaohaohao" : "浩浩浩浩"
+        let next = try #require(canonical?.candidates.dropFirst().first?.text)
+        let expected = action == "tab" ? next : action == "enter" ? "haohaohaohao" : originalText
         #expect(rig.controller.host.textView.text == expected)
         #expect(rig.controller.host.writes.filter { $0 == "insert" }.count == 1)
         #expect(!element.accessibilityActivate())
@@ -1071,12 +1149,12 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
     @Test func followUpWithdrawalRevokesHeldTouchAndOldVoiceOverBeforeSecondBackend() async throws {
         let rig = try AIRig(changes: ["showPinyinInCandidates": true]); defer { rig.close() }
         rig.controller.fixtureTraits = keyboardTraits(width: 320)
-        // Keep the supplement outside the visible L1 prefix so native deduplication retains it.
-        rig.local.response = #"{"schema_version":1,"words":[{"text":"毫","pinyin":"hao","type":"exact","confidence":0.9}]}"#
-        rig.type("hao"); try await rig.publish()
-        let old = try rig.aiCell()
+        // A three-syllable request keeps the follow-up wake and proves an out-of-list word.
+        rig.local.response = #"{"schema_version":1,"words":[{"text":"浩浩浩","pinyin":"hao hao hao","type":"exact","confidence":0.9}]}"#
+        rig.type("haohaohao"); try await rig.publish()
+        let old = try rig.supplementCell()
         let point = CGPoint(x: old.hitFrame.x + 2, y: old.hitFrame.y + 2)
-        let element = try #require((rig.root.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityLabel == "毫，AI 建议" })
+        let element = try #require((rig.root.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityLabel == "浩浩浩，AI 建议" })
         rig.root.beginTouch(id: 7, at: point)
         let before = try #require(rig.native).learningStatistics()
         rig.local.suspended = true
@@ -1161,7 +1239,9 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         }
         let generation = try #require(rig.session.frame?.generation)
         #expect(try rig.native?.promotionReadiness(generation: generation).canApply == false)
-        #expect(rig.session.aiCoordinator?.promotion == nil)
+        let mark = try #require(rig.session.aiCoordinator?.promotion?.promotedSlot)
+        #expect(mark.aiPromoted && !mark.target.isL2Token)
+        #expect(rig.session.aiCoordinator?.publication?.tokenIDs.isEmpty == true)
         #expect(rig.controller.host.writes.filter { $0 == "insert" }.count == 1)
         #expect(rig.router.activate(.key(.returnAction(.return))))
         #expect(rig.controller.host.textView.text.hasSuffix("hao"))
@@ -1173,8 +1253,8 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         rig.local.response = reviewedPromotionResponse
         rig.type(); try await rig.publish()
         #expect(rig.router.activate(.key(.tab)))
-        #expect(rig.session.frame?.candidates.first?.text == "浩浩浩浩")
-        let element = try #require((rig.root.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityLabel == "浩浩浩浩，AI 建议" })
+        #expect(rig.session.frame?.candidates.first?.text == "好好好好")
+        let element = try #require((rig.root.accessibilityElements as? [UIAccessibilityElement])?.first { $0.accessibilityLabel == "好好好好，AI 建议" })
         switch action {
         case "scheme": #expect(rig.controller.selectScheme(.xiaohe))
         case "context": rig.controller.host.replaceDocument("elsewhere"); rig.controller.textDidChange(nil)
@@ -1193,7 +1273,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
     func secureTransitionWithdrawsPublicationAndRestoresNativeL1AfterNavigation(_ promote: Bool) async throws {
         let rig = try AIRig(); defer { rig.close() }
         if promote {
-            rig.local.response = #"{"schema_version":1,"words":[{"text":"浩浩浩浩","pinyin":"hao hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"浩浩浩浩","pinyin":"hao hao hao hao","context_quote":"","model_confidence":0.01}}"#
+            rig.local.response = #"{"schema_version":1,"words":[{"text":"好好好好","pinyin":"hao hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"好好好好","pinyin":"hao hao hao hao","context_quote":"","model_confidence":0.01}}"#
         }
         rig.type(); try await rig.publish()
         if promote { rig.router.activate(.key(.tab)) }
@@ -1240,7 +1320,7 @@ private let reviewedPromotionResponse = #"{"schema_version":1,"words":[{"text":"
         try await rig.publish()
         let owner = try #require(rig.session.aiCoordinator)
         let token = owner.publication?.tokenIDs
-        _ = try rig.aiCell()
+        _ = try rig.supplementCell()
         rig.router.activate(.toggle); rig.render()
         rig.router.activate(.toggle); rig.render()
         #expect(owner.publication?.tokenIDs == token)

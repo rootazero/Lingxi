@@ -37,7 +37,8 @@ mount(() => <View style={{ padding: 16, flexDirection: "column", gap: 12 }}>
     if (!nativeFixture) host.post("reloadConfig", { fixtureWidth: bounds.size.width });
   }}>
     <If when={ready()}><CandidateView snapshot={snapshot()} settings={settings()} preeditText="ni hao" aiWords={aiWords()}
-      aiPromoted={host.params.aiPromoted === true}
+      markedIndices={host.params.markedIndices as number[] | undefined}
+      manualLookup={host.params.manual === true}
       availablePanelWidth={availableWidth()}
       onSelect={index => {
         if (nativeFixture) nativeSelection.set(`已选 L1：${index}`);
@@ -52,6 +53,7 @@ mount(() => <View style={{ padding: 16, flexDirection: "column", gap: 12 }}>
   <If when={nativeFixture}><Text>{nativeSelection()}</Text></If>
   <Button onPress={() => aiWords.set(fixtureWords())}><Text>送达补充候选</Text></Button>
   <Button onPress={() => snapshot.update(value => ({ ...value, windowStart: 8, highlight: 8 }))}><Text>切换测试候选页</Text></Button>
+  <Button onPress={() => snapshot.update(value => ({ ...value }))}><Text>重新绑定当前候选</Text></Button>
   <Button onPress={() => snapshot.update(value => ({ ...value, generation: value.generation + 1 }))}><Text>更新候选代次</Text></Button>
   <Button onPress={() => aiWords.update(value => value.map(word => ({ ...word, generation: 0 })))}><Text>设置过期 AI</Text></Button>
   <Button onPress={() => settings.update(value => ({ ...value, candidateHorizontalWidth: 280 }))}><Text>缩窄候选宽度</Text></Button>

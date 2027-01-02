@@ -257,6 +257,7 @@ public final class TrackBCoordinator {
     private var shown: UInt64?
     private var rankWake: AIIdentity?
     private var lookupFeedbackOwner: AIRequestStamp?
+    private(set) var publishingManualLookup = false
     var lookupFeedback: ((String?) -> Void)?
 
     var canLookup: Bool {
@@ -285,7 +286,13 @@ public final class TrackBCoordinator {
             if result.action == 1 { handle(result.batch, now: now, trusted: true) }
             lookupFeedbackOwner = pendingL2?.owner
             lookupFeedback?(pendingL2 == nil ? "当前无法补查" : "正在补查")
-        case 3: dismissLookup()
+        case 3:
+            dismissLookup()
+            if let l2Overlay {
+                publishingManualLookup = true
+                defer { publishingManualLookup = false }
+                guard publisher?.publishL2Overlay(l2Overlay) == .displayed else { return false }
+            }
         default: return false
         }
         return true
@@ -1020,6 +1027,8 @@ public final class TrackBCoordinator {
                 pendingL2 = nil
                 // 仅提升、无补充的结果也可能在 Rust 留下待发布的投影。
                 l2Overlay = overlay.candidates.isEmpty && overlay.tokenIDs.isEmpty ? nil : overlay
+                publishingManualLookup = lookupFeedbackOwner == pending.owner
+                defer { publishingManualLookup = false }
                 switch publisher?.publishL2Overlay(overlay) ?? .failed {
                 case .displayed: finishLookup(pending.owner, message: nil)
                 case .unchanged: finishLookup(pending.owner, message: "没有新增")

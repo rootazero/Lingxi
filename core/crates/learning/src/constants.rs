@@ -7,6 +7,8 @@ pub const PERSONAL_EXPRESSION_RESULTS: usize = 4;
 /// Bounded canonical preference buckets and pending challengers per bucket.
 pub const MAX_SELECTION_PREFERENCE_KEYS: usize = 4096;
 pub const MAX_SELECTION_CHALLENGERS: usize = 4;
+pub const MAX_SELECTION_HISTORY: usize = 4;
+pub const MAX_SELECTION_OVERFLOW: usize = 4;
 /// Canonical Chinese choice boundary, including single-character words.
 pub const MAX_SELECTION_SYLLABLES: usize = 16;
 pub const MAX_SELECTION_TEXT_BYTES: usize = 64;

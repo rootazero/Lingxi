@@ -1595,7 +1595,7 @@ fn promotion_without_calibration_is_refused_and_supplement_still_lands() {
 }
 
 #[test]
-fn calibrated_promotion_reports_the_promoted_l2_token_and_consumes_once() {
+fn calibrated_suggestion_reports_only_a_supplement_token_and_consumes_once() {
     let host = Host::new();
     let source = committed_source(&host);
     let anchor: &'static str = Box::leak(source.clone().into_boxed_str());
@@ -1617,9 +1617,9 @@ fn calibrated_promotion_reports_the_promoted_l2_token_and_consumes_once() {
     let generation = inner.generation;
     let view = inner.promoted_l2(generation).unwrap();
     let overlay = inner.l2_overlay.as_ref().unwrap().clone();
-    assert_eq!(view.token_id, Some(overlay.token_ids[0]));
+    assert_eq!(view.token_id, None);
     assert_eq!(view.l1_index, None);
-    // The promoted token is the very token the engine can select and commit.
+    // The supplement token is the very token the engine can select and commit.
     let mut out: *const crate::abi::LxFrame = ptr::null();
     assert_eq!(
         unsafe {
@@ -1634,7 +1634,7 @@ fn calibrated_promotion_reports_the_promoted_l2_token_and_consumes_once() {
     );
     let frame = unsafe { &*out };
     assert_eq!(frame.commit.len as usize, L2_ONLY_WORD.len());
-    // Committing the promoted token bumps the generation and drops the view.
+    // Committing the supplement token bumps the generation and drops the view.
     assert_eq!(
         inner.promoted_l2(generation + 1).unwrap(),
         Default::default()
@@ -1727,14 +1727,9 @@ fn promoted_l2_is_cleared_by_invalidation() {
     let (status, _) = host.deliver(&result);
     assert_eq!(status, crate::LxStatus::Ok);
     let inner = host.inner();
-    assert!(
-        inner
-            .promoted_l2(inner.generation)
-            .unwrap()
-            .token_id
-            .is_some()
-    );
+    assert_eq!(inner.overlay_token_ids().len(), 1);
     inner.invalidate_candidates();
+    assert!(inner.overlay_token_ids().is_empty());
     let generation = inner.generation;
     assert_eq!(inner.promoted_l2(generation).unwrap(), Default::default());
 }
@@ -1812,7 +1807,7 @@ fn l2_publication_requires_a_reported_first_row_count() {
 }
 
 #[test]
-fn reported_first_row_count_scopes_dedupe_and_promotion_uses_the_full_baseline() {
+fn reported_first_row_count_does_not_limit_full_baseline_deduplication() {
     let host = Host::new();
     let source = committed_source(&host);
     // 完整基线里 `L2_ONLY_WORD` 出现在首行之后的位置。
@@ -1853,11 +1848,8 @@ fn reported_first_row_count_scopes_dedupe_and_promotion_uses_the_full_baseline()
     assert_eq!(status, crate::LxStatus::Ok);
 
     let inner = host.inner();
-    let view = inner.l2_overlay.as_ref().expect("overlay published");
-    // 首行只有 index==0 的词：同文但位于后页的 L1 候选**不**被去重。
-    assert_eq!(view.result.replacement_candidates.len(), 1);
-    assert_eq!(view.l1_prefix.len(), all.len());
-    // promotion 目标在任意位置都有 index（不是仅首行内查找）。
+    assert!(inner.overlay_token_ids().is_empty());
+    assert_eq!(inner.display_total().unwrap(), all.len());
     let promoted = inner.promoted_l2(generation).unwrap();
     assert_eq!(promoted.l1_index, Some(index as u32));
 }
@@ -2531,7 +2523,7 @@ fn apply_pending(host: &Host) {
     );
 }
 
-/// 第一个（非首位）既有候选文本，用于「任意位置 → 首槽」。
+/// 第一个（非首位）既有候选文本，用于原位星标。
 fn second_l1_text(host: &Host) -> String {
     let inner = host.inner();
     let texts = baseline_texts(host);
@@ -2541,7 +2533,7 @@ fn second_l1_text(host: &Host) -> String {
 }
 
 #[test]
-fn l1_non_first_target_moves_to_front_and_keeps_relative_order() {
+fn l1_non_first_target_is_marked_at_its_original_index() {
     let host = Host::new();
     let target = second_l1_text(&host);
     let baseline = baseline_texts(&host);
@@ -2553,21 +2545,11 @@ fn l1_non_first_target_moves_to_front_and_keeps_relative_order() {
         "the gate must report the真实 baseline index"
     );
     apply_pending(&host);
-    let texts = projected_texts(&host);
-    assert_eq!(texts[0], target, "target becomes the first slot");
-    // 完整原 L1：只搬走目标、其余相对次序不变、无复制。
-    let mut expected: Vec<String> = baseline.iter().filter(|t| **t != target).cloned().collect();
-    expected.insert(0, target.clone());
-    let l1_only: Vec<String> = texts
-        .iter()
-        .filter(|t| baseline.contains(t))
-        .cloned()
-        .collect();
-    assert_eq!(l1_only, expected, "完整原 L1 只搬走目标、其余相对次序不变");
-    assert!(
-        host.inner().l2_projection.as_ref().unwrap().slots[0].ai_promoted,
-        "首槽携带 AI 确认标记"
-    );
+    assert_eq!(projected_texts(&host), baseline);
+    let slots = &host.inner().l2_projection.as_ref().unwrap().slots;
+    assert_eq!(slots.iter().filter(|slot| slot.ai_promoted).count(), 1);
+    assert!(slots[1].ai_promoted);
+    assert!(slots[1].target.is_l1(1));
 }
 
 #[test]
@@ -2712,7 +2694,7 @@ fn configured_tail_slots_keep_the_same_l1_order_without_promotion() {
 /// 两个真实 supplement（overlay 满 1–2 额外槽）+ 其中一个被 promote：主表只多出**它
 /// 自己**，另一个既不被塞进普通 slots、也不丢失，仍走 `select_l2_candidate` 独立提交。
 #[test]
-fn promoted_token_does_not_swallow_the_other_supplements() {
+fn decision_keeps_both_supplements_separate_from_numbered_slots() {
     let host = Host::new();
     let source = committed_source(&host);
     hide_l2_only_words(&host);
@@ -2734,55 +2716,17 @@ fn promoted_token_does_not_swallow_the_other_supplements() {
     let inner = host.inner();
     let tokens = inner.overlay_token_ids();
     assert_eq!(tokens.len(), 2, "overlay 的 1–2 个额外槽都在");
-    apply_pending(&host);
-    let inner = host.inner();
-    let projection = inner.l2_projection.as_ref().expect("installed").clone();
-    assert_eq!(
-        projection.slots.len(),
-        baseline.len() + 1,
-        "主表 = promoted token + 完整原 L1（追加契约）"
-    );
-    assert!(projection.slots[0].ai_promoted);
-    let l2_slots: Vec<u64> = projection
-        .slots
-        .iter()
-        .filter_map(|slot| match slot.target {
-            crate::host::l2_promotion::SlotTarget::L2Token { token_id } => Some(token_id),
-            crate::host::l2_promotion::SlotTarget::L1 { .. } => None,
-        })
-        .collect();
-    assert_eq!(
-        l2_slots,
-        vec![tokens[0]],
-        "主表只允许出现被 promote 的那一个 token"
-    );
-    let l1_order: Vec<u32> = projection
-        .slots
-        .iter()
-        .filter_map(|slot| match slot.target {
-            crate::host::l2_promotion::SlotTarget::L1 { base_index } => Some(base_index),
-            crate::host::l2_promotion::SlotTarget::L2Token { .. } => None,
-        })
-        .collect();
-    assert_eq!(
-        l1_order,
-        (0..u32::try_from(baseline.len()).unwrap()).collect::<Vec<u32>>(),
-        "L1 完整、稳定序、不丢不重复"
-    );
-    let texts = projected_texts(&host);
-    assert_eq!(texts[0], L2_ONLY_WORD);
-    assert_eq!(texts[1..], baseline[..]);
-    assert!(!texts.contains(&SECOND_L2_ONLY_WORD.to_string()));
-    // 普通 L1 分页不因 supplement 缩水：总数 = 基线 + 1，第二页仍连续。
-    assert_eq!(inner.display_total().unwrap(), baseline.len() + 1);
+    assert!(!inner.promotion_pending());
+    assert_eq!(projected_texts(&host), baseline);
+    assert_eq!(inner.display_total().unwrap(), baseline.len());
+    assert_ne!(tokens[0], tokens[1]);
     let page: Vec<String> = inner
         .display_window(2, 4)
         .unwrap()
         .iter()
         .map(|candidate| inner.engine.resolve(&candidate.text).to_owned())
         .collect();
-    assert_eq!(page, baseline[1..3].to_vec());
-    // 另一个未 promote 的 token 仍然可提交，且与被 promote 的不冲突。
+    assert_eq!(page, baseline[2..4.min(baseline.len())].to_vec());
     let generation = inner.generation;
     let host_ptr = host.0;
     let mut out: *const crate::abi::LxFrame = ptr::null();
@@ -2794,7 +2738,7 @@ fn promoted_token_does_not_swallow_the_other_supplements() {
     );
     let frame = unsafe { &*out };
     assert_eq!(frame.commit.len as usize, SECOND_L2_ONLY_WORD.len());
-    // 默认不学习：提交过的 supplement 不会成为 "hao" 的首选。
+    // 旧接口为被动提交，不能把补充项记为明确选择。
     let inner = host.inner();
     for key in b"hao" {
         inner.engine.handle(engine::KeyEvent::Char(*key));
@@ -2811,39 +2755,33 @@ fn promoted_token_does_not_swallow_the_other_supplements() {
     );
 }
 
-/// 真实 C ABI 边界回归：L2 token 目标的投影主表长度是 N+1，末槽（start = N）
-/// 必须经 `lx_host_set_view` / `lx_host_query_slice` 正常可达，N+1 越界必须拒绝且零
-/// mutation；最后用该槽的 stable id 走 `lx_host_select_l2_promotion_target` 提交原 L1
-/// 末候选，确认 stable id 映射正确。
+/// A supplement leaves the last native slot selectable by view, slice and stable ID.
 #[test]
-fn l2_token_projection_tail_is_addressable_via_real_abi() {
+fn supplement_keeps_l1_tail_addressable_via_real_abi() {
     use crate::abi::*;
     let host = Host::with_dictionary("hao", "好\thao\t8000\n浩\thao\t400\n号\thao\t300\n");
     let baseline = baseline_texts(&host);
     let n = baseline.len();
-    kick_promotion(&host, L2_ONLY_WORD);
+    kick_promotion(&host, &second_l1_text(&host));
     apply_pending(&host);
     let inner = host.inner();
-    assert_eq!(inner.display_total().unwrap(), n + 1);
+    assert_eq!(inner.display_total().unwrap(), n);
     let generation = inner.generation;
     let (revision, last_stable, last_target) = {
         let projection = inner.l2_projection.as_ref().expect("installed");
-        assert!(matches!(
-            projection.slots[0].target,
-            crate::host::l2_promotion::SlotTarget::L2Token { .. }
-        ));
+        assert!(projection.slots[1].ai_promoted);
         let last = projection.slots.last().expect("tail slot");
         (projection.display_revision, last.stable_id, last.target)
     };
 
-    // 末槽精确视窗：start/highlight 都是 N（原实现按 L1 基线 N 校验会误拒）。
+    // 末槽精确视窗：start/highlight 都是 N-1。
     let mut out: *const LxFrame = ptr::null();
     let view = LxViewRequest {
         size: size_of::<LxViewRequest>() as u32,
         version: crate::abi::LX_ABI_VERSION,
         expected_generation: generation,
-        start: n as u32,
-        highlight: n as u32,
+        start: (n - 1) as u32,
+        highlight: (n - 1) as u32,
         flags: 0,
         reserved0: 0,
     };
@@ -2852,22 +2790,22 @@ fn l2_token_projection_tail_is_addressable_via_real_abi() {
         LxStatus::Ok
     );
     let frame = unsafe { &*out };
-    assert_eq!(frame.window_start as usize, n);
-    assert_eq!(frame.highlight as usize, n);
+    assert_eq!(frame.window_start as usize, n - 1);
+    assert_eq!(frame.highlight as usize, n - 1);
     assert_eq!(frame.candidate_count, 1);
     let candidate = unsafe { &*frame.candidates_ptr };
     let text =
         unsafe { core::slice::from_raw_parts(candidate.text.ptr, candidate.text.len as usize) };
     assert_eq!(text, baseline[n - 1].as_bytes());
 
-    // slice 走同一展示表：total = N+1，末槽文本等于原 L1 最后一条。
+    // slice 走同一展示表：total = N，末槽文本等于原 L1 最后一条。
     let generation = host.inner().generation;
     let mut slice_out: *const LxSliceResult = ptr::null();
     let slice_req = LxSliceRequest {
         size: size_of::<LxSliceRequest>() as u32,
         version: crate::abi::LX_ABI_VERSION,
         expected_generation: generation,
-        start: n as u32,
+        start: (n - 1) as u32,
         limit: 1,
         flags: 0,
         reserved0: 0,
@@ -2877,14 +2815,14 @@ fn l2_token_projection_tail_is_addressable_via_real_abi() {
         LxStatus::Ok
     );
     let slice = unsafe { &*slice_out };
-    assert_eq!(slice.total as usize, n + 1);
-    assert_eq!(slice.actual_start as usize, n);
+    assert_eq!(slice.total as usize, n);
+    assert_eq!(slice.actual_start as usize, n - 1);
     assert_eq!(slice.count, 1);
     let item = unsafe { &*slice.items };
     let text = unsafe { core::slice::from_raw_parts(item.text.ptr, item.text.len as usize) };
     assert_eq!(text, baseline[n - 1].as_bytes());
 
-    // N+1 越界：拒绝且 window_start / highlight / generation / 投影全部不变。
+    // N 越界：拒绝且 window_start / highlight / generation / 投影全部不变。
     let before = {
         let inner = host.inner();
         (
@@ -2900,8 +2838,8 @@ fn l2_token_projection_tail_is_addressable_via_real_abi() {
     };
     let bad = LxViewRequest {
         expected_generation: generation,
-        start: (n + 1) as u32,
-        highlight: (n + 1) as u32,
+        start: (n) as u32,
+        highlight: (n) as u32,
         ..view
     };
     let mut bad_out: *const LxFrame = ptr::null();
@@ -2930,7 +2868,7 @@ fn l2_token_projection_tail_is_addressable_via_real_abi() {
     // 不改变 Engine 自身下标空间）。
     let expected_commit = {
         let crate::host::l2_promotion::SlotTarget::L1 { base_index } = last_target else {
-            panic!("tail slot of an L2-token projection must be an L1 slot");
+            panic!("tail slot of a marker projection must be an L1 slot");
         };
         let inner = host.inner();
         let all = inner.engine.candidates(0, usize::MAX);
@@ -3016,16 +2954,17 @@ fn l1_target_projection_total_stays_baseline_and_rejects_start_n() {
 fn installed_projection_survives_a_different_first_row_count_report() {
     use crate::abi::*;
     let host = Host::new();
-    kick_promotion(&host, L2_ONLY_WORD);
+    let target = second_l1_text(&host);
+    kick_promotion(&host, &target);
     apply_pending(&host);
     let inner = host.inner();
     let generation = inner.generation;
     let total = inner.display_total().unwrap();
     let before = inner.l2_promotion_snapshot(generation).unwrap();
-    assert!(before.slots[0].ai_promoted);
+    assert!(before.slots[1].ai_promoted);
     assert!(matches!(
-        before.slots[0].target,
-        crate::host::l2_promotion::SlotTarget::L2Token { .. }
+        before.slots[1].target,
+        crate::host::l2_promotion::SlotTarget::L1 { base_index: 1 }
     ));
     let stable_ids: Vec<u64> = before.slots.iter().map(|slot| slot.stable_id).collect();
 
@@ -3079,13 +3018,13 @@ fn installed_projection_survives_a_different_first_row_count_report() {
         stable_ids,
         "稳定 id 表不得因首行度量变化而重建"
     );
-    assert!(after.slots[0].ai_promoted);
+    assert!(after.slots[1].ai_promoted);
     assert!(matches!(
-        after.slots[0].target,
-        crate::host::l2_promotion::SlotTarget::L2Token { .. }
+        after.slots[1].target,
+        crate::host::l2_promotion::SlotTarget::L1 { base_index: 1 }
     ));
 
-    // promoted 首词仍可经统一投影选择上屏。
+    // 原位星标词仍可经统一投影选择上屏。
     let mut out: *const LxFrame = ptr::null();
     assert_eq!(
         unsafe {
@@ -3102,7 +3041,7 @@ fn installed_projection_survives_a_different_first_row_count_report() {
     let frame = unsafe { &*out };
     let commit =
         unsafe { core::slice::from_raw_parts(frame.commit.ptr, frame.commit.len as usize) };
-    assert_eq!(commit, L2_ONLY_WORD.as_bytes());
+    assert_eq!(commit, target.as_bytes());
 }
 
 #[test]
@@ -3157,7 +3096,7 @@ fn selecting_an_l1_slot_commits_through_the_normal_path() {
     let inner = host.inner();
     let generation = inner.generation;
     let revision = inner.l2_projection.as_ref().unwrap().display_revision;
-    let slot = inner.l2_projection.as_ref().unwrap().slots[0];
+    let slot = inner.l2_projection.as_ref().unwrap().slots[1];
     assert!(slot.ai_promoted);
     assert!(
         inner
@@ -3182,53 +3121,30 @@ fn selecting_an_l1_slot_commits_through_the_normal_path() {
 }
 
 #[test]
-fn selecting_a_promoted_l2_token_commits_without_learning() {
+fn selecting_a_supplement_consumes_its_token_once() {
     let host = Host::new();
     kick_promotion(&host, L2_ONLY_WORD);
-    apply_pending(&host);
     let inner = host.inner();
-    let generation = inner.generation;
-    let revision = inner.l2_projection.as_ref().unwrap().display_revision;
-    let slot = inner
-        .l2_projection
-        .as_ref()
-        .unwrap()
-        .slots
-        .iter()
-        .find(|slot| slot.target.is_token_slot())
-        .copied()
-        .expect("promoted token slot");
-    assert!(slot.ai_promoted);
-    assert!(
-        inner
-            .select_projection_target_with_intent(
-                generation,
-                revision,
-                slot.stable_id,
-                engine::SelectionIntent::Passive
-            )
-            .is_ok()
-    );
+    let token = inner.overlay_token_ids()[0];
+    assert!(!inner.promotion_pending());
+    inner
+        .select_l2_candidate_with_intent(token, inner.generation, engine::SelectionIntent::Explicit)
+        .unwrap();
     assert_eq!(inner.engine.last_commit().unwrap().text, L2_ONLY_WORD);
-    // Engine 侧 token 一次性消费：投影已清，重复选择失败。
-    assert!(inner.l2_projection.is_none());
     assert_eq!(
-        inner
-            .select_projection_target_with_intent(
-                inner.generation,
-                revision,
-                slot.stable_id,
-                engine::SelectionIntent::Passive
-            )
-            .err(),
-        Some(LxStatus::StaleResult)
+        inner.select_l2_candidate_with_intent(
+            token,
+            inner.generation,
+            engine::SelectionIntent::Explicit
+        ),
+        Err(LxStatus::StaleResult)
     );
 }
 
 #[test]
 fn timeout_refuses_apply_and_reports_the_reason() {
     let host = Host::new();
-    kick_promotion(&host, L2_ONLY_WORD);
+    kick_promotion(&host, &second_l1_text(&host));
     let inner = host.inner();
     inner.last_event_ms = 10_000;
     if let Some(pending) = inner.l2_pending_promotion.as_mut() {
@@ -3250,7 +3166,7 @@ fn timeout_refuses_apply_and_reports_the_reason() {
 #[test]
 fn legacy_installed_order_conflicts_with_projection_apply() {
     let host = Host::new();
-    kick_promotion(&host, L2_ONLY_WORD);
+    kick_promotion(&host, &second_l1_text(&host));
     let inner = host.inner();
     // legacy mixed/v2 展示排序仍然与 promotion 互斥（不别名、不放宽）。
     inner.display_to_base = Some(vec![0]);
@@ -3269,7 +3185,7 @@ fn legacy_installed_order_conflicts_with_projection_apply() {
 #[test]
 fn input_change_clears_projection_and_opaque_ids() {
     let host = Host::new();
-    kick_promotion(&host, L2_ONLY_WORD);
+    kick_promotion(&host, &second_l1_text(&host));
     apply_pending(&host);
     let inner = host.inner();
     let revision = inner.l2_projection.as_ref().unwrap().display_revision;
@@ -3299,7 +3215,7 @@ fn input_change_clears_projection_and_opaque_ids() {
 #[test]
 fn first_row_report_after_apply_is_idempotent() {
     let host = Host::new();
-    kick_promotion(&host, L2_ONLY_WORD);
+    kick_promotion(&host, &second_l1_text(&host));
     apply_pending(&host);
     let inner = host.inner();
     let generation = inner.generation;
@@ -3324,7 +3240,7 @@ fn first_row_report_after_apply_is_idempotent() {
 #[test]
 fn readiness_reports_pending_then_installed() {
     let host = Host::new();
-    kick_promotion(&host, L2_ONLY_WORD);
+    kick_promotion(&host, &second_l1_text(&host));
     let inner = host.inner();
     let generation = inner.generation;
     let pending = inner.l2_promotion_readiness(generation).unwrap();
@@ -3335,7 +3251,7 @@ fn readiness_reports_pending_then_installed() {
     assert_eq!(pending.rejection, 0, "可应用的 pending 不带拒绝原因");
     assert_eq!(pending.display_revision, pending_ids(&host).0);
     assert_eq!(pending.stable_id, pending_ids(&host).1);
-    assert!(pending.target.is_some_and(|t| t.is_token_slot()));
+    assert!(pending.target.is_some_and(|t| t.is_l1(1)));
     apply_pending(&host);
     let installed = host.inner().l2_promotion_readiness(generation).unwrap();
     assert_ne!(
@@ -3349,25 +3265,25 @@ fn readiness_reports_pending_then_installed() {
 #[test]
 fn space_and_digit_selection_use_the_same_table() {
     let host = Host::new();
-    kick_promotion(&host, L2_ONLY_WORD);
+    kick_promotion(&host, &second_l1_text(&host));
     apply_pending(&host);
     let inner = host.inner();
-    // Space：首槽 = AI 确认的 L2 token，必须走统一表映射（不能假设 base 0）。
+    let expected = baseline_texts(&host)[0].clone();
     let target = inner.selection_target(0).unwrap();
-    assert!(target.is_token_slot());
+    assert!(target.is_l1(0));
     assert!(
         inner
             .commit_target_with_intent(target, engine::SelectionIntent::Passive)
             .is_ok()
     );
-    assert_eq!(inner.engine.last_commit().unwrap().text, L2_ONLY_WORD);
+    assert_eq!(inner.engine.last_commit().unwrap().text, expected);
     assert!(inner.l2_projection.is_none());
 }
 
 #[test]
 fn digit_selection_uses_the_same_table() {
     let host = Host::new();
-    kick_promotion(&host, L2_ONLY_WORD);
+    kick_promotion(&host, &second_l1_text(&host));
     apply_pending(&host);
     let inner = host.inner();
     let second = inner.l2_projection.as_ref().unwrap().slots[1];
@@ -3390,7 +3306,7 @@ fn digit_selection_uses_the_same_table() {
 #[test]
 fn enter_under_a_projection_stays_raw() {
     let host = Host::new();
-    kick_promotion(&host, L2_ONLY_WORD);
+    kick_promotion(&host, &second_l1_text(&host));
     apply_pending(&host);
     let inner = host.inner();
     let _ = inner.handle_key(engine::KeyEvent::Enter, false);
@@ -4097,18 +4013,26 @@ fn mixed_l1_tool_l2_selection_matches_visible_frame() {
             vec![test_rule(anchor, L2_ONLY_WORD)],
         );
         assert_eq!(host.deliver(&result).0, LxStatus::Ok);
-        apply_pending(&host);
         let inner = host.inner();
+        assert!(!inner.promotion_pending());
+        if choose == "l2" {
+            let token = inner.overlay_token_ids()[0];
+            inner
+                .select_l2_candidate_with_intent(
+                    token,
+                    inner.generation,
+                    engine::SelectionIntent::Explicit,
+                )
+                .unwrap();
+            assert_eq!(inner.engine.last_commit().unwrap().text, L2_ONLY_WORD);
+            continue;
+        }
         let total = inner.display_total().unwrap();
         let all = inner.display_window(0, total).unwrap();
         let index = match choose {
             "tool" => all
                 .iter()
                 .position(|c| matches!(c.kind, engine::CandidateKind::Utility { .. }))
-                .unwrap(),
-            "l2" => all
-                .iter()
-                .position(|c| inner.engine.resolve(&c.text) == L2_ONLY_WORD)
                 .unwrap(),
             _ => all
                 .iter()

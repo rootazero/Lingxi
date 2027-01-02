@@ -75,7 +75,7 @@ public:
     const fcitx::Configuration *getConfig() const override;
     void setConfig(const fcitx::RawConfig &raw) override;
 
-    void selectCandidate(fcitx::InputContext *ic, uint32_t index);
+    void selectCandidate(fcitx::InputContext *ic, uint64_t publication, uint32_t index);
 
 private:
     enum class Voice { Idle, Loading, Listening, Finishing };
@@ -128,6 +128,7 @@ private:
     DictionaryCommand dictionaryCommand_;
     std::string dictionaryLine_; // the last one the command printed
     Composition composition_;
+    uint64_t publication_ = 0;
     // The input context showing composition_, redrawn when the configuration changes under it.
     fcitx::TrackableObjectReference<fcitx::InputContext> compositionTarget_;
     std::unique_ptr<fcitx::EventSourceTime> persistTimer_;

@@ -56,6 +56,8 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     }
     private var rankWake: IOSAIIdentity?
     private var lookupToken: UUID?
+    public private(set) var visibleSupplementLimit = 0
+    public private(set) var manualSupplements = false
     public private(set) var lookupMessage: String? {
         didSet { if oldValue != lookupMessage { publicationDidChange?() } }
     }
@@ -77,7 +79,13 @@ public enum IOSAIKeyboardInvalidation: Sendable {
                 }
                 lookupToken = work?.token
                 lookupMessage = lookupToken == nil ? "当前无法补查" : "正在补查"
-            case 3: lookupMessage = nil
+            case 3:
+                let count = publication?.tokenIDs.count ?? 0
+                let reveal = count > 0 && !manualSupplements
+                manualSupplements = count > 0
+                visibleSupplementLimit = count
+                lookupMessage = nil
+                if reveal { publicationDidChange?() }
             default: lookupMessage = "当前无法补查"
             }
         } catch let error as IOSAICoordinatorError {
@@ -253,9 +261,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         replaceWakes([])
         clearLookup()
         frame = selected
-        // A successful native commit must still reach receive(), even if AI cleanup fails afterwards.
-        do { try send(kind: 19, id: lifecycleIdentity(selected), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(3))) }
-        catch { fail(error) }
+        if selected.selectionToken == 0 { invalidateSelectionContext(selected) }
         return selected
     }
 
@@ -271,9 +277,19 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         clearWork(); clearPublication(); replaceWakes([])
         clearLookup()
         frame = selected
+        if selected.selectionToken == 0 { invalidateSelectionContext(selected) }
+        return selected
+    }
+
+    /// Context invalidation revokes a pending native receipt. Send it only after the proxy write settles.
+    public func didApplySelection(_ selected: IOSFrame) {
+        guard selected.selectionToken != 0, active, frame?.generation == selected.generation else { return }
+        invalidateSelectionContext(selected)
+    }
+
+    private func invalidateSelectionContext(_ selected: IOSFrame) {
         do { try send(kind: 19, id: lifecycleIdentity(selected), payload: IOSAIKeyboardWire.v1(IOSAIKeyboardWire.u32(3))) }
         catch { fail(error) }
-        return selected
     }
 
     /// Call BEFORE destroying the shared handle. This never persists or destroys it.
@@ -340,6 +356,10 @@ public enum IOSAIKeyboardInvalidation: Sendable {
                 let overlay: AIL2ValidatedOverlay
                 do { overlay = try AIL2WireCodec.decodeOverlay(effect.payload) } catch { throw .wire }
                 guard admitted(), overlay.frameGeneration == frame?.generation else { clearPublication(); continue }
+                manualSupplements = lookupToken != nil
+                visibleSupplementLimit = AIL2ValidatedOverlay.supplementLimit(
+                    l1Count: overlay.appendIndex, firstRowCount: measurement?.count ?? 0,
+                    pageSize: configuration.pageSize, manual: manualSupplements)
                 publication = overlay
                 if let native = engine as? any IOSRustPromotionEngine {
                     do {
@@ -470,6 +490,8 @@ public enum IOSAIKeyboardInvalidation: Sendable {
         promotionFrame = nil
         guard publication != nil else { return }
         publication = nil
+        manualSupplements = false
+        visibleSupplementLimit = 0
         publicationDidChange?()
     }
     private func replaceWakes(_ wakes: [IOSAIPendingWake]) {

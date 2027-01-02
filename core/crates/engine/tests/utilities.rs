@@ -39,6 +39,76 @@ fn date_time_aliases_are_exact_and_keep_l1_first_contract() {
 }
 
 #[test]
+fn host_clock_only_republishes_changed_inline_candidates() {
+    let mut engine = engine::Engine::new(
+        engine::Base::from_dictionary(engine::testkit::user_dictionary(&[("你", "ni")])),
+        engine::EngineConfig::new(engine::InputScheme::QuanPin),
+    );
+    let mut session = UtilitySession::new();
+    let context = UtilityContext {
+        now_ms: 1,
+        target_token: 7,
+        secure: false,
+    };
+    session.process(
+        &mut engine,
+        UtilityEvent::Configure(UtilityConfig {
+            dates_enabled: true,
+            v_shortcuts_enabled: false,
+        }),
+        context,
+    );
+    for ch in b"ni" {
+        engine.handle(engine::KeyEvent::Char(*ch));
+    }
+    session.finish_input(&mut engine, context);
+    let before = engine.frame().candidates;
+    assert!(!before.is_empty());
+    assert_eq!(
+        session.process_host_clock(&mut engine, &snapshot(), context),
+        Some(false)
+    );
+    assert_eq!(engine.frame().candidates, before);
+    for other in [
+        UtilityContext {
+            target_token: 8,
+            ..context
+        },
+        UtilityContext {
+            secure: true,
+            ..context
+        },
+    ] {
+        assert_eq!(
+            session.process_host_clock(&mut engine, &snapshot(), other),
+            None
+        );
+    }
+    engine.handle(engine::KeyEvent::Escape);
+    for ch in b"sj" {
+        engine.handle(engine::KeyEvent::Char(*ch));
+    }
+    session.finish_input(&mut engine, context);
+    let mut changed = snapshot();
+    changed.second += 1;
+    assert_eq!(
+        session.process_host_clock(&mut engine, &changed, context),
+        Some(true)
+    );
+    assert_eq!(
+        session.process_host_clock(&mut engine, &changed, context),
+        Some(false)
+    );
+    let visible = engine.frame().candidates;
+    session.freeze_inline();
+    assert_eq!(
+        session.process_host_clock(&mut engine, &snapshot(), context),
+        Some(false)
+    );
+    assert_eq!(engine.frame().candidates, visible);
+}
+
+#[test]
 fn date_token_freezes_across_snapshot_changes_and_rejects_stale_targets() {
     let mut engine = engine::Engine::new(
         engine::Base::from_dictionary(engine::testkit::user_dictionary(&[("你", "ni")])),

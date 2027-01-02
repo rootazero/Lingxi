@@ -204,7 +204,8 @@ import LingxiIOSShared
             if case .l2Token(let id) = slot.target { return id }
             return nil
         } ?? []
-        let supplements = zip(overlay.candidates, overlay.tokenIDs).filter { !projectedTokens.contains($0.1) }.map { candidate, token in
+        let supplements = zip(overlay.candidates, overlay.tokenIDs)
+            .filter { !projectedTokens.contains($0.1) }.prefix(owner.visibleSupplementLimit).map { candidate, token in
             IOSCandidatePresentation(text: candidate.text, target: .l2(tokenID: token, generation: overlay.frameGeneration), isAI: true)
         }
         if let projection = owner.promotion, let nativeFrame = owner.promotionFrame {
@@ -217,10 +218,7 @@ import LingxiIOSShared
             }
             return projected + supplements
         }
-        let prefix = overlay.l1Prefix.compactMap { index in frame.candidates.first { $0.absoluteIndex == index } }
-        var items = prefix.map(IOSCandidatePresentation.init)
-        let position = prefix.prefix { $0.absoluteIndex < overlay.appendIndex }.count
-        items.insert(contentsOf: supplements, at: position)
-        return items
+        // The provider observes a bounded prefix. Only the native frame owns page membership.
+        return frame.candidates.map(IOSCandidatePresentation.init) + supplements
     }
 }

@@ -24,6 +24,7 @@ final class UIKitProxyHost: NSObject, UITextDocumentProxy {
     }
     var returnKeyType: UIReturnKeyType = .default
     var enablesReturnKeyAutomatically = false
+    var dropsInsertions = false
     var hideContext = false
     var hideBeforeContext = false
     var hideAfterContext = false
@@ -41,7 +42,11 @@ final class UIKitProxyHost: NSObject, UITextDocumentProxy {
               let range = textView.textRange(from: selection.end, to: textView.endOfDocument) else { return nil }
         return textView.text(in: range)
     }
-    func insertText(_ text: String) { textView.insertText(text); writes.append("insert"); onWrite?() }
+    func insertText(_ text: String) {
+        if !dropsInsertions { textView.insertText(text) }
+        writes.append("insert")
+        onWrite?()
+    }
     func deleteBackward() { textView.deleteBackward(); writes.append("delete"); onWrite?() }
     func setMarkedText(_ text: String, selectedRange: NSRange) {
         textView.setMarkedText(text, selectedRange: selectedRange)
@@ -63,6 +68,12 @@ final class UIKitProxyHost: NSObject, UITextDocumentProxy {
 @MainActor
 final class ScriptedEngine: IOSRustEngine {
     var frames: [IOSFrame] = []
+    var confirmations: [(UInt64, Bool)] = []
+    var confirmationFailure: IOSHostError?
+    func finishSelection(token: UInt64, accepted: Bool) throws(IOSHostError) {
+        confirmations.append((token, accepted))
+        if let confirmationFailure { throw confirmationFailure }
+    }
     var maintenanceFrame: IOSFrame?
     var failure: IOSHostError?
     private(set) var events: [IOSInputEvent] = []
@@ -124,7 +135,7 @@ func testFrame(_ generation: UInt64, sessionID: UInt64 = 0, pending: String = ""
     return IOSFrame(generation: generation, sessionID: sessionID, preedit: segments,
         candidates: indices.map { IOSCandidate(text: "你", keySpan: 2, kind: .word, source: .static, flags: 0,
             identity: IOSCandidateIdentity(sessionID: sessionID, generation: generation, absoluteIndex: $0)) },
-        windowStart: windowStart, highlight: highlight, displayPinyin: display, commit: commit,
+        windowStart: windowStart, highlight: highlight, displayPinyin: display, commit: commit, selectionToken: commit == nil ? 0 : generation,
         hasMore: false, truncated: false, persistHint: hint, error: error)
 }
 

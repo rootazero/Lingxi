@@ -154,7 +154,7 @@ fn eviction_subtracts_current_mass() {
 }
 
 #[test]
-fn dated_expression_capacity_evicts_cold_mass() {
+fn dated_expression_capacity_evicts_earliest_unpromoted() {
     let c = config();
     let alphabet: Vec<char> = "甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥天地玄黄宇宙洪荒日月盈昃辰宿列张寒来暑往秋收冬藏闰余成岁律吕调阳云腾致雨露结为霜金生丽水玉出昆冈"
         .chars()
@@ -252,7 +252,7 @@ fn legacy_loaded_expressions_anchor_without_tick_decay() {
     assert_eq!(tables.personal_expressions(&reading)[0].text, "甲乙");
 }
 #[test]
-fn expression_heat_shares_half_life() {
+fn expression_heat_shares_half_life_without_reordering() {
     let c = config();
     let mut t = Tables::default();
     t.set_day(0, c.heat_half_life);
@@ -261,11 +261,15 @@ fn expression_heat_shares_half_life() {
     t.set_day(30, c.heat_half_life);
     t.apply(&expression_commit(confirmed("丙丁", "jia yi")), &c);
     let day30 = t.personal_expressions(&syl("jia yi"));
-    assert_eq!(day30[0].text, "丙丁");
+    assert_eq!(day30[0].text, "甲乙");
+    assert_eq!(day30[1].text, "丙丁");
     t.set_day(60, c.heat_half_life);
     t.apply(&expression_commit(confirmed("戊己", "jia yi")), &c);
     let day60 = t.personal_expressions(&syl("jia yi"));
-    assert_eq!(day60[0].text, "戊己");
+    assert_eq!(day60[0].text, "甲乙");
+    assert_eq!(day60[2].text, "戊己");
+    let masses: Vec<_> = t.expressions.dated_rows().map(|row| row.mass).collect();
+    assert_eq!(masses, [0.5, 0.5, 1.0]);
     assert!(day60.iter().any(|row| row.text == "甲乙"));
     assert_eq!(
         day60

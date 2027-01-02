@@ -51,6 +51,17 @@ impl Fixture {
     }
 
     fn with_config(config: DesktopConfig) -> Self {
+        Self::with_base(config, None)
+    }
+
+    fn expression_fixture() -> Self {
+        // Keep 我爱我爱 outside the static sentence beam, as in engine::testkit::EXPRESSION_RECALL_TSV.
+        Self::with_base(DesktopConfig::default(), Some(
+            "我爱\two ai\t5000\n我碍我爱\two ai wo ai\t10000\n我艾我爱\two ai wo ai\t10000\n我矮我爱\two ai wo ai\t10000\n我唉我爱\two ai wo ai\t10000\n",
+        ))
+    }
+
+    fn with_base(config: DesktopConfig, base: Option<&str>) -> Self {
         let guard = REAL_ENGINE
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -60,10 +71,14 @@ impl Fixture {
             NEXT_DIR.fetch_add(1, Ordering::Relaxed)
         )));
         fs::create_dir_all(&*root).unwrap();
-        let resources = ResourcePaths::resolve_development(
+        let mut resources = ResourcePaths::resolve_development(
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
         )
         .unwrap();
+        if let Some(base) = base {
+            resources.base = root.join("expression-base.lx");
+            dict::Dictionary::parse_tsv(base).unwrap().save(&resources.base, 1).unwrap();
+        }
         let host = WindowsHost::create(
             config,
             HostPaths {
@@ -863,7 +878,7 @@ fn correction_with_edits(
 
 #[test]
 fn canonical_native_outputs_recall_a_real_expression_and_persist_selected_body() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::expression_fixture();
     let host = &mut fixture.host;
     let mut formal = type_keys(host, "woaiwoai");
     loop {
@@ -1255,7 +1270,7 @@ fn actual_english_and_emoji_candidates_are_ineligible() {
 
 #[test]
 fn pending_source_and_catalog_adoption_use_origin_epoch_before_replacement() {
-    let mut fixture = Fixture::new();
+    let mut fixture = Fixture::expression_fixture();
     let resources =
         ResourcePaths::resolve_development(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
             .unwrap();

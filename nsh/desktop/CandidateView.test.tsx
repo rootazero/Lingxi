@@ -45,6 +45,9 @@ test("tail expansion stays local and resets only for a new generation", async ()
   await app.press("缩窄候选宽度");
   await app.setColorScheme("dark");
   expect(app.shows("收起候选")).toBe(true);
+  await app.press("重新绑定当前候选");
+  expect(app.shows("收起候选")).toBe(true);
+  expect(app.texts()).toContain("妮好");
   await app.press("更新候选代次");
   expect(app.shows("展开更多候选")).toBe(true);
   app.dispose();
@@ -60,7 +63,7 @@ test("candidate actions preserve absolute indices and AI token ownership", async
   await page.press("候选 1 你好");
   expect(page.host.posts().filter(post => post.name === "applySettings").map(post => post.data)).toEqual([{ index: 5 }]);
   page.dispose();
-  const app = await candidateApp({ aiTexts: ["问候", "👋"] });
+  const app = await candidateApp({ manual: true, aiTexts: ["问候", "👋"] });
   await app.press("AI 候选 问候");
   expect(app.host.posts().filter(post => post.name === "configureAi").map(post => post.data)).toEqual([{ token: "ai-0", generation: 1 }]);
   expect(app.host.posts().filter(post => post.name === "applySettings")).toEqual([]);
@@ -71,7 +74,7 @@ test("candidate actions preserve absolute indices and AI token ownership", async
 
 test("late supplements and window resize preserve first-row L1 and only select current tokens", async () => {
   const texts = Array.from({ length: 8 }, (_, index) => `候选${index}词语`);
-  const app = await candidateApp({ width: 280, texts, aiTexts: ["补充甲", "补充乙"], deferAi: true });
+  const app = await candidateApp({ width: 280, texts, manual: true, aiTexts: ["补充甲", "补充乙"], deferAi: true });
   const firstRow = texts.map((word, index) => `候选 ${index + 1} ${word}`).filter(label => app.shows(label));
   expect(firstRow.length).toBeGreaterThan(1);
   const baseline = app.host.posts().filter(post => post.name === "persist").at(-1)?.data;
@@ -96,7 +99,7 @@ test("late supplements and window resize preserve first-row L1 and only select c
 
 test("vertical supplements follow every original", async () => {
   const texts = Array.from({ length: 8 }, (_, index) => `原词${index}`);
-  const app = await candidateApp({ width: 280, vertical: true, texts, aiTexts: ["补充甲", "补充乙"] });
+  const app = await candidateApp({ width: 280, vertical: true, texts, manual: true, aiTexts: ["补充甲", "补充乙"] });
   expect(app.texts().filter(text => texts.includes(text) || text.startsWith("补充"))).toEqual([...texts, "补充甲", "补充乙"]);
   app.dispose();
 });
@@ -108,12 +111,12 @@ test("two long supplements stay visible without taking any L1 slots", async () =
   const before = baseline.host.posts().filter(post => post.name === "persist").map(post => post.data);
   baseline.dispose();
   for (const count of [0, 1, 2]) {
-    const app = await candidateApp({ width: 280, texts, aiTexts: aiTexts.slice(0, count), aiPromoted: true });
+    const app = await candidateApp({ width: 280, texts, manual: true, aiTexts: aiTexts.slice(0, count), markedIndices: [1] });
     expect(app.host.posts().filter(post => post.name === "persist").map(post => post.data)).toEqual(before);
     for (const text of aiTexts.slice(0, count)) expect(app.shows(`AI 候选 ${text}`)).toBe(true);
     await app.press("展开更多候选");
     const originals = app.texts().filter(text => texts.some(original => text === original || text === `✦ ${original}`));
-    expect(originals).toEqual(texts.map((text, i) => i === 0 ? `✦ ${text}` : text));
+    expect(originals).toEqual(texts.map((text, i) => i === 1 ? `✦ ${text}` : text));
     await app.press("设置过期 AI");
     expect(app.host.posts().filter(post => post.name === "persist").map(post => post.data)).toEqual(before);
     app.dispose();
@@ -129,4 +132,16 @@ test("mounted candidate theme changes without losing expansion", async () => {
   expect(app.viewStyle("candidate-surface")?.backgroundColor).toBe("#242424ff");
   expect(app.shows("收起候选")).toBe(true);
   app.dispose();
+});
+
+test("a full page holds new AI words for lookup and marks only the original index", async () => {
+  const full = await candidateApp({ aiTexts: ["补充"], markedIndices: [1], manual: false });
+  expect(full.shows("AI 候选 补充")).toBe(false);
+  expect(full.shows("AI 推荐 · 候选 2 你号")).toBe(true);
+  expect(full.shows("AI 推荐 · 候选 1 你好")).toBe(false);
+  full.dispose();
+  const empty = await candidateApp({ texts: [], hasMore: false, aiTexts: ["补充"], manual: false });
+  await empty.press("AI 候选 补充");
+  expect(empty.host.posts().some(post => post.name === "configureAi")).toBe(true);
+  empty.dispose();
 });

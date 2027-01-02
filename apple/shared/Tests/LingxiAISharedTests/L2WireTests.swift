@@ -10,6 +10,17 @@ struct L2WireTests {
         24, 23, 22, 21, 20, 19, 18, 17
     ]
 
+    @Test func fullNumberedPageReservesSupplementsForManualLookup() {
+        func limit(_ count: UInt32, row: UInt32, manual: Bool = false) -> Int {
+            AIL2ValidatedOverlay.supplementLimit(l1Count: count, firstRowCount: row, pageSize: 5, manual: manual)
+        }
+        #expect(limit(5, row: 5) == 0)
+        #expect(limit(5, row: 5, manual: true) == 2)
+        #expect(limit(4, row: 4) == 1)
+        #expect(limit(4, row: 3) == 0)
+        #expect(limit(0, row: 0) == 2)
+    }
+
     @Test func schemaAndEnvelopeTagsRemainCompatible() {
         #expect(AIL2WireTag.schema == 4)
         #expect(AIL2WireTag.effectRequest == 27)

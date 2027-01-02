@@ -1,6 +1,6 @@
 //! New preview -> host atomic receipt -> confirm path; legacy Track A remains unchanged.
 use super::Engine;
-use crate::commit::{candidate_segments, confirmed_expression, joined_word};
+use crate::commit::{ExpressionReading, candidate_segments, confirmed_expression};
 use crate::commit_preview::*;
 use crate::l2_token::issue_id;
 use crate::{Commit, CommittedSegment, LastWord, SegmentSource};
@@ -17,6 +17,15 @@ use std::sync::{
 impl Engine {
     /// Host preflight adapter, not a platform call. Changing target invalidates prior previews.
     pub fn set_commit_target(&mut self, document: DocumentAnchor, cursor: CursorAnchor) {
+        if self
+            .ai_commits
+            .target
+            .as_ref()
+            .is_some_and(|(old, _)| old.document_id != document.document_id)
+        {
+            self.composition.invalidate_segment_learning();
+            self.clear_expression_memory();
+        }
         let next = Some((document, cursor));
         if self.ai_commits.target != next {
             self.advance_revision();
@@ -57,10 +66,10 @@ impl Engine {
             return None;
         }
         let candidate = self
-            .candidate_list()
+            .candidate_list(usize::try_from(index).ok()?, 1)
             .1
             .into_iter()
-            .nth(usize::try_from(index).ok()?)?;
+            .next()?;
         let stamp = self.l2_registration_stamp();
         let text = self.resolve(&candidate.text).to_owned();
         let mut binding = stamp.engine_instance.to_le_bytes().to_vec();
@@ -121,10 +130,10 @@ impl Engine {
         if self.l1_candidate_identity(index).as_ref() != Some(&identity) {
             return Err(CommitPreviewError::StaleComposition);
         }
-        let (sentences, candidates) = self.candidate_list();
+        let (sentences, candidates) = self.candidate_list(index as usize, 1);
         let candidate = candidates
             .into_iter()
-            .nth(index as usize)
+            .next()
             .ok_or(CommitPreviewError::NoDefaultCandidate)?;
         if usize::from(candidate.key_span) < self.keys().len() {
             return Err(CommitPreviewError::NoDefaultCandidate);
@@ -290,36 +299,31 @@ impl Engine {
                 .map_err(|_| CommitError::Stale)?;
         }
         let source = prepared.source;
-        let learner_event =
-            if source == CommitSource::Association || !self.learning || self.learner.is_none() {
-                None
-            } else {
-                Some(Commit {
-                    segments: prepared.segments.clone(),
-                    context: self.last_commit.as_ref().map(|w| w.text.clone()),
-                    joined: joined_word(&prepared.segments, &self.lexicon()),
-                    confirmed: confirmed_expression(&prepared.segments),
-                })
-            };
-        let normalized_only = prepared.token.is_some_and(|id| {
-            self.ai_commits
+        let reading = if let Some(id) = prepared.token {
+            let entry = self
+                .ai_commits
                 .entries
                 .iter()
                 .find(|entry| entry.id == id)
-                .is_some_and(|entry| {
-                    !matches!(
-                        entry.candidate.proof_kind,
-                        format::ai_contract::ProofKind::Exact
-                            | format::ai_contract::ProofKind::DeterministicNormalized
-                    )
-                })
-        });
-        let active = prepared
-            .segments
-            .get(self.composition.segments.len()..)
-            .and_then(|segments| {
-                self.prepare_active_selection(intent, segments, self.keys().len(), normalized_only)
-            });
+                .ok_or(CommitError::Stale)?;
+            self.l2_expression_reading(entry)
+        } else {
+            ExpressionReading::Exact
+        };
+        let learner_event = if source == CommitSource::Association
+            || !self.learning
+            || !self.composition.can_learn_segments()
+            || self.learner.is_none()
+        {
+            None
+        } else {
+            Some(Commit {
+                segments: prepared.segments.clone(),
+                context: self.last_commit.as_ref().map(|w| w.text.clone()),
+                joined: reading.joined_word(&prepared.segments, &self.lexicon()),
+                confirmed: confirmed_expression(&prepared.segments),
+            })
+        };
         // The only irreversible Engine-side boundary: all fallible validation is above.
         // Cloned previews share this right; failed host writes/receipts do not consume it.
         prepared
@@ -337,7 +341,7 @@ impl Engine {
             self.last_commit = prepared.last;
             self.settle();
         } else {
-            self.finish_commit_gated(prepared.segments, prepared.last, true, active);
+            self.finish_commit_gated(prepared.segments, prepared.last, true, intent, reading);
         }
         self.ai_commits.entries.clear();
         self.ai_commits.associations.clear();

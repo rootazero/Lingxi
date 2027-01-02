@@ -52,6 +52,8 @@ after_includes = """
 [export]
 # AI 附加 ABI 仅进 B 头；include 不会阻止 cbindgen 收集公开函数和常量。
 exclude = [
+    # Local decode wire limits and result kind are private to Track B.
+    "LOCAL_DECODE_RESULT_KIND", "LOCAL_DECODE_WIRE_BYTES", "LOCAL_DECODE_ITEM_MIN_BYTES",
     "LxAiInput", "LX_AI_INPUT_VERSION", "LX_AI_INPUT_KEY_INPUT", "LX_AI_INPUT_DELETE", "lx_host_ai_process_input",
     "LxAiIdentity", "LxAiEvent", "LxAiResult", "LxAiEffect", "LxAiBatch",
     "LxVoiceHost", "LxVoiceEnvelope", "LX_VOICE_API_VERSION", "LX_VOICE_MAX_PAYLOAD_BYTES",
@@ -59,7 +61,7 @@ exclude = [
     "lx_voice_process", "lx_voice_deliver",
     "LX_AI_L2_UNAVAILABLE", "LX_AI_L2_DISPATCHED", "LX_AI_L2_IN_FLIGHT", "LX_AI_L2_DISPLAYED", "lx_host_ai_manual_l2",
     "lx_host_ai_process", "lx_host_ai_deliver", "lx_host_ai_snapshot",
-    "lx_host_select_candidate_v2", "lx_host_select_candidate_v2_with_intent",
+    "lx_host_select_candidate_v2", "lx_host_select_candidate_v2_with_intent", "lx_host_select_candidate_v2_deferred",
     "CONFIG_CHANGED_V2", "CANDIDATE_CHANGED_V2", "ORDER_INSTALL_V2", "SELECT_CANDIDATE_V2",
     "RANK_REQUEST_V2", "RANK_PREPARED_V2", "RANK_INSTALLED_V2", "CONTINUATION_REQUEST_V2",
     "RANK_WITH_CORRECTIONS_V2",
@@ -164,6 +166,7 @@ include = [
     "lx_host_create",
     "lx_host_create_with_domain",
     "lx_host_reload_catalog",
+    "lx_host_process_deferred", "lx_host_finish_selection", "lx_host_select_wubi_checked_deferred",
     "lx_host_process", "lx_host_process_with_selection_intent", "lx_host_set_selection_threshold",
     "lx_host_persist",
     "lx_host_maintain",
@@ -181,7 +184,7 @@ include = [
     "lx_host_learning_statistics",
     "lx_host_dictionary_info",
     "lx_host_scheme_info",
-    "lx_host_utilities_v1",]
+    "lx_host_utilities_v1", "lx_host_utilities_v1_deferred",]
 
 # Rust 侧 `LxHost` 在 C 侧取小写下划线名 `lx_host`（与函数命名空间一致）。
 [export.rename]

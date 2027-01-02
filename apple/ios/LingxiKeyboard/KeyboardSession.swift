@@ -180,13 +180,14 @@ final class KeyboardSession {
         } catch { throw .staleCandidate }
         guard selected.generation > frame.generation else { throw .staleCandidate }
         inputPolicy.clear(); selectionNavigated = false
+        defer { coordinator.didApplySelection(selected) }
         do { try receive(selected) } catch { throw .engine(error) }
     }
 
     func willRevokePromotion() {
         guard let projection = aiCoordinator?.promotion, let displayed = aiCoordinator?.promotionFrame else { return }
         let index = Int(displayed.highlight)
-        if !projection.slots.indices.contains(index) || projection.slots[index].aiPromoted {
+        if !projection.slots.indices.contains(index) || projection.slots[index].target.isL2Token {
             selectionNavigated = false
         }
     }
@@ -314,9 +315,16 @@ final class KeyboardSession {
             default: break
             }
             try receive(next)
-        } catch { selectionNavigated = false; throw .engine(error) }
+        } catch {
+            selectionNavigated = false
+            // A failed settlement can leave the document and frame ahead of the AI projection.
+            if self.engine === engine, let frame, frame.generation != previous?.generation, frame.selectionToken != 0 {
+                ai?.observe(event)
+            }
+            throw .engine(error)
+        }
         switch event {
-        case .moveSelection, .movePage:
+        case .moveSelection:
             if frame?.highlight != previous?.highlight || frame?.windowStart != previous?.windowStart {
                 selectionNavigated = true
             }
@@ -484,10 +492,22 @@ final class KeyboardSession {
     }
 
     private func receive(_ next: IOSFrame, writesText: Bool = true, allowsSameGeneration: Bool = false, caret: Int? = nil) throws(IOSHostError) {
-        if let error = next.error { throw .ffi(error) }
+        let selectionHost = engine
+        func finishSelection(accepted: Bool) throws(IOSHostError) {
+            guard next.selectionToken != 0 else { return }
+            guard let selectionHost else { throw .destroyed }
+            try selectionHost.finishSelection(token: next.selectionToken, accepted: accepted)
+        }
+        if let error = next.error {
+            try finishSelection(accepted: false)
+            throw .ffi(error)
+        }
         if let frame {
             guard next.sessionID == frame.sessionID,
-                  next.generation > frame.generation || (allowsSameGeneration && next.generation == frame.generation) else { return }
+                  next.generation > frame.generation || (allowsSameGeneration && next.generation == frame.generation) else {
+                try finishSelection(accepted: false)
+                return
+            }
         }
         // The engine's 48-key limit includes the raw keys behind partial choices.
         if !next.preedit.contains(where: { $0.kind == .committed }) {
@@ -500,16 +520,26 @@ final class KeyboardSession {
             selectedKeyCount = max(0, selectedKeyCount + pendingCount(previous) - pendingCount(next))
         }
         frame = next
-        needsPersist = needsPersist || next.persistHint != 0
-        guard writesText else { return }
+        if next.selectionToken == 0 && next.persistHint != 0 { needsPersist = true }
+        guard writesText else {
+            try finishSelection(accepted: false)
+            return
+        }
+        var accepted = false
         let editing = caret == nil ? nil : editableKeys
         compositionCaret = editing.flatMap { keys in caret.map { min(keys.count, $0) } }
         write {
             if let commit = next.commit, !commit.isEmpty {
                 // insertText operates on selection; unmarkText alone leaves preedit in place.
                 // First replace our whole marked range, even if its selection is partial.
+                let target = observation?.documentID
                 removeOwnedMark()
+                let before = next.selectionToken == 0 ? nil : ContextObservation(proxy)
+                let readable = before != nil && target != nil && proxy.readableDocumentID == target
                 proxy.insertText(commit)
+                if readable, let before, proxy.readableDocumentID == target, selectionHost === engine {
+                    accepted = ContextObservation(proxy).verifiesInsertion(commit, from: before)
+                }
             }
             let marked = editing ?? next.markedText
             if marked.isEmpty {
@@ -519,6 +549,9 @@ final class KeyboardSession {
                 ownsMarkedText = true
             }
         }
+        // The frame and document have already advanced. Never replay the write on a settlement error.
+        try finishSelection(accepted: accepted)
+        if accepted && next.persistHint != 0 { needsPersist = true }
     }
 
     private func removeOwnedMark() {
@@ -555,6 +588,13 @@ private struct ContextObservation {
     }
 
     // Availability is not an edit. Each side supplies independent evidence only when known.
+    func verifiesInsertion(_ text: String, from previous: Self) -> Bool {
+        guard documentID == previous.documentID, let before, let left = previous.before,
+              let after, let right = previous.after, after.utf8.elementsEqual(right.utf8),
+              !before.utf8.elementsEqual(left.utf8), text.count <= Self.contextLimit else { return false }
+        return before.utf8.elementsEqual((left + text).suffix(Self.contextLimit).utf8)
+    }
+
     func provesChange(from previous: Self) -> Bool {
         if documentID != previous.documentID { return true }
         if let before, let oldBefore = previous.before, before != oldBefore { return true }

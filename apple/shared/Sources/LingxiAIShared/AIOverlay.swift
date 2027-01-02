@@ -51,6 +51,13 @@ public struct AIL2ValidatedOverlay: Equatable, Sendable {
     public let frameGeneration: UInt64
     public let associations: [AssociationDisplay]
 
+    public static func supplementLimit(l1Count: UInt32, firstRowCount: UInt32, pageSize: Int, manual: Bool) -> Int {
+        // appendIndex includes every native page. An abbreviated first row is already full.
+        if manual { return 2 }
+        guard firstRowCount == l1Count else { return 0 }
+        return min(2, max(0, pageSize - Int(l1Count)))
+    }
+
     /// A successful view-only host navigation retains tokens/proofs and advances frame ownership.
     /// The native selector still rejects the previous generation and rechecks token authority.
     public func rebindingFrameGeneration(_ generation: UInt64) -> Self {

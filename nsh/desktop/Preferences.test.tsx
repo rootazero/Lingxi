@@ -9,6 +9,7 @@ async function openPreferences(params: Record<string, unknown> = {}) {
     host: {
       params: hostParams,
       handlers: {
+        persist: null,
         applySettings: null,
         reloadConfig: null,
         clearLearningStatistics: null,
@@ -26,6 +27,38 @@ async function openPreferences(params: Record<string, unknown> = {}) {
 function calls(app: Awaited<ReturnType<typeof openPreferences>>, name: string) {
   return app.host.posts().filter((post) => post.name === name);
 }
+
+test("preferences location reports a missing file, then requests the saved file", async () => {
+  const app = await openPreferences({ observeLocations: true });
+  try {
+    await app.press("设置分类：高级");
+    await app.press("打开配置文件");
+    await app.waitFor("无法打开位置：配置文件不存在");
+    await app.press("设置分类：中文输入");
+    await app.press("输入方式：双拼");
+    await app.press("小鹤双拼 · xiaohe");
+    await app.press("应用输入设置");
+    await app.waitFor("输入设置已应用并保存。");
+    await app.press("设置分类：高级");
+    await app.press("打开配置文件");
+    await app.waitFor("已在资源管理器中定位配置文件。");
+    expect(calls(app, "persist").map(p => p.data)).toEqual([{ location: "file" }, { location: "file" }]);
+  } finally {
+    app.dispose();
+  }
+});
+
+test("preferences location requests only the data directory and reports the result", async () => {
+  const app = await openPreferences({ observeLocations: true });
+  try {
+    await app.press("设置分类：高级");
+    await app.press("打开数据目录");
+    await app.waitFor("已打开数据目录。");
+    expect(calls(app, "persist").map(p => p.data)).toEqual([{ location: "directory" }]);
+  } finally {
+    app.dispose();
+  }
+});
 
 test("settings pages expose only existing capabilities", async () => {
   const app = await openPreferences();
@@ -374,13 +407,13 @@ test("general settings show compact choices and one learning label", async () =>
   expect(app.texts()).toContain("每行候选上限");
   expect(app.texts()).toContain("8 个");
   expect(app.texts()).toContain("主动选词调频次数");
-  expect(app.texts()).toContain("1 次");
+  expect(app.texts()).toContain("2 次");
   expect(app.texts()).not.toContain("5 个");
   expect(app.texts()).not.toContain("4 次");
   expect(app.texts().filter((value) => value === "暂停学习")).toHaveLength(1);
   expect(app.texts().some((value) => value.startsWith("暂停学习："))).toBe(false);
   expect(app.shows("label:每行候选上限：8 个")).toBe(true);
-  expect(app.shows("label:主动选词调频次数：1 次")).toBe(true);
+  expect(app.shows("label:主动选词调频次数：2 次")).toBe(true);
 
   await app.press("id:settings-page-size");
   for (const size of [5, 6, 7, 8]) expect(app.shows(`${size} 个`)).toBe(true);
@@ -390,7 +423,7 @@ test("general settings show compact choices and one learning label", async () =>
   await app.press("id:settings-selection-threshold");
   for (const threshold of [1, 2, 3, 4]) expect(app.shows(`${threshold} 次`)).toBe(true);
   expect(app.shows("关闭")).toBe(true);
-  await app.press("1 次");
+  await app.press("2 次");
   expect(app.shows("4 次")).toBe(false);
   expect(calls(app, "applySettings")).toHaveLength(0);
 });
@@ -419,7 +452,7 @@ test("preferences categories are navigable", async () => {
   await app.press("设置分类：通用");
   expect(app.shows("每行候选上限")).toBe(true);
   expect(app.texts()).toContain("暂停学习");
-  expect(app.texts()).toContain("1 次");
+  expect(app.texts()).toContain("2 次");
   expect(app.texts()).toContain("修改后从下一次组合开始生效");
   expect(app.shows("主动选词调频次数")).toBe(true);
   await app.press("设置分类：候选窗口");
@@ -691,6 +724,31 @@ test("narrow category navigation keeps adaptive candidate controls usable", asyn
   expect(calls(app, "applySettings").length).toBe(1);
 });
 
+test("selection threshold defaults to two and preserves each reloaded value", async () => {
+  for (const value of [0, 1, 2, 3, 4, -1, 5, 2.5, "1", null]) {
+    const app = await openPreferences({ missingThreshold: true, reloadSettings: { selectionThreshold: value } });
+    expect(app.shows("label:主动选词调频次数：2 次")).toBe(true);
+    await app.keyboard.press("ctrl+r");
+    const expected = typeof value === "number" && [0, 1, 2, 3, 4].includes(value) ? value : 2;
+    const label = expected === 0 ? "关闭" : `${expected} 次`;
+    expect(app.shows(`label:主动选词调频次数：${label}`)).toBe(true);
+    expect(calls(app, "applySettings").length).toBe(0);
+    app.dispose();
+  }
+});
+
+test("selection threshold adopts the reloaded value without an extra write", async () => {
+  const app = await openPreferences({ reloadSettings: { selectionThreshold: 2 } });
+  await app.press("id:settings-selection-threshold");
+  await app.press("1 次");
+  expect(app.shows("label:主动选词调频次数：1 次")).toBe(true);
+  await app.keyboard.press("ctrl+r");
+  expect(app.shows("label:主动选词调频次数：2 次")).toBe(true);
+  expect(calls(app, "reloadConfig")).toHaveLength(1);
+  expect(calls(app, "applySettings")).toHaveLength(1);
+  app.dispose();
+});
+
 test("selection threshold offers 关闭 for 0 and labels it in the field", async () => {
   const app = await openPreferences({ returnedSettings: { selectionThreshold: 0 } });
   await app.press("id:settings-selection-threshold");
@@ -872,7 +930,7 @@ test("reload errors keep the last returned settings visible", async () => {
   expect(app.texts()).toContain("输入方案：quanpin");
   await app.press("设置分类：通用");
   expect(app.texts()).toContain("8 个");
-  expect(app.texts()).toContain("1 次");
+  expect(app.texts()).toContain("2 次");
   expect(calls(app, "reloadConfig").length).toBe(1);
   expect(calls(app, "applySettings").length).toBe(0);
 });

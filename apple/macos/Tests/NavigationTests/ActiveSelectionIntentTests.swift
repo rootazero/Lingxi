@@ -29,7 +29,7 @@ struct ActiveSelectionIntentTests {
     }
 
     @MainActor
-    @Test(arguments: ["1", "2", "click", "space", "navigate", "return-first", "edit", "delete", "cancel", "focus"])
+    @Test(arguments: ["1", "2", "click", "space", "page", "navigate", "return-first", "edit", "delete", "cancel", "focus"])
     func realControllerRoutesActionNotCandidateIndex(action: String) throws {
         _ = NSApplication.shared
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("lingxi-controller-intent-\(UUID())")
@@ -61,6 +61,7 @@ struct ActiveSelectionIntentTests {
         }
         switch action {
         case "1", "2": try press(action, action == "1" ? 18 : 19)
+        case "page": try press("\u{f72d}", 121); try press(" ", 49)
         case "click": #expect(controller.selectCandidate(index: 0))
         case "return-first": try press("\t", 48, .shift); try press(" ", 49)
         case "edit": try press("h", 4); try press("\u{7f}", 51); try press(" ", 49)
@@ -99,10 +100,14 @@ private final class IntentInsertionClient: NSObject, IMKTextInput {
     var inserted: [String] = []
     func insertText(_ string: Any!, replacementRange: NSRange) { inserted.append(string as? String ?? "") }
     func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {}
-    func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
+    private var document: NSString { inserted.joined() as NSString }
+    func selectedRange() -> NSRange { NSRange(location: document.length, length: 0) }
     func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
-    func attributedSubstring(from range: NSRange) -> NSAttributedString! { NSAttributedString(string: "") }
-    func length() -> Int { 0 }
+    func attributedSubstring(from range: NSRange) -> NSAttributedString! {
+        guard NSMaxRange(range) <= document.length else { return nil }
+        return NSAttributedString(string: document.substring(with: range))
+    }
+    func length() -> Int { document.length }
     func characterIndex(for point: NSPoint, tracking mappingMode: IMKLocationToOffsetMappingMode,
                         inMarkedRange: UnsafeMutablePointer<ObjCBool>!) -> Int { NSNotFound }
     func attributes(forCharacterIndex index: Int, lineHeightRectangle rect: NSRectPointer!) -> [AnyHashable: Any]! {

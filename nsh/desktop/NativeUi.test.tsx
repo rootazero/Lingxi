@@ -1,12 +1,13 @@
 // No host.handlers: the same production UI can run on headless and real Windows.
 // AiWorkbench.fixture owns an isolated native config under the ignored test tree.
 import { expect, open, test } from "nsh/test";
+import { exerciseWorkbenchKeyboard } from "./WorkbenchKeyboard.fixture";
 
 test("native candidate supplement overflow keeps L1 accessible", async () => {
   const texts = Array.from({ length: 8 }, (_, index) => `候选${index}词语`);
   const aiTexts = ["补充甲是一条需要测量的长候选", "补充乙是另一条需要测量的长候选"];
   const app = await open("./CandidateView.fixture.tsx", { platform: "windows", width: 650, height: 620,
-    host: { params: { nativeFixture: true, width: 280, texts, aiTexts, deferAi: true } } });
+    host: { params: { nativeFixture: true, width: 280, texts, aiTexts, manual: true, deferAi: true } } });
   try {
     await app.waitFor("候选 1 候选0词语");
     await app.setViewport(360, 620);
@@ -32,9 +33,14 @@ test("native candidate supplement overflow keeps L1 accessible", async () => {
 
 test("native Workbench preview selects a supplement without renumbering originals", async () => {
   const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 820, height: 720,
-    host: { params: { aiWords: true, twoAiWords: true, width: 398 } } });
+    host: { params: { aiWords: true, twoAiWords: true, width: 398, controlledCapture: true, injectLookup: true } } });
   try {
     await app.waitFor("候选 1 你好");
+    expect(app.shows("AI 候选 妮你")).toBe(false);
+    expect(app.shows("AI 候选 你妮")).toBe(false);
+    await app.press("fixture-control-slash");
+    await app.waitFor("AI 候选 妮你");
+    expect(app.shows("候选 1 你好")).toBe(true);
     expect(app.shows("候选 2 你号")).toBe(true);
     expect(app.shows("AI 候选 妮你")).toBe(true);
     expect(app.shows("AI 候选 你妮")).toBe(true);
@@ -46,71 +52,44 @@ test("native Workbench preview selects a supplement without renumbering original
   }
 });
 
-test("native preferences smoke keeps ten pages and scheme choices usable", async () => {
-  const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
-  await app.press("加载真实原生宿主");
-  await app.waitFor("设置分类：中文输入", { timeout: 20000 });
-  const window = app.window("main");
-  await app.waitUntil(() => window.state()?.contentBounds.size.height === 600, { timeout: 3000 });
-  expect(window.state()?.contentBounds.size).toEqual({ width: 820, height: 600 });
-  for (const [width, height] of [[820, 600], [780, 540]]) {
-    if (width === 780) await app.setViewport(width, height);
-    expect(window.state()?.contentBounds.size).toEqual({ width, height });
-    for (const category of ["通用", "候选窗口", "中文输入", "模糊音", "云服务", "语音输入", "词库", "统计", "高级", "关于"]) {
-      await app.press(`设置分类：${category}`);
-      expect(app.shows(`设置分类：${category}`)).toBe(true);
+for (const [width, height] of [[820, 600], [780, 540]]) {
+  test(`native preferences keeps ten pages and scheme choices usable at ${width}x${height}`, async () => {
+    const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
+    try {
+      await app.press("加载真实原生宿主");
+      await app.waitFor("设置分类：中文输入", { timeout: 20000 });
+      const window = app.window("main");
+      await app.setViewport(width, height);
+      await app.waitUntil(() => {
+        const size = window.state()?.contentBounds.size;
+        return size?.width === width && size.height === height;
+      }, { timeout: 3000 }).catch(() => {
+        throw new Error(`Expected ${width}x${height} content, got ${JSON.stringify(window.state()?.contentBounds.size)}`);
+      });
+      expect(window.state()?.contentBounds.size).toEqual({ width, height });
+      for (const category of ["通用", "候选窗口", "中文输入", "模糊音", "云服务", "语音输入", "词库", "统计", "高级", "关于"]) {
+        await app.press(`设置分类：${category}`);
+        expect(app.shows(`设置分类：${category}`)).toBe(true);
+      }
+      await app.press("设置分类：云服务");
+      await app.press("AI 模式：云端");
+      await app.scroll("preferences-page-scroll", 800);
+      expect(app.shows("保存 AI 设置")).toBe(true);
+      await app.press("设置分类：中文输入");
+      await app.press("输入方式：全拼");
+      await app.press("应用输入设置");
+      expect(app.texts()).toContain("输入方案：quanpin");
+      await app.press("输入方式：双拼");
+      await app.press("小鹤双拼 · xiaohe");
+      expect(app.texts()).toContain("输入方案：quanpin");
+      await app.press("应用输入设置");
+      expect(app.texts()).toContain("输入方案：xiaohe");
+      await app.keyboard.press("Escape");
+    } finally {
+      app.dispose();
     }
-    await app.press("设置分类：云服务");
-    await app.press("AI 模式：云端");
-    await app.scroll("preferences-page-scroll", 800);
-    expect(app.shows("保存 AI 设置")).toBe(true);
-    await app.press("设置分类：中文输入");
-    await app.press("输入方式：全拼");
-    await app.press("应用输入设置");
-    expect(app.texts()).toContain("输入方案：quanpin");
-    await app.press("输入方式：双拼");
-    await app.press("小鹤双拼 · xiaohe");
-    expect(app.texts()).toContain("输入方案：quanpin");
-    await app.press("应用输入设置");
-    expect(app.texts()).toContain("输入方案：xiaohe");
-    await app.keyboard.press("Escape");
-  }
-  app.dispose();
-});
-
-test("native preferences reveals only its isolated configuration in Explorer", async () => {
-  const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
-  try {
-    await app.press("加载真实原生宿主");
-    await app.waitFor("设置分类：高级", { timeout: 20000 });
-    await app.press("设置分类：高级");
-    await app.press("打开配置文件");
-    await app.waitFor("无法打开位置：配置文件不存在");
-    await app.press("设置分类：中文输入");
-    await app.press("输入方式：双拼");
-    await app.press("小鹤双拼 · xiaohe");
-    await app.press("应用输入设置");
-    await app.waitFor("输入设置已应用并保存。");
-    await app.press("设置分类：高级");
-    await app.press("打开配置文件");
-    await app.waitFor("已在资源管理器中定位配置文件。");
-  } finally {
-    app.dispose();
-  }
-});
-
-test("native preferences opens its isolated data directory in Explorer", async () => {
-  const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
-  try {
-    await app.press("加载真实原生宿主");
-    await app.waitFor("设置分类：高级", { timeout: 20000 });
-    await app.press("设置分类：高级");
-    await app.press("打开数据目录");
-    await app.waitFor("已打开数据目录。");
-  } finally {
-    app.dispose();
-  }
-});
+  });
+}
 
 test("native input preview opens the v toolbar and reports a missing catalog", async () => {
   const app = await open("./AiWorkbench.fixture.tsx", { platform: "windows", width: 820, height: 600 });
@@ -130,47 +109,11 @@ test("native input preview opens the v toolbar and reports a missing catalog", a
   }
 });
 
-test("owned Workbench keyboard reaches both supplement slots and returns to L1", async () => {
-  const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 820, height: 720,
-    host: { params: { aiWords: true, twoAiWords: true, width: 398 } } });
-  try {
-    await app.waitFor("拼音输入框");
-    // Headless cannot capture Win32 keys. No other error is a successful run.
-    try {
-      await app.screenshot();
-    } catch (error) {
-      if (String(error).includes("a screenshot needs a real platform")) return;
-      throw error;
-    }
-    await app.press("展开更多候选");
-    await app.waitFor("候选 8 妮好");
-    await app.press("拼音输入框");
-    const aiBackground = (word: string) => app.viewStyle(`AI 候选 ${word}`)?.backgroundColor;
-    const idle = aiBackground("妮你");
-    expect(idle).toBeTruthy();
-    // Native measurement can replace the estimate during initial keystrokes.
-    for (let index = 0; index < 8 && aiBackground("妮你") === idle; index++) {
-      await app.keyboard.press("Tab");
-    }
-    const selected = aiBackground("妮你");
-    expect(selected).not.toBe(idle);
-    await app.keyboard.press("Tab");
-    expect(aiBackground("你妮")).toBe(selected);
-    await app.keyboard.press("left");
-    expect(aiBackground("妮你")).toBe(selected);
-    await app.keyboard.press("left");
-    expect(aiBackground("妮你")).toBe(idle);
-    expect(aiBackground("你妮")).toBe(idle);
-    await app.keyboard.press("Tab");
-    expect(aiBackground("妮你")).toBe(selected);
-    await app.keyboard.press("Tab");
-    await app.keyboard.press("space");
-    await app.waitFor("已提交：你妮");
-    expect(app.shows("AI 候选 你妮")).toBe(false);
-  } finally {
-    app.dispose();
-  }
-});
+for (const driver of ["controlled", "native"] as const) {
+  test(`${driver} Workbench keyboard respects the L1 and supplement boundary`, async () => {
+    await exerciseWorkbenchKeyboard(driver);
+  });
+}
 
 // Run with --target windows --foreground to exercise the verified branch.
 // In background or headless tests, L1 works without recording private data.

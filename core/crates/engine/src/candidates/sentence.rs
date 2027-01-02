@@ -67,6 +67,8 @@ pub fn sentences(
     limit: usize,
 ) -> Vec<Sentence> {
     let mut out: Vec<Sentence> = Vec::new();
+    #[cfg(feature = "join-competition")]
+    let mut protected = None;
     let traces = lattice.best_traces(usize::MAX);
     let converted = traces
         .iter()
@@ -87,37 +89,33 @@ pub fn sentences(
             }
             continue;
         }
-        let class_limit = if sentence.correction == 0 {
-            limit
-        } else {
-            limit.min(CORRECTION_BEAM_WIDTH)
-        };
-        if out
-            .iter()
-            .filter(|existing| existing.correction == sentence.correction)
-            .count()
-            < class_limit
-        {
-            out.push(sentence);
-            continue;
-        }
         #[cfg(feature = "join-competition")]
-        if limit > 1
-            && trace.protected
-            && sentence.all_exact
-            && let Some(last) = out.iter_mut().rfind(|s| s.correction == 0)
-        {
-            *last = sentence;
+        if limit > 1 && trace.protected && sentence.all_exact {
+            protected = Some(sentence.text.clone());
         }
+        out.push(sentence);
     }
-    // 这 K 条也是（ai 的）SentenceScorer 的输入集合：重打分的接缝在此。
+    // Keep the search score budget independent of the display tiers.
     out.sort_by(|a, b| {
-        a.all_raw
-            .cmp(&b.all_raw)
-            .then(a.correction.cmp(&b.correction))
-            .then(a.loose().cmp(&b.loose()))
-            .then(b.score.total_cmp(&a.score))
+        a.correction
+            .cmp(&b.correction)
+            .then_with(|| b.score.total_cmp(&a.score))
+            .then_with(|| a.text.cmp(&b.text))
     });
+    #[cfg(feature = "join-competition")]
+    if let Some(text) = protected
+        && let Some(index) = out.iter().position(|s| s.text == text)
+        && index >= limit
+    {
+        out.swap(index, limit - 1);
+    }
+    let mut counts = [0, 0];
+    out.retain(|sentence| {
+        let class = usize::from(sentence.correction != 0);
+        counts[class] += 1;
+        counts[class] <= limit && (class == 0 || counts[class] <= CORRECTION_BEAM_WIDTH)
+    });
+    out.sort_by_key(|s| (s.all_raw, s.correction, s.loose()));
     out
 }
 
@@ -233,7 +231,9 @@ fn matching_user_word(sentence: &Sentence, lexicon: &Lexicon<'_>) -> Option<u32>
         };
         key.extend(lexicon.key_of(*id)?);
     }
-    lexicon.find_user(&key, &sentence.text)
+    lexicon
+        .find_user(&key, &sentence.text)
+        .filter(|&id| !lexicon.is_personal_expression(id))
 }
 
 fn owned_sentence_candidate(sentence: &Sentence, key_span: u16) -> Candidate {
@@ -325,6 +325,19 @@ mod tests {
 
     fn lex(base: &Base) -> Lexicon<'_> {
         Lexicon::new(&base.dict, None)
+    }
+
+    #[test]
+    fn tied_sentences_choose_stable_text_before_the_display_limit() {
+        for tsv in [
+            "先\txian\t10\n西安\txi an\t10\n",
+            "西安\txi an\t10\n先\txian\t10\n",
+        ] {
+            let base = Base::from_dictionary(dict::Dictionary::parse_tsv(tsv).unwrap());
+            let lattice = built(&base, "quanpin", b"xian");
+            let result = sentences(&lattice, &lex(&base), b"xian", 1);
+            assert_eq!(result[0].text, "先");
+        }
     }
 
     #[test]

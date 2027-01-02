@@ -1089,7 +1089,7 @@ fn selection_state_clears_on_cancel_and_settings_reset() {
 }
 
 #[test]
-fn keyboard_navigation_paths_mark_space_as_explicit() {
+fn keyboard_navigation_marks_space_explicit_only_for_selection_changes() {
     let _guard = REAL_ENGINE_TEST.lock().unwrap();
     for (name, navigation_key) in [("arrow", "ArrowRight"), ("tab", "Tab"), ("page", "=")] {
         let dir = TestDir::new(&format!("selection-keyboard-{name}"));
@@ -1107,6 +1107,10 @@ fn keyboard_navigation_paths_mark_space_as_explicit() {
         host.process_key(key(" ", " "));
         host.persist().unwrap();
         let rows = preference_fields(&dir.learning_dir());
+        if name == "page" {
+            assert!(rows.is_empty(), "paging is not a selection: {rows:?}");
+            continue;
+        }
         assert_eq!(rows.len(), 1, "{name}: {rows:?}");
         assert_eq!(rows[0].get(2).map(String::as_str), Some("P"));
     }

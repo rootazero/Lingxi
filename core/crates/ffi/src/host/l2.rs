@@ -14,11 +14,7 @@ use format::ai_contract::{
     CandidateSource, L2CandidateClaim, ProofKind, ValidatedL2Candidate, digest,
 };
 
-/// Host-side promoted view handed to Swift so it can place the promoted word in
-/// the first slot and commit it with Space. `token_id = 0` means "no L2 token"
-/// (the promotion moves an existing L1 candidate); `l1_index = u32::MAX` means
-/// "not an existing L1 candidate". Promotions are only present when the local
-/// fail-closed policy granted them; see `ai::l2_promotion`.
+/// A decision remains bound to the exact request that supplied it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PendingL2Claim {
     /// The exact stamp the claim arrived with; promotions need it to still be current.
@@ -158,8 +154,7 @@ impl LxHostInner {
 
     /// 当前 generation 已由 UI 上报的真实首行条数。
     ///
-    /// 没有真实测量时不能用 `page_size` 代替：分页容量可能包含多行，
-    /// 用它去重会违反“只过滤首行”的 L2 契约。
+    /// 分页容量可能包含多行，首行度量用于展示与续写校验。同文去重覆盖整张 L1 表。
     pub(crate) fn reported_first_row_count(&self) -> Option<usize> {
         match self.reported_first_row {
             Some((generation, count)) if generation == self.generation => Some(count as usize),
@@ -177,12 +172,10 @@ impl LxHostInner {
     ///
     /// 语义固定：
     /// * `expected_generation` 不匹配 → `StaleResult`；
-    /// * `0` 或超过当前 L1 可见基线总数 → `InvalidArgument`；
+    /// * 非空 L1 上报 `0` 或超过当前 L1 总数 → `InvalidArgument`；
     /// * 只记录“本 generation 的首行条数”，**不改 generation、不重排候选、不碰
     ///   组合/上屏状态**；
-    /// * 已安装的 promotion 投影是完整的稳定表、不依赖几何：合法校验（stale / 0 /
-    ///   越界）通过后只更新本度量，**不丢弃**已冻结的投影与 token，避免 Swift 在
-    ///   apply 后的首次 render 回调里把刚安装的首词又清掉（违反一次置换/防闪烁）；
+    /// * 安装原位星标后首行度量变化保留稳定身份和 token；
     /// * 只有未 installed 的 overlay/token/decision 是用旧度量算的过期产物，才安全
     ///   丢弃（不清掉即将发出的 L2 请求，也不取消 runtime）。
     pub(crate) fn set_first_row_count(
@@ -193,7 +186,6 @@ impl LxHostInner {
         if expected_generation != self.generation {
             return Err(LxStatus::StaleResult);
         }
-        // 首行是**展示**度量：已安装投影时它的上界是投影槽位数，不是 L1 基线长度。
         let total = self.display_total()?;
         // 只有“当前可见基线里确实没有候选”时才允许上报 0；否则 0 条首行没有意义。
         if first_row_count as usize > total || (first_row_count == 0 && total > 0) {
@@ -342,51 +334,30 @@ impl LxHostInner {
         resolution
     }
 
-    /// 把 gate 的结论落成「只读 legacy 视图 + 待应用 projection」。
-    ///
-    /// * legacy `promoted_l2` 保持旧语义（只读信息，不授予执行权）；
-    /// * `Promote` 同时登记一个待应用项，真正的展示顺序由
-    ///   [`LxHostInner::apply_l2_promotion`] 安装的投影表决定。
-    fn finish_l2_promotion(
+    /// The legacy projection now marks existing identities only. Tokens stay in kind 28.
+    fn stage_l2_markers(
         &mut self,
-        resolution: ai::L2Resolution,
         current: &ai::l2_contract::L2RequestStamp,
-        overlay: &L2Overlay,
+        resolution: ai::L2Resolution,
+        indices: Vec<u32>,
     ) {
-        let ai::L2Resolution::Promote(grant) = resolution else {
-            self.promoted_l2 = None;
+        let decision_index = match resolution {
+            ai::L2Resolution::Promote(grant) => grant.l1_index.and_then(|i| u32::try_from(i).ok()),
+            _ => None,
+        };
+        let Some(base_index) = decision_index.or_else(|| indices.first().copied()) else {
             return;
         };
-        self.promoted_l2 = Some(match grant.l1_index {
-            Some(index) => PromotedL2View {
-                token_id: None,
-                l1_index: u32::try_from(index).ok(),
-            },
-            None => PromotedL2View {
-                token_id: self
-                    .promotion_token
-                    .as_ref()
-                    .filter(|(_, text)| *text == grant.target)
-                    .map(|(id, _)| *id)
-                    .or_else(|| {
-                        overlay
-                            .l2_candidates()
-                            .iter()
-                            .position(|c| c.text() == grant.target)
-                            .and_then(|position| {
-                                self.l2_overlay
-                                    .as_ref()
-                                    .and_then(|view| view.token_ids.get(position).copied())
-                            })
-                    }),
-                l1_index: None,
-            },
+        self.promoted_l2 = Some(PromotedL2View {
+            token_id: None,
+            l1_index: Some(base_index),
         });
-        // 超时窗口沿用本次 L2 投递的 deadline（`0` = 无约束）。
-        let expires_at_ms = self.l2_input.as_ref().map_or(0, |p| p.deadline_ms);
-        if !self.stage_promotion(grant, current, expires_at_ms) {
-            self.promoted_l2 = None;
-        }
+        self.stage_promotion_target(
+            super::l2_promotion::SlotTarget::L1 { base_index },
+            current,
+            self.l2_input.as_ref().map_or(0, |p| p.deadline_ms),
+            indices,
+        );
     }
 
     fn l2_snapshot(&mut self) -> Result<CandidateSnapshot, LxStatus> {
@@ -763,36 +734,38 @@ impl LxHostInner {
         }
         let resolution =
             self.resolve_l2_promotion(current, &validated.as_result().replacement_candidates);
-        let promoted = match &resolution {
-            ai::L2Resolution::Promote(grant) if grant.calibration.is_none() => {
-                Some(grant.target.as_str())
-            }
-            _ => None,
-        };
-        let supplements = validated.excluding_text(promoted);
-        // The local pinyin decoder only supplements. Its candidates join after
-        // the promotion decision, so they can never claim the first slot.
-        let decoded = if pending.decode_candidates.is_empty() {
-            Vec::new()
-        } else {
-            let mut shown: Vec<&str> = supplements
-                .as_result()
-                .replacement_candidates
+        // Deduplicate against the complete native sequence, including later pages beyond
+        // the bounded provider preview. Only genuinely new words consume token slots.
+        let decoded = pending
+            .decode_candidates
+            .iter()
+            .filter(|word| {
+                !validated
+                    .as_result()
+                    .replacement_candidates
+                    .iter()
+                    .any(|c| c.text == word.text)
+            })
+            .cloned()
+            .collect();
+        let mut supplements = validated.with_appended_candidates(decoded);
+        let candidate_count = supplements.as_result().replacement_candidates.len();
+        let baseline = self
+            .cached_candidate_snapshot
+            .as_deref()
+            .ok_or(LxStatus::Internal)?;
+        let mut markers = Vec::new();
+        supplements.retain_candidates(|word| {
+            if let Some(index) = baseline
                 .iter()
-                .map(|candidate| candidate.text.as_str())
-                .collect();
-            if let Some(promoted) = promoted {
-                shown.push(promoted);
+                .position(|c| self.engine.resolve(&c.text) == word.text)
+            {
+                markers.push(index as u32);
+                return false;
             }
-            pending
-                .decode_candidates
-                .iter()
-                .filter(|candidate| !shown.contains(&candidate.text.as_str()))
-                .cloned()
-                .collect()
-        };
-        let supplements = supplements.with_appended_candidates(decoded);
-        // Count the two inputs before cross-model and visible-row deduplication.
+            true
+        });
+        // Count both inputs before cross-model and native deduplication.
         let response_count = result.replacement_candidates.len() + pending.decode_candidates.len();
         let diagnostic = |event, reason, total: usize, accepted: usize| {
             crate::ai_host::exports::l2_diagnostic(
@@ -807,25 +780,12 @@ impl LxHostInner {
                 total.saturating_sub(accepted),
             );
         };
-        let candidate_count = supplements.as_result().replacement_candidates.len();
-        let first_row_deduped_count = supplements
-            .as_result()
-            .replacement_candidates
-            .iter()
-            .filter(|candidate| {
-                snapshot
-                    .candidates()
-                    .iter()
-                    .take(first_row_count)
-                    .any(|l1| l1.text() == candidate.text)
-            })
-            .count();
-        if first_row_deduped_count > 0 {
+        if !markers.is_empty() {
             diagnostic(
                 "prepare",
-                "first_row_deduped",
+                "native_l1_deduped",
                 candidate_count,
-                candidate_count - first_row_deduped_count,
+                candidate_count - markers.len(),
             );
         }
         if candidate_count > 0 {
@@ -842,8 +802,6 @@ impl LxHostInner {
             L2OverlayAnchor::new(current.clone()),
             ai::L2OverlayWindow {
                 page_capacity: self.page_size as usize,
-                // 去重只限当前 L1 首行：`window_limit` 是展示窗宽，不等于 UI 首行。
-                // 首行条数必须来自当前 generation 的真实 UI 测量。
                 first_row_count,
                 page_index: 0,
             },
@@ -877,29 +835,7 @@ impl LxHostInner {
             return Err(LxStatus::Internal);
         }
         let identity = self.ai.last_identity();
-        // 发布 L2 批次与解析 promotion 是**两件独立**的事（A/B 独立）：
-        // provider 没有给出任何 supplement（合法零候选）**不能**让 promote-only 的
-        // claim 被提前丢弃。所以 `has_l2()` 只决定“要不要注册 token/发 overlay effect”，
-        // 绝不短路后面的 gate。
-        let promotion_candidate = match &resolution {
-            ai::L2Resolution::Promote(grant)
-                if grant.l1_index.is_none()
-                    && !overlay
-                        .l2_candidates()
-                        .iter()
-                        .any(|candidate| candidate.text() == grant.target) =>
-            {
-                validated
-                    .as_result()
-                    .replacement_candidates
-                    .iter()
-                    .find(|candidate| candidate.text == grant.target)
-                    .cloned()
-            }
-            _ => None,
-        };
-        let published_count =
-            overlay.l2_candidates().len() + usize::from(promotion_candidate.is_some());
+        let published_count = overlay.l2_candidates().len();
         diagnostic(
             "prepare",
             if published_count > 0 {
@@ -910,15 +846,10 @@ impl LxHostInner {
             response_count,
             published_count,
         );
-        if overlay.has_l2() || promotion_candidate.is_some() {
+        if overlay.has_l2() {
             let (candidates, _) = overlay.registration_input();
             let mut publication = validated.as_result().clone();
-            publication.replacement_candidates = candidates.clone();
-            publication
-                .replacement_candidates
-                .extend(promotion_candidate.clone());
-            let supplement_count = candidates.len();
-            let mut registered_promotion = None;
+            publication.replacement_candidates = candidates;
             let mut prepared = None;
             let mut staged = None;
             publish_l2(
@@ -926,16 +857,10 @@ impl LxHostInner {
                 &publication,
                 current,
                 |ids| {
-                    registered_promotion = promotion_candidate.as_ref().and_then(|candidate| {
-                        ids.get(supplement_count)
-                            .map(|id| (*id, candidate.text.clone()))
-                    });
-                    let mut visible = publication.clone();
-                    visible.replacement_candidates.truncate(supplement_count);
                     let view = L2OverlayView::from_installed(
                         &overlay,
-                        visible,
-                        ids[..supplement_count].to_vec(),
+                        publication.clone(),
+                        ids.to_vec(),
                         pending.frame_generation,
                         baseline_count,
                     )
@@ -971,12 +896,9 @@ impl LxHostInner {
             if let Some(staged) = staged {
                 self.ai.batch = staged;
             }
-            self.promotion_token = registered_promotion;
             self.l2_overlay = prepared;
         }
-        self.finish_l2_promotion(resolution, current, &overlay);
-        // 无 supplement 的成功投递也须终结宿主 pending；复用 kind28 空 overlay，
-        // 不注册 token、不挪动 L1。若有 promotion，宿主随后读 readiness。
+        // An empty kind 28 acknowledges completion even when only L1 markers changed.
         if self.l2_overlay.is_none() {
             let mut terminal = supplements.as_result().clone();
             terminal.replacement_candidates.clear();
@@ -999,7 +921,7 @@ impl LxHostInner {
                 })?;
             self.ai.batch = staged;
         }
-        // 合法 none / 零候选只确认终结，不造 token，保留完整 L1。
+        self.stage_l2_markers(current, resolution, markers);
         self.l2_input = None;
         Ok(())
     }

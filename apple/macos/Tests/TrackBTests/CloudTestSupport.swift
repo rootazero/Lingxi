@@ -257,7 +257,8 @@ final class cloudClient: NSObject, IMKTextInput {
         guard reportsSelection else { return NSRange(location: NSNotFound, length: 0) }
         return selectionOverride ?? NSRange(location: caret, length: 0)
     }
-    func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    var markedRangeOverride: NSRange?
+    func markedRange() -> NSRange { markedRangeOverride ?? NSRange(location: NSNotFound, length: 0) }
     func deleteDocumentRange(_ range: NSRange) {
         let text = NSMutableString(string: document)
         text.deleteCharacters(in: range)

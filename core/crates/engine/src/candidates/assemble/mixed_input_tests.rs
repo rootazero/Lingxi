@@ -325,6 +325,49 @@ fn source_merge_keeps_distinct_ownership_for_global_deduplication() {
 }
 
 #[test]
+fn full_assembly_keeps_only_strongest_coverage_of_repeated_static_char() {
+    let base = user_dictionary(&[("是", "shi"), ("事", "shi")]);
+    let lexicon = Lexicon::new(&base, None);
+    let id = base.entries().next().unwrap().id;
+    let mut weak = ranked(id, 1, false, true);
+    weak.syllables = 1;
+    weak.score = 120.0;
+    let mut longer = weak.clone();
+    longer.key_span = 2;
+    longer.score = 1.0;
+    let mut exact = weak.clone();
+    exact.exact = true;
+    exact.score = -100.0;
+    for mut pool in [
+        vec![weak.clone(), longer.clone()],
+        vec![longer.clone(), exact.clone()],
+    ] {
+        let expected = pool[1].clone();
+        for _ in 0..2 {
+            let rows = assemble_with_resources_evidence(
+                &[],
+                &pool,
+                &lexicon,
+                None,
+                None,
+                b"shix",
+                false,
+                false,
+                CandidatePolicy::Normal,
+            );
+            let winners: Vec<_> = rows
+                .iter()
+                .filter(|e| e.stable.word_id == Some(id))
+                .collect();
+            assert_eq!(winners.len(), 1);
+            assert_eq!(winners[0].coverage.key_span as usize, expected.key_span);
+            assert_eq!(winners[0].coverage.exact_reading, expected.exact);
+            pool.reverse();
+        }
+    }
+}
+
+#[test]
 fn partial_single_word_sentence_keeps_static_completion_identity() {
     let base = user_dictionary(&[("组合词", "zu he ci"), ("组合", "zu he")]);
     let lexicon = Lexicon::new(&base, None);
@@ -820,7 +863,8 @@ fn resources_are_placed_after_the_final_core_sort() {
         .iter()
         .map(|entry| entry.stable.text.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(texts, ["个人", "乙", "甲", "Aaa"]);
+    // A new personal entry follows the static leader. Both exact words precede English.
+    assert_eq!(texts, ["乙", "个人", "甲", "Aaa"]);
 }
 #[test]
 fn all_exact_words_precede_english_across_page_sizes() {

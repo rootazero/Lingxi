@@ -7,7 +7,7 @@ public func currentLearningTable(_ name: String, in directory: URL) throws -> UR
         return directory.appendingPathComponent(name)
     }
     let lines = try String(contentsOf: manifest, encoding: .utf8).split(separator: "\n")
-    guard lines.first == "# learning current v2",
+    guard lines.first == "# learning current v2" || lines.first == "# learning current v3",
           let field = lines.first(where: { $0.hasPrefix("generation=") }),
           let generation = UInt64(field.dropFirst("generation=".count)), generation > 0 else {
         throw CocoaError(.fileReadCorruptFile)

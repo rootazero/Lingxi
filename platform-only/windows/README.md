@@ -74,7 +74,7 @@ Rules that hold for every run:
 
 The standard build runs on GitHub: follow [the App build steps](../../distribution/app-release.md), download the `windows-x64-selfsigned` artifact and continue with [step 2](#2-try-the-upgrade-on-the-test-machine). Its folder has the same layout as `$qa` below, the run summary shows the certificate thumbprint, and the private key is discarded with the runner. Build by hand as follows only when GitHub is unavailable.
 
-Use the logged-on desktop session of the test machine, because two desktop tests open Explorer. In an x64 Visual Studio Developer PowerShell, from the repository root, choose a new output directory and build the payload:
+The default tests leave Explorer closed. See [Explorer acceptance on Windows](#explorer-acceptance-on-windows) for the optional interactive check. In an x64 Visual Studio Developer PowerShell, from the repository root, choose a new output directory and build the payload:
 
 ```powershell
 $version = '26.12.27'   # the version in nsh/desktop/nsh.json
@@ -220,6 +220,52 @@ nsh run
 ```
 
 If `nsh` is not on `PATH`, use `& "$env:LOCALAPPDATA\nsh\bin\nsh.exe" run` instead. Development resolves the official core dictionaries directly. Packaged builds resolve independently installed dictionaries from the configuration directory's `dict` folder; see the [distribution rules](../../docs/architecture/platform-boundary.md).
+
+## Candidate keyboard acceptance on Windows
+
+Use a disposable checkout with isolated application data and the development dictionaries staged.
+Run `nsh test --offline` from `nsh/desktop` for the default suite. It tests the controlled
+input events and verifies that a background window can still commit a local candidate.
+To verify native input capture on an unlocked test desktop, run this separate check in
+PowerShell. It requires the owned Win32 preview to receive keyboard events and fails on
+fallback. Keep the preview in focus. This check does not open Explorer.
+An active desktop alone cannot prove that a synthetic NSH keystroke reached
+the Win32 input handler. Record foreground failures separately from headless
+results. See the [native test report](../../docs/eval/2027-01-01-candidate-ranking-native.md#windows-test).
+
+```powershell
+$test = "Foreground-$([guid]::NewGuid().ToString('N')).test.tsx"
+Copy-Item -LiteralPath Keyboard.acceptance.tsx -Destination $test -ErrorAction Stop
+try {
+    nsh test --offline --target windows --foreground NativeUi.test.tsx $test
+    if ($LASTEXITCODE -ne 0) { throw "Foreground keyboard acceptance failed" }
+} finally {
+    Remove-Item -LiteralPath $test
+}
+```
+
+## Explorer acceptance on Windows
+
+Daily NSH tests use the settings fixture to record the requested target. The Rust test
+`preferences_location_dispatch_validates_paths_and_propagates_opener_result` checks real
+paths and error propagation with a recording opener. Neither test launches Explorer.
+
+Only for an explicit interactive check, use a disposable checkout with the development
+dictionaries staged. From `nsh/desktop`, run the following in PowerShell. This opens
+Explorer to the fixture's configuration file and data directory. Close only those
+windows and discard the disposable checkout after inspection. Never stage the interactive
+cases in a tree used for unattended testing.
+
+```powershell
+$test = "Explorer-$([guid]::NewGuid().ToString('N')).test.tsx"
+Copy-Item -LiteralPath Explorer.acceptance.tsx -Destination $test -ErrorAction Stop
+try {
+    nsh test --offline $test
+    if ($LASTEXITCODE -ne 0) { throw "Explorer acceptance failed" }
+} finally {
+    Remove-Item -LiteralPath $test
+}
+```
 
 ## Isolated APPDATA testing
 

@@ -95,7 +95,7 @@ struct SelectionThresholdSettingsTests {
         _ = try backend.process(.char(97, nowMs: 1))
         let frame = try backend.process(.char(111, nowMs: 1))
         let index = try #require(frame.candidates.firstIndex { $0.text == "豪" })
-        _ = try backend.process(.select(index: UInt32(index), nowMs: 1), selectionIntent: .explicit)
+        _ = try fixture.commit(backend, index: index, text: "豪")
         try backend.persist()
         #expect(try fixture.rows().first?.hasPrefix("hao\t豪\tP\t0\t0\t") == true,
                 "This composition captured 2 before the setter, so its second vote establishes")
@@ -218,7 +218,19 @@ private struct ThresholdFixture {
         for byte in "hao".utf8 { frame = try backend.process(.char(byte, nowMs: 1)) }
         let input = try #require(frame)
         let index = try #require(input.candidates.firstIndex { $0.text == text })
-        return try backend.process(.select(index: UInt32(index), nowMs: 1), selectionIntent: .explicit)
+        return try commit(backend, index: index, text: text)
+    }
+    func commit(_ backend: any HostBackend, index: Int, text: String) throws -> FrameSnapshot {
+        let frame = try backend.process(.select(index: UInt32(index), nowMs: 1), selectionIntent: .explicit)
+        let client = cloudClient()
+        let commit = try #require(frame.commit)
+        client.insertText(commit, replacementRange: NSRange(location: NSNotFound, length: 0))
+        let receipt = OwnCommitReceipt.capture(text: text, client: client, secure: false, expectedStart: 0)
+        #expect(receipt != nil)
+        if frame.selectionToken != 0 {
+            try backend.finishSelection(token: frame.selectionToken, accepted: receipt != nil)
+        }
+        return frame
     }
 }
 

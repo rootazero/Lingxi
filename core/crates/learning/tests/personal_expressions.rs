@@ -178,11 +178,11 @@ fn capacity_and_bucket_return_are_bounded() {
     learner.on_commit(&confirm("好好", reading(2)));
     assert_eq!(learner.personal_expressions(&reading(2))[0].uses, 1);
     assert_ne!(learner.user_words_epoch(), epoch);
-    assert!(learner.maintain().unwrap());
+    assert!(!learner.maintain().unwrap());
     assert_eq!(learner.personal_expressions(&reading(2))[0].uses, 1);
     learner.persist().unwrap();
     let source = read_table(dir.path(), "expressions-v1.tsv");
-    assert!(source.lines().skip(1).count() <= 4096);
+    assert_eq!(source.lines().skip(1).count(), 4096);
     assert!(!source.contains("\t0\t0\n"));
     assert_eq!(
         learner.personal_expressions(&reading(3)),
@@ -320,7 +320,7 @@ fn derived_range_index_removes_evicted_keys_and_preserves_shared_keys() {
     );
     learner.on_commit(&confirm("好好好好", reading(4)));
     assert!(learner.user_words().unwrap().lookup(&specs).is_empty());
-    assert!(learner.maintain().unwrap());
+    assert!(!learner.maintain().unwrap());
     assert!(learner.user_words().unwrap().lookup(&specs).is_empty());
     learner.on_commit(&confirm("好的", vec![hao, de]));
     assert_eq!(learner.user_words().unwrap().lookup(&specs).len(), 1);

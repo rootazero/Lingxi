@@ -74,10 +74,7 @@ impl LxHostInner {
         if !config.ai_enabled
             || self.is_wubi86()
             || self.engine.auxiliary_snapshot().active
-            || ((cloud || manual)
-                && (self.has_installed_order()
-                    || self.window_start != 0
-                    || self.reported_first_row_count() == Some(0)))
+            || ((cloud || manual) && (self.has_installed_order() || self.window_start != 0))
             || (cloud && (!config.cloud_ready || config.cloud_policy != 2))
             || (manual
                 && (Some(id.candidate_revision) != self.ai.candidate_revision()

@@ -106,7 +106,7 @@ function ControlledCapture(props: ControlledCaptureProps) {
   if (host.params.injectLookup === true) {
     const emit = (phase: WindowInput["phase"], repeat = false, logicalKey = "Slash") => props.onInput({
       input: { session: props.session, input: { phase, logicalKey, decodedText: phase === "text" ? " " : "",
-        ctrl: phase !== "focus_lost" && phase !== "text" && logicalKey !== "Tab",
+        ctrl: phase !== "focus_lost" && phase !== "text" && logicalKey !== "Tab" && logicalKey !== "ArrowLeft",
         shift: false, alt: false, meta: false, capsLock: false, altGr: false, repeat } },
     });
     return <View>
@@ -118,6 +118,7 @@ function ControlledCapture(props: ControlledCaptureProps) {
         <Button onPress={() => emit("focus_lost", false, "")}><Text>blur</Text></Button>
         <Button onPress={() => failAutomatic?.()}><Text>fail-auto</Text></Button>
         <Button onPress={() => emit("key_down", false, "Tab")}><Text>next-word</Text></Button>
+        <Button onPress={() => emit("key_down", false, "ArrowLeft")}><Text>previous-word</Text></Button>
         <Button onPress={() => emit("text", false, " ")}><Text>confirm-word</Text></Button>
         <Text>{`follow-ups ${followUps()}`}</Text>
         <Button onPress={() => finishManual?.()}><Text>finish</Text></Button>
@@ -287,7 +288,7 @@ function fixtureCloudTarget(endpoint: string) {
   if (!base.endsWith("/chat/completions")) base += "/chat/completions";
   return base + (query.length ? "?" + query.join("?") : "");
 }
-let fixtureAi: AiState = { lookupRequest: "", lookupOutcome: "", availability: "fixture AI 未联网", cloudTarget: fixtureCloudTarget(aiPreferencesState.cloudEndpoint), l2Status: "", l3Status: "", rewriteStatus: "", promoted: false, words: host.params.aiWords ? [{ text: "妮你", token: "42", generation: frame.generation }, ...(host.params.twoAiWords ? [{ text: "你妮", token: "43", generation: frame.generation }] : [])] : [], preview: null };
+let fixtureAi: AiState = { lookupRequest: "", lookupOutcome: "", availability: "fixture AI 未联网", cloudTarget: fixtureCloudTarget(aiPreferencesState.cloudEndpoint), l2Status: "", l3Status: "", rewriteStatus: "", markedIndices: [], words: host.params.aiWords ? [{ text: "妮你", token: "42", generation: frame.generation }, ...(host.params.twoAiWords ? [{ text: "你妮", token: "43", generation: frame.generation }] : [])] : [], preview: null };
 const fixtureAiState = () => {
   if (fixtureAi.preview && previewRevision !== outputRevision) fixtureAi = { ...fixtureAi, preview: null, rewriteStatus: "预览已失效；请重新请求" };
   return { ...fixtureAi };
@@ -296,8 +297,7 @@ async function publishLookupWord() {
   await new Promise<void>(resolve => { finishManual = resolve; });
   fixtureAi.lookupOutcome = "displayed";
   if (host.params.controlLookup === "promotion-reuse") {
-    fixtureAi.promoted = true;
-    frame = { ...frame, candidates: [candidates[1], candidates[0]] };
+    fixtureAi.markedIndices = [1];
   } else {
     frame = { ...frame, candidates: [candidates[0]] };
     fixtureAi.words = [{ text: "妮你", token: "42", generation: frame.generation }];
@@ -373,6 +373,11 @@ const auxiliaryBindings: Partial<WorkbenchHost> = {
 
 let resolveCloudCheck: (() => void) | undefined;
 const fakeHost: WorkbenchHost = {
+  openPreferencesLocation: host.params.observeLocations === true ? (target) => {
+    host.post("persist", { location: target });
+    const missing = target === "file" && applyCount === 0;
+    return { opened: !missing, error: missing ? "配置文件不存在" : "" };
+  } : undefined,
   openMicrophoneSettings: () => ({
     opened: false,
     error: "测试：Windows 麦克风设置不可用",
@@ -407,8 +412,8 @@ const fakeHost: WorkbenchHost = {
       if (fixtureAi.lookupOutcome === "displayed") {
         followUps.set(followUps() + 1);
         fixtureAi.words = [];
-        if (fixtureAi.promoted) {
-          fixtureAi.promoted = false;
+        if (fixtureAi.markedIndices.length) {
+          fixtureAi.markedIndices = [];
           frame = { ...frame, candidates: candidates.slice(0, 8) };
         }
         await new Promise<void>(resolve => { finishManual = resolve; });
@@ -437,6 +442,7 @@ const fakeHost: WorkbenchHost = {
     return fixtureAiState();
   },
   beginManualL2: () => {
+    if (fixtureAi.words.length) return 3;
     if (host.params.controlLookup === "unavailable") return 0;
     const reused = fixtureAi.lookupOutcome === "pending";
     fixtureAi.lookupRequest = "91";
@@ -748,7 +754,7 @@ let actualSettings: DesktopSettings = {
   jianpinEnabled: true,
   fuzzyMask: 0,
   pageSize: 8,
-  selectionThreshold: 1,
+  selectionThreshold: 2,
   learningPaused: true,
   englishCandidatesEnabled: sourceState.english.enabled,
   emojiCandidatesEnabled: sourceState.emoji.enabled,
@@ -756,6 +762,8 @@ let actualSettings: DesktopSettings = {
   candidateHorizontalWidth: typeof host.params.width === "number" ? host.params.width : 398,
   showPinyinInCandidates: true,
 };
+
+if (host.params.missingThreshold === true) delete (actualSettings as Partial<DesktopSettings>).selectionThreshold;
 
 const ready = signal(false);
 if (host.params.auxiliaryTables === true) Object.assign(fakeHost, auxiliaryBindings);

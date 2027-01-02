@@ -127,7 +127,7 @@ impl<'a> Scorer<'a> {
         Scorer::for_engine(base, None, config)
     }
 
-    /// 引擎用：用户词典取自 learner（没有可见用户词时 `None`）。
+    /// 独立评分和离线对照可显式传入学习层。键盘基础搜索使用 `for_search`。
     pub fn for_engine(
         base: &'a Base,
         learner: Option<&'a dyn Learner>,
@@ -138,6 +138,21 @@ impl<'a> Scorer<'a> {
             Lexicon::with_domain(&base.dict, base.domain.as_ref(), user),
             base.lm.as_ref(),
             learner,
+            config,
+        )
+    }
+
+    /// 基础召回只借用户词典，不让累计热度或个人 n-gram 进入剪枝和排序。
+    pub(crate) fn for_search(
+        base: &'a Base,
+        learner: Option<&'a dyn Learner>,
+        config: &EngineConfig,
+    ) -> Self {
+        let user = learner.and_then(|l| l.user_words());
+        Self::new(
+            Lexicon::with_domain(&base.dict, base.domain.as_ref(), user),
+            base.lm.as_ref(),
+            None,
             config,
         )
     }
@@ -226,16 +241,6 @@ impl<'a> Scorer<'a> {
                 .lexicon
                 .text(word)
                 .map_or(0.0, |text| self.weight(text))
-    }
-
-    /// How much personal learning moves this word's prefix score; zero without a learner.
-    pub fn learning_lift(&self, ctx: Context, word: WordId) -> f32 {
-        let spelling = SpellingStats::default();
-        let unlearned = Scorer {
-            learner: None,
-            ..*self
-        };
-        self.prefix_score(ctx, word, &spelling) - unlearned.prefix_score(ctx, word, &spelling)
     }
 
     /// 走这条弧的转移分：词弧 = `breakdown(ctx, 词, &arc.spelling).score`；占位弧 = 它存的占位分，
@@ -699,8 +704,7 @@ mod tests {
         assert_eq!(words, ["你", "线"]);
     }
 
-    /// 有空吗 is one dictionary word, so the corpus never counts the pair (有空, 吗); a stray
-    /// (有空, 嘛) bigram must not beat it once 有空 is committed and `ma` typed on its own.
+    /// 有空吗 is one word. Only a locked 有空 prefix should activate its joined evidence.
     fn joined_fixture() -> Base {
         let dict = dict::Dictionary::parse_tsv(
             "有空\tyou kong\t100\n有空吗\tyou kong ma\t80\n吗\tma\t1000\n嘛\tma\t200\n\
@@ -722,47 +726,35 @@ mod tests {
         }
     }
 
-    fn first_after_commit(base: Base, config: EngineConfig, typed: &[u8], next: &[u8]) -> String {
-        use crate::{Engine, KeyEvent};
-        let mut engine = Engine::new(base, config);
-        let mut frame = Default::default();
-        for &key in typed {
-            frame = engine.handle(KeyEvent::Char(key));
-        }
-        let frame: crate::Frame = frame;
-        let index = frame
-            .candidates
-            .iter()
-            .position(|c| {
-                usize::from(c.key_span) == typed.len() && engine.resolve(&c.text) == "有空"
-            })
-            .unwrap();
-        assert!(
-            engine
-                .handle(KeyEvent::Select(index as u32))
-                .commit
-                .is_some()
-        );
-        let mut frame = crate::Frame::default();
-        for &key in next {
-            frame = engine.handle(KeyEvent::Char(key));
-        }
-        engine.resolve(&frame.candidates[0].text).to_owned()
-    }
-
     #[test]
-    fn committed_context_completes_the_dictionary_word_it_starts() {
-        let on = EngineConfig::default();
-        assert_eq!(
-            first_after_commit(joined_fixture(), on.clone(), b"youkong", b"ma"),
-            "吗"
-        );
-        let mut off = on;
-        off.set("joined_word_context", "0").unwrap();
-        assert_eq!(
-            first_after_commit(joined_fixture(), off, b"youkong", b"ma"),
-            "嘛"
-        );
+    fn only_a_locked_prefix_uses_dictionary_joins_and_static_transitions() {
+        use crate::{Engine, KeyEvent};
+        for (enabled, locked, expected) in [
+            ("1", false, "吗"),
+            ("0", false, "吗"),
+            ("1", true, "吗"),
+            ("0", true, "嘛"),
+        ] {
+            let mut config = EngineConfig::default();
+            config.set("joined_word_context", enabled).unwrap();
+            let mut engine = Engine::new(joined_fixture(), config);
+            let keys = if locked { "youkongma" } else { "youkong" };
+            for key in keys.bytes() {
+                engine.handle(KeyEvent::Char(key));
+            }
+            let at = engine
+                .candidates(0, 100)
+                .iter()
+                .position(|c| c.key_span == 7 && engine.resolve(&c.text) == "有空")
+                .unwrap();
+            let frame = engine.handle(KeyEvent::Select(at as u32));
+            assert_eq!(frame.commit.is_none(), locked);
+            if !locked {
+                engine.handle(KeyEvent::Char(b'm'));
+                engine.handle(KeyEvent::Char(b'a'));
+            }
+            assert_eq!(engine.resolve(&engine.frame().candidates[0].text), expected);
+        }
     }
 
     #[test]

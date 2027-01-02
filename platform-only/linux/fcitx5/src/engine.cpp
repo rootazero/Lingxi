@@ -96,13 +96,15 @@ std::optional<FrameCopy> copyFrame(const LxFrame *frame) {
 
 class Candidate final : public fcitx::CandidateWord {
 public:
-    Candidate(Engine *engine, std::string word, uint32_t index)
-        : CandidateWord(fcitx::Text(std::move(word))), engine_(engine), index_(index) {}
+    Candidate(Engine *engine, std::string word, uint64_t publication, uint32_t index)
+        : CandidateWord(fcitx::Text(std::move(word))), engine_(engine),
+          publication_(publication), index_(index) {}
 
-    void select(fcitx::InputContext *ic) const override { engine_->selectCandidate(ic, index_); }
+    void select(fcitx::InputContext *ic) const override { engine_->selectCandidate(ic, publication_, index_); }
 
 private:
     Engine *engine_;
+    uint64_t publication_;
     uint32_t index_;
 };
 
@@ -261,6 +263,7 @@ void Engine::loadDictionaries() {
         lx_host_destroy(host_);
     }
     host_ = next;
+    composition_ = {};
     hostError_.clear();
     lx_host_set_learning_day(host_, learningDay());
     applied_ = AppliedAuxiliary{};
@@ -519,7 +522,10 @@ void Engine::keyEvent(const fcitx::InputMethodEntry &, fcitx::KeyEvent &event) {
     }
 }
 
-void Engine::selectCandidate(fcitx::InputContext *ic, uint32_t index) {
+void Engine::selectCandidate(fcitx::InputContext *ic, uint64_t publication, uint32_t index) {
+    if (!ic || ic != compositionTarget_.get() || !composition_.acceptsCandidate(publication, index)) {
+        return;
+    }
     process(ic, EngineEvent::Select, index);
 }
 
@@ -533,11 +539,19 @@ bool Engine::process(fcitx::InputContext *ic, EngineEvent kind, uint64_t arg0, i
                         arg0,
                         static_cast<uint64_t>(static_cast<int64_t>(delta))};
     const LxFrame *frame = nullptr;
-    const LxStatus status = lx_host_process(host_, &event, &frame);
+    uint64_t token = 0;
+    const auto intent = composition_.explicitSelection(kind) ? LX_SELECTION_INTENT_EXPLICIT
+                                                             : LX_SELECTION_INTENT_PASSIVE;
+    const LxStatus status = lx_host_process_deferred(host_, &event, intent, &frame, &token);
     auto copy = status == Ok ? copyFrame(frame) : std::nullopt;
+    // commitString has no acknowledgement or synchronous document readback. Reject
+    // learning after copying the borrowed frame, even if the frame was malformed.
+    if (token != 0) {
+        lx_host_finish_selection(host_, token, 0);
+    }
     if (!copy) {
         // The core keeps its previous frame on failure, so the visible state stays valid.
-        FCITX_WARN() << "lingxi: lx_host_process(" << static_cast<uint32_t>(kind)
+        FCITX_WARN() << "lingxi: lx_host_process_deferred(" << static_cast<uint32_t>(kind)
                      << ") failed: " << status;
         return false;
     }
@@ -547,7 +561,9 @@ bool Engine::process(fcitx::InputContext *ic, EngineEvent kind, uint64_t arg0, i
         ic->commitString(copy->commit);
     }
     const bool persist = copy->persist;
+    const bool navigated = kind == EngineEvent::MoveSelection && !copy->candidates.empty();
     render(ic, std::move(*copy));
+    composition_.navigated = navigated;
     if (persist) {
         schedulePersist();
     }
@@ -583,7 +599,7 @@ void Engine::render(fcitx::InputContext *ic, FrameCopy copy) {
     const std::string preedit = copy.committed + copy.pending + copy.auxiliarySegment;
     composition_ = {!preedit.empty(), copy.windowStart,
                     static_cast<uint32_t>(copy.candidates.size()), copy.auxiliaryTrigger,
-                    !copy.auxiliarySegment.empty()};
+                    !copy.auxiliarySegment.empty(), ++publication_};
     compositionTarget_ = ic->watch();
 
     auto &panel = ic->inputPanel();
@@ -595,7 +611,7 @@ void Engine::render(fcitx::InputContext *ic, FrameCopy copy) {
         std::vector<std::string> labels;
         for (size_t i = 0; i < copy.candidates.size(); ++i) {
             labels.push_back(std::to_string(i + 1) + ". ");
-            list->append<Candidate>(this, std::move(copy.candidates[i]),
+            list->append<Candidate>(this, std::move(copy.candidates[i]), composition_.publication,
                                     copy.windowStart + static_cast<uint32_t>(i));
         }
         list->setLabels(labels);

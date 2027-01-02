@@ -19,7 +19,7 @@ final class PersonalExpressionCandidateTests: XCTestCase {
             defer { try? FileManager.default.removeItem(at: directory) }
             let dictionary = directory.appendingPathComponent("dict.tsv")
             let expressions = directory.appendingPathComponent("expressions-v1.tsv")
-            try "好\thao\t100\n".write(to: dictionary, atomically: true, encoding: .utf8)
+            try "豪\thao\t100\n".write(to: dictionary, atomically: true, encoding: .utf8)
             try "# learning v1 tick=1\n\(reading)\t\(text)\t1\t1\n".write(to: expressions, atomically: true, encoding: .utf8)
             let backend = try RustFFIBackend(config: HostConfig(dictPath: dictionary.path, learnDir: directory.path,
                 pageSize: 8, scheme: HostConfig.schemeQuanpin),
@@ -43,6 +43,9 @@ final class PersonalExpressionCandidateTests: XCTestCase {
             XCTAssertEqual(try backend.querySlice(expectedGeneration: viewed.generation, start: 0, limit: 45).items, slice.items)
             let committed = try backend.process(.select(index: UInt32(index), nowMs: 2))
             XCTAssertEqual(committed.commit, text)
+            let document = NSMutableString(capacity: 0)
+            document.append(try XCTUnwrap(committed.commit))
+            try backend.finishSelection(token: committed.selectionToken, accepted: document.isEqual(to: text))
             XCTAssertThrowsError(try backend.querySlice(expectedGeneration: viewed.generation, start: 0, limit: 45))
             try backend.persist()
             let rows = try String(contentsOf: currentLearningTable("expressions-v1.tsv", in: directory), encoding: .utf8)

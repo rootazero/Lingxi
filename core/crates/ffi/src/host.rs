@@ -243,7 +243,6 @@ pub(crate) struct LxHostInner {
     #[cfg(test)]
     local_context_profile_approved: Option<bool>,
     l2_overlay: Option<crate::ai_wire::l2_overlay::L2OverlayView>,
-    promotion_token: Option<(u64, String)>,
     /// 展示拼音 owned 借用缓冲（`lx_host_display_pinyin`）；只与 `display_pinyin_generation`
     /// 相同 generation 时复用，不改任何结构体尺寸/布局。
     display_pinyin_scratch: Vec<u8>,
@@ -264,6 +263,7 @@ pub(crate) struct LxHostInner {
     pub(crate) statistics: statistics::StatisticsStore,
     pub(crate) statistics_day: statistics::DayKey,
     deferred_statistics: Option<DeferredStatistics>,
+    selection_usage: Option<DeferredStatistics>,
     pub(crate) exposure_generation: u64,
     pub(crate) exposed_words: std::collections::BTreeSet<String>,
     store: FrameStore,
@@ -341,7 +341,8 @@ mod local_decode;
 pub mod resources;
 pub(crate) mod selection_intent;
 pub use selection_intent::{
-    lx_host_process_with_selection_intent, lx_host_set_selection_threshold,
+    lx_host_finish_selection, lx_host_process_deferred, lx_host_process_with_selection_intent,
+    lx_host_select_wubi_checked_deferred, lx_host_set_selection_threshold,
 };
 pub(crate) mod l2_promotion;
 pub(crate) mod l2_promotion_apply;
@@ -363,6 +364,7 @@ impl LxHostInner {
     /// 丢弃当前候选快照。调用任何会触碰 engine / learner 的 mutator 前必须执行。
     /// 同时推进 host 所有的完整候选集身份（Task 4 切片 4b）。
     fn invalidate_candidates(&mut self) {
+        self.cancel_pending_selection();
         self.invalidate_l2();
         // 首行是“本 frame 的展示度量”，与候选表同寿命：新 frame/失效即清空。
         self.reported_first_row = None;
@@ -643,7 +645,6 @@ impl LxHostInner {
 
     /// 取当前合法高亮，用于把 Space 映射成绝对 Select。
     fn current_selection(&mut self) -> Result<Option<u32>, LxStatus> {
-        // 总数取自**统一展示表**：有投影时它是投影槽位数，不是 L1 基线长度。
         let total = self.display_total()?;
         if total == 0 || (self.highlight as usize) >= total {
             return Ok(None);
@@ -678,7 +679,7 @@ impl LxHostInner {
         if window_limit == 0 {
             return Err(LxStatus::InvalidArgument);
         }
-        // 展示顺序唯一来源：有投影时是投影槽位表，否则是原始 L1 基线。
+        // 星标不改变候选表、分页或高亮。
         let total = self.display_total()?;
         u32::try_from(total).map_err(|_| LxStatus::Internal)?;
         let limit = window_limit as usize;
@@ -1523,7 +1524,6 @@ unsafe fn create_impl_with_domain(
         #[cfg(test)]
         local_context_profile_approved: None,
         l2_overlay: None,
-        promotion_token: None,
         display_pinyin_scratch: Vec::new(),
         auxiliary: auxiliary::AuxiliaryStore::default(),
         display_pinyin_generation: None,
@@ -1545,6 +1545,7 @@ unsafe fn create_impl_with_domain(
         ),
         statistics_day: 0,
         deferred_statistics: None,
+        selection_usage: None,
         exposure_generation: u64::MAX,
         exposed_words: std::collections::BTreeSet::new(),
         store: FrameStore::new(),
@@ -1897,6 +1898,31 @@ fn process_decoded(
     {
         return Err(LxStatus::InvalidArgument);
     }
+    // Reject invalid identities before advancing expression time or revoking the
+    // previous write. A revoked projection still gets its existing L1-only refresh.
+    let revoked_projection = inner.published_projection && !inner.projection_active();
+    match decoded {
+        DecodedEvent::Select { index, .. } if !revoked_projection => {
+            if inner.is_wubi86() || inner.mixed_v2_active {
+                return Err(LxStatus::StaleResult);
+            }
+            if index as usize >= inner.display_total()? {
+                return Err(LxStatus::InvalidArgument);
+            }
+        }
+        DecodedEvent::SelectPinyin { index, .. } => {
+            // SAFETY: The store owns the current frame for this exclusive host call.
+            if index >= unsafe { (*inner.store.current()).pinyin_choices_count } {
+                return Err(LxStatus::InvalidArgument);
+            }
+        }
+        DecodedEvent::Space { .. } if !revoked_projection && inner.mixed_v2_active => {
+            return Err(LxStatus::StaleResult);
+        }
+        DecodedEvent::Enter { .. } if inner.mixed_v2_active => return Err(LxStatus::StaleResult),
+        _ => {}
+    }
+    inner.cancel_pending_selection();
     // 宿主注入的时间仅供投影超时判定；Rust 层不读时钟。
     inner.last_event_ms = event_now_ms(&decoded);
     inner.engine.advance_expression_time(inner.last_event_ms);
@@ -1927,7 +1953,7 @@ fn process_decoded(
         DecodedEvent::Space { .. }
         | DecodedEvent::Select { .. }
         | DecodedEvent::MoveSelection { delta: 0, .. }
-            if inner.published_projection && !inner.projection_active() =>
+            if revoked_projection =>
         {
             // 旧槽位不再有效。只重发 L1，不按旧下标选词，也不冻结刚派发的后续请求。
             inner.publish()
@@ -1958,21 +1984,10 @@ fn process_decoded(
             }
             inner.publish()
         }
-        DecodedEvent::Enter { .. } if inner.mixed_v2_active => Err(LxStatus::StaleResult),
         other => {
             let is_escape = matches!(other, DecodedEvent::Escape { .. });
             let key = match other {
                 DecodedEvent::Space { .. } => {
-                    if inner.mixed_v2_active {
-                        return Err(LxStatus::StaleResult);
-                    }
-                    // 有投影时首槽可能是 AI 确认的 L1 目标或已注册 L2 token：
-                    // 两者都必须经统一表映射，不能假设「首槽 = base 0」。
-                    if inner.projection_active() {
-                        let selected = inner.current_selection()?.unwrap_or(0);
-                        let target = inner.selection_target(selected)?;
-                        return inner.commit_target_with_intent(target, intent);
-                    }
                     let selected = inner.current_selection()?.unwrap_or(0);
                     let index = inner.base_index(selected);
                     if !inner.engine.can_confirm_candidate(index) {
@@ -1981,23 +1996,6 @@ fn process_decoded(
                     KeyEvent::Select(index)
                 }
                 DecodedEvent::Select { index, .. } => {
-                    if inner.is_wubi86() {
-                        return Err(LxStatus::StaleResult);
-                    }
-                    if inner.mixed_v2_active {
-                        return Err(LxStatus::StaleResult);
-                    }
-                    // Task 4：FFI 层 SELECT 范围校验。`index >= total` 返回
-                    // `InvalidArgument` 且**不**触碰任何 mutator——generation /
-                    // 候选缓存 / engine 状态全部保持原样，调用者下一帧仍可比对。
-                    // Engine 自身有 `checked_index` 兜底，但 FFI 必须在契约层显式区分
-                    // "非法输入" 与 "合法但无 commit"；返回 INVALID_ARGUMENT 是
-                    // 宿主在 navigation 修复路径上预期的明确错误。
-                    // 范围与目标都取自统一展示表（投影存在时越界不回落基线）。
-                    let total = inner.display_total()?;
-                    if (index as usize) >= total {
-                        return Err(LxStatus::InvalidArgument);
-                    }
                     if inner.projection_active() {
                         let target = inner.selection_target(index)?;
                         return inner.commit_target_with_intent(target, intent);
@@ -2016,13 +2014,7 @@ fn process_decoded(
                     }
                     KeyEvent::Select(inner.base_index(index))
                 }
-                DecodedEvent::SelectPinyin { index, .. } => {
-                    let choice_count = unsafe { (*inner.store.current()).pinyin_choices_count };
-                    if index >= choice_count {
-                        return Err(LxStatus::InvalidArgument);
-                    }
-                    KeyEvent::SelectPinyin(index)
-                }
+                DecodedEvent::SelectPinyin { index, .. } => KeyEvent::SelectPinyin(index),
                 _ => key_event(other).ok_or(LxStatus::InvalidEvent)?,
             };
             inner
@@ -2071,23 +2063,6 @@ unsafe fn query_impl(
     let inner = unsafe { &mut *host.cast::<LxHostInner>() };
     if req.expected_generation != inner.generation {
         return Err(LxStatus::StaleResult);
-    }
-    // 有投影时必须按投影槽位切片（与 frame 的展示顺序完全一致）。
-    if inner.projection_active() {
-        let total = inner.display_total()?;
-        if (req.start as usize) > total {
-            return Err(LxStatus::InvalidArgument);
-        }
-        let all = inner.display_window(0, total)?;
-        let engine = &inner.engine;
-        return inner.slicestore.query(
-            inner.session_id,
-            inner.generation,
-            &all,
-            req.start,
-            req.limit,
-            |text| engine.resolve(text).as_bytes(),
-        );
     }
     // 候选完整表必须先物化；不写入 `cached_candidate_snapshot` 之外的任何状态。
     inner.ensure_candidates()?;
@@ -2577,6 +2552,9 @@ pub unsafe extern "C" fn lx_host_set_learning_enabled(host: *mut LxHost, enabled
             let refresh = inner.is_wubi86()
                 && !inner.preedit.is_empty()
                 && inner.engine.learning_enabled() != enabled;
+            if !enabled {
+                inner.cancel_pending_selection();
+            }
             inner.engine.set_learning(enabled);
             inner.statistics.set_enabled(enabled);
             if refresh {
@@ -3140,6 +3118,28 @@ pub unsafe extern "C" fn lx_host_set_statistics_day(host: *mut LxHost, day: u32)
         },
         LxStatus::Internal,
     )
+}
+
+/// Return the native absolute indices carrying an AI star in this frame.
+///
+/// # Safety
+/// The pointer must refer to a live host exclusively accessed by the caller.
+pub unsafe fn current_l2_marked_indices(host: *mut LxHost) -> Vec<u32> {
+    // SAFETY: the caller owns a live handle for this read.
+    let inner = unsafe { &*host.cast::<LxHostInner>() };
+    let Some(projection) = inner
+        .l2_projection
+        .as_ref()
+        .filter(|p| p.frame_generation == inner.generation)
+    else {
+        return Vec::new();
+    };
+    projection
+        .slots
+        .iter()
+        .enumerate()
+        .filter_map(|(index, slot)| slot.ai_promoted.then_some(index as u32))
+        .collect()
 }
 
 /// Copy the current L2 overlay for a Rust host. In-flight requests are never returned.
@@ -3893,10 +3893,34 @@ unsafe fn utilities_process_impl(
             inner.invalidate_candidates();
             inner.generation = inner.generation.wrapping_add(1);
         }
-        let candidates_before = inner.engine.candidates(0, usize::MAX);
-        let update = inner
-            .utilities
-            .process(&mut inner.engine, decoded.event, context);
+        // Only the clock path can prove an unchanged projection without L1 recall.
+        // Focus and secure transitions still take the full utility transaction.
+        let clock_changed = match &decoded.event {
+            UtilityEvent::DateTime(snapshot) => {
+                inner
+                    .utilities
+                    .process_host_clock(&mut inner.engine, snapshot, context)
+            }
+            _ => None,
+        };
+        let (update, changed) = if let Some(changed) = clock_changed {
+            (
+                engine::utilities::UtilityUpdate {
+                    utility: inner.utilities.frame_snapshot(),
+                    ..Default::default()
+                },
+                changed,
+            )
+        } else {
+            let before = (!is_input).then(|| inner.engine.candidates(0, usize::MAX));
+            let update = inner
+                .utilities
+                .process(&mut inner.engine, decoded.event, context);
+            (
+                update,
+                before.is_some_and(|old| old != inner.engine.candidates(0, usize::MAX)),
+            )
+        };
         let frame = if is_input {
             inner
                 .finish_key_transaction(
@@ -3907,7 +3931,7 @@ unsafe fn utilities_process_impl(
                     false,
                 )?
                 .0
-        } else if candidates_before != inner.engine.candidates(0, usize::MAX) {
+        } else if changed {
             inner.invalidate_candidates();
             inner.generation = inner.generation.wrapping_add(1);
             inner
@@ -3974,6 +3998,27 @@ pub unsafe extern "C" fn lx_host_utilities_v1(
         },
         LxStatus::Internal,
     )
+}
+
+/// Process a utility input command with deferred selection learning. Finish nonzero
+/// tokens after verifying the document write. Use `lx_host_utilities_v1` for
+/// formatting or other queries while the receipt is pending.
+/// # Safety
+/// Same as `lx_host_utilities_v1`, plus a disjoint writable token output.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_host_utilities_v1_deferred(
+    host: *mut LxHost,
+    command: *const u8,
+    command_len: u32,
+    out_frame: *mut *const crate::utilities_abi::LxUtilitiesFrameV1,
+    out_token: *mut u64,
+) -> LxStatus {
+    // SAFETY: Both calls share the documented host and pointer contract.
+    unsafe {
+        selection_intent::deferred_entry(host, out_frame, out_token, || {
+            lx_host_utilities_v1(host, command, command_len, out_frame)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -4072,6 +4117,55 @@ mod tests {
             last = unsafe { process(host, &event(LX_EV_CHAR, u64::from(b))) };
         }
         last
+    }
+
+    #[test]
+    fn deferred_checked_wubi_requires_privacy_and_verified_output() {
+        let (dir, dict) = sample_dict();
+        let learn = dir.path().join("learning");
+        std::fs::create_dir(&learn).unwrap();
+        let row = dict::wubi::Wubi86Row {
+            code: "abcd".into(),
+            text: "示例".into(),
+            weight: 1,
+        };
+        let bytes = dict::wubi::Wubi86Table::encode(&[row], 1).unwrap();
+        let table = dict::wubi::Wubi86Table::from_bytes(bytes).unwrap();
+        // SAFETY: The fixture owns the handle and all output buffers, with no outstanding
+        // borrows during host calls. Each iteration snapshots the current frame identity.
+        unsafe {
+            let host = create_host(&config(&dict, Some(&learn)));
+            let inner = &mut *host.cast::<LxHostInner>();
+            inner
+                .engine
+                .replace_wubi86_table(Some(std::sync::Arc::new(table)));
+            inner.engine.set_wubi86().unwrap();
+            for (allow, accepted) in [(1, 0), (0, 1), (1, 1)] {
+                let frame = *feed(host, "abcd");
+                let mut out = ptr::null();
+                let mut token = 0;
+                let status = lx_host_select_wubi_checked_deferred(
+                    host,
+                    frame.session_id,
+                    frame.generation,
+                    0,
+                    allow,
+                    &mut out,
+                    &mut token,
+                );
+                assert_eq!(status, LxStatus::Ok);
+                assert_ne!(token, 0);
+                assert_eq!(
+                    lx_host_finish_selection(host, token, accepted),
+                    LxStatus::Ok
+                );
+                assert_eq!(lx_host_persist(host), LxStatus::Ok);
+                let rows = learning::tsv::read::load(&learn).0;
+                assert_eq!(rows.wubi86.len(), (allow * accepted) as usize);
+                assert!(rows.preferences.is_empty());
+            }
+            lx_host_destroy(host);
+        }
     }
 
     /// 构造 v1（48 字节）config 视图；`dict` 的生命期必须覆盖创建调用。

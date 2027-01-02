@@ -89,9 +89,9 @@ fn display_metadata_survives_navigation_maintenance_and_reset() {
     unsafe { lx_host_destroy(host) };
 }
 
-struct ScoringProbe(Rc<Cell<usize>>);
+struct RecallProbe(Rc<Cell<usize>>);
 
-impl engine::Learner for ScoringProbe {
+impl engine::Learner for RecallProbe {
     fn user_words(&self) -> Option<&dyn engine::UserLexicon> {
         None
     }
@@ -99,8 +99,11 @@ impl engine::Learner for ScoringProbe {
         0
     }
     fn weight(&self, _text: &str) -> f32 {
-        self.0.set(self.0.get() + 1);
         0.0
+    }
+    fn personal_expression_index(&self) -> Option<&dyn engine::PersonalExpressionIndex> {
+        self.0.set(self.0.get() + 1);
+        None
     }
     fn personal_log_prob(&self, _context: &[&str], _word: &str) -> Option<(f32, f32)> {
         None
@@ -120,21 +123,21 @@ fn warm_navigation_and_refresh_never_rematerialize_engine_candidates() {
     ] {
         let (_dir, dict) = sample_dict();
         let host = unsafe { create_host(&config(&dict, None)) };
-        let scores = Rc::new(Cell::new(0));
+        let recalls = Rc::new(Cell::new(0));
         let inner = unsafe { &mut *host.cast::<LxHostInner>() };
         inner.engine = Engine::new(
             Base::open(&dict).unwrap(),
             EngineConfig::new(InputScheme::QuanPin),
         )
-        .with_learner(Box::new(ScoringProbe(scores.clone())));
+        .with_learner(Box::new(RecallProbe(recalls.clone())));
         inner.page_size = 1;
         unsafe { feed(host, "hao") };
         let inner = unsafe { &mut *host.cast::<LxHostInner>() };
         // 正向校验探针确实能看到全表物化，而不是只检查 ensure_candidates 的计数。
-        scores.set(0);
+        recalls.set(0);
         assert!(inner.engine.candidates(0, usize::MAX).len() > 1);
-        assert!(scores.get() > 0);
-        scores.set(0);
+        assert!(recalls.get() > 0);
+        recalls.set(0);
         let count = inner.candidate_materialization_count;
         let generation = inner.generation;
         let frame = unsafe {
@@ -154,7 +157,7 @@ fn warm_navigation_and_refresh_never_rematerialize_engine_candidates() {
         let inner = unsafe { &*host.cast::<LxHostInner>() };
         assert_eq!(inner.candidate_materialization_count, count);
         assert_eq!(
-            scores.get(),
+            recalls.get(),
             0,
             "warm kind={kind}, delta={delta} 不得绕过 cache 重算候选"
         );

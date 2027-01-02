@@ -7,9 +7,12 @@ private fun InputConnection.liveCursor(): Pair<Int, String>? {
     val snapshot = getExtractedText(ExtractedTextRequest().apply { hintMaxChars = 256 }, 0) ?: return null
     val text = snapshot.text ?: return null
     val end = snapshot.selectionStart
-    if (end != snapshot.selectionEnd || end !in 1..text.length) return null
+    if (snapshot.startOffset < 0 || end != snapshot.selectionEnd || end !in 0..text.length ||
+        snapshot.startOffset > Int.MAX_VALUE - end) return null
     return (snapshot.startOffset + end) to text.subSequence(maxOf(0, end - 128), end).toString()
 }
+
+internal enum class SelectionWrite { Rejected, Unverified, Verified }
 
 /** One adapter belongs to exactly one editor start. All offsets are UTF-16. */
 internal class AndroidInputConnectionAdapter(
@@ -90,6 +93,33 @@ internal class AndroidInputConnectionAdapter(
         predictSelection(composingEnd)
         return true
     }
+
+    /** A true commitText can still leave the old document untouched. Never retry an unverified write. */
+    fun commitSelection(text: String, current: () -> Boolean, canLearn: () -> Boolean): SelectionWrite {
+        if (!current()) return SelectionWrite.Rejected
+        val start = if (composingStart >= 0) composingStart else minOf(selectionStart, selectionEnd)
+        val cursor = selectionStart
+        val before = if (cursor == selectionEnd && canLearn()) cursorForReceipt() else null
+        if (!current() || !commit(text)) return SelectionWrite.Rejected
+        if (before == null || before.first != cursor || !current() || !canLearn()) return SelectionWrite.Unverified
+        val after = cursorForReceipt() ?: return SelectionWrite.Unverified
+        if (!current() || !canLearn() || start < 0 || text.isEmpty() || text.length > 128 ||
+            start > Int.MAX_VALUE - text.length || after.first != start + text.length ||
+            !after.second.endsWith(text)) {
+            return SelectionWrite.Unverified
+        }
+        val replaced = cursor - start
+        if (replaced !in 0..before.second.length) return SelectionWrite.Unverified
+        // ExtractedText can change its startOffset without any edit. Compare only the
+        // common prefix ending at the absolute replacement start, then the replaced range.
+        val shared = minOf(before.second.length - replaced, after.second.length - text.length)
+        if (!before.second.regionMatches(before.second.length - replaced - shared,
+                after.second, after.second.length - text.length - shared, shared)) return SelectionWrite.Unverified
+        if (cursor == after.first && before.second.endsWith(text)) return SelectionWrite.Unverified
+        return SelectionWrite.Verified
+    }
+
+    private fun cursorForReceipt(): Pair<Int, String>? = try { liveCursor() } catch (_: RuntimeException) { null }
 
     fun commit(text: String): Boolean {
         disarmSpace()

@@ -57,7 +57,7 @@ for (const mode of ["word-reuse", "word-manual", "promotion-reuse"]) {
       expect(app.texts()).toContain("正在补查");
       await app.press("finish");
       const promoted = mode === "promotion-reuse";
-      const label = promoted ? "AI 推荐 · 候选 1 你号" : "AI 候选 妮你";
+      const label = promoted ? "AI 推荐 · 候选 2 你号" : "AI 候选 妮你";
       expect(app.shows(label)).toBe(true);
       expect(app.texts()).not.toContain("正在补查");
       expect(app.texts()).toContain("follow-ups 0");
@@ -67,7 +67,7 @@ for (const mode of ["word-reuse", "word-manual", "promotion-reuse"]) {
       expect(app.texts()).toContain("follow-ups 0");
       if (confirm === "click") await app.press(label);
       else {
-        if (!promoted) await app.press("next-word");
+        await app.press("next-word");
         await app.press("confirm-word");
       }
       expect(app.texts()).toContain(promoted ? "已提交：你号" : "已提交：妮你");
@@ -693,7 +693,8 @@ test("fallback focus release invalidates the native owner even after capture is 
 });
 
 test("native AI overlay words render with their own one-shot token selection", async () => {
-  const app = await open("./Workbench.fixture.tsx", { platform: "windows", host: { params: { aiWords: true } } });
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", host: { params: { controlledCapture: true, injectLookup: true, aiWords: true } } });
+  await app.press("fixture-control-slash");
   expect(app.shows("AI 候选 妮你")).toBe(true);
   await app.press("AI 候选 妮你");
   expect(app.texts()).toContain("已提交：妮你");
@@ -704,7 +705,8 @@ test("native AI overlay words render with their own one-shot token selection", a
 test("vertical AI overlays preserve every original L1 candidate at narrow and wide sizes", async () => {
   for (const width of [640, 1000]) {
     const app = await open("./Workbench.fixture.tsx", { platform: "windows", width, height: 800,
-      host: { params: { vertical: true, aiWords: true, twoAiWords: true } } });
+      host: { params: { controlledCapture: true, injectLookup: true, vertical: true, aiWords: true, twoAiWords: true } } });
+    await app.press("fixture-control-slash");
     expect(app.shows("AI 候选 妮你")).toBe(true);
     expect(app.shows("AI 候选 你妮")).toBe(true);
     expect(app.texts()).toContain("妮好");

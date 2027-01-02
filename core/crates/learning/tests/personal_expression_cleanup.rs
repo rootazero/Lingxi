@@ -8,7 +8,7 @@ use learning::{FileLearner, LearnerConfig};
 
 fn engine(dir: &std::path::Path) -> Engine {
     Engine::new(
-        Base::from_tsv("我\two\t100\n爱\tai\t100\n好\thao\t100\n").unwrap(),
+        Base::from_tsv(engine::testkit::EXPRESSION_RECALL_TSV).unwrap(),
         EngineConfig::new(InputScheme::QuanPin),
     )
     .with_learner(Box::new(FileLearner::open(dir, LearnerConfig::default())))

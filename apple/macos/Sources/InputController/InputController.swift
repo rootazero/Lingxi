@@ -820,8 +820,7 @@ public final class InputController: IMKInputController {
     private var reportedFirstRow: CandidateLayoutReport?
     /// 最近一次从 Rust 读到、但**被拒绝**的 promotion 视图（诊断/测试观察）。
     ///
-    /// 非 `nil` 表示 Rust 认为当前 generation 有 promote 结果，而 Swift 的安全展示/提交
-    /// （重排 + guard）尚未实现，因此明确拒绝该 promote，继续走已通过的 supplement 路径。
+    /// 标星未能安装时，独立验证的补充项仍可用。
     public private(set) var rejectedPromotion: PromotionView?
     /// 最近一次隐私判定（纯本地、只读当前有限上下文；不新读整文档）。
     /// `aiAllowed == false` → 不发起/取消云端 L2/L3 并清掉当前 L2 投影；
@@ -3173,7 +3172,8 @@ public final class InputController: IMKInputController {
         viewport: CandidateViewport,
         visible: VisibleCandidateSnapshot,
         numberMetrics: StableNumberMetrics?,
-        client: (any IMKTextInput)?
+        client: (any IMKTextInput)?,
+        placement: (cursor: NSRect, visible: NSRect?)? = nil
     ) -> Bool {
         let accepted = hostContext.sync {
             guard frameGate.acceptDisplay(frame) else { return false }
@@ -3188,7 +3188,7 @@ public final class InputController: IMKInputController {
         hostContext.sync {
             hasAcceptedCandidates = policy.panelShowsCompositionText && !frame.candidates.isEmpty && session?.client === client
         }
-        let cursor = cursorRect(for: client, markedLength: (frame.markedText as NSString).length)
+        let cursor = placement?.cursor ?? cursorRect(for: client, markedLength: (frame.markedText as NSString).length)
         let showsComposition = policy.panelShowsCompositionText
         let panel = self.panel
         MainActor.assumeIsolated {
@@ -3208,7 +3208,8 @@ public final class InputController: IMKInputController {
                 visible: visible,
                 numberMetrics: numberMetrics,
                 cursorRect: cursor,
-                targetScreen: Self.screen(containing: cursor)
+                targetScreen: Self.screen(containing: cursor),
+                visibleFrame: placement?.visible
             )
         }
 
@@ -3220,9 +3221,9 @@ public final class InputController: IMKInputController {
     }
 
     static func measure(using values: CandidateNavigationMeasurement) -> @Sendable (CandidateItem, UInt32) throws -> CandidateLayoutItem {
-        { item, absolute in
-            guard let width = StableNumberMetrics.cellWidth(text: item.displayText,
-                fontPostScriptName: values.fontName, fontSize: values.fontSize, numberMetrics: values.numberMetrics) else {
+        let measureWidth = values.numberMetrics.widthMeasurer(fontPostScriptName: values.fontName, fontSize: values.fontSize)
+        return { item, absolute in
+            guard let width = measureWidth?(item.displayText) else {
                 throw CandidateNavigationError.unavailableLayout
             }
             return CandidateLayoutItem(absoluteIndex: absolute, text: item.displayText, width: width + values.textLeading, keySpan: item.keySpan)
@@ -3516,7 +3517,8 @@ public final class InputController: IMKInputController {
             switch semantic {
             case .moveSelection, .movePage:
                 rebindL2AfterNavigation(from: lastAppliedGeneration, to: frame.generation)
-                if !frame.candidates.isEmpty { selectionIntentTracker.navigated() }
+                if case .movePage = semantic { selectionIntentTracker.invalidate() }
+                else if !frame.candidates.isEmpty { selectionIntentTracker.navigated() }
                 navigation?.rebase(generation: frame.generation)
             default:
                 navigation?.invalidateCandidates()
@@ -3733,7 +3735,7 @@ public final class InputController: IMKInputController {
     /// 独立 L2 投影只在当前真实 L1 帧上消费，不改写宿主文档。
     ///
     /// 先查 `l2PromotionReadiness`：只有 `canApply` 才尝试 `applyL2Promotion`，并用返回帧
-    /// 走现有 `apply(frame:)` 渲染（主投影：promoted 槽 + 完整 L1 稳定顺序）。拒绝/抛错
+    /// 走现有 `apply(frame:)` 渲染（L1 原位标星）。拒绝/抛错
     /// 一律不改 L1、不改高亮、不改候选顺序，也不掉合法额外槽。
     ///
     /// 剩余未 promote 的 L2 token 仍以独立补充槽展示（Rust 主表**不**拼接它们）；
@@ -3748,8 +3750,11 @@ public final class InputController: IMKInputController {
             // 拒绝 / 未安装：保留已通过的 L1 帧，只记录被拒的 promote view。
             rejectedPromotion = bridge?.promotionView(generation: overlay.frameGeneration)
         }
+        let panel = self.panel
+        let focusedPayload = validatedL2Overlay == overlay ? supplementFocus.flatMap { index in
+            MainActor.assumeIsolated { panel.l2SelectionPayload(at: index) }
+        } : nil
         validatedL2Overlay = overlay
-        clearSupplementFocus()
         let promoted = applied.flatMap(Self.promotionPromotedSlot(in:))
         var supplements = Self.l2Supplements(for: overlay,
                                             excludingPromotedToken: promoted?.tokenID,
@@ -3759,7 +3764,6 @@ public final class InputController: IMKInputController {
                 l2FeedbackCandidate($0.tokenID, in: overlay)
             })
         }
-        let panel = self.panel
         if applied != nil {
             // 主投影已安装：再按当前**已绘制首行**文字去重（只去重，不改普通 overlay 语义）。
             let drawnFirstRow = MainActor.assumeIsolated { () -> Set<String> in
@@ -3772,11 +3776,25 @@ public final class InputController: IMKInputController {
             }
             supplements.removeAll { drawnFirstRow.contains($0.text) }
         }
+        let coordinator = trackB
+        let limit = AIL2ValidatedOverlay.supplementLimit(l1Count: overlay.appendIndex,
+            firstRowCount: reportedFirstRow?.firstRowCount ?? 0,
+            pageSize: LingxiConfiguration.normalizedPageSize(config.pageSize),
+            manual: MainActor.assumeIsolated { coordinator?.publishingManualLookup == true })
         let visibleSupplements = MainActor.assumeIsolated {
-            panel.setL2Supplements(supplements)
+            panel.setL2Supplements(Array(supplements.prefix(limit)))
             return panel.l2Supplements.enumerated().compactMap { index, candidate in
                 panel.l2SelectionPayload(at: index) == nil ? nil : candidate
             }
+        }
+        if let focusedPayload {
+            supplementFocus = MainActor.assumeIsolated {
+                let index = panel.l2Supplements.indices.first { panel.l2SelectionPayload(at: $0) == focusedPayload }
+                panel.setL2Highlight(index)
+                return index
+            }
+        } else {
+            clearSupplementFocus()
         }
         if let client = hostContext.sync({ session?.client }),
            let context = l2FeedbackContext(client: client) {
@@ -3808,7 +3826,7 @@ public final class InputController: IMKInputController {
                   snapshot.frameGeneration == frame.generation,
                   snapshot.displayRevision == readiness.displayRevision,
                   snapshot.slots.contains(where: { $0.aiPromoted }) else { return nil }
-            // 提升与原帧同代次，但横排不能复用提升前的 L1 视口。
+            // 同代更新标星后重新绑定稳定选择身份。
             navigation?.invalidateCandidates()
             return (frame, session?.client)
         }
@@ -3896,9 +3914,6 @@ public final class InputController: IMKInputController {
         let panel = self.panel
         let previous = MainActor.assumeIsolated { panel.visibleSnapshot }
         let revoked = previous?.isPromotionProjection == true && frame.promotionSnapshot == nil
-        if revoked, let previous, previous.aiPromotedIndices.contains(previous.highlight) {
-            hostContext.sync { selectionIntentTracker.invalidate() }
-        }
         displayCandidates(frame: frame, client: client, showsComposition: true, preserveRestoredWindow: revoked)
         let generation = hostContext.sync { lastAppliedGeneration }
         guard MainActor.assumeIsolated({ panel.visibleSnapshot?.generation }) == generation else { return nil }
@@ -4236,7 +4251,7 @@ public final class InputController: IMKInputController {
     }
     private var adjacentTextTracker: AdjacentTextTracker?
 
-    /// Formats after candidate learning and inserts once. Receipt failure never retries IMK.
+    /// Format once and verify the actual text before settling learning. Never retry IMK.
     func insertCommittedText(_ text: String, client: any IMKTextInput, secure: Bool,
                                      origin: String, format: UtilityFormatPolicy = .eligible)
         -> (text: String, receipt: OwnCommitReceipt?)? {
@@ -4279,7 +4294,7 @@ public final class InputController: IMKInputController {
         clearExpressionChain()
         guard let client else { invalidateL3ProducedSpans(reason: 1); return }
         let secure = secureInputProvider()
-        let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
+        let expectedStart = secure ? nil : L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
         guard let inserted = insertCommittedText(text, client: client, secure: secure, origin: "l1") else { return }
         // 标点状态只从实际上屏结果推进（成对引号 / 数字后小数点）。
         advancePunctuationState(committed: inserted.text, source: .l1)
@@ -4313,6 +4328,27 @@ public final class InputController: IMKInputController {
         let (activation, presentationRevision) = hostContext.sync {
             (currentActivation, wubiPrivacyPresentationRevision)
         }
+        let selectionHost = bridge
+        var pendingToken = frame.selectionToken
+        var canLearnFromFrame = pendingToken == 0
+        var persistHint = frame.persistHint
+        func finishSelection(accepted: Bool) -> Bool {
+            let token = pendingToken
+            pendingToken = 0
+            guard let selectionHost else { return false }
+            do {
+                persistHint = try selectionHost.finishSelection(token: token, accepted: accepted)
+                return accepted
+            } catch let error as BridgeError where error.status == BridgeStatus.staleResult {
+                return false
+            } catch {
+                os_log(.error, log: .default, "[InputController] Selection confirmation failed")
+                return false
+            }
+        }
+        defer {
+            if pendingToken != 0 { _ = finishSelection(accepted: false) }
+        }
         let wubi = isWubiActive
         l2VerifiedFeedbackReceipt = nil
         auxiliaryActive = frame.auxiliaryView?.isActive == true
@@ -4345,20 +4381,31 @@ public final class InputController: IMKInputController {
 
         // 1) 提交是**唯一**写文档通道（§7.1）。Committed 预编辑段绝不走 setMarkedText。
         if let commit = frame.commit, !commit.isEmpty {
-            let expectedStart = L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
+            let expectedStart = secure ? nil : L3CommitObserver.insertionStart(IMKProducedSpanReadback(client: client))
             let origin = source == .l1 ? "l1" : source == .l2Candidate ? "l2" : "association"
             guard let inserted = insertCommittedText(commit, client: client, secure: secure,
                 origin: origin, format: enterConfirmed ? .raw : .eligible) else { return nil }
             // 必须在 setMarkedText 之前采样：此时插入点紧跟刚写入的实际文本。
             receipt = inserted.receipt
-            guard hostContext.sync({ canPublishWubiFrame() }) else { return receipt }
+            guard hostContext.sync({ canPublishWubiFrame() }) else { return nil }
+            if pendingToken != 0 {
+                let accepted = receipt != nil && !secure && !secureInputProvider() && hostContext.sync {
+                    currentActivation == activation && session?.client === client && bridge === selectionHost
+                }
+                canLearnFromFrame = finishSelection(accepted: accepted)
+                if !canLearnFromFrame { receipt = nil }
+            }
             recordOwnCommittedText(inserted.text)
             privacyRefresh = refreshPrivacyPolicy(client: client, repaint: false) ?? privacyRefresh
             if let receipt, let expectedStart, receipt.range.location == UInt64(expectedStart),
                client.selectedRange() == NSRange(location: Int(receipt.range.location + receipt.range.length), length: 0) {
                 l2VerifiedFeedbackReceipt = receipt
             }
-            observeExpressionOutput(frame: frame, receipt: receipt, expectedStart: expectedStart, client: client, secure: secure)
+            if canLearnFromFrame {
+                observeExpressionOutput(frame: frame, receipt: receipt, expectedStart: expectedStart, client: client, secure: secure)
+            } else {
+                clearExpressionChain()
+            }
             recordL3Commit(receipt, expectedStart: expectedStart, generation: frame.generation,
                            source: source, enter: enterConfirmed, client: client, secure: secure)
             hostContext.sync {
@@ -4410,7 +4457,7 @@ public final class InputController: IMKInputController {
         // 4) 落盘提示：persist 会推进 host generation 并使候选失效，组成中落盘会让已发出的
         //    Track B frame_generation 过期（复核 M3）。故组成中只记下提示，组成结束（或停用）再落一次。
         hostContext.sync {
-            if frame.persistHint != 0 { persistPending = true }
+            if canLearnFromFrame && persistHint != 0 { persistPending = true }
             if persistPending, frame.preedit.isEmpty {
                 persistPending = false
                 try? bridge?.persist()
@@ -4556,10 +4603,13 @@ public final class InputController: IMKInputController {
             }
             hostContext.sync {
                 navigation?.hide()
+                // hide() advances the revision. The empty snapshot still authenticates L2 clicks.
+                lastAppliedCandidateRevision = navigation?.candidateRevision ?? 0
                 hasAcceptedCandidates = false
             }
+            let visible = visibleSnapshot(frame: frame, indices: [])
             MainActor.assumeIsolated {
-                panel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor))
+                panel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor), visible: visible)
                 // 清掉更早 Shift ASCII overlay 可能残留的英文槽；云端 L2 补充槽不受影响。
                 panel.setEnglishSupplements([])
                 panel.setLeadEnglish(nil)
@@ -4578,11 +4628,11 @@ public final class InputController: IMKInputController {
         CandidatePanelDebugTrace.write("[display.begin] candidates=\(frame.candidates.count) generation=\(frame.generation) expanded=\(MainActor.assumeIsolated { panel.isExpanded }) currentRows=\(MainActor.assumeIsolated { panel.currentViewport?.rows.count ?? -1 })")
         // 屏幕约束必须在组合入口与任何导航测量 / 首次绘制之前落定：导航视口宽度、
         // 布局宽度、hit / AX 帧都由它派生，晚设会让三套几何分叉。
-        let (fits, horizontal) = MainActor.assumeIsolated {
+        let (fits, horizontal, bounds) = MainActor.assumeIsolated {
             panel.beginCompositionIfNeeded()
-            let width = Self.screen(containing: cursor)?.visibleFrame.width
-            let fits = panel.prepareScreenConstraint(availableWidth: width)
-            return (fits, panel.layoutPreferences.orientation == .horizontal)
+            let bounds = Self.screen(containing: cursor)?.visibleFrame
+            let fits = panel.prepareScreenConstraint(availableWidth: bounds?.width)
+            return (fits, panel.layoutPreferences.orientation == .horizontal, bounds)
         }
         guard fits else {
             // 屏幕过窄，无法产生合法（非负、不越界）几何：fail-closed 隐藏，保留组合。
@@ -4592,10 +4642,12 @@ public final class InputController: IMKInputController {
         }
         if !horizontal {
             // 竖排仍用旧窗口，但数字、鼠标、AX 绑定实际绘出的九项。
-            MainActor.assumeIsolated { panel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor)) }
-            let indices = MainActor.assumeIsolated { panel.visibleAbsoluteIndices }
+            let indices = MainActor.assumeIsolated { panel.prepareVertical(frame: frame) }
             let visible = visibleSnapshot(frame: frame, indices: indices)
-            MainActor.assumeIsolated { panel.show(frame: frame, cursorRect: cursor, targetScreen: Self.screen(containing: cursor), visible: visible) }
+            MainActor.assumeIsolated {
+                panel.presentVertical(visible: visible, cursorRect: cursor,
+                                      targetScreen: Self.screen(containing: cursor), visibleFrame: bounds)
+            }
             recordVisibleEnglishCandidates(frame: frame, indices: indices)
             return
         }
@@ -4631,7 +4683,7 @@ public final class InputController: IMKInputController {
             CandidatePanelDebugTrace.write("[display.result] rows=\(result.viewport.rows.count) items=\(result.viewport.items.count) expanded=\(expanded)")
             if applyNavigation(frame: result.frame, viewport: result.viewport,
                 visible: visibleSnapshot(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex)),
-                numberMetrics: values.numberMetrics, client: client) {
+                numberMetrics: values.numberMetrics, client: client, placement: (cursor, bounds)) {
                 recordVisibleEnglishCandidates(frame: result.frame, indices: result.viewport.items.map(\.absoluteIndex))
             }
         } catch {

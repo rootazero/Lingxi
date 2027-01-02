@@ -177,8 +177,8 @@ final class FirstRowPanelReportTests: XCTestCase {
         try await super.setUp()
         _ = NSApplication.shared
         preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
-        panel = CandidatePanelController(preferences: preferences, readPreferences: { [preferences] in
-            preferences ?? CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
+        panel = CandidatePanelController(preferences: preferences, readPreferences: { [weak self] in
+            self?.preferences ?? CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
         }, presentation: .offscreen)
     }
 
@@ -211,6 +211,100 @@ final class FirstRowPanelReportTests: XCTestCase {
 
     private func appliedFirstRowCount() throws -> UInt32 {
         try XCTUnwrap(panel.listView.currentLayout()).firstRowCount
+    }
+
+    func testRepeatedRefreshKeepsOffscreenPlacementWithoutIntermediateMoves() throws {
+        let cursor = NSRect(x: 100, y: 100, width: 1, height: 20)
+        panel.show(frame: frame(generation: 2, count: 4), cursorRect: cursor, targetScreen: NSScreen.main)
+        let window = try XCTUnwrap(panel.listView.window)
+        XCTAssertEqual(window.animationBehavior, .none)
+        let origin = window.frame.origin
+        XCTAssertLessThan(origin.x, 0)
+        let move = expectation(forNotification: NSWindow.didMoveNotification, object: window)
+        move.isInverted = true
+        panel.show(frame: frame(generation: 3, count: 4), cursorRect: cursor, targetScreen: NSScreen.main)
+        wait(for: [move], timeout: 0.04)
+        XCTAssertEqual(window.frame.origin, origin)
+        XCTAssertEqual(panel.listView.frame.size, window.frame.size)
+    }
+
+    func testHideInLayoutCallbackCancelsThePendingPresentation() throws {
+        show(generation: 1, count: 3)
+        let window = try XCTUnwrap(panel.listView.window)
+        XCTAssertTrue(window.isVisible)
+        var reports: [CandidateLayoutReport] = []
+        panel.onLayoutApplied = { [weak panel] report in
+            reports.append(report)
+            panel?.hide()
+        }
+        show(generation: 2, count: 4)
+        XCTAssertEqual(reports.count, 1)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertNil(panel.listView.snapshot)
+        XCTAssertNil(panel.visibleSnapshot)
+        panel.onLayoutApplied = nil
+        show(generation: 3, count: 2)
+        XCTAssertTrue(window.isVisible)
+    }
+
+    func testHideWithdrawsPanelWithoutResizingItToEmptyContent() throws {
+        preferences = CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 398)
+        show(generation: 9, count: 5)
+        let window = try XCTUnwrap(panel.listView.window)
+        XCTAssertTrue(window.isVisible)
+        let original = window.frame
+        panel.hide()
+        XCTAssertFalse(window.isVisible)
+        XCTAssertNil(panel.listView.snapshot)
+        XCTAssertNil(panel.visibleSnapshot)
+        XCTAssertEqual(window.frame, original)
+        show(generation: 10, count: 2)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertEqual(panel.listView.currentLayout()?.cells.count, 2)
+        XCTAssertLessThan(window.frame.height, original.height)
+    }
+
+    func testVerticalBindingReusesMeasuredGeometryUnlessCorrectionSpaceChanges() throws {
+        preferences = CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 398)
+        show(generation: 1, count: 2)
+        XCTAssertEqual(panel.prepareVertical(frame: frame(generation: 2, count: 2)), [0, 1])
+        let view = panel.listView
+        let measured = try XCTUnwrap(view.currentLayout())
+        panel.presentVertical(visible: visible(generation: 2), cursorRect: .zero,
+                              targetScreen: nil, visibleFrame: nil)
+        let bound = try XCTUnwrap(view.currentLayout())
+        measured.cells.withUnsafeBufferPointer { a in
+            bound.cells.withUnsafeBufferPointer { b in
+                XCTAssertEqual(a.baseAddress, b.baseAddress)
+            }
+        }
+        view.visibleSnapshot = try XCTUnwrap(VisibleCandidateSnapshot(
+            activation: 1, handleIdentity: 42, generation: 2, candidateRevision: 1,
+            layoutRevision: 2, displayRevision: 2, absoluteIndices: [0, 1],
+            highlight: 0, stableIDs: [0: 1, 1: 2], correctionIndices: [1]))
+        let corrected = try XCTUnwrap(view.currentLayout())
+        XCTAssertGreaterThan(corrected.size.width, bound.size.width)
+        view.visibleSnapshot = visible(generation: 2)
+        XCTAssertEqual(view.currentLayout()?.size.width, bound.size.width)
+    }
+
+    func testRepeatedLayoutSharesGeometryUntilInputsChange() throws {
+        preferences = CandidateLayoutPreferences(orientation: .vertical, horizontalWidth: 398)
+        show(generation: 8, count: 4)
+        let view = panel.listView
+        let original = try XCTUnwrap(view.currentLayout())
+        XCTAssertEqual(original.cells.count, 4)
+        let repeated = try XCTUnwrap(view.currentLayout())
+        original.cells.withUnsafeBufferPointer { a in
+            repeated.cells.withUnsafeBufferPointer { b in
+                XCTAssertEqual(a.baseAddress, b.baseAddress)
+            }
+        }
+        view.message = "提示"
+        let shifted = try XCTUnwrap(view.currentLayout())
+        XCTAssertGreaterThan(shifted.cells[0].frame.minY, original.cells[0].frame.minY)
+        show(generation: 8, count: 2)
+        XCTAssertEqual(view.currentLayout()?.cells.count, 2)
     }
 
     func testReportMatchesAppliedLayoutAndIsDeduplicated() throws {
@@ -254,6 +348,26 @@ final class FirstRowPanelReportTests: XCTestCase {
 
         XCTAssertEqual(reports.count, 2)
         XCTAssertEqual(reports.last, CandidateLayoutReport(generation: 5, firstRowCount: many))
+    }
+
+    func testOnlyAnEmptyComposingBaselineReportsZero() {
+        var reports: [CandidateLayoutReport] = []
+        panel.onLayoutApplied = { reports.append($0) }
+        func display(_ generation: UInt64, text: String = "ni", start: UInt32 = 0, more: Bool = false, truncated: Bool = false) {
+            let empty = FrameSnapshot(generation: generation, sessionId: 1,
+                preedit: text.isEmpty ? [] : [.init(text: text, kind: .pending)], candidates: [], windowStart: start,
+                commit: nil, hasMore: more, truncated: truncated, persistHint: 0, error: nil)
+            panel.show(frame: empty, cursorRect: .zero, targetScreen: nil)
+        }
+        display(1, text: "")
+        display(2, start: 3)
+        display(3, more: true)
+        display(4, truncated: true)
+        XCTAssertTrue(reports.isEmpty)
+        display(5)
+        display(5)
+        display(6)
+        XCTAssertEqual(reports, [5, 6].map { CandidateLayoutReport(generation: $0, firstRowCount: 0) })
     }
 
     func testNoReportWhenPanelHasNoCandidates() {

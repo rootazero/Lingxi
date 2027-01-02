@@ -100,8 +100,16 @@ struct MeasuredLearner {
 }
 
 impl Learner for MeasuredLearner {
-    fn personal_expressions(&self, syllables: &[u16]) -> Vec<engine::PersonalExpression> {
-        self.inner.personal_expressions(syllables)
+    fn personal_expression_index(&self) -> Option<&dyn engine::PersonalExpressionIndex> {
+        self.inner.personal_expression_index()
+    }
+
+    fn on_expression_commit(
+        &mut self,
+        commit: &Commit,
+        has_base: &dyn Fn(&engine::PersonalExpression) -> bool,
+    ) {
+        self.inner.on_expression_commit(commit, has_base);
     }
 
     fn user_words(&self) -> Option<&dyn UserLexicon> {
@@ -125,6 +133,10 @@ impl Learner for MeasuredLearner {
 
     fn on_commit(&mut self, commit: &Commit) {
         self.inner.on_commit(commit);
+    }
+
+    fn on_ordinary_commit(&mut self, commit: &Commit) {
+        self.inner.on_ordinary_commit(commit);
     }
 
     fn persist_hint(&self) -> bool {
@@ -273,6 +285,7 @@ fn parts(base: &Base, scheme: &InputScheme) -> Result<Vec<Part>, Box<dyn std::er
 }
 
 fn target(
+    probe: &mut Engine,
     base: &Base,
     learner: &FileLearner,
     symbols: &[Part],
@@ -288,7 +301,14 @@ fn target(
                     .user_words()
                     .is_none_or(|book| book.find(&key, &text).is_none())
             {
-                return Ok((a.clone(), b.clone()));
+                // A composed sentence already owns its identity. Choose a genuinely new
+                // expression so this benchmark still tests private recall after admission.
+                probe.reset();
+                type_keys(probe, &a.keys);
+                type_keys(probe, &b.keys);
+                if selection(probe, &text).is_err() {
+                    return Ok((a.clone(), b.clone()));
+                }
             }
         }
     }
@@ -319,7 +339,8 @@ fn prepare_join(
     type_keys(engine, &a.keys);
     type_keys(engine, &b.keys);
     let first = selection(engine, &a.text)?;
-    let frame = engine.handle(KeyEvent::Select(first));
+    let frame = engine
+        .handle_with_selection_intent(KeyEvent::Select(first), engine::SelectionIntent::Explicit);
     if frame.commit.is_some() {
         return Err("first segment committed the whole composition".into());
     }
@@ -332,7 +353,8 @@ fn finish_join(
     expected: &str,
 ) -> Result<Duration, Box<dyn std::error::Error>> {
     let start = Instant::now();
-    let frame = engine.handle(KeyEvent::Select(index));
+    let frame = engine
+        .handle_with_selection_intent(KeyEvent::Select(index), engine::SelectionIntent::Explicit);
     let elapsed = start.elapsed();
     if frame.commit.as_deref() != Some(expected) {
         return Err(format!("joined commit was {:?}, expected {expected}", frame.commit).into());
@@ -537,15 +559,26 @@ fn churn(
     }
     engine.reset();
     type_keys(engine, &keys);
+    if selection(engine, &expected).is_ok() {
+        return Ok(None);
+    }
     for part in &parts[..parts.len() - 1] {
         let index = selection(engine, &part.text)?;
-        if engine.handle(KeyEvent::Select(index)).commit.is_some() {
+        if engine
+            .handle_with_selection_intent(
+                KeyEvent::Select(index),
+                engine::SelectionIntent::Explicit,
+            )
+            .commit
+            .is_some()
+        {
             return Err("churn committed early".into());
         }
     }
     let last = parts.last().ok_or("churn word has no parts")?;
     let index = selection(engine, &last.text)?;
-    let frame = engine.handle(KeyEvent::Select(index));
+    let frame = engine
+        .handle_with_selection_intent(KeyEvent::Select(index), engine::SelectionIntent::Explicit);
     if frame.commit.as_deref() != Some(&expected) {
         return Err(format!("churn committed {:?}, expected {expected}", frame.commit).into());
     }
@@ -584,8 +617,16 @@ pub fn run(options: &Options) -> CommandResult {
         )
         .into());
     }
-    let (a, b) = target(&base, &baseline, &symbols, None)?;
-    let (c, d) = target(&base, &baseline, &symbols, Some(&Part::joined(&a, &b)))?;
+    let mut probe = trial(options, &scheme, LearnerConfig::default(), None)?;
+    let (a, b) = target(&mut probe.engine, &base, &baseline, &symbols, None)?;
+    let (c, d) = target(
+        &mut probe.engine,
+        &base,
+        &baseline,
+        &symbols,
+        Some(&Part::joined(&a, &b)),
+    )?;
+    drop(probe);
     let mut report = String::new();
     writeln!(
         report,
@@ -760,7 +801,7 @@ mod tests {
     fn measured_learner_recalls_confirmed_expression_beyond_legacy_word_limit() {
         let tmp = tempfile::tempdir().unwrap();
         let dict = engine::testkit::write_sample_lx(tmp.path());
-        let text = "好".repeat(9);
+        let text = "浩".repeat(9);
         std::fs::write(
             tmp.path().join("expressions-v1.tsv"),
             format!("# learning v1 tick=1\nhao hao hao hao hao hao hao hao hao\t{text}\t1\t1\n"),

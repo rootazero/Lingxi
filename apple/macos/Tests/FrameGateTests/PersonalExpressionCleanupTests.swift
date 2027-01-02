@@ -24,6 +24,7 @@ final class PersonalExpressionCleanupTests: XCTestCase {
         try output("wo", id: 1, h.bridge)
         _ = type("ai", h.bridge, now: 20)
         let committed = try XCTUnwrap(h.bridge.process(.space(nowMs: 20)))
+        try confirm(committed, h.bridge)
         try FileManager.default.createDirectory(at: h.dir.appendingPathComponent("learning-current.tmp"), withIntermediateDirectories: true)
         XCTAssertThrowsError(try h.controller.clearPersonalExpressions())
         try h.bridge.observeExpressionOutput(receiptID: 2, generation: committed.generation, fieldScope: 9, nowMs: 20, verified: true)
@@ -81,7 +82,8 @@ final class PersonalExpressionCleanupTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         let dict = dir.appendingPathComponent("dict.tsv")
-        try "我\two\t100\n爱\tai\t100\n好\thao\t100\n".write(to: dict, atomically: true, encoding: .utf8)
+        // Match engine::testkit::EXPRESSION_RECALL_TSV so static results do not already include 我爱.
+        try "我\two\t100\n爱\tai\t100\n好\thao\t100\n我碍\two ai\t10000\n我艾\two ai\t10000\n我矮\two ai\t10000\n我唉\two ai\t10000\n".write(to: dict, atomically: true, encoding: .utf8)
         let config = HostConfig(dictPath: dict.path, learnDir: dir.path, pageSize: 8, scheme: HostConfig.schemeQuanpin)
         let backend = try RustFFIBackend(config: config, englishPath: dir.appendingPathComponent("no-english").path, emojiPath: dir.appendingPathComponent("no-emoji").path)
         let bridge = RustHostBridge(config: config, queue: HostExecutionContext.shared.queue, backend: backend)
@@ -95,9 +97,17 @@ final class PersonalExpressionCleanupTests: XCTestCase {
     private func type(_ keys: String, _ bridge: RustHostBridge, now: UInt64 = 1000) -> FrameSnapshot? {
         keys.utf8.reduce(nil) { _, byte in bridge.process(.char(byte, nowMs: now)) }
     }
+    private func confirm(_ frame: FrameSnapshot, _ bridge: RustHostBridge) throws {
+        let text = try XCTUnwrap(frame.commit)
+        let client = RecordingInsertionClient()
+        client.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        let receipt = OwnCommitReceipt.capture(text: text, client: client, secure: false, expectedStart: 0)
+        try bridge.finishSelection(token: frame.selectionToken, accepted: receipt != nil)
+    }
     private func output(_ keys: String, id: UInt64, _ bridge: RustHostBridge) throws {
         _ = type(keys, bridge, now: id * 10)
         let frame = try XCTUnwrap(bridge.process(.space(nowMs: id * 10)))
+        try confirm(frame, bridge)
         try bridge.observeExpressionOutput(receiptID: id, generation: frame.generation, fieldScope: 9, nowMs: id * 10, verified: true)
     }
 }

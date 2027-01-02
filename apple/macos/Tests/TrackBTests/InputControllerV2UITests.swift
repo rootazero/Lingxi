@@ -546,6 +546,7 @@ struct ActiveV2SelectionIntentTests {
         configuration.selectionThreshold = 2
         try store.save(configuration)
         let h = try RealUIHarness(configStore: store)
+        h.client.supportsReceipt = true
         try h.host.setSelectionThreshold(2)
         defer {
             h.panel.hide()

@@ -41,6 +41,10 @@ final class WubiReleaseIntegrationTests: XCTestCase {
             index: exact.windowStart + 1, allowLearning: true
         )
         XCTAssertEqual(learned.commit, "戒")
+        let client = RecordingInsertionClient()
+        client.insertText(try XCTUnwrap(learned.commit), replacementRange: NSRange(location: NSNotFound, length: 0))
+        let receipt = OwnCommitReceipt.capture(text: "戒", client: client, secure: false, expectedStart: 0)
+        try backend.finishSelection(token: learned.selectionToken, accepted: receipt != nil)
         try backend.persist()
 
         let restarted = try RustFFIBackend(config: config())

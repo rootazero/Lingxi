@@ -95,6 +95,7 @@ public struct IOSFrame: Equatable, Sendable {
     public let displayPinyin: String?
     /// The only text to commit. Never derive a commit from displayPinyin.
     public let commit: String?
+    public let selectionToken: UInt64
     public let hasMore: Bool
     public let truncated: Bool
     public let persistHint: UInt32
@@ -128,7 +129,7 @@ public struct IOSFrame: Equatable, Sendable {
         preedit: [IOSPreeditSegment], candidates: [IOSCandidate],
         pinyinChoices: [IOSPinyinChoice] = [],
         windowStart: UInt32 = 0, highlight: UInt32 = 0, displayPinyin: String? = nil,
-        commit: String?, hasMore: Bool, truncated: Bool, persistHint: UInt32,
+        commit: String?, selectionToken: UInt64 = 0, hasMore: Bool, truncated: Bool, persistHint: UInt32,
         error: IOSFrameError?, auxiliary: IOSAuxiliaryState = IOSAuxiliaryState()
     ) {
         self.generation = generation
@@ -140,6 +141,7 @@ public struct IOSFrame: Equatable, Sendable {
         self.highlight = highlight
         self.displayPinyin = displayPinyin
         self.commit = commit
+        self.selectionToken = selectionToken
         self.hasMore = hasMore
         self.truncated = truncated
         self.persistHint = persistHint
@@ -153,7 +155,7 @@ public struct IOSFrame: Equatable, Sendable {
             generation: generation, sessionID: sessionID, preedit: preedit, candidates: candidates,
             pinyinChoices: pinyinChoices,
             windowStart: windowStart, highlight: highlight, displayPinyin: value,
-            commit: commit, hasMore: hasMore, truncated: truncated, persistHint: persistHint, error: error,
+            commit: commit, selectionToken: selectionToken, hasMore: hasMore, truncated: truncated, persistHint: persistHint, error: error,
             auxiliary: auxiliary
         )
     }
@@ -168,7 +170,7 @@ public struct IOSFrame: Equatable, Sendable {
             },
             pinyinChoices: pinyinChoices,
             windowStart: windowStart, highlight: highlight, displayPinyin: displayPinyin,
-            commit: commit, hasMore: hasMore, truncated: truncated, persistHint: persistHint, error: error,
+            commit: commit, selectionToken: selectionToken, hasMore: hasMore, truncated: truncated, persistHint: persistHint, error: error,
             auxiliary: state
         )
     }

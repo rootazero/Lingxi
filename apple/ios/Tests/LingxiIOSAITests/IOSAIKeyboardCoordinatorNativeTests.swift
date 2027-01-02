@@ -9,7 +9,8 @@ import Testing
 
 @MainActor private final class ControlledLocal: IOSAILocalBackend {
     var availability: IOSAIAvailability = .available
-    var response = #"{"schema_version":1,"words":[{"text":"浩","pinyin":"hao","type":"exact","confidence":0.9}]}"#
+    var response = ControlledLocal.supplementResponse
+    static let supplementResponse = #"{"schema_version":1,"words":[{"text":"浩浩浩","pinyin":"hao hao hao","type":"exact","confidence":0.9}]}"#
     var calls = 0
     var prompt = ""
     var suspended = true
@@ -151,14 +152,24 @@ import Testing
         try coordinator.activate(frame: frame)
     }
     func typeHao() throws {
+        if local.response == ControlledLocal.supplementResponse {
+            local.response = #"{"schema_version":1,"words":[{"text":"浩","pinyin":"hao","type":"exact","confidence":0.9}]}"#
+        }
+        try appendHao()
+    }
+    private func appendHao() throws {
         for key: UInt8 in [104, 97, 111] { try input(.char(key, nowMs: facts.now + 1)) }
+    }
+    // A single 浩 already has a native L1 identity. Use a real out-of-list phrase for token tests.
+    func typeSupplementInput() throws {
+        for _ in 0..<3 { try appendHao() }
     }
     func fullHaoBaseline() throws -> [UInt32] {
         let host = try RustFFIEngine(configuration: .init(
             dictionaryPath: try #require(ProcessInfo.processInfo.environment["LINGXI_IOS_TEST_DICTIONARY"])))
         defer { host.destroy() }
         var frame = try host.process(.reset(nowMs: 1))
-        for byte in "hao".utf8 { frame = try host.process(.char(byte, nowMs: 2)) }
+        for byte in "haohaohao".utf8 { frame = try host.process(.char(byte, nowMs: 2)) }
         var indices = frame.candidates.map(\.absoluteIndex)
         while frame.hasMore {
             let next = try host.process(.movePage(delta: 1, nowMs: 3))
@@ -227,7 +238,7 @@ import Testing
     func manualLookupFeedback(_ action: String) async throws {
         let rig = try CoordinatorRig()
         defer { try? rig.close() }
-        try rig.typeHao()
+        try rig.typeSupplementInput()
         _ = try rig.measure()
         if action == "empty" { rig.local.response = #"{"schema_version":1,"words":[]}"# }
         if ["failure", "automatic"].contains(action) { rig.engine.failDelivery = true }
@@ -254,14 +265,41 @@ import Testing
         }
     }
 
+    @Test func fullRowManualLookupRevealsExistingTokenOnce() async throws {
+        let rig = try CoordinatorRig()
+        defer { try? rig.close() }
+        rig.local.suspended = false
+        try rig.typeSupplementInput()
+        let original = rig.frame
+        _ = try rig.measure()
+        try rig.wake()
+        await settle { rig.coordinator.publication != nil || rig.coordinator.lastError != nil }
+        let publication = try #require(rig.coordinator.publication)
+        let token = try #require(publication.tokenIDs.first)
+        #expect(rig.coordinator.visibleSupplementLimit == 0)
+        var refreshes = 0
+        rig.coordinator.publicationDidChange = { refreshes += 1 }
+        rig.coordinator.manualLookup()
+        rig.coordinator.manualLookup()
+        #expect(rig.coordinator.visibleSupplementLimit == 1)
+        #expect(refreshes == 1 && rig.local.calls == 1)
+        #expect(rig.frame == original)
+        let committed = try rig.coordinator.selectL2Candidate(tokenID: token,
+            generation: original.generation, selectionIntent: .explicit)
+        #expect(committed.commit == "浩浩浩")
+        #expect(throws: IOSAICoordinatorError.staleSelection) {
+            try rig.coordinator.selectL2Candidate(tokenID: token,
+                generation: original.generation, selectionIntent: .explicit)
+        }
+    }
+
     @Test(arguments: [false, true])
     func failedDeferredWakePreservesPublishedSelection(promote: Bool) async throws {
         let rig = try CoordinatorRig(promote: promote)
         defer { rig.local.release(); try? rig.close() }
-        try rig.typeHao()
+        try rig.typeSupplementInput()
         if promote {
-            for _ in 0..<2 { try rig.typeHao() }
-            rig.local.response = #"{"schema_version":1,"words":[{"text":"浩浩浩","pinyin":"hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"浩浩浩","pinyin":"hao hao hao","context_quote":"","model_confidence":0.01}}"#
+            rig.local.response = #"{"schema_version":1,"words":[{"text":"好好好","pinyin":"hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"好好好","pinyin":"hao hao hao","context_quote":"","model_confidence":0.01}}"#
             rig.coordinator.projectionDidChange = { [weak rig] frame in
                 rig?.facts.current = context(epoch: 42, session: 42, activation: 42, generation: frame.generation, fullAccess: true)
             }
@@ -294,7 +332,7 @@ import Testing
         let selected: IOSFrame
         if promote {
             let snapshot = try #require(rig.coordinator.promotion)
-            #expect(rig.coordinator.promotionFrame?.candidates.first?.text == "浩浩浩")
+            #expect(rig.coordinator.promotionFrame?.candidates.first?.text == "好好好")
             selected = try rig.coordinator.selectPromotionTarget(stableID: snapshot.promotedStableID,
                 displayRevision: snapshot.displayRevision, generation: snapshot.frameGeneration, selectionIntent: .explicit)
         } else {
@@ -302,14 +340,14 @@ import Testing
             let token = try #require(overlay.tokenIDs.first)
             selected = try rig.coordinator.selectL2Candidate(tokenID: token, generation: overlay.frameGeneration, selectionIntent: .explicit)
         }
-        #expect(selected.commit == (promote ? "浩浩浩" : "浩"))
+        #expect(selected.commit == (promote ? "好好好" : "浩浩浩"))
     }
 
     @Test(arguments: [false, true])
     func malformedRequestReleasesNativeLookup(deferred: Bool) async throws {
         let rig = try CoordinatorRig()
         defer { rig.local.release(); try? rig.close() }
-        try rig.typeHao()
+        try rig.typeSupplementInput()
         _ = try rig.measure()
         if deferred {
             try rig.wake()
@@ -435,7 +473,7 @@ import Testing
     }
 
     private func preparePromotion(_ rig: CoordinatorRig) throws -> IOSFrame {
-        rig.local.response = #"{"schema_version":1,"words":[{"text":"浩浩浩浩","pinyin":"hao hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"浩浩浩浩","pinyin":"hao hao hao hao","context_quote":"","model_confidence":0.01}}"#
+        rig.local.response = #"{"schema_version":1,"words":[{"text":"好好好好","pinyin":"hao hao hao hao","type":"exact","confidence":0.01}],"decision":{"action":"promote","target":"好好好好","pinyin":"hao hao hao hao","context_quote":"","model_confidence":0.01}}"#
         rig.local.suspended = false
         for _ in 0..<4 { try rig.typeHao() }
         let original = rig.frame
@@ -454,7 +492,7 @@ import Testing
         let work = try #require(rig.coordinator.task)
         await work.value
         try #require(rig.coordinator.promotion != nil)
-        try #require(rig.coordinator.promotionFrame?.candidates.first?.text == "浩浩浩浩")
+        try #require(rig.coordinator.promotionFrame?.candidates.first?.text == "好好好好")
 
         var restored: IOSFrame?
         rig.coordinator.projectionDidChange = { restored = $0 }
@@ -736,7 +774,7 @@ import Testing
         let rig = try CoordinatorRig(learningPath: directory.path)
         defer { try? rig.close() }
         rig.local.suspended = false
-        try rig.typeHao()
+        try rig.typeSupplementInput()
         let canonical = rig.frame
         _ = try rig.measure()
         var states: [Bool] = []
@@ -776,12 +814,12 @@ import Testing
             let replacement = try #require(rig.coordinator.publication)
             #expect(states == [true, false, true] && rig.coordinator.lastError == nil)
             #expect(replacement.stamp.request_id != original.stamp.request_id)
-            #expect(replacement.tokenIDs != original.tokenIDs && replacement.candidates.map(\.text) == ["浩"])
+            #expect(replacement.tokenIDs != original.tokenIDs && replacement.candidates.map(\.text) == ["浩浩浩"])
             #expect(replacement.l1Prefix == (try rig.fullHaoBaseline()))
             #expect(try rig.engine.host.learningStatistics() == before)
             let token = try #require(replacement.tokenIDs.first)
             let committed = try rig.coordinator.selectL2Candidate(tokenID: token, generation: replacement.frameGeneration, selectionIntent: .explicit)
-            #expect(committed.commit == "浩")
+            #expect(committed.commit == "浩浩浩")
             let after = try rig.engine.host.learningStatistics()
             #expect(after.tick == before.tick + 1 && after.counts == before.counts + 1)
         } else {
@@ -802,7 +840,7 @@ import Testing
             try? rig.close()
         }
         rig.transport.operation.suspended = true
-        try rig.typeHao()
+        try rig.typeSupplementInput()
         _ = try rig.measure()
         try rig.wake()
         await settle { rig.transport.operation.wait != nil }
@@ -813,7 +851,7 @@ import Testing
         // Reset/retype through the production input and coordinator paths while A is still in flight.
         rig.transport.suspendNewOperations = true
         try rig.invalidate("reset")
-        try rig.typeHao()
+        try rig.typeSupplementInput()
         _ = try rig.measure()
         try rig.wake()
         await settle { rig.transport.additionalOperations.first?.wait != nil }
@@ -837,7 +875,7 @@ import Testing
         try await requireWorkExit(replacementTask)
         #expect(rig.coordinator.lastError == nil)
         let overlay = try #require(rig.coordinator.publication)
-        #expect(overlay.candidates.map(\.text) == ["浩"])
+        #expect(overlay.candidates.map(\.text) == ["浩浩浩"])
         #expect(rig.engine.deliveries.count == 1)
         #expect(rig.engine.deliveries.first?.identity == replacementIdentity)
     }
@@ -862,7 +900,7 @@ import Testing
         let rig = try CoordinatorRig(provider: provider, learningPath: directory.path)
         defer { try? rig.close() }
         rig.local.suspended = false
-        try rig.typeHao()
+        try rig.typeSupplementInput()
         let canonical = rig.frame
         let count = try rig.measure()
         var changes = 0
@@ -876,7 +914,7 @@ import Testing
         #expect(envelope.stamp.session_id == 42 && envelope.stamp.activation_id == 42)
         #expect(rig.coordinator.lastError == nil)
         let overlay = try #require(rig.coordinator.publication)
-        #expect(overlay.candidates.map(\.text) == ["浩"])
+        #expect(overlay.candidates.map(\.text) == ["浩浩浩"])
         #expect(overlay.frameGeneration == canonical.generation)
         let baseline = try rig.fullHaoBaseline()
         #expect(overlay.l1Prefix == baseline)
@@ -893,7 +931,7 @@ import Testing
         let token = try #require(overlay.tokenIDs.first)
         let before = try rig.engine.host.learningStatistics()
         let committed = try rig.coordinator.selectL2Candidate(tokenID: token, generation: canonical.generation, selectionIntent: .explicit)
-        #expect(committed.commit == "浩" && committed.preedit.isEmpty)
+        #expect(committed.commit == "浩浩浩" && committed.preedit.isEmpty)
         #expect(rig.coordinator.publication == nil && changes == 2)
         #expect(throws: IOSAICoordinatorError.staleSelection) {
             try rig.coordinator.selectL2Candidate(tokenID: token, generation: canonical.generation, selectionIntent: .explicit)
@@ -910,8 +948,8 @@ import Testing
         let generation = try #require(manifest.split(separator: "\n").first { $0.hasPrefix("generation=") }
             .flatMap { UInt64($0.dropFirst("generation=".count)) })
         let persisted = try String(contentsOf: directory.appendingPathComponent("learning-generation-\(generation)/counts.tsv"), encoding: .utf8)
-        #expect(persisted.split(separator: "\n").filter { $0.contains("浩") }.count == 1)
-        #expect(overlay.candidates.first?.text == "浩" && canonical.candidates.first?.text == "好")
+        #expect(persisted.split(separator: "\n").filter { $0.contains("浩浩浩") }.count == 1)
+        #expect(overlay.candidates.first?.text == "浩浩浩" && canonical.candidates.first?.text == "好好好")
     }
 
     @Test("Production Local publishes/selects with no key or Full Access, independent of absent or unusable Cloud consent",
@@ -926,7 +964,7 @@ import Testing
         let rig = try CoordinatorRig(changes: ["l2Consent": consent, "cloudApiKey": NSNull()], fullAccess: fullAccess)
         defer { try? rig.close() }
         rig.local.suspended = false
-        try rig.typeHao()
+        try rig.typeSupplementInput()
         let canonical = rig.frame
         _ = try rig.measure()
         try rig.wake()
@@ -936,11 +974,11 @@ import Testing
         let effect = try #require(rig.engine.requests.first)
         let request = try AIL2WireCodec.decodeL2Request(effect.payload)
         #expect(request.privacy == .local && request.stamp.privacy_revision == 19)
-        #expect(overlay.stamp == request.stamp && overlay.candidates.map(\.text) == ["浩"])
+        #expect(overlay.stamp == request.stamp && overlay.candidates.map(\.text) == ["浩浩浩"])
         #expect(rig.engine.deliveries.first?.identity == effect.identity)
         let token = try #require(overlay.tokenIDs.first)
         let commit = try rig.coordinator.selectL2Candidate(tokenID: token, generation: overlay.frameGeneration, selectionIntent: .explicit)
-        #expect(commit.commit == "浩" && canonical.candidates.first?.text == "好")
+        #expect(commit.commit == "浩浩浩" && canonical.candidates.first?.text == "好好好")
         #expect(throws: IOSAICoordinatorError.staleSelection) {
             try rig.coordinator.selectL2Candidate(tokenID: token, generation: overlay.frameGeneration, selectionIntent: .explicit)
         }
@@ -954,7 +992,7 @@ import Testing
         let rig = try CoordinatorRig()
         defer { try? rig.close() }
         rig.local.suspended = false
-        try rig.typeHao()
+        try rig.typeSupplementInput()
         _ = try rig.measure()
         try rig.wake()
         await settle { rig.coordinator.publication != nil }
@@ -974,16 +1012,16 @@ import Testing
     func nativeSupplementLimit(slots: Int) async throws {
         let rig = try CoordinatorRig(changes: ["l2_replacement_slots": slots, "behavior_revision": 0])
         defer { try? rig.close() }
-        rig.local.response = #"{"schema_version":1,"words":[{"text":"好","pinyin":"hao","type":"exact","confidence":0.9},{"text":"浩","pinyin":"hao","type":"exact","confidence":0.9},{"text":"耗","pinyin":"hao","type":"exact","confidence":0.9}]}"#
+        rig.local.response = #"{"schema_version":1,"words":[{"text":"好好好","pinyin":"hao hao hao","type":"exact","confidence":0.9},{"text":"浩浩浩","pinyin":"hao hao hao","type":"exact","confidence":0.9},{"text":"耗耗耗","pinyin":"hao hao hao","type":"exact","confidence":0.9}]}"#
         rig.local.suspended = false
-        try rig.typeHao()
+        try rig.typeSupplementInput()
         _ = try rig.measure()
         try rig.wake()
         await settle { rig.coordinator.publication != nil || rig.coordinator.lastError != nil }
         #expect(rig.coordinator.lastError == nil)
         let overlay = try #require(rig.coordinator.publication)
         #expect(overlay.candidates.count == slots)
-        #expect(!overlay.candidates.contains { $0.text == "好" })
+        #expect(!overlay.candidates.contains { $0.text == "好好好" })
         #expect(overlay.stamp.config_revision == 1 && overlay.stamp.privacy_revision == 1)
         #expect(rig.transport.preparations == 0)
     }
@@ -1041,7 +1079,7 @@ import Testing
         let rig = try CoordinatorRig()
         defer { try? rig.close() }
         rig.local.suspended = false
-        try rig.typeHao()
+        try rig.typeSupplementInput()
         _ = try rig.measure()
         try rig.wake()
         await settle { rig.coordinator.publication != nil }
@@ -1061,7 +1099,7 @@ import Testing
         #expect(try rig.engine.host.learningStatistics() == afterMutation)
         try rig.assertL1Survives()
         try rig.close()
-        #expect(overlay.candidates.first?.text == "浩" && delivery.payload.count > 8)
+        #expect(overlay.candidates.first?.text == "浩浩浩" && delivery.payload.count > 8)
         #expect(rig.engine.events.last?.kind == 10) // notify native before destroy
     }
 

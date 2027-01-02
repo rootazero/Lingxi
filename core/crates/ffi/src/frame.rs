@@ -157,6 +157,11 @@ impl FrameStore {
         }
     }
 
+    /// 确认延迟学习后只更新提示，保持当前帧代次和借用数据不变。
+    pub(crate) fn set_persist_hint(&mut self, hint: bool) {
+        self.frame.persist_hint = u32::from(hint);
+    }
+
     /// 当前帧指针（只读）。
     ///
     /// 不改变 `FrameStore` 任何状态（不重排、不发布、不复位）；返回值遵循与

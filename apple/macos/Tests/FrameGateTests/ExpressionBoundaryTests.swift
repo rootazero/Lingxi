@@ -84,7 +84,8 @@ final class ExpressionBoundaryTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         let dict = dir.appendingPathComponent("dict.tsv")
-        try "我\two\t100\n爱\tai\t100\n好\thao\t100\n".write(to: dict, atomically: true, encoding: .utf8)
+        // Match engine::testkit::EXPRESSION_RECALL_TSV so static results do not already include 我爱.
+        try "我\two\t100\n爱\tai\t100\n好\thao\t100\n我碍\two ai\t10000\n我艾\two ai\t10000\n我矮\two ai\t10000\n我唉\two ai\t10000\n".write(to: dict, atomically: true, encoding: .utf8)
         let config = HostConfig(dictPath: dict.path, learnDir: dir.path, pageSize: 8, scheme: HostConfig.schemeQuanpin)
         let backend = try RustFFIBackend(config: config, englishPath: dir.appendingPathComponent("absent-english.tsv").path,
                                          emojiPath: dir.appendingPathComponent("absent-emoji.tsv").path)

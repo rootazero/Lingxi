@@ -191,6 +191,7 @@ public struct FrameSnapshot: Equatable, Sendable {
 
     /// 非空时表示本帧有已提交文本（唯一写入文档的通道，§7.1）。
     public let commit: String?
+    public let selectionToken: UInt64
     public let hasMore: Bool
     public let truncated: Bool
     public let persistHint: UInt32
@@ -227,6 +228,7 @@ public struct FrameSnapshot: Equatable, Sendable {
         highlight: UInt32 = 0,
         displayPinyin: String? = nil,
         commit: String?,
+        selectionToken: UInt64 = 0,
         hasMore: Bool,
         truncated: Bool,
         persistHint: UInt32,
@@ -243,6 +245,7 @@ public struct FrameSnapshot: Equatable, Sendable {
         self.highlight = highlight
         self.displayPinyin = displayPinyin
         self.commit = commit
+        self.selectionToken = selectionToken
         self.hasMore = hasMore
         self.truncated = truncated
         self.persistHint = persistHint
@@ -263,6 +266,7 @@ public struct FrameSnapshot: Equatable, Sendable {
             highlight: highlight,
             displayPinyin: value,
             commit: commit,
+            selectionToken: selectionToken,
             hasMore: hasMore,
             truncated: truncated,
             persistHint: persistHint,
@@ -284,6 +288,7 @@ public struct FrameSnapshot: Equatable, Sendable {
             highlight: highlight,
             displayPinyin: displayPinyin,
             commit: commit,
+            selectionToken: selectionToken,
             hasMore: hasMore,
             truncated: truncated,
             persistHint: persistHint,
@@ -311,6 +316,7 @@ public struct FrameSnapshot: Equatable, Sendable {
                 highlight: highlight,
                 displayPinyin: displayPinyin,
                 commit: commit,
+                selectionToken: selectionToken,
                 hasMore: hasMore,
                 truncated: truncated,
                 persistHint: persistHint,
@@ -338,6 +344,7 @@ public struct FrameSnapshot: Equatable, Sendable {
             highlight: highlight,
             displayPinyin: displayPinyin,
             commit: commit,
+            selectionToken: selectionToken,
             hasMore: hasMore,
             truncated: truncated,
             persistHint: persistHint,

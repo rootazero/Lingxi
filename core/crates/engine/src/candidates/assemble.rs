@@ -368,8 +368,29 @@ fn collect_evidence(
                 sentence_source(sentence, lexicon, full_span, generation)
             }),
     );
+    // 同一静态单字可能同时命中 s、sh、shu。只丢弃严格较弱的局部跨度。
+    // 限额查询必须先按调用方的原始预算取证，不得因去重而移入后续项。
+    let eligible =
+        |r: &Ranked| r.complete && r.syllables == 1 && !is_user(r.word_id) && r.correction == 0;
+    let strength = |r: &Ranked| (r.key_span == full_span, r.exact, r.key_span);
+    let mut strongest = std::collections::HashMap::new();
+    if ranked_budget == ranked.len() && ranked.iter().any(|r| eligible(r) && r.key_span < full_span)
+    {
+        for r in ranked.iter().filter(|r| eligible(r)) {
+            let value = strength(r);
+            let best = strongest.entry(r.word_id).or_insert(value);
+            *best = (*best).max(value);
+        }
+    }
     entries.extend(ranked.iter().take(ranked_budget).enumerate().filter_map(
         |(generation, ranked)| {
+            if eligible(ranked)
+                && strongest
+                    .get(&ranked.word_id)
+                    .is_some_and(|&best| best > strength(ranked))
+            {
+                return None;
+            }
             ranked_source(ranked, lexicon, full_span, sentence_budget + generation)
         },
     ));
@@ -385,6 +406,10 @@ fn ranked_source(
     full_span: usize,
     generation: usize,
 ) -> Option<CandidateEvidence> {
+    // The engine projects derived aliases separately, after static resource anchors.
+    if lexicon.is_personal_expression(r.word_id) {
+        return None;
+    }
     let text = lexicon.text(r.word_id)?;
     let kind = ranked_kind(r);
     Some(

@@ -32,6 +32,7 @@ pub struct Tables {
     preferences: crate::preferences::SelectionPreferences,
     interner: Interner,
     tick: u32,
+    commit_tick_available: bool,
     day: Option<u32>,
     counts: Counts,
     words: UserWords,
@@ -45,15 +46,11 @@ fn saturate(n: usize) -> u32 {
 
 impl Tables {
     pub fn personal_expressions(&self, syllables: &[u16]) -> Vec<engine::PersonalExpression> {
-        let mut rows = self.expressions.query(syllables);
-        if let Some(preferred) = self.preferences.query(&[syllables.to_vec()]).first()
-            && let Some(row) = self.expressions.find(syllables, &preferred.target.text)
-        {
-            rows.retain(|r| r.text != row.text);
-            rows.insert(0, row);
-            rows.truncate(crate::constants::PERSONAL_EXPRESSION_RESULTS);
-        }
-        rows
+        self.expressions.query(syllables)
+    }
+
+    pub(crate) fn personal_expression_index(&self) -> &Expressions {
+        &self.expressions
     }
 
     pub fn has_statistics(&self) -> bool {
@@ -69,9 +66,13 @@ impl Tables {
     }
 
     pub fn on_active_selections(&mut self, selections: &[engine::ActiveSelection]) {
-        for selection in selections {
-            self.preferences.observe(selection, self.tick);
+        let has_commit_tick = std::mem::take(&mut self.commit_tick_available);
+        let [selection] = selections else { return };
+        // A standalone receipt needs its own tick, including just after a reload.
+        if !has_commit_tick {
+            self.tick = self.tick.saturating_add(1);
         }
+        self.preferences.observe(selection, self.tick);
     }
 
     pub fn clear_personal_expressions(&mut self) -> bool {
@@ -89,7 +90,6 @@ impl Tables {
     pub fn set_day(&mut self, day: u32, legacy_half_life: f32) -> bool {
         let previous = self.day;
         self.day = Some(self.day.map_or(day, |old| old.max(day)));
-        self.preferences.set_day(day);
         self.counts.set_day(day, self.tick, legacy_half_life);
         self.ngram.set_day(day);
         self.expressions.set_day(day, self.tick);
@@ -175,7 +175,17 @@ impl Tables {
 
     /// 一次正向上屏（spec §8.1–§8.3）：tick 加一、计数、n-gram、建词、容量上限、应用待可见性变更。
     pub fn apply(&mut self, commit: &Commit, config: &LearnerConfig) {
+        self.apply_with_admission(commit, config, Some(&|_| false));
+    }
+
+    pub(crate) fn apply_with_admission(
+        &mut self,
+        commit: &Commit,
+        config: &LearnerConfig,
+        has_base: Option<&dyn Fn(&engine::PersonalExpression) -> bool>,
+    ) {
         self.tick = self.tick.saturating_add(1);
+        self.commit_tick_available = true;
         if let Some(day) = self.day {
             self.counts.set_day(day, self.tick, config.heat_half_life);
             self.ngram.set_day(day);
@@ -194,15 +204,19 @@ impl Tables {
         for segment in &commit.segments {
             self.learn_segment(segment, &mut chain, config);
         }
-        for segment in &commit.segments {
-            self.preferences
-                .refresh_passive(&segment.syllables, &segment.text, self.tick);
-        }
-        if let Some(expression) = &commit.confirmed {
-            self.preferences
-                .refresh_passive(&expression.syllables, &expression.text, self.tick);
-            self.expressions
-                .confirm(&expression.text, &expression.syllables, self.tick, self.day);
+        if let (Some(has_base), Some(expression)) = (has_base, &commit.confirmed)
+            && let Some(evicted) = self.expressions.confirm(
+                &expression.text,
+                &expression.syllables,
+                self.tick,
+                self.day,
+                &self.preferences,
+            )
+            && self.preferences.references(&evicted)
+            && self.find(&evicted.syllables, &evicted.text).is_none()
+            && !has_base(&evicted)
+        {
+            self.preferences.forget(&evicted);
         }
         if commit.confirmed.is_none() {
             self.learn_joined(commit, config);
@@ -373,12 +387,11 @@ impl Tables {
             |id| self.counts.heat_now(id, self.tick, config.heat_half_life),
             config.user_word_hide_heat,
         )?;
-        let expressions_changed = self.expressions.maintain();
         self.interner.reclaim();
-        Ok(merged || expressions_changed)
+        Ok(merged)
     }
 
-    /// 全部表按文本排序成 TSV 行（落盘内容确定，便于比对）。
+    /// 个人表达按首次收录行序落盘，其余表按稳定键排序。
     pub fn to_rows(&self) -> Rows {
         let text = |id: u32| self.interner.text(id).map(str::to_string);
         let mut words: Vec<WordRow> = self
@@ -407,8 +420,7 @@ impl Tables {
         counts.sort_by(|a, b| a.text.cmp(&b.text));
         let mut ngrams = self.ngram_rows();
         ngrams.sort_by(|a, b| a.context.cmp(&b.context).then(a.word.cmp(&b.word)));
-        let mut expressions: Vec<_> = self.expressions.rows().cloned().collect();
-        expressions.sort_by(|a, b| a.text.cmp(&b.text).then(a.syllables.cmp(&b.syllables)));
+        let expressions: Vec<_> = self.expressions.rows().cloned().collect();
         Rows {
             preferences: self.preferences.rows(),
             expressions,
@@ -456,13 +468,6 @@ impl Tables {
         rows.dated_ngrams
             .sort_by(|a, b| a.context.cmp(&b.context).then(a.word.cmp(&b.word)));
         rows.dated_expressions = self.expressions.dated_rows().collect();
-        rows.dated_expressions.sort_by(|a, b| {
-            a.expression
-                .text
-                .cmp(&b.expression.text)
-                .then(a.expression.syllables.cmp(&b.expression.syllables))
-        });
-        rows.dated_preferences = self.preferences.dated_rows();
         rows
     }
 
@@ -498,7 +503,6 @@ impl Tables {
             dated_counts,
             dated_ngrams,
             dated_expressions,
-            dated_preferences,
             wubi86,
         } = rows;
         let mut tables = Tables {
@@ -512,11 +516,7 @@ impl Tables {
         if let Some(day) = day {
             tables.set_day(day, config.heat_half_life);
         }
-        for row in if dated_preferences.is_empty() {
-            preferences
-        } else {
-            Vec::new()
-        } {
+        for row in preferences {
             tables.accept_load_row(LoadRow::Preference(row));
         }
         for row in if dated_expressions.is_empty() {
@@ -560,9 +560,6 @@ impl Tables {
                 !tables.accept_load_row(LoadRow::DatedExpression(row)),
             ));
         }
-        for row in dated_preferences {
-            tables.accept_load_row(LoadRow::DatedPreference(row));
-        }
         dropped = dropped.saturating_add(tables.finish_load(config));
         (tables, dropped)
     }
@@ -576,10 +573,6 @@ impl Tables {
             }
             LoadRow::Wubi86(row) => self.wubi86.insert(row),
             LoadRow::DatedExpression(row) => self.expressions.insert_dated(row),
-            LoadRow::DatedPreference(row) => {
-                self.preferences.load_dated(row);
-                true
-            }
             LoadRow::DatedCount(row) => {
                 let Some(mass) = crate::calendar::DatedMass::new(row.mass, row.day) else {
                     return false;

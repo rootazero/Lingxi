@@ -193,6 +193,11 @@ impl Default for OutputDocument {
 const MAX_SENTENCE_BYTES: usize = 4096;
 
 impl OutputDocument {
+    #[cfg(test)]
+    pub(crate) fn exhaust_receipts(&mut self) {
+        self.next_receipt = u64::MAX;
+    }
+
     pub(crate) fn trailing_character(&self) -> Option<char> {
         self.text.chars().next_back()
     }

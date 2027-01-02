@@ -266,7 +266,10 @@ impl L2Overlay {
         if current_page_index != 0 {
             return Err(L2OverlayError::NotFirstPage);
         }
-        if page_capacity == 0 || page_capacity > MAX_CANDIDATE_ITEMS || first_row_count == 0 {
+        if page_capacity == 0
+            || page_capacity > MAX_CANDIDATE_ITEMS
+            || (first_row_count == 0 && !snapshot.candidates().is_empty())
+        {
             return Err(L2OverlayError::Capacity);
         }
 

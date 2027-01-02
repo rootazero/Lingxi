@@ -2,6 +2,7 @@
 //! 返回错误：非法键忽略，越界选择回显，上下文变化整体重放。学习接线（挂 learner、上屏回调、
 //! 落盘委托）在 `engine/learning.rs`。
 mod auxiliary;
+mod deferred;
 mod l2;
 mod learning;
 mod parse_proof;
@@ -21,7 +22,7 @@ use crate::base::Base;
 use crate::candidates::assemble::{CandidatePolicy, assemble_with_resources_evidence};
 use crate::candidates::completion::completions;
 use crate::candidates::evidence::{ResourcePolicy, sort_and_place_resources};
-use crate::candidates::prefix::{merge, rank_with_lattice, shuangpin_fallback_rank};
+use crate::candidates::prefix::{merge, prefixes_with_lattice, shuangpin_fallback_rank};
 use crate::candidates::sentence::{Sentence, sentences};
 use crate::commit::{LastWord, candidate_segments, raw_segment};
 use crate::composition::{Composition, Push, Segment, is_composition_key};
@@ -80,6 +81,8 @@ pub struct Engine {
     /// 纠错登记表（≤ `CORRECTION_MAX_PROPOSALS` 项）：状态变化只推进 revision 使登记项失效，
     /// 堆内存由 install / maintain 回收，键入路径不打批释放。
     corrections: Vec<RegisteredCorrection>,
+    capturing_selection: bool,
+    deferred_selection: deferred::DeferredSelection,
     pending_usage: Option<statistics::UsageDelta>,
     pending_confirmed_expression: Option<crate::ConfirmedExpression>,
     pub(crate) ai_commits: crate::l2_token::CommitRegistry,
@@ -161,6 +164,8 @@ impl Engine {
             revision: 0,
             correction_identity: Arc::new(()),
             corrections: Vec::new(),
+            capturing_selection: false,
+            deferred_selection: deferred::DeferredSelection::Idle,
             pending_usage: None,
             pending_confirmed_expression: None,
             ai_commits: crate::l2_token::CommitRegistry::new(),
@@ -428,6 +433,7 @@ impl Engine {
 
     /// 输入状态每变一次推进 revision。
     fn advance_revision(&mut self) {
+        self.cancel_pending_selection();
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -576,6 +582,7 @@ impl Engine {
     }
 
     pub fn clear_expression_memory(&mut self) {
+        self.cancel_pending_selection();
         if self.expression_memory.clear() {
             self.advance_revision();
         }
@@ -600,7 +607,7 @@ impl Engine {
     /// Temporary full-span L1 preview, including already selected composition segments.
     /// Never accepts a raw fallback as a completed Chinese source.
     pub fn complete_draft_preview(&self) -> Option<String> {
-        let (_, candidates) = self.candidate_list();
+        let (_, candidates) = self.candidate_list(0, 1);
         let candidate = candidates.first()?;
         if usize::from(candidate.key_span) != self.composition.keys.len()
             || matches!(
@@ -729,11 +736,20 @@ impl Engine {
     }
 
     pub fn set_utility_candidates(&mut self, candidates: Vec<Candidate>, raw: Option<String>) {
-        if self.is_wubi86() {
-            return;
+        self.replace_utility_candidates(candidates, raw);
+    }
+
+    pub(crate) fn replace_utility_candidates(
+        &mut self,
+        candidates: Vec<Candidate>,
+        raw: Option<String>,
+    ) -> bool {
+        if self.is_wubi86() || (self.utility_candidates == candidates && self.utility_raw == raw) {
+            return false;
         }
         self.utility_candidates = candidates;
         self.utility_raw = raw;
+        true
     }
 
     pub fn take_selected_utility(&mut self) -> Option<u64> {
@@ -770,7 +786,7 @@ impl Engine {
                 .to_owned();
         }
         if self.config.scheme == InputScheme::NineKey && self.composition.pinyin_pins.is_empty() {
-            let (sentences, candidates) = self.candidate_list();
+            let (sentences, candidates) = self.candidate_list(0, 1);
             if let Some(sentence) = candidates.first().and_then(|candidate| {
                 sentences.iter().find(|s| {
                     s.text == self.resolve(&candidate.text)
@@ -877,8 +893,8 @@ impl Engine {
         if self.config.scheme != InputScheme::NineKey {
             return true;
         }
-        let (sentences, candidates) = self.candidate_list();
-        candidates.get(index as usize).is_some_and(|c| {
+        let (sentences, candidates) = self.candidate_list(index as usize, 1);
+        candidates.first().is_some_and(|c| {
             usize::from(c.key_span) == self.composition.keys.len()
                 && !matches!(c.kind, CandidateKind::English)
                 && (!matches!(c.kind, CandidateKind::Raw)
@@ -895,7 +911,7 @@ impl Engine {
     }
 
     fn frame_with_candidate_limit(&self, limit: usize) -> Frame {
-        let (sentences, candidates) = self.candidate_list();
+        let (sentences, candidates) = self.candidate_list(0, limit.saturating_add(1));
         // Sorting/filtering can move English or a word ahead of the original best sentence.
         let sentence = candidates
             .first()
@@ -940,14 +956,9 @@ impl Engine {
         }
     }
 
-    /// 展开面板分页：每次重算全表再切片（缓存留给分期 5）。
+    /// All pages use the same logical order; only requested personal identities are registered.
     pub fn candidates(&self, offset: usize, limit: usize) -> Vec<Candidate> {
-        self.candidate_list()
-            .1
-            .into_iter()
-            .skip(offset)
-            .take(limit)
-            .collect()
+        self.candidate_list(offset, limit).1
     }
 
     /// Read-only full-pinyin lookup for utility catalogs. This never touches composition,
@@ -983,7 +994,10 @@ impl Engine {
     /// `Scorer` 的个人插值，也不读取 learner 的 n-gram。宿主负责 debounce、过期和异步
     /// 调度；core 不创建 prediction worker 或运行时任务。
     pub fn predictions(&self, limit: usize) -> Vec<Candidate> {
-        let (Some(lm), Some(word)) = (self.base.lm.as_ref(), self.context_word()) else {
+        let previous = self
+            .context_word()
+            .or_else(|| self.last_commit.as_ref().map(|w| w.id));
+        let (Some(lm), Some(word)) = (self.base.lm.as_ref(), previous) else {
             return Vec::new();
         };
         let lexicon = self.lexicon();
@@ -1011,7 +1025,7 @@ impl Engine {
         Lexicon::with_domain(&self.base.dict, self.base.domain.as_ref(), user)
     }
 
-    /// 计分器：词图、前缀候选、补全与 explain 共用；带 learner 的用户词与个人分。
+    /// 计分器：词图、前缀候选、补全与 explain 共用；只取 learner 的固定用户词。
     pub(crate) fn scorer(&self) -> Scorer<'_> {
         engine_scorer(&self.base, &self.learner, &self.config)
             .with_joined_words(self.context_word(), &self.joined_words)
@@ -1030,6 +1044,7 @@ impl Engine {
 
     fn candidate_evidence(
         &self,
+        window: &mut personal_expressions::Window,
     ) -> (
         Vec<Sentence>,
         Vec<crate::candidates::evidence::CandidateEvidence>,
@@ -1038,8 +1053,7 @@ impl Engine {
             .auxiliary_candidates
             .clone()
             .unwrap_or_else(|| self.base_candidate_evidence());
-        let candidates =
-            self.personal_candidates(frozen.candidates, &frozen.pool, &frozen.sentences);
+        let candidates = self.personal_candidates(frozen.candidates, &frozen.pool, window);
         let candidates = self.apply_selection_evidence(candidates);
         (
             frozen.sentences,
@@ -1059,19 +1073,15 @@ impl Engine {
             });
         }
         // R2：前缀词与补全合池，按统一归并键一次排序
-        let mut pool = rank_with_lattice(
+        let mut pool = prefixes_with_lattice(
             &scorer,
             &self.config,
             &self.composition.decoding_keys(),
             self.context(),
             &self.lattice,
         );
-        let additions = completions(&self.lattice, &scorer, &self.config);
-        // rank already sorts and deduplicates its evidence. Only a nonempty union needs merging.
-        if !additions.is_empty() {
-            pool.extend(additions);
-            pool = merge(pool, &lexicon);
-        }
+        pool.extend(completions(&self.lattice, &scorer, &self.config));
+        let pool = merge(pool, &lexicon);
         let candidates = assemble_with_resources_evidence(
             &sentences,
             &pool,
@@ -1090,22 +1100,36 @@ impl Engine {
         }
     }
 
-    fn candidate_list(&self) -> (Vec<Sentence>, Vec<Candidate>) {
+    fn candidate_list(&self, offset: usize, limit: usize) -> (Vec<Sentence>, Vec<Candidate>) {
+        if limit == 0 {
+            return Default::default();
+        }
         if self.is_wubi86() {
             return (
                 Vec::new(),
                 self.wubi86
                     .candidates
                     .iter()
+                    .skip(offset)
+                    .take(limit)
                     .map(|hit| hit.candidate.clone())
                     .collect(),
             );
         }
-        let (mut sentences, evidence) = self.candidate_evidence();
-        let mut candidates: Vec<_> = evidence.into_iter().map(|entry| entry.candidate).collect();
         if self.utility_raw.is_some() {
-            return (Vec::new(), self.utility_candidates.clone());
+            return (
+                Vec::new(),
+                self.utility_candidates
+                    .iter()
+                    .skip(offset)
+                    .take(limit)
+                    .cloned()
+                    .collect(),
+            );
         }
+        let mut window = personal_expressions::Window::new(offset, limit);
+        let (mut sentences, evidence) = self.candidate_evidence(&mut window);
+        let mut candidates: Vec<_> = evidence.into_iter().map(|entry| entry.candidate).collect();
         let at = candidates.len().min(1);
         candidates.splice(at..at, self.utility_candidates.clone());
         let scorer = self.scorer();
@@ -1120,7 +1144,8 @@ impl Engine {
                     | CandidateKind::Char
                     | CandidateKind::Completion
             )
-        }) && let Some(fallback) = self.shuangpin_fallback_candidates(&scorer, &lexicon, keys)
+        }) && let Some(fallback) =
+            self.shuangpin_fallback_candidates(&scorer, &lexicon, keys, &mut window)
         {
             sentences.clear();
             candidates = fallback;
@@ -1135,7 +1160,7 @@ impl Engine {
                     && index.any_code_starts_with(self.resolve(&candidate.text), code)
             });
         }
-        (sentences, candidates)
+        (sentences, window.finish(self, candidates))
     }
 
     fn shuangpin_fallback_candidates(
@@ -1143,6 +1168,7 @@ impl Engine {
         scorer: &Scorer<'_>,
         lexicon: &Lexicon<'_>,
         keys: &[u8],
+        window: &mut personal_expressions::Window,
     ) -> Option<Vec<Candidate>> {
         // The native behavior being matched is the single-key-pair fallback (`ap`, `in`, …).
         // Keeping the retry to one pair prevents ordinary multi-key English completions such as
@@ -1165,7 +1191,7 @@ impl Engine {
             self.config.emoji_candidates_enabled,
             CandidatePolicy::ShuangpinFallback,
         );
-        let candidates = self.personal_candidates(candidates, &fallback, &[]);
+        let candidates = self.personal_candidates(candidates, &fallback, window);
         Some(
             sort_and_place_resources(candidates, ResourcePolicy::ShuangpinFallback)
                 .into_iter()
@@ -1175,9 +1201,8 @@ impl Engine {
     }
 
     fn context_word(&self) -> Option<WordId> {
-        self.composition
-            .last_word()
-            .or(self.last_commit.as_ref().map(|w| w.id))
+        // Independent commits remain available to predictions and learning only.
+        self.composition.last_word()
     }
 
     fn context(&self) -> Context {
@@ -1326,9 +1351,8 @@ impl Engine {
     /// 越界回显；全覆盖候选上屏（补全按「覆盖全部剩余键」处理，spec §7.4）；部分候选追加成段并以
     /// 其为上下文重放。部分候选只会是前缀词（整句总是全覆盖），展开后恰为一段。
     fn select(&mut self, index: u32, intent: crate::SelectionIntent) -> Option<String> {
-        let (sentences, candidates) = self.candidate_list();
-        let at = checked_index(index, candidates.len())?;
-        let candidate = candidates.into_iter().nth(at)?;
+        let (sentences, candidates) = self.candidate_list(usize::try_from(index).ok()?, 1);
+        let candidate = candidates.into_iter().next()?;
         self.composition.pinyin_pins.clear();
         let was_aux = self.auxiliary.is_active();
         let commit = self.select_candidate(candidate, &sentences, intent);
@@ -1360,7 +1384,6 @@ impl Engine {
         let text = self.resolve(&candidate.text).to_string();
         let (segments, last) = candidate_segments(&candidate, sentences, &self.lexicon());
         let span = usize::from(candidate.key_span);
-        let active = self.prepare_active_selection(intent, &segments, span, false);
         self.advance_revision();
         if span < self.composition.keys.len() {
             let last_word = last.map(|w| w.id);
@@ -1375,15 +1398,19 @@ impl Engine {
                 .into_iter()
                 .next()
                 .unwrap_or_else(|| raw_segment(&text));
-            self.composition
-                .commit_partial(segment, last_word, span, active);
+            self.composition.commit_partial(
+                segment,
+                last_word,
+                span,
+                self.learning.then_some(intent),
+            );
             self.relattice();
             return None;
         }
         let commit = self.composition.committed_text() + &text;
         let mut all = self.composition.committed_segments();
         all.extend(segments);
-        self.finish_commit(all, last, active);
+        self.finish_commit(all, last, intent);
         Some(commit)
     }
 
@@ -1411,25 +1438,24 @@ impl Engine {
             &segments,
             statistics::EnglishCommitKind::Direct,
         ));
-        self.last_commit = if self.composition.keys.is_empty() {
+        let last = if self.composition.keys.is_empty() {
             self.composition.last_segment().and_then(segment_last_word)
         } else {
             None
         };
-        self.composition.clear();
-        self.settle();
+        self.complete_output(deferred::Output::Raw(last));
         Some(commit)
     }
 }
 
-/// 引擎的计分器（带 learner 的用户词与个人分）。只借 base、learner、config 三个字段：`scorer()`
+/// 引擎的计分器（只取 learner 的固定用户词）。只借 base、learner、config 三个字段：`scorer()`
 /// 与重建词图（同时可变借用 `lattice`）共用这一处构造。
 fn engine_scorer<'a>(
     base: &'a Base,
     learner: &'a Option<Box<dyn Learner>>,
     config: &EngineConfig,
 ) -> Scorer<'a> {
-    Scorer::for_engine(base, learner.as_deref(), config)
+    Scorer::for_search(base, learner.as_deref(), config)
 }
 
 fn segment_last_word(segment: &Segment) -> Option<LastWord> {
@@ -1448,9 +1474,9 @@ fn kind_of(lexicon: &Lexicon<'_>, word_id: WordId) -> CandidateKind {
     }
 }
 
-/// 绝对候选下标：u32 → usize 受检转换且必须落在真实全表内；越界为 `None`（回显）。
-fn checked_index(index: u32, total: usize) -> Option<usize> {
-    usize::try_from(index).ok().filter(|&at| at < total)
+/// 选词和分页都在最终过滤后校验目标位置，越界回显。
+fn checked_index(index: impl TryInto<usize>, total: usize) -> Option<usize> {
+    index.try_into().ok().filter(|&at| at < total)
 }
 
 #[cfg(test)]

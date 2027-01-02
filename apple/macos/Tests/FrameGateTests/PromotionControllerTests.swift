@@ -33,6 +33,9 @@ final class PromotionControllerTests: XCTestCase {
         var applyCalls: [(displayRevision: UInt64, stableID: UInt64)] = []
         var selectTargetCalls: [(displayRevision: UInt64, stableID: UInt64)] = []
         var processSelectIndices: [UInt32] = []
+        var rowReports: [CandidateLayoutReport] = []
+        var supplementTokens: [UInt64] = []
+        var spaceCount = 0
         var enterCount = 0
         var clearCalls = 0
 
@@ -54,6 +57,8 @@ final class PromotionControllerTests: XCTestCase {
                 processSelectIndices.append(index)
                 commit = candidates.indices.contains(Int(index)) ? candidates[Int(index)] : nil
                 preedit = ""
+            case .space:
+                spaceCount += 1
             case .enter:
                 enterCount += 1
                 commit = nil
@@ -81,8 +86,19 @@ final class PromotionControllerTests: XCTestCase {
             throw BridgeError(status: BridgeStatus.internalError, stage: BridgeStage.abi, detail: "unused")
         }
         func setLearningEnabled(_ enabled: Bool) {}
-        func selectL2Candidate(tokenID: UInt64, generation: UInt64) throws -> FrameSnapshot {
-            throw BridgeError(status: BridgeStatus.staleResult, stage: BridgeStage.event, detail: "unused")
+        func setFirstRowCount(generation: UInt64, firstRowCount: UInt32) -> Bool {
+            rowReports.append(.init(generation: generation, firstRowCount: firstRowCount))
+            return generation == self.generation && Int(firstRowCount) <= candidates.count
+        }
+        func selectL2Candidate(tokenID: UInt64, generation: UInt64, selectionIntent: SelectionIntent) throws -> FrameSnapshot {
+            guard selectionIntent == .explicit, generation == self.generation, tokenID == 73, candidates.isEmpty else {
+                throw BridgeError(status: BridgeStatus.staleResult, stage: BridgeStage.event, detail: "stale")
+            }
+            supplementTokens.append(tokenID)
+            self.generation += 1
+            preedit = ""
+            commit = "倪"
+            return frame()
         }
         func destroy() {}
 
@@ -126,7 +142,10 @@ final class PromotionControllerTests: XCTestCase {
     }
 
     private final class Client: NSObject, IMKTextInput {
-        func insertText(_ string: Any!, replacementRange: NSRange) {}
+        var insertions: [String] = []
+        func insertText(_ string: Any!, replacementRange: NSRange) {
+            if let text = string as? String { insertions.append(text) }
+        }
         func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {}
         func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
         func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
@@ -251,6 +270,55 @@ final class PromotionControllerTests: XCTestCase {
             }
         }
 
+        private func overlayStamp() -> AIL2RequestStamp {
+            let d = [UInt8](repeating: 1, count: 32)
+            return AIL2RequestStamp(schema_version: 1, request_id: 9, session_id: 1, activation_id: 4,
+                generation: 2, config_revision: 1, privacy_revision: 1, composition_revision: 1,
+                raw_key_digest: d, normalized_key_digest: d, remaining_key_span: .init(start: 0, end: 2),
+                selected_prefix_digest: d, l1_revision: 1, l1_candidate_digest: d, engine_instance: 1,
+                dictionary_epoch: 1, scheme: "quanpin", association_mode: .disabledWithoutContext,
+                context_revision: 0, context_digest: d)
+        }
+
+        @Test(arguments: ["click", "space"])
+        func emptyL1ReportsZeroAndKeepsSupplementExplicit(action: String) throws {
+            let support = PromotionControllerTests()
+            let h = try support.makeHarness()
+            defer {
+                h.panel.hide()
+                try? FileManager.default.removeItem(at: h.controller.configStore.configurationDirectoryURL)
+            }
+            let coordinator = TrackBCoordinator(
+                bridge: RustAIHostBridge(host: try #require(h.controller.bridge), handleEpoch: 5),
+                handleEpoch: 5, provider: RecordingProvider().port, timers: ManualTimers(), clock: { 100 })
+            h.controller.attachTrackBForTesting(coordinator, clientToken: 3)
+            h.backend.candidates = []
+            h.controller.seedDisplayForTesting(h.backend.frame())
+            #expect(h.backend.rowReports.isEmpty)
+            h.backend.preedit = "ni"
+            h.controller.seedDisplayForTesting(h.backend.frame())
+            #expect(h.backend.rowReports == [.init(generation: 10, firstRowCount: 0)])
+            let candidate = AIL2WireResultCandidate(text: "倪", typed_syllables: ["ni"], normalized_syllables: ["ni"],
+                continuation_syllables: [], key_span: .init(start: 0, end: 0), proof_digest: [UInt8](repeating: 0, count: 32),
+                source: .l1, proof_kind: .exact, model_confidence_bps: 9000)
+            let overlay = AIL2ValidatedOverlay(stamp: overlayStamp(), candidates: [candidate], tokenIDs: [73],
+                l1Prefix: [], displacedL1: [], appendIndex: 0, frameGeneration: 10, associations: [])
+            #expect(coordinator.publisher?.publishL2Overlay(overlay) == .displayed)
+            let payload = try #require(h.panel.l2SelectionPayload(at: 0))
+            #expect(h.backend.rowReports.count == 1)
+            if action == "click" {
+                #expect(h.controller.selectCandidate(payload: payload))
+                #expect(h.controller.selectCandidate(payload: payload))
+                #expect(h.backend.supplementTokens == [73])
+                #expect(h.client.insertions == ["倪"])
+            } else {
+                _ = h.controller.handle(support.keyEvent(" ", keyCode: 49), client: h.client)
+                #expect(h.backend.spaceCount == 1)
+                #expect(h.backend.supplementTokens.isEmpty)
+                #expect(h.client.insertions.isEmpty)
+            }
+        }
+
         @Test(arguments: [true, false])
         func emptyNotificationAppliesOnlyReadyPromotionAndClearsOrdinaryOverlay(pending: Bool) throws {
             let support = PromotionControllerTests()
@@ -266,13 +334,7 @@ final class PromotionControllerTests: XCTestCase {
                     prediction: .l1Base(index: 1))
                 h.backend.installed = support.makeSnapshot(displayRevision: 5)
             }
-            let d = [UInt8](repeating: 1, count: 32)
-            let stamp = AIL2RequestStamp(schema_version: 1, request_id: 9, session_id: 1, activation_id: 4,
-                generation: 2, config_revision: 1, privacy_revision: 1, composition_revision: 1,
-                raw_key_digest: d, normalized_key_digest: d, remaining_key_span: .init(start: 0, end: 2),
-                selected_prefix_digest: d, l1_revision: 1, l1_candidate_digest: d, engine_instance: 1,
-                dictionary_epoch: 1, scheme: "quanpin", association_mode: .disabledWithoutContext,
-                context_revision: 0, context_digest: d)
+            let stamp = overlayStamp()
             h.panel.setL2Supplements([.init(text: "旧补充", tokenID: 1, generation: 10,
                 stamp: .init(requestID: 9, compositionRevision: 1, configRevision: 1, privacyRevision: 1))])
             let overlay = AIL2ValidatedOverlay(stamp: stamp, candidates: [], tokenIDs: [],

@@ -8,11 +8,7 @@ use engine::{
 
 fn setup() -> Engine {
     Engine::new(
-        Base::from_dictionary(user_dictionary(&[
-            ("我", "wo"),
-            ("爱", "ai"),
-            ("好", "hao"),
-        ])),
+        Base::from_tsv(engine::testkit::EXPRESSION_RECALL_TSV).unwrap(),
         EngineConfig::new(InputScheme::QuanPin),
     )
     .with_learner(Box::new(FakeLearner::default()))
@@ -48,9 +44,32 @@ struct ExpressionLearner {
     expressions: Vec<PersonalExpression>,
 }
 
+impl engine::PersonalExpressionIndex for ExpressionLearner {
+    fn count(&self, reading: &[u16]) -> usize {
+        self.expressions
+            .iter()
+            .filter(|r| r.syllables == reading)
+            .count()
+    }
+    fn position(&self, reading: &[u16], text: &str) -> Option<usize> {
+        self.expressions
+            .iter()
+            .filter(|r| r.syllables == reading)
+            .position(|r| r.text == text)
+    }
+    fn entry(&self, reading: &[u16], position: usize) -> Option<(u64, &PersonalExpression)> {
+        self.expressions
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.syllables == reading)
+            .nth(position)
+            .map(|(i, r)| (i as u64, r))
+    }
+}
+
 impl Learner for ExpressionLearner {
-    fn personal_expressions(&self, _syllables: &[u16]) -> Vec<PersonalExpression> {
-        self.expressions.clone()
+    fn personal_expression_index(&self) -> Option<&dyn engine::PersonalExpressionIndex> {
+        Some(self)
     }
 
     fn user_words(&self) -> Option<&dyn UserLexicon> {
@@ -78,11 +97,7 @@ impl Learner for ExpressionLearner {
 #[test]
 fn passive_expression_uses_do_not_override_stronger_static_score() {
     let mut engine = Engine::new(
-        Base::from_dictionary(user_dictionary(&[
-            ("我", "wo"),
-            ("爱", "ai"),
-            ("我碍", "wo ai"),
-        ])),
+        Base::from_dictionary(user_dictionary(&[("我", "wo"), ("我碍", "wo ai")])),
         EngineConfig::new(InputScheme::QuanPin),
     )
     .with_learner(Box::new(ExpressionLearner {
@@ -140,16 +155,16 @@ fn personal_expression_matching_static_text_is_emitted_once() {
 }
 
 #[test]
-fn equal_personal_evidence_uses_a_deterministic_text_tie() {
+fn equal_personal_evidence_preserves_admission_order() {
     let mut engine = Engine::new(
-        Base::from_dictionary(user_dictionary(&[("我", "wo"), ("爱", "ai")])),
+        Base::from_dictionary(user_dictionary(&[("我", "wo"), ("艾", "ai")])),
         EngineConfig::new(InputScheme::QuanPin),
     )
     .with_learner(Box::new(ExpressionLearner {
         expressions: vec![
             PersonalExpression {
-                text: "我阿".into(),
-                syllables: vec![syllable_id("wo").unwrap(), syllable_id("a").unwrap()],
+                text: "我隘".into(),
+                syllables: vec![syllable_id("wo").unwrap(), syllable_id("ai").unwrap()],
                 uses: 1,
                 last_tick: 1,
             },
@@ -169,7 +184,7 @@ fn equal_personal_evidence_uses_a_deterministic_text_tie() {
         .filter(|candidate| matches!(candidate.kind, CandidateKind::PersonalExpression { .. }))
         .map(|candidate| engine.resolve(&candidate.text).to_owned())
         .collect::<Vec<_>>();
-    assert_eq!(personal, ["我爱", "我阿"]);
+    assert_eq!(personal, ["我隘", "我爱"]);
 }
 
 #[test]

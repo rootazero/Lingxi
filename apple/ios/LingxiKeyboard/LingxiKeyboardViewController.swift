@@ -365,6 +365,7 @@ class LingxiKeyboardViewController: UIInputViewController {
             revealHighlight: router.revealHighlight, showsDiagnostic: root.statusMessage != nil,
             showsPanelEcho: !presentationFrame.panelEchoText.isEmpty, wideDiagnostic: status?.wide == true,
             candidateItems: items, candidateItemWidths: CandidateStripView.measuredWidths(items: items, traits: root.traitCollection),
+            manualSupplements: session.aiCoordinator?.manualSupplements == true,
             spaceLabel: effectiveConfiguration.scheme.inputMethod == .quanpin ? "拼" : "双", scheme: effectiveConfiguration.scheme,
             pinyinScrollOffset: router.pinyinScrollOffset)
         if layout.mode == .unsupported && session.isActive {

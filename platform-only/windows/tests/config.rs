@@ -269,10 +269,10 @@ fn invalid_selection_threshold_preserves_config_policy() {
         r#"{"selection_threshold":null}"#,
     ] {
         let (store, path) = store_with_json(&dir, contents);
-        assert!(store.load().is_err(), "contents should fail: {contents}");
+        assert_eq!(store.load().unwrap().selection_threshold, 2);
         assert_eq!(fs::read_to_string(&path).unwrap(), contents);
-        assert!(store.save(&DesktopConfig::default()).is_err());
-        assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        store.save(&DesktopConfig::default()).unwrap();
+        assert_eq!(store.reload().unwrap().selection_threshold, 2);
     }
 }
 

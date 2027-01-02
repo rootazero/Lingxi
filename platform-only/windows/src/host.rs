@@ -1866,6 +1866,10 @@ impl WindowsHost {
     }
 
     /// Presentation-only marker from the actual installed native projection.
+    pub fn l2_marked_indices(&self) -> Vec<u32> {
+        self.engine.as_ref().map_or_else(Vec::new, FfiHost::l2_marked_indices)
+    }
+
     pub fn l2_promotion_installed(&self) -> bool {
         self.engine.as_ref().is_some_and(FfiHost::l2_promotion_installed)
     }
@@ -1934,10 +1938,21 @@ impl WindowsHost {
         let mut frame = frame;
         frame.commit.clear();
         self.frame = frame;
-        if !commit.is_empty()
-            && !self.append_host_output(&commit, OutputSource::UnverifiedCandidate, false)
-        {
-            return Err("L2 candidate output was rejected".to_owned());
+        if !commit.is_empty() {
+            let receipt = self.output.append(&commit, OutputSource::UnverifiedCandidate, false,
+                self.engine_epoch, Some(generation), self.ai_output_epoch);
+            let verified = receipt.as_ref().is_some_and(|r| self.output.readback(r, &commit));
+            if let Some(engine) = self.engine.as_mut() {
+                engine.finish_selection(verified)?;
+            }
+            self.invalidate_output_context();
+            if !verified {
+                return Err("L2 candidate output was rejected".to_owned());
+            }
+            self.frame.commit.clone_from(&commit);
+            self.pending_commit.push_str(&commit);
+            self.punctuation.did_commit(&commit);
+            self.error = None;
         }
         Ok(self.snapshot())
     }
@@ -3757,10 +3772,11 @@ impl WindowsHost {
             HostEvent::Space if self.selection_navigated => LX_SELECTION_INTENT_EXPLICIT,
             _ => LX_SELECTION_INTENT_PASSIVE,
         };
-        let is_navigation = matches!(event, HostEvent::MoveSelection(_) | HostEvent::MovePage(_));
+        let is_navigation = matches!(event, HostEvent::MoveSelection(_));
         let clears_navigation = matches!(
             event,
-            HostEvent::Char(_)
+            HostEvent::MovePage(_)
+                | HostEvent::Char(_)
                 | HostEvent::Backspace
                 | HostEvent::Escape
                 | HostEvent::Enter
@@ -3861,10 +3877,10 @@ impl WindowsHost {
                 #[cfg(windows)]
                 let refresh = refresh && !calculator && !toolbar_shortcut;
                 if refresh {
-                    // Both promotion layouts put the promoted target at absolute index zero.
-                    self.selection_navigated = was_navigated && self.frame.highlight != 0;
+                    self.selection_navigated = was_navigated;
                 } else if is_navigation {
-                    self.selection_navigated = had_candidates && !frame.candidates.is_empty();
+                    self.selection_navigated = had_candidates && !frame.candidates.is_empty()
+                        && (was_navigated || frame.highlight != self.frame.highlight);
                 }
                 if let Some(text) = utility_commit {
                     frame.commit = text;
@@ -3899,6 +3915,12 @@ impl WindowsHost {
                     let verified = receipt.as_ref().is_some_and(|receipt| {
                         receipt.field_scope != 0 && self.output.readback(receipt, &frame.commit)
                     });
+                    if let Some(engine) = self.engine.as_mut() {
+                        if let Err(message) = engine.finish_selection(verified) {
+                            self.error = Some(message);
+                            self.error_status = "engineError";
+                        }
+                    }
                     if verified {
                         statistics_generation = Some(frame.generation);
                     }
@@ -4042,6 +4064,59 @@ mod tests {
         }
     }
 
+    #[test]
+    fn repeated_candidate_rejected_by_output_does_not_learn_twice() {
+        let (mut host, root) = lookup_host("receipt-capacity");
+        let first = host.select_verified_workbench_candidate(0);
+        assert_eq!(first.commit, "你");
+        assert_eq!(host.learning_statistics().statistics.tick, 1);
+        let document = host.output_snapshot();
+        host.output.exhaust_receipts();
+        for key in b"ni" {
+            host.process_event(super::HostEvent::Char(*key));
+        }
+        host.select_verified_workbench_candidate(0);
+        assert_eq!(host.output_snapshot().text, document.text);
+        assert_eq!(host.output_snapshot().revision, document.revision);
+        let tick = host.learning_statistics().statistics.tick;
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(tick, 1);
+    }
+
+    #[test]
+    fn page_change_alone_does_not_make_space_explicit() {
+        let (mut host, root) = lookup_host_with_input("passive-page", "hao",
+            Some("好\thao\t300\n豪\thao\t200\n浩\thao\t100\n号\thao\t90\n耗\thao\t80\n皓\thao\t70\n"),
+            DesktopConfig { page_size: 3, ..DesktopConfig::default() });
+        assert!(host.move_page(1).window_start > 0);
+        host.process_event(super::HostEvent::Space);
+        let intent = host.engine.as_ref().unwrap().last_selection_intent;
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(intent, Some(ffi::LX_SELECTION_INTENT_PASSIVE));
+    }
+
+    #[test]
+    fn persisted_selection_threshold_defaults_resets_and_reopens() {
+        let root = std::env::temp_dir().join(format!("lingxi-settings-threshold-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.json");
+        let store = ConfigStore::at(path.clone());
+        for value in ["{}", r#"{"selection_threshold":5}"#, r#"{"selection_threshold":-1}"#,
+                      r#"{"selection_threshold":null}"#, r#"{"selection_threshold":"1"}"#] {
+            fs::write(&path, value).unwrap();
+            assert_eq!(store.load().unwrap().selection_threshold, 2);
+        }
+        for value in 0..=4 {
+            store.save(&DesktopConfig { selection_threshold: value, ..DesktopConfig::default() }).unwrap();
+            assert_eq!(ConfigStore::at(path.clone()).load().unwrap().selection_threshold, value);
+        }
+        store.save(&DesktopConfig::default()).unwrap();
+        assert_eq!(store.load().unwrap().selection_threshold, 2);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn lookup_host(case: &str) -> (WindowsHost, std::path::PathBuf) {
         lookup_host_with_input(case, "ni", None, DesktopConfig::default())
     }
@@ -4066,6 +4141,9 @@ mod tests {
             },
         );
         host.configure_ai(local_settings(&host)).unwrap();
+        // Wake deadlines are absolute. Slow dictionary loads must not consume the next wake.
+        let now = host.ai_now_ms();
+        host.engine.as_mut().unwrap().set_test_time(now);
         host.process_verified_workbench_input(WindowInput {
             phase: InputPhase::Text, logical_key: String::new(), decoded_text: keys.into(), ctrl: false,
             shift: false, alt: false, meta: false, caps_lock: false, alt_gr: false, repeat: false,
@@ -4079,7 +4157,7 @@ mod tests {
     }
 
     #[test]
-    fn revoked_projection_drops_promoted_intent() {
+    fn revoked_projection_preserves_marked_intent() {
         verify_revoked_projection("promoted");
     }
 
@@ -4102,7 +4180,7 @@ mod tests {
         assert_eq!(settings.input_scheme, "xiaohe");
         assert!(!settings.date_time_candidates_enabled);
         assert_eq!(host.frame.raw_input, "xingqi");
-        verify_projection_selection("ordinary", host, root, "吸能气", ["xi", "neng", "qi"]);
+        verify_projection_selection("ordinary", host, root, "细能器", ["xi", "neng", "qi"]);
     }
 
     fn install_test_promotion(host: &mut WindowsHost, text: &str, syllables: [&str; 3]) {
@@ -4125,14 +4203,15 @@ mod tests {
         }).unwrap();
         let shown = host.deliver_l2_result(&payload, host.ai_now_ms()).unwrap();
         assert!(host.l2_promotion_installed());
-        assert_eq!(shown.candidates[0].text, text);
+        assert_eq!(host.l2_marked_indices(), [1]);
+        assert_eq!(shown.candidates[1].text, text);
     }
 
     fn verify_revoked_projection(case: &str) {
         // Full static words make a real L1 commit eligible for trusted output.
         let rows = "好\thao\t8000\n号\thao\t2000\n好好好\thao hao hao\t9000\n好好号\thao hao hao\t8000\n";
         let (host, root) = lookup_host_with_input(case, "haohaohao", Some(rows), DesktopConfig::default());
-        verify_projection_selection(case, host, root, "号号号", ["hao"; 3]);
+        verify_projection_selection(case, host, root, "好好号", ["hao"; 3]);
     }
 
     fn verify_projection_selection(
@@ -4142,7 +4221,7 @@ mod tests {
         let baseline = host.snapshot();
         host.set_l2_first_row_count(baseline.generation, 2).unwrap();
         let (_, deadline, _) = host.pending_l2_wake().unwrap();
-        host.engine.as_mut().unwrap().advance_clock(deadline);
+        host.engine.as_mut().unwrap().set_test_time(deadline);
         host.fire_l2_wake(host.ai_now_ms()).unwrap();
         install_test_promotion(&mut host, text, syllables);
         let input = |phase, key: &str, text: &str| WindowInput {
@@ -4153,21 +4232,21 @@ mod tests {
         let ordinary = case == "ordinary";
         if punctuation {
             let (_, wake, _) = host.pending_l2_wake().unwrap();
-            host.engine.as_mut().unwrap().advance_clock(wake - deadline);
+            host.engine.as_mut().unwrap().set_test_time(wake);
             host.fire_l2_wake(host.ai_now_ms()).unwrap();
         } else {
-            for key in ["ArrowRight", if ordinary { "ArrowRight" } else { "ArrowLeft" }] {
+            for key in if ordinary { &["ArrowRight", "ArrowLeft"][..] } else { &["ArrowRight"][..] } {
                 host.process_verified_workbench_input(input(InputPhase::KeyDown, key, ""));
                 host.process_verified_workbench_input(input(InputPhase::KeyUp, key, ""));
             }
             assert!(host.selection_navigated);
-            assert_eq!(host.frame.highlight, if ordinary { 2 } else { 0 });
+            assert_eq!(host.frame.highlight, u32::from(!ordinary));
             let mut settings = local_settings(&host);
             settings.l2_enabled = false;
             host.configure_ai(settings).unwrap();
         }
         assert!(!host.l2_promotion_installed());
-        let expected = baseline.candidates[usize::from(ordinary)].text.clone();
+        let expected = baseline.candidates[usize::from(!ordinary && !punctuation)].text.clone();
         let generation = host.frame.generation;
         let key = if punctuation { "," } else { " " };
         let refreshed = host.process_verified_workbench_input(input(InputPhase::Text, key, key));
@@ -4186,7 +4265,7 @@ mod tests {
         assert!(committed.error.is_empty(), "{}", committed.error);
         assert_eq!(&output.text, visible);
         assert_eq!(&committed.commit, visible);
-        assert_eq!(intent, Some(if ordinary { ffi::LX_SELECTION_INTENT_EXPLICIT } else { ffi::LX_SELECTION_INTENT_PASSIVE }));
+        assert_eq!(intent, Some(if punctuation { ffi::LX_SELECTION_INTENT_PASSIVE } else { ffi::LX_SELECTION_INTENT_EXPLICIT }));
         assert_eq!(partial, (true, true));
         assert!(output.spans[0].trusted);
     }
@@ -4197,13 +4276,13 @@ mod tests {
         let generation = host.snapshot().generation;
         host.set_l2_first_row_count(generation, 2).unwrap();
         let (_, deadline, _) = host.pending_l2_wake().unwrap();
-        host.engine.as_mut().unwrap().advance_clock(deadline);
+        host.engine.as_mut().unwrap().set_test_time(deadline);
         host.fire_l2_wake(host.ai_now_ms()).unwrap();
         let original = host.pending_l2_request().unwrap();
         let follow_up = host.pending_l2_wake().unwrap();
         assert_eq!(host.manual_l2().unwrap(), 2);
         assert!(host.pending_l2_wake().is_none());
-        host.engine.as_mut().unwrap().advance_clock(follow_up.1 - deadline);
+        host.engine.as_mut().unwrap().set_test_time(follow_up.1);
         let _ = host.fire_l2_wake(host.ai_now_ms());
         let pending = host.pending_l2_request().map(|r| r.request_id);
         let payload = ffi::ai_wire::l2_codec::encode_l2_result(&ai::L2Result {
@@ -4251,7 +4330,7 @@ mod tests {
             shift: false, alt: false, meta: false, caps_lock: false, alt_gr: false, repeat: false,
         };
         let (_, deadline, _) = host.pending_l2_wake().unwrap();
-        host.engine.as_mut().unwrap().advance_clock(deadline);
+        host.engine.as_mut().unwrap().set_test_time(deadline);
         host.fire_l2_wake(host.ai_now_ms()).unwrap();
         let request = host.pending_l2_request().unwrap();
         for input in [

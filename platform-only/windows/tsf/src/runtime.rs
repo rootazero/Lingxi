@@ -34,7 +34,13 @@ use windows::Win32::{
 };
 use windows_core::{implement, Interface, Ref, Result, BOOL};
 
+#[path = "system_l2.rs"]
+mod system_l2;
+
 pub(crate) struct Runtime {
+    permit: RefCell<Option<Rc<system_l2::Permit>>>,
+    request: RefCell<Option<system_l2::Request>>,
+    attempted: Cell<bool>,
     manager: ITfThreadMgr,
     client: u32,
     engine: RefCell<LocalPinyin>,
@@ -179,6 +185,9 @@ impl Runtime {
         Rc::new(Self {
             manager,
             client,
+            permit: RefCell::default(),
+            request: RefCell::default(),
+            attempted: Cell::new(false),
             engine: RefCell::new(engine),
             offline: RefCell::new(offline),
             current: RefCell::new(None),
@@ -221,6 +230,11 @@ impl Runtime {
     }
 
     fn retire_current(&self) {
+        self.request.take();
+        if let Some(permit) = self.permit.take() {
+            permit.revocation.revoke();
+        }
+        self.engine.borrow_mut().clear_frame();
         self.epoch.set(self.epoch.get().wrapping_add(1));
         self.layout_ticket.set(self.next_id());
         self.switch_press.set(None);
@@ -614,10 +628,110 @@ impl Runtime {
             if focused(&self.manager, context).is_none() || !inline.is_live() || !current() {
                 return Err(E_FAIL.into());
             }
-            candidates.show(&draft, selected, bounds, || self.next_id(), current)?;
-            if current() && candidates.view().is_some() {
+            // Repack at the destination DPI before a scheduler wake can issue a request.
+            // An unchanged draft prefix does not imply an unchanged visible first row.
+            let measuring = !selected.expanded
+                && self
+                    .request
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|r| r.is_pending());
+            if measuring {
+                candidates.show(&draft, &[], selected, bounds, || self.next_id(), current)?;
+                if !current()
+                    || !inline.owns_caret(cookie, &caret, &draft.raw)?
+                    || !can_edit(&self.manager, context, cookie, &caret)
+                {
+                    return Err(E_FAIL.into());
+                }
+            }
+            let permit = self.permit.borrow().clone();
+            let permit = permit.filter(|permit| {
+                permit.revocation.watch(candidates.window());
+                permit.admits(context, owner, &inline, cookie)
+            });
+            if focused(&self.manager, context).is_none() || !candidates.allowed() || !current() {
+                return Err(E_FAIL.into());
+            }
+            let mut words = Vec::new();
+            let mut polling = false;
+            if let Some(permit) = &permit {
+                let engine = self.engine.borrow();
+                let mut state = self.request.borrow_mut();
+                if let Some(request) = state.as_mut() {
+                    let first = if measuring {
+                        candidates
+                            .view()
+                            .filter(|v| {
+                                v.current_page == 0
+                                    && !v.selection.expanded
+                                    && Rc::ptr_eq(&v.draft, &draft)
+                            })
+                            .map(|v| &draft.candidates[v.active_numbers.clone()])
+                    } else {
+                        draft.candidates.get(..request.first.len())
+                    };
+                    if !first
+                        .is_some_and(|first| request.matches(engine.proof_engine(), permit, first))
+                        || selected.index >= request.first.len()
+                    {
+                        state.take();
+                    } else if !selected.expanded {
+                        if measuring {
+                            polling = request.poll(
+                                engine.proof_engine(),
+                                permit,
+                                self.offline.borrow().options().l2_replacement_slots,
+                                || self.next_id(),
+                            );
+                        }
+                        if permit.revocation.is_active() {
+                            words = request.words.clone();
+                        }
+                    }
+                }
+            } else {
+                self.request.take();
+            }
+            if !measuring || !words.is_empty() {
+                candidates.show(&draft, &words, selected, bounds, || self.next_id(), current)?;
+            }
+            if let (Some(permit), Some(published)) = (permit, candidates.view()) {
+                let first = &draft.candidates[published.active_numbers.clone()];
+                if !selected.expanded
+                    && self.request.borrow().as_ref().is_some_and(|request| {
+                        request.first != first || !permit.revocation.is_active()
+                    })
+                {
+                    self.request.take();
+                    candidates.show(&draft, &[], selected, bounds, || self.next_id(), current)?;
+                } else if current()
+                    && selected == Selection::default()
+                    && published.current_page == 0
+                    && !first.is_empty()
+                {
+                    if !self.attempted.replace(true) && draft.segment.is_none() {
+                        let request = system_l2::Request::start(
+                            self.engine.borrow().proof_engine(),
+                            &permit,
+                            self.next_id(),
+                            first,
+                        );
+                        polling = request.is_some();
+                        self.request.replace(request);
+                    }
+                    if polling {
+                        candidates.queue_reflow();
+                    }
+                }
+            }
+            if let Some(published) = candidates.view().filter(|_| current()) {
                 if let Some(state) = self.current.borrow_mut().as_mut() {
-                    state.safe_selection = selected;
+                    state.selection = published.selection;
+                    state.safe_selection = Selection {
+                        supplement: None,
+                        ..published.selection
+                    };
                 }
             }
             Ok(())
@@ -626,6 +740,7 @@ impl Runtime {
             #[cfg(feature = "local-diagnostic")]
             crate::trace(&format!("Layout read unavailable {:08x}", _error.code().0));
             if current() {
+                self.request.take();
                 candidates.unavailable();
             }
         }
@@ -814,63 +929,109 @@ impl Runtime {
             }
             return Ok(());
         }
-        let (action, punctuation_after_commit) = match command {
-            Command::Hit(hit) => {
-                let view = candidate_view.as_ref().ok_or(E_FAIL)?;
-                let action = match view.validate_hit(hit).ok_or(E_FAIL)? {
-                    CandidateHitAction::Select(index) => Action::Select(index),
-                    // No production L2 authority can issue a token yet.
-                    CandidateHitAction::SelectSupplement(_) => return Ok(()),
-                    CandidateHitAction::ToggleExpanded => {
-                        Action::Navigate(view.toggle_expanded().ok_or(E_FAIL)?)
-                    }
-                };
-                (action, None)
+        let supplement = match command {
+            Command::Hit(hit) => match candidate_view.as_ref().and_then(|v| v.validate_hit(hit)) {
+                Some(CandidateHitAction::SelectSupplement(token)) => Some(token),
+                _ => None,
+            },
+            Command::Key(Key::Space, _) => {
+                candidate_view.as_ref().and_then(|v| v.selection.supplement)
             }
-            Command::Key(key, _) => {
-                let offline = self.offline.borrow();
-                let options = offline.options();
-                match (
-                    draft.as_deref(),
-                    key.with_options(draft.as_deref(), options),
-                ) {
-                    (Some(draft), Some(Key::Punctuation(value))) => {
-                        let text = char::from(value).to_string();
-                        let mut state = self.punctuation.borrow().clone();
-                        let (raw, word) = draft.before_punctuation(
-                            candidate_view
-                                .as_ref()
-                                .map_or(fallback.index, |view| view.selection.index),
-                        );
-                        let raw = std::str::from_utf8(raw).map_err(|_| E_FAIL)?;
-                        let structured =
-                            state.is_structure_start(&text, raw, options.smart_punctuation);
-                        let word = if structured { raw } else { word.ok_or(E_FAIL)? };
-                        state.did_commit(word);
-                        let (mark, next) = if structured {
-                            state.did_commit(&text);
-                            (text, state)
-                        } else {
-                            state.punctuation(
-                                &text,
-                                self.punctuation_mode(options),
-                                options.smart_punctuation,
+            Command::Key(Key::Number(n), _) => {
+                candidate_view.as_ref().and_then(|v| v.supplement_number(n))
+            }
+            _ => None,
+        };
+        let mut authority = None;
+        let (action, punctuation_after_commit) = if let Some(token) = supplement {
+            let Some(permit) = self.permit.borrow().clone() else {
+                return Ok(());
+            };
+            let Some((inline, _, _, _, id)) = &current else {
+                return Ok(());
+            };
+            let published = candidate_view.as_ref().ok_or(E_FAIL)?;
+            if !permit.admits(context, owner, inline, cookie)
+                || focused(&self.manager, context).is_none()
+                || !self.finish_is_current(*id, epoch, expected, write_layout_ticket)
+            {
+                self.request.take();
+                if let Some(candidates) = &candidates {
+                    candidates.hide();
+                }
+                return Ok(());
+            }
+            let first = &published.draft.candidates[published.active_numbers.clone()];
+            let requests = self.request.borrow();
+            let Some(request) = requests
+                .as_ref()
+                .filter(|r| r.matches(self.engine.borrow().proof_engine(), &permit, first))
+            else {
+                return Ok(());
+            };
+            let Some(word) = request.words.iter().find(|w| w.token == token) else {
+                return Ok(());
+            };
+            authority = Some(permit);
+            (Action::Finish(word.text.clone()), None)
+        } else {
+            match command {
+                Command::Hit(hit) => {
+                    let view = candidate_view.as_ref().ok_or(E_FAIL)?;
+                    let action = match view.validate_hit(hit).ok_or(E_FAIL)? {
+                        CandidateHitAction::Select(index) => Action::Select(index),
+                        CandidateHitAction::SelectSupplement(_) => return Err(E_FAIL.into()),
+                        CandidateHitAction::ToggleExpanded => {
+                            Action::Navigate(view.toggle_expanded().ok_or(E_FAIL)?)
+                        }
+                    };
+                    (action, None)
+                }
+                Command::Key(key, _) => {
+                    let offline = self.offline.borrow();
+                    let options = offline.options();
+                    match (
+                        draft.as_deref(),
+                        key.with_options(draft.as_deref(), options),
+                    ) {
+                        (Some(draft), Some(Key::Punctuation(value))) => {
+                            let text = char::from(value).to_string();
+                            let mut state = self.punctuation.borrow().clone();
+                            let (raw, word) = draft.before_punctuation(
+                                candidate_view
+                                    .as_ref()
+                                    .map_or(fallback.index, |view| view.selection.index),
+                            );
+                            let raw = std::str::from_utf8(raw).map_err(|_| E_FAIL)?;
+                            let structured =
+                                state.is_structure_start(&text, raw, options.smart_punctuation);
+                            let word = if structured { raw } else { word.ok_or(E_FAIL)? };
+                            state.did_commit(word);
+                            let (mark, next) = if structured {
+                                state.did_commit(&text);
+                                (text, state)
+                            } else {
+                                state.punctuation(
+                                    &text,
+                                    self.punctuation_mode(options),
+                                    options.smart_punctuation,
+                                )
+                            };
+                            (Action::Finish(format!("{word}{mark}")), Some(next))
+                        }
+                        _ => (
+                            keys::plan(
+                                draft.as_deref(),
+                                key,
+                                candidate_view.as_deref(),
+                                fallback,
+                                &mut self.engine.borrow_mut(),
+                                options,
                             )
-                        };
-                        (Action::Finish(format!("{word}{mark}")), Some(next))
+                            .ok_or(E_FAIL)?,
+                            None,
+                        ),
                     }
-                    _ => (
-                        keys::plan(
-                            draft.as_deref(),
-                            key,
-                            candidate_view.as_deref(),
-                            fallback,
-                            &mut self.engine.borrow_mut(),
-                            options,
-                        )
-                        .ok_or(E_FAIL)?,
-                        None,
-                    ),
                 }
             }
         };
@@ -891,7 +1052,14 @@ impl Runtime {
                 };
                 let text_units: Vec<_> = text.encode_utf16().collect();
                 if !inline.replace_if(cookie, &text_units, || {
-                    self.finish_is_current(id, epoch, expected, write_layout_ticket)
+                    authority.as_ref().is_none_or(|p| {
+                        p.revocation.is_active()
+                            && self
+                                .permit
+                                .borrow()
+                                .as_ref()
+                                .is_some_and(|live| Rc::ptr_eq(live, p))
+                    }) && self.finish_is_current(id, epoch, expected, write_layout_ticket)
                         && attempt.enter_write(self.epoch.get()) == Admission::Write
                 })? {
                     return Ok(());
@@ -899,6 +1067,8 @@ impl Runtime {
                 attempt.record(Receipt::Applied);
                 // Detach the current composition before crossing a COM boundary again.
                 self.layout_ticket.set(self.next_id());
+                self.request.take();
+                self.engine.borrow_mut().clear_frame();
                 let finished = self.current.replace(None);
                 // SetText can retire this view reentrantly. Its accepted finish
                 // is not abandoned raw, even when Enter kept the raw text.
@@ -926,6 +1096,20 @@ impl Runtime {
                     return Ok(());
                 }
                 self.layout_ticket.set(self.next_id());
+                let mut request = self.request.borrow_mut();
+                if request
+                    .as_ref()
+                    .is_some_and(|r| r.words.is_empty() || selected.index >= r.first.len())
+                {
+                    request.take();
+                } else if selected.expanded {
+                    if let Some(r) = request.as_mut() {
+                        for word in &mut r.words {
+                            word.token = self.next_id();
+                        }
+                    }
+                }
+                drop(request);
                 if let Some(state) = self.current.borrow_mut().as_mut() {
                     state.selection = selected;
                 }
@@ -933,6 +1117,11 @@ impl Runtime {
                 attempt.record(Receipt::Applied);
             }
             Action::Update(draft) => {
+                self.request.take();
+                self.attempted.set(false);
+                if self.permit.borrow().is_none() {
+                    self.engine.borrow_mut().clear_frame();
+                }
                 let draft = Rc::new(draft);
                 self.layout_ticket.set(self.next_id());
                 let state = if current.is_some() {
@@ -1197,6 +1386,7 @@ pub(crate) fn decode(input: WPARAM) -> Option<Key> {
                 0x41..=0x5A if unsafe { GetKeyState(0x14) } & 1 == 0 => {
                     Key::Letter((mapped as u8).to_ascii_lowercase())
                 }
+                0x30 => Key::Number(10),
                 0x31..=0x39 => Key::Number((mapped - 0x30) as usize),
                 0x27 => Key::Letter(b'\''),
                 _ if u8::try_from(mapped).is_ok_and(|value| value.is_ascii_punctuation()) => {

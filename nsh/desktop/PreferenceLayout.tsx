@@ -1,3 +1,4 @@
+import { Switch } from "nsh/base";
 import { Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { activeTheme } from "./theme";
@@ -36,4 +37,18 @@ export function PreferenceSection(props: { title: string; children: JSX.Element 
       {props.children}
     </View>
   );
+}
+
+export function SettingsSwitch(field: { checked: boolean; accessibilityLabel: string; onChange: (event: { checked: boolean }) => void; children?: JSX.Element }) {
+  return <Switch checked={field.checked} accessibilityLabel={field.accessibilityLabel} onChange={field.onChange}
+    style={{ flexDirection: "row", alignItems: "center", gap: preferenceLayout.columnGap, minHeight: preferenceLayout.rowHeight }}
+    focusStyle={{ borderWidth: 2, borderColor: activeTheme().focusRing }}
+    trackStyle={{ width: 36, height: 20, padding: 2, borderRadius: 10, flexShrink: 0, backgroundColor: field.checked ? activeTheme().controlOnBackground : activeTheme().controlOffBackground }}
+    thumbStyle={{ width: 16, height: 16, borderRadius: 8, backgroundColor: activeTheme().controlThumb, transform: [{ translateX: field.checked ? 16 : 0 }] }}
+  >{field.children}</Switch>;
+}
+
+export function preferenceButtonStyle() {
+  return { alignSelf: "flex-start" as const, minHeight: preferenceLayout.rowHeight, justifyContent: "center" as const, paddingHorizontal: 8,
+    borderWidth: 1, borderColor: activeTheme().controlBorder, borderRadius: 4 };
 }

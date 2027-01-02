@@ -155,6 +155,19 @@ impl ConfigStore {
         self.write_value(value)
     }
 
+    pub(crate) fn save_candidate_count(&self, field: &str, count: u8) -> Result<(), ConfigError> {
+        let _transaction = lingxi_windows_offline_settings::Publisher::lock(&self.directory())?;
+        let mut value = self.read_value()?.unwrap_or_else(|| Value::Object(Map::new()));
+        serde_json::from_value::<DesktopConfig>(value.clone())?;
+        if field == "l2_replacement_slots" {
+            AiPreferences::from_json(&value).map_err(|_| {
+                ConfigError::Json(serde_json::Error::custom("AI configuration is invalid"))
+            })?;
+        }
+        value[field] = Value::from(count);
+        self.write_value(value)
+    }
+
     pub fn load_ai(&self) -> Result<AiPreferences, ConfigError> {
         let value = self
             .read_value()?
@@ -232,6 +245,9 @@ impl DesktopConfig {
         }
         self.candidate_horizontal_width = self.candidate_horizontal_width.clamp(280, 800);
         self.workbench_history.normalize();
+        if !matches!(self.voice.windows_preview_key.as_str(), "F8" | "F9") {
+            self.voice.windows_preview_key = "F8".into();
+        }
         if ![10_000, 15_000, 20_000, 30_000].contains(&self.voice.overlay_dismiss_ms) {
             self.voice.overlay_dismiss_ms = 15_000;
         }

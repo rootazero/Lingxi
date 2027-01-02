@@ -145,6 +145,7 @@ fn expand_collapse_preserves_selection_and_never_intercepts_idle_keys() {
     let selected = Selection {
         index: 2,
         expanded: false,
+        ..Default::default()
     };
     let collapsed = measured_view(1, &draft, selected, 96, 800, 100);
     let translate = |key: Key| key.with_options(Some(&draft), &options).unwrap();
@@ -157,21 +158,32 @@ fn expand_collapse_preserves_selection_and_never_intercepts_idle_keys() {
         expanded,
         Selection {
             expanded: true,
+            top_row: 2,
             ..selected
         }
     );
     let view = measured_view(2, &draft, expanded, 96, 800, 100);
-    for key in [Key::Up, Key::Punctuation(b']')] {
-        assert_eq!(view.navigate(translate(key)), Some(selected));
-    }
+    assert_eq!(
+        view.navigate(translate(Key::Punctuation(b']'))),
+        Some(selected)
+    );
+    assert_eq!(
+        view.navigate(Key::Up),
+        Some(Selection {
+            index: 1,
+            expanded: true,
+            top_row: 1,
+            ..Default::default()
+        })
+    );
     assert_eq!(view.navigate(translate(Key::Down)).unwrap().index, 3);
-    assert_eq!(collapsed.navigate(translate(Key::Up)).unwrap().index, 0);
+    assert_eq!(collapsed.navigate(translate(Key::Up)).unwrap().index, 1);
     assert_eq!(
         collapsed
             .navigate(translate(Key::Punctuation(b'-')))
             .unwrap()
             .index,
-        0
+        1
     );
     assert_eq!(
         collapsed
@@ -245,6 +257,7 @@ fn no_layout_disables_geometry_input_but_keeps_safe_confirmation_and_cancel() {
     let fallback = Selection {
         index: 2,
         expanded: false,
+        ..Default::default()
     };
     let mut plan = |key| keys::plan(Some(&draft), key, None, fallback, &mut local, &options);
     for key in [

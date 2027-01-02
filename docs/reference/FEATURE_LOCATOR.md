@@ -39,6 +39,17 @@
 | 发布前清单、系统输入法检查与 Linux 下载器方案 | [发布前清单](../reviews/2026-12-25-dictionary-release-checklist.md)、[系统输入法检查](../guides/2026-12-25-system-input-method-checklist.md)、[Linux 下载器方案](../superpowers/plans/2026-12-25-linux-dictionary-downloader.md) |
 | 使用方法与性能记录 | [辅助码使用指南](../guides/2026-11-13-auxiliary-code.md)、[性能记录](../reviews/2026-12-22-auxiliary-performance.md) |
 
+## 候选窗口
+
+[Windows 偏好设置](../../nsh/desktop/Preferences.tsx)和 [macOS 偏好设置](../../apple/macos/Sources/InputController/PreferencesWindowController.swift)只在候选窗口提供本地候选数（`page_size`，5–8，默认 8）和 AI 补充候选数（`l2_replacement_slots`，1–2，默认 2）。[逐页默认值、反馈和作用域](desktop-preferences.md) · [行导航与平台差异](../architecture/desktop-candidate-navigation.md) · [实测和限制](../superpowers/verification/2027-01-01-nsh-desktop-candidate-parity.md)
+
+| 操作 | 实现与验证 |
+| --- | --- |
+| Windows 输入预览、展开及选词 | [控制器](../../nsh/desktop/workbenchController.ts)、[装行](../../nsh/desktop/candidate/candidate-layout.ts)、[显示和命中](../../nsh/desktop/CandidateView.tsx)、[原生回归](../../nsh/desktop/NativeUi.test.tsx) |
+| 系统候选与受控回包 | [TSF 路由](../../platform-only/windows/tsf/src/runtime.rs)、[系统授权](../../platform-only/windows/tsf/src/system_l2.rs)、[隔离宿主](../../platform-only/windows/tsf/tests/fixtures/run-l2-candidate-host.ps1) |
+| Apple 展开与选择 | [macOS 导航](../../apple/macos/Sources/InputController/CandidateNavigationCoordinator.swift)、[iOS 展示项](../../apple/ios/Sources/LingxiIOSLayout/IOSCandidatePresentation.swift)、[触摸](../../apple/ios/LingxiKeyboard/CandidateStripView.swift)、[读屏](../../apple/ios/LingxiKeyboard/KeyboardAccessibility.swift) |
+| 回归与复测 | [合成用例](../../nsh/desktop/scripts/tests/candidate-parity.json)、[脚本自测](../../nsh/desktop/scripts/tests/desktop-parity.test.ps1)、[词库预检和采样](../../nsh/desktop/scripts/tests/desktop-parity.ps1) |
+
 ## 原生输入界面
 
 [设计与验收口径](../superpowers/specs/2026-12-31-native-ui-design.md) · [实测、限制和回退](../eval/2026-12-31-native-ui.md)

@@ -280,6 +280,7 @@ public final class CandidatePanelController {
     /// `listView.supplements` 是唯一权威，面板只读不写。
     private var supplementMirror: [L2SupplementCandidate] = []
     /// 云端 L2 token 候选镜像。
+    private var supplementRevision: UInt64 = 0
     private var l2SupplementMirror: [L2SupplementCandidate] = []
     /// 本地英文词表候选镜像（零中文候选时的兜底，不经过 Rust）。
     private var englishSupplementMirror: [L2SupplementCandidate] = []
@@ -313,16 +314,38 @@ public final class CandidatePanelController {
     public var layoutPreferences: CandidateLayoutPreferences {
         didSet {
             if oldValue != layoutPreferences { clearVisibleLayout() }
-            // 切竖排 / 横排都不丢弃合法 L2 候选：竖排与展开态另起补充行绘制。
+            if layoutPreferences.orientation == .vertical && isExpanded {
+                l2SupplementMirror = []
+                isExpanded = false
+            }
             listView.preferences = layoutPreferences
             refreshIfVisible()
         }
     }
 
-    /// 横排是否处于展开状态（§4.1）。仅可由 ``collapseCandidates()`` /
-    /// ``expandCandidates()`` / ``hide()`` 改变；``update(frame:)`` 保持不变。
+    public var localPageSize = CandidateLayoutEngine.maximumLocalColumns
+    /// 新增首选占独立展示槽，已有 L1 的稳定移动不增加槽位。
+    public var additionalPromotion = false
+    private(set) var expansionAnchor: UInt32 = 0
+    private var suspendedFirstRow: [UInt32] = []
+    private var screenAvailableHeight: CGFloat?
+    var expandedRowLimit: Int {
+        guard let height = screenAvailableHeight else { return CandidateLayoutEngine.expandedRows }
+        let overhead = CandidateExpandedGrid.height(originY: Double(listView.contentTop), rowCount: 0,
+                                                     rowHeight: Double(listView.theme.rowHeight))
+        let rows = (Double(height) - overhead) / max(1, Double(listView.theme.rowHeight))
+        return Int(max(1, min(Double(CandidateLayoutEngine.expandedRows), rows)))
+    }
+
+    /// 横排收展切换同时退休旧指针和读屏目标。
     public private(set) var isExpanded = false {
         didSet {
+            guard oldValue != isExpanded else { return }
+            supplementRevision &+= 1
+            listView.cancelPointerSelection()
+            listView.clearAccessibilityChildren()
+            supplementHighlightIndex = nil
+            applyEffectiveSupplements(refresh: false)
             listView.expanded = isExpanded
             // hide() has already cleared the content. Do not resize the window to an
             // empty layout just before withdrawing it from the window server.
@@ -349,7 +372,8 @@ public final class CandidatePanelController {
     /// - Returns: `false` 表示该屏幕过窄（< ``CandidateScreenConstraint/minimumUsableWidth``）、
     ///   无法产生合法几何：调用方必须 fail-closed（隐藏面板），不得强行布局。
     @discardableResult
-    public func prepareScreenConstraint(availableWidth: CGFloat?) -> Bool {
+    public func prepareScreenConstraint(availableWidth: CGFloat?, availableHeight: CGFloat? = nil) -> Bool {
+        screenAvailableHeight = availableHeight.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         let usable = availableWidth.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         screenAvailableWidth = usable
         listView.enforceScreenWidthLimit = true
@@ -453,6 +477,7 @@ public final class CandidatePanelController {
     /// 只有「收起横排」能画补充候选：竖排 / 展开态下注入会被丢弃（保持
     /// ``l2Supplements`` 与画面一致，不静默存着却不画）。
     public func setL2Supplements(_ supplements: [L2SupplementCandidate]) {
+        guard !isExpanded || supplements.isEmpty else { return }
         // 注入即闭合：空文本、非正 token、重复 token 与第 3 项之后一律丢弃；
         // 缺 generation/stamp 的旧 fixture 保留展示但不可选择。
         var accepted: [L2SupplementCandidate] = []
@@ -576,7 +601,7 @@ public final class CandidatePanelController {
 
     /// 重算生效的补充槽：云端 L2 优先，其次本地英文词表。
     private func applyEffectiveSupplements(refresh: Bool = true) {
-        let effective = l2SupplementMirror.isEmpty ? englishSupplementMirror : l2SupplementMirror
+        let effective = isExpanded || l2SupplementMirror.isEmpty ? englishSupplementMirror : l2SupplementMirror
         guard !effective.isEmpty else {
             supplementMirror = []
             supplementHighlightIndex = nil
@@ -601,6 +626,7 @@ public final class CandidatePanelController {
     /// 丢弃已注入的补充候选（不触发重绘；调用方负责刷新）。
     private func discardSupplements() {
         supplementFrameGeneration = nil
+        suspendedFirstRow = []
         supplementHighlightIndex = nil
         listView.l2Highlight = nil
         l2SupplementMirror = []
@@ -619,7 +645,7 @@ public final class CandidatePanelController {
     ///
     /// 同一组合、同一 generation 的普通 frame 更新（重复 `show` / `update`）保留它们。
     private func dropStaleSupplements(for generation: UInt64, newComposition: Bool) {
-        guard !supplementMirror.isEmpty || leadEnglishMirror != nil else { return }
+        guard !l2SupplementMirror.isEmpty || !supplementMirror.isEmpty || leadEnglishMirror != nil else { return }
         guard newComposition || supplementFrameGeneration != generation else { return }
         discardSupplements()
     }
@@ -631,7 +657,7 @@ public final class CandidatePanelController {
     ///
     /// 两套来源共享同一展示 / 高亮域，但焦点归属不同：云端 L2 存在时英语注入
     /// 绝不能改写补充槽高亮（否则重绘会抹掉用户刚 Tab 到的 L2 焦点）。
-    public var hasCloudL2Supplements: Bool { !l2SupplementMirror.isEmpty }
+    public var hasCloudL2Supplements: Bool { !isExpanded && !l2SupplementMirror.isEmpty }
 
     /// 是否处于 supplement-only 布局：零中文候选，面板只画补充槽，没有可见 L1 快照。
     public var isSupplementOnlyLayout: Bool {
@@ -699,7 +725,7 @@ public final class CandidatePanelController {
             layoutRevision: visible.layoutRevision,
             tokenID: supplement.tokenID,
             tokenGeneration: generation,
-            stamp: stamp
+            stamp: stamp, supplementRevision: supplementRevision
         )
     }
 
@@ -936,6 +962,9 @@ public final class CandidatePanelController {
     public func collapseCandidates() -> Bool {
         guard layoutPreferences.orientation == .horizontal, isExpanded else { return false }
         trimViewportToHighlightedRow()
+        if suspendedFirstRow != firstRowAbsoluteIndices { l2SupplementMirror = [] }
+        suspendedFirstRow = []
+        expansionAnchor = 0
         isExpanded = false
         return true
     }
@@ -947,7 +976,8 @@ public final class CandidatePanelController {
         let items = viewport.items.filter { $0.absoluteIndex >= row.start && $0.absoluteIndex < row.end }
         let trimmed = CandidateViewport(start: row.start, highlight: viewport.highlight, rows: [row], items: items,
             candidateRevision: viewport.candidateRevision, layoutRevision: viewport.layoutRevision,
-            availableWidth: viewport.availableWidth, spacing: viewport.spacing, packing: viewport.packing)
+            availableWidth: viewport.availableWidth, spacing: viewport.spacing, packing: viewport.packing,
+            columnFrames: viewport.columnFrames)
         lastViewport = trimmed
         listView.viewport = trimmed
         if let visible = lastVisible {
@@ -961,7 +991,9 @@ public final class CandidatePanelController {
     @discardableResult
     public func expandCandidates() -> Bool {
         guard layoutPreferences.orientation == .horizontal, !isExpanded else { return false }
-        // 展开态在网格下方另起补充行；当前合法 L2 候选不因切换布局丢失。
+        // 仅暂停同帧的独立补充。换帧、撤权和用户导航会清除它。
+        expansionAnchor = lastViewport?.start ?? lastFrame?.windowStart ?? 0
+        suspendedFirstRow = firstRowAbsoluteIndices
         isExpanded = true
         CandidatePanelDebugTrace.write("[panel.expand] expanded=true rows=\(lastViewport?.rows.count ?? -1)")
         return true
@@ -1444,7 +1476,7 @@ final class CandidateListView: NSView {
                 size: CGSize(width: base.size.width + shift, height: base.size.height),
                 cells: base.cells.map {
                     CandidateCell(absoluteIndex: $0.absoluteIndex, row: $0.row,
-                                  frame: $0.frame.offsetBy(dx: shift, dy: 0))
+                                  frame: $0.frame.offsetBy(dx: shift, dy: 0), isAdditionalPromotion: $0.isAdditionalPromotion)
                 },
                 controlFrame: base.controlFrame.map { $0.offsetBy(dx: shift, dy: 0) },
                 dividers: base.dividers,
@@ -1481,7 +1513,7 @@ final class CandidateListView: NSView {
                          height: base.size.height + shift),
             cells: base.cells.map {
                 CandidateCell(absoluteIndex: $0.absoluteIndex, row: $0.row,
-                              frame: $0.frame.offsetBy(dx: 0, dy: shift))
+                              frame: $0.frame.offsetBy(dx: 0, dy: shift), isAdditionalPromotion: $0.isAdditionalPromotion)
             },
             controlFrame: base.controlFrame.map { $0.offsetBy(dx: 0, dy: shift) },
             dividers: base.dividers.map { $0 + shift },
@@ -1559,7 +1591,9 @@ final class CandidateListView: NSView {
         let baseLayout: CandidatePanelLayout
         if let viewport, preferences.orientation == .horizontal {
             baseLayout = CandidatePanelLayoutEngine.layout(viewport: viewport, preferences: preferences,
-                expanded: expanded, metrics: metrics, origin: CGPoint(x: insets.left, y: contentTop))
+                expanded: expanded, metrics: metrics, origin: CGPoint(x: insets.left, y: contentTop),
+                screenWidth: screenWidthLimit,
+                promotionReserve: CorrectionAccent.sideLength(for: theme.candidateFont.pointSize) + CorrectionAccent.textLeading)
         } else {
             baseLayout = CandidatePanelLayoutEngine.layout(
                 items: layoutItems(for: snapshot, column: column),
@@ -1575,6 +1609,7 @@ final class CandidateListView: NSView {
         if let screenWidthLimit, screenWidthLimit.isFinite, screenWidthLimit > 0 {
             constrainedBaseLayout = baseLayout.clampedToMaximumWidth(Double(screenWidthLimit))
             screenWidthConstrained = enforceScreenWidthLimit && baseLayout.size.width >= screenWidthLimit
+                || baseLayout.cells.first?.frame.minY != baseLayout.cells.last?.frame.minY
         } else {
             constrainedBaseLayout = baseLayout
             screenWidthConstrained = false
@@ -1610,7 +1645,7 @@ final class CandidateListView: NSView {
     /// 只读布局：不改变编号 / 选择域 / 测量。
     var firstRowAbsoluteIndices: [UInt32] {
         guard let layout = currentLayout(), let topRow = layout.cells.map(\.row).min() else { return [] }
-        return layout.cells.filter { $0.row == topRow }.map(\.absoluteIndex)
+        return layout.cells.filter { $0.row == topRow && !$0.isAdditionalPromotion }.map(\.absoluteIndex)
     }
 
     // MARK: L2 补充候选（可选的独立 token 槽）
@@ -1659,7 +1694,7 @@ final class CandidateListView: NSView {
     private func appendingSupplements(to base: CandidatePanelLayout,
                                       insets: NSEdgeInsets,
                                       forceSupplementRow: Bool = false) -> CandidatePanelLayout {
-        guard !supplements.isEmpty else { return base }
+        guard !supplements.isEmpty, !expanded || supplements.allSatisfy(\.isEnglish) else { return base }
         let horizontalCollapsed = preferences.orientation == .horizontal && !expanded && base.footer == nil
         if horizontalCollapsed, !forceSupplementRow, let first = base.cells.first {
             return appendingSupplementsToFirstRow(to: base, anchor: first, insets: insets)
@@ -2023,11 +2058,15 @@ final class CandidateListView: NSView {
         _ = endPointerSelection(at: convert(event.locationInWindow, from: nil))
     }
 
-    /// 按下只捕获当帧 identity；替换后相同位置的 mouse-up 不能选择新词。
-    func beginPointerSelection(at point: CGPoint) {
+    func cancelPointerSelection() {
         pressedCandidate = nil
         pressedSupplement = nil
         pressedLead = nil
+    }
+
+    /// 按下只捕获当帧 identity；替换后相同位置的 mouse-up 不能选择新词。
+    func beginPointerSelection(at point: CGPoint) {
+        cancelPointerSelection()
         guard let layout = currentLayout() else { return }
         switch layout.hit(at: point) {
         case let .candidate(cell):

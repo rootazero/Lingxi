@@ -783,6 +783,40 @@ public final class LingxiConfigurationStore: @unchecked Sendable {
 
     public private(set) var auxiliaryMigrationDiagnostic: String?
 
+    public enum CandidateCount {
+        case local(Int)
+        case supplement(Int)
+    }
+
+    /// Preserve unrelated fields exactly, including legacy preferences and cloud grants.
+    public func saveCandidateCount(_ change: CandidateCount) throws -> LingxiConfiguration {
+        let key: LingxiConfiguration.CodingKeys
+        let count: Int
+        switch change {
+        case .local(let value) where LingxiConfiguration.pageSizeRange.contains(value):
+            (key, count) = (.page_size, value)
+        case .supplement(let value) where (1...2).contains(value):
+            (key, count) = (.l2_replacement_slots, value)
+        default:
+            throw CocoaError(.coderInvalidValue)
+        }
+        beforeRead?()
+        lock.lock()
+        defer { lock.unlock() }
+        var object: [String: Any] = [:]
+        if FileManager.default.fileExists(atPath: fileURL.path) {
+            let data = try Data(contentsOf: fileURL)
+            _ = try JSONDecoder().decode(LingxiConfiguration.self, from: data)
+            object = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        }
+        object[key.rawValue] = count
+        let data = try JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+        let saved = try JSONDecoder().decode(LingxiConfiguration.self, from: data)
+        try beforeWrite?(saved)
+        try writePrivately(data)
+        return saved
+    }
+
     public func save(_ config: LingxiConfiguration) throws {
         lock.lock(); defer { lock.unlock() }
         var object: [String: Any] = [:]

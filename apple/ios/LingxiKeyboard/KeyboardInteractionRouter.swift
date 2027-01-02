@@ -6,22 +6,23 @@ import UIKit
 enum KeyboardActivation: Equatable {
     case key(KeyboardKeyAction)
     case candidate(KeyboardCandidateToken)
-    case aiCandidate(IOSCandidateTarget, epoch: UInt64)
+    case aiCandidate(IOSCandidateTarget, epoch: UInt64, revision: UInt64 = 0)
     case toggle
 
-    static func bind(_ item: IOSCandidatePresentation, tokens: [KeyboardCandidateToken], epoch: UInt64) -> Self? {
+    static func bind(_ item: IOSCandidatePresentation, tokens: [KeyboardCandidateToken], epoch: UInt64,
+                     revision: UInt64 = 0) -> Self? {
         if case .l1(let identity) = item.target {
             return tokens.first(where: { $0.identity == identity }).map(Self.candidate)
         }
-        return .aiCandidate(item.target, epoch: epoch)
+        return .aiCandidate(item.target, epoch: epoch, revision: revision)
     }
 
     static func bind(_ action: KeyboardKeyAction, tokens: [KeyboardCandidateToken],
-                     items: [IOSCandidatePresentation]? = nil, epoch: UInt64 = 0) -> Self? {
+                     items: [IOSCandidatePresentation]? = nil, epoch: UInt64 = 0, revision: UInt64 = 0) -> Self? {
         if case .candidateSlot(let slot) = action {
             if let items {
                 guard items.indices.contains(slot) else { return nil }
-                return bind(items[slot], tokens: tokens, epoch: epoch)
+                return bind(items[slot], tokens: tokens, epoch: epoch, revision: revision)
             }
             guard tokens.indices.contains(slot) else { return nil }
             return .candidate(tokens[slot])
@@ -44,7 +45,14 @@ final class KeyboardInteractionRouter {
     func showSchemeChoices(in rect: CGRect) { if acceptsText { onSchemeChoices(rect) } }
     func selectScheme(_ scheme: IOSInputScheme) -> Bool { acceptsText && onSelectScheme(scheme) }
     private(set) var inputState = KeyboardInputState()
-    private(set) var candidatesExpanded = false
+    private(set) var candidateRevision: UInt64 = 0
+    private(set) var candidatesExpanded = false {
+        didSet {
+            guard oldValue != candidatesExpanded else { return }
+            candidateRevision &+= 1
+            session.ai?.setCandidatesExpanded(candidatesExpanded)
+        }
+    }
     private(set) var candidateScrollOffset = 0.0
     private(set) var pinyinScrollOffset = 0.0
     private(set) var revealHighlight = false
@@ -147,8 +155,9 @@ final class KeyboardInteractionRouter {
                 lastShiftTap = nil
                 try session.select(candidate: token, nowMs: nowMs())
                 consumeUppercase()
-            case .aiCandidate(let target, let epoch):
+            case .aiCandidate(let target, let epoch, let revision):
                 lastShiftTap = nil
+                guard !candidatesExpanded, revision == candidateRevision else { throw KeyboardSessionError.staleCandidate }
                 try session.selectAI(target: target, epoch: epoch, nowMs: nowMs())
                 consumeUppercase()
             case .toggle:

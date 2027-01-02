@@ -186,15 +186,26 @@ final class CloudL2IntegrationTests: XCTestCase {
         let marked = h.client.markedText
         let frame = try XCTUnwrap(h.panel.currentFrame)
         let first = try XCTUnwrap(frame.candidates.first?.text)
+        let localRow = panel.currentViewport?.items.map(\.text)
         XCTAssertTrue(h.host.setFirstRowCount(generation: frame.generation, firstRowCount: 1))
         XCTAssertTrue(try lookup(h))
         await h.settle { h.bridge.l2Deliveries == 1 }
         XCTAssertEqual(h.bridge.l2Deliveries, 1)
+        // AI 不自动升首：不安装 promotion 投影，L1 原位不动，AI 只进独立补充槽。
         XCTAssertNil(h.host.l2PromotionSnapshot(generation: frame.generation))
         XCTAssertFalse(try XCTUnwrap(h.panel.visibleSnapshot).isPromotionProjection)
         XCTAssertEqual(h.panel.currentFrame?.candidates, frame.candidates)
         XCTAssertEqual(h.panel.l2Supplements.first?.text, "浩浩浩")
         let originalPayload = try XCTUnwrap(h.panel.l2SelectionPayload(at: 0))
+        if horizontal {
+            // 跨端实排展开在 HEAD 语义下的等价断言：编号行原位保留，AI 不占编号槽。
+            let viewport = try XCTUnwrap(panel.currentViewport)
+            XCTAssertEqual(viewport.items.map(\.text), try XCTUnwrap(localRow))
+            XCTAssertFalse(viewport.items.contains { $0.text == "浩浩浩" })
+            let slot0 = try XCTUnwrap(panel.visibleSelectionPayload(forSlot: 0))
+            XCTAssertEqual(slot0.target, .l1)
+            XCTAssertNotEqual(slot0, originalPayload)
+        }
         func press(_ code: UInt16, _ text: String) throws {
             let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                 timestamp: 0, windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text,
@@ -210,6 +221,16 @@ final class CloudL2IntegrationTests: XCTestCase {
             if horizontal {
                 try press(125, "\u{f701}")
                 XCTAssertTrue(panel.isExpanded)
+                XCTAssertNil(panel.currentFrame?.promotionSnapshot)
+                XCTAssertEqual(panel.currentFrame?.candidates.first?.text, first)
+                XCTAssertEqual(panel.visibleSnapshot?.isPromotionProjection, false)
+                let requests = h.localL2.requests.count
+                XCTAssertFalse(try lookup(h))
+                XCTAssertFalse(try lookup(h, repeated: true))
+                XCTAssertEqual(h.localL2.requests.count, requests)
+                // 展开态下 AI 候选不可选：选择不得插入。
+                XCTAssertTrue(h.controller.selectCandidate(payload: originalPayload))
+                XCTAssertEqual(h.client.insertions.count, insertions)
                 try press(125, "\u{f701}")
                 try press(125, "\u{f701}")
                 let viewport = try XCTUnwrap(panel.currentViewport)

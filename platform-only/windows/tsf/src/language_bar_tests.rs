@@ -459,6 +459,7 @@ fn settings_window_does_not_wait_for_an_unresponsive_host_thread() {
 
 #[test]
 fn settings_restore_does_not_wait_for_an_unresponsive_window() {
+    let _foreground = crate::TEST_FOREGROUND.write().unwrap_or_else(|e| e.into_inner());
     let (minimized, result) = with_unresponsive_window(true, |window| {
         (
             unsafe { IsIconic(window) }.as_bool(),
@@ -471,6 +472,7 @@ fn settings_restore_does_not_wait_for_an_unresponsive_window() {
 
 #[test]
 fn settings_restore_leaves_the_minimized_state() {
+    let _foreground = crate::TEST_FOREGROUND.write().unwrap_or_else(|e| e.into_inner());
     let window = test_window(w!("unrelated"), None);
     let _ = unsafe { ShowWindow(window, SW_SHOWMINNOACTIVE) };
     let minimized = unsafe { IsIconic(window) }.as_bool();

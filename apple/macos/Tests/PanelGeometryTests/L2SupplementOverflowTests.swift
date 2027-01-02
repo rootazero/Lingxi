@@ -80,7 +80,7 @@ struct L2SupplementOverflowTests {
         try expectReadableSupplements(panel, layout: layout)
     }
 
-    @Test func expandedGridWrapsSupplementRowsWithoutMovingL1OrFooter() throws {
+    @Test func expandedGridRejectsLateSupplementsWithoutMovingL1OrFooter() throws {
         let panel = makePanel(screenWidth: 400)
         defer { panel.hide() }
         #expect(panel.expandCandidates())
@@ -89,7 +89,10 @@ struct L2SupplementOverflowTests {
         let layout = try #require(panel.listView.currentLayout())
         #expect(layout.cells == base.cells)
         #expect(layout.footer == base.footer)
-        try expectReadableSupplements(panel, layout: layout)
+        #expect(layout.supplementCells.isEmpty)
+        #expect(panel.l2Supplements.isEmpty)
+        #expect(panel.collapseCandidates())
+        #expect(panel.l2Supplements.isEmpty)
     }
 
     @Test func supplementOnlyRowsKeepAllCandidatesReadable() throws {

@@ -161,6 +161,10 @@ impl L2Adapter {
         self.overlay = None;
     }
 
+    pub(crate) fn manual_available(&self) -> bool {
+        self.enabled && self.rank_identity.is_some()
+    }
+
     pub(crate) fn enabled(&self) -> bool {
         self.enabled
     }
@@ -432,12 +436,13 @@ pub(crate) fn apply_local_promotion(host: *mut LxHost, generation: u64) -> Resul
     }
     Ok(())
 }
-/// Display marker only; this query never grants or applies a promotion.
-pub(crate) fn promotion_installed(host: *mut LxHost, generation: u64) -> bool {
+/// Installed publication identity. Reading it never grants or applies a promotion.
+pub(crate) fn promotion_identity(host: *mut LxHost, generation: u64) -> Option<(u64, u64)> {
     promotion_readiness(host, generation)
         .ok()
         .flatten()
-        .is_some_and(|ready| ready.flags & 4 != 0)
+        .filter(|ready| ready.flags & 4 != 0 && ready.display_revision != 0 && ready.stable_id != 0)
+        .map(|ready| (ready.display_revision, ready.stable_id))
 }
 struct PromotionReadiness {
     flags: u32,

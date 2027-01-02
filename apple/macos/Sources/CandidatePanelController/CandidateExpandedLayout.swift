@@ -17,15 +17,8 @@ public struct CandidateFooterLayout: Equatable, Sendable {
     }
 }
 
-/// 展开态 span 网格（2026-10-13，spec §11.2-8…10；§10.2 规则 2–4）。
-///
-/// 顶行即高亮所在 span 行，与其下网格行同列对齐；每格起点 = 内容起点 + spanStart × 列宽，
-/// 宽 = span × 列宽。行步长 28，每行下缘一条分隔，末行后 4pt 再一条；其下为居中底栏。
+/// 展开面板的列、分隔线和底栏。
 public enum CandidateExpandedGrid {
-    /// 网格列数（N2/N4 观测）。
-    public static let columns = 6
-    /// 列宽计算时两侧扣除的正文边距：398pt 下 (398 − 2 × 16) / 6 = 61（N4 列步长）。
-    public static let textMargin = 16.0
     /// 末行分隔与底栏分隔之间的距离。
     public static let footerRuleGap = 4.0
     /// 底栏分隔到分段组顶的距离。
@@ -40,9 +33,9 @@ public enum CandidateExpandedGrid {
     public static let enabledFooterIndex = 0
 
     /// 给定面板宽度的列宽；非有限或不足以容纳边距时为 0。
-    public static func columnWidth(panelWidth: Double) -> Double {
-        guard panelWidth.isFinite else { return 0 }
-        return max(panelWidth - 2 * textMargin, 0) / Double(columns)
+    public static func columnWidth(panelWidth: Double, columns: Int) -> Double {
+        guard panelWidth.isFinite, columns > 0 else { return 0 }
+        return max(panelWidth - 2 * 16, 0) / Double(columns)
     }
 
     /// 展开态整体高度：顶行起点 + 行块 + 底栏分隔间距 + 底栏区。
@@ -51,19 +44,12 @@ public enum CandidateExpandedGrid {
             + footerTopInset + Double(footerSize.height) + footerBottomInset
     }
 
-    /// 按 span 列定位行链视口；列宽与当前面板宽度不符、或任一行超出列数时返回 nil。
     static func layout(
-        viewport: CandidateViewport,
-        columnWidth expected: Double,
-        panelWidth: Double,
-        rowHeight: Double,
-        origin: CGPoint
+        viewport: CandidateViewport, columnFrames: [CGRect], panelWidth: Double,
+        rowHeight: Double, origin: CGPoint
     ) -> CandidatePanelLayout? {
-        guard case let .spanGrid(columns, columnWidth) = viewport.packing,
-              columns == Self.columns, columnWidth > 0,
-              CandidateLayoutEngine.widthsMatch(columnWidth, expected),
-              rowHeight > 0, !viewport.rows.isEmpty,
-              viewport.rows.count <= CandidateLayoutEngine.expandedRows,
+        guard !columnFrames.isEmpty, rowHeight > 0, !viewport.rows.isEmpty,
+              viewport.rows.count <= viewport.packing.expandedRowLimit,
               viewport.items.count <= CandidateLayoutEngine.maximumCandidateWindow,
               viewport.rows.first?.start == viewport.start,
               viewport.items.contains(where: { $0.absoluteIndex == viewport.highlight }) else { return nil }
@@ -76,11 +62,17 @@ public enum CandidateExpandedGrid {
             var column = 0
             for absolute in bounds.start..<bounds.end {
                 guard let item = byIndex[absolute] else { return nil }
-                let span = CandidateGridPacking.span(itemWidth: item.width, columnWidth: columnWidth, columns: columns)
-                guard column + span <= columns else { return nil }
-                let frame = CGRect(x: originX + Double(column) * columnWidth,
-                                   y: originY + Double(row) * rowHeight,
-                                   width: Double(span) * columnWidth, height: rowHeight)
+                let span: Int
+                if case let .spanGrid(columns, width) = viewport.packing {
+                    span = CandidateGridPacking.span(itemWidth: item.width, columnWidth: width, columns: columns)
+                } else {
+                    span = 1
+                }
+                guard column + span <= columnFrames.count else { return nil }
+                let left = columnFrames[column].minX
+                let right = columnFrames[column + span - 1].maxX
+                let frame = CGRect(x: originX + left, y: originY + Double(row) * rowHeight,
+                                   width: right - left, height: rowHeight)
                 cells.append(CandidateCell(absoluteIndex: absolute, row: row, frame: frame))
                 column += span
             }
@@ -89,10 +81,11 @@ public enum CandidateExpandedGrid {
         let rows = viewport.rows.count
         let lastRule = originY + Double(rows) * rowHeight
         let dividers = (1...rows).map { CGFloat(originY + Double($0) * rowHeight) } + [CGFloat(lastRule + footerRuleGap)]
-        let footerFrame = CGRect(x: (panelWidth - Double(footerSize.width)) / 2,
+        let footerWidth = min(panelWidth, Double(footerSize.width))
+        let footerFrame = CGRect(x: (panelWidth - footerWidth) / 2,
                                  y: lastRule + footerRuleGap + footerTopInset,
-                                 width: Double(footerSize.width), height: Double(footerSize.height))
-        let gridRight = originX + Double(columns) * columnWidth
+                                 width: footerWidth, height: Double(footerSize.height))
+        let gridRight = originX + columnFrames[columnFrames.count - 1].maxX
         let control = CGRect(x: gridRight, y: originY, width: max(panelWidth - gridRight, 0), height: rowHeight)
         return CandidatePanelLayout(
             orientation: .horizontal, expanded: true, highlight: viewport.highlight,

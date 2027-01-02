@@ -411,6 +411,7 @@ pub struct AuxiliarySettingsObject {
 pub struct VoicePreferencesObject {
     pub enabled: bool,
     pub overlay_dismiss_ms: u32,
+    pub windows_preview_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, JsObject)]
@@ -620,6 +621,7 @@ pub struct DesktopSnapshotObject {
     pub display_pinyin: String,
     pub raw_input: String,
     pub candidates: Vec<CandidateObject>,
+    pub live_page_size: u32,
     pub window_start: u32,
     pub highlight: u32,
     pub has_more: bool,
@@ -628,6 +630,12 @@ pub struct DesktopSnapshotObject {
     pub auxiliary_active: bool,
     pub auxiliary_available: bool,
     pub commit: String,
+    pub error: String,
+}
+
+#[derive(Clone, PartialEq, JsObject)]
+pub struct ResolvedPreferencesLocation {
+    pub path: String,
     pub error: String,
 }
 
@@ -914,10 +922,47 @@ impl DesktopHost {
             self.host.revoke_unverified_workbench_target();
             return self.host.snapshot().into();
         }
-        match (lingxi_windows::WindowInput::try_from(input), token.parse()) {
-            (Ok(input), Ok(token)) => self.host.process_verified_l2_key(input, token, generation).into(),
+        match (lingxi_windows::WindowInput::try_from(input), ai_bridge::current_token(&self.host, &token)) {
+            (Ok(input), Some(token)) => self.host.process_verified_l2_key(input, token, generation).into(),
             _ => self.host.snapshot().into(),
         }
+    }
+
+    /// Classify decoded candidate shortcuts with the host's current input rules.
+    pub fn candidate_text_key(&self, text: String) -> Option<String> {
+        self.host.candidate_text_key(&text)
+    }
+
+    /// Consume the captured event identity when the visible grid handles the key itself.
+    pub fn acknowledge_candidate_input(&mut self, input: window_input::WindowInputObject) -> bool {
+        let verified = window_input::verified_workbench_target(Some(&input));
+        if !verified { self.host.revoke_unverified_workbench_target(); }
+        verified
+    }
+
+    /// Keep shortcut interception consistent with the focused preview.
+    pub fn set_lookup_available(&self, available: bool) {
+        window_input::set_lookup_available(available && self.host.manual_l2_available());
+    }
+
+    /// Retire the previous presentation's candidate identities.
+    pub fn set_candidates_expanded(&mut self, generation: u64, expanded: bool) {
+        self.host.set_candidates_expanded(generation, expanded);
+    }
+
+    /// Freeze late L2 updates after explicit local navigation.
+    pub fn navigate_candidates(&mut self, generation: u64) {
+        self.host.navigate_candidates(generation);
+    }
+
+    /// Read an owned, generation-checked slice in original local order.
+    pub fn local_candidates(&self, generation: u64, start: u32, limit: u32) -> Option<DesktopSnapshotObject> {
+        self.host.local_candidates(generation, start, limit).map(Into::into)
+    }
+
+    /// Select a visible local item, resolving its current display slot at commit time.
+    pub fn select_local_candidate(&mut self, generation: u64, index: u32) -> DesktopSnapshotObject {
+        self.host.select_local_candidate(generation, index, window_input::verified_workbench_target(None)).into()
     }
 
     /// Returns the native mode and effective punctuation policy.
@@ -932,6 +977,7 @@ impl DesktopHost {
 
     /// Selects an absolute candidate index.
     pub fn select(&mut self, index: u32) -> DesktopSnapshotObject {
+        if self.host.l2_promotion_installed() && self.host.promoted_candidate_index().is_none_or(|primary| primary == index) { return self.host.snapshot().into(); }
         if window_input::verified_workbench_target(None) {
             self.host.select_verified_workbench_candidate(index).into()
         } else {
@@ -941,7 +987,7 @@ impl DesktopHost {
 
     /// Returns an owned snapshot of the last valid frame.
     pub fn snapshot(&mut self) -> DesktopSnapshotObject {
-        self.host.snapshot().into()
+        self.host.preview_snapshot().into()
     }
 
     /// Applies runtime settings and persists them atomically.
@@ -998,6 +1044,14 @@ impl DesktopHost {
         output
     }
 
+    /// Resolve a store-owned target without launching the platform shell.
+    pub fn resolve_preferences_location(&self, target: String) -> ResolvedPreferencesLocation {
+        match platform::resolve_preferences_location(&self.host, &target) {
+            Ok(path) => ResolvedPreferencesLocation { path: path.to_string_lossy().into_owned(), error: String::new() },
+            Err(error) => ResolvedPreferencesLocation { path: String::new(), error },
+        }
+    }
+
     /// Opens a location owned by the configuration store in the platform shell.
     pub fn open_preferences_location(&self, target: String) -> PreferencesLocationResult {
         let result = platform::open_preferences_location(&self.host, &target);
@@ -1029,15 +1083,22 @@ impl DesktopHost {
         self.host.ai_preferences().into()
     }
 
+    /// Save only the candidate supplement limit, without submitting AI form edits.
+    pub fn set_candidate_slots(&mut self, slots: u32) -> AiSettingsResultObject {
+        ai_bridge::set_candidate_slots(&mut self.host, slots)
+    }
+
     /// Resolve the destination with the same parser used by WinHTTP.
     pub fn cloud_check_target(&self, endpoint: String, models: bool) -> String {
         use lingxi_windows::ai::{cloud_completion_endpoint, cloud_models_endpoint};
         if models { cloud_models_endpoint(&endpoint) } else { cloud_completion_endpoint(&endpoint) }
             .unwrap_or_default()
     }
+    /// Checks the explicitly requested provider endpoint without saving the draft.
     pub async fn check_cloud(this: Instance<Self>, input: ai_bridge::CloudCheckInput) -> ai_bridge::CloudCheckResult {
         ai_bridge::check_cloud(this, input).await
     }
+    /// Cancels the outstanding endpoint check and retires its result.
     pub fn cancel_cloud_check(&mut self) {
         ai_bridge::cancel_check(self);
     }
@@ -1055,10 +1116,9 @@ impl DesktopHost {
             "clear" => SecretUpdate::Clear,
             _ => return ai_settings_failure(&self.host, "API key 操作无效"),
         };
-        let replacement_slots = match u8::try_from(update.replacement_slots) {
-            Ok(value) => value,
-            Err(_) => return ai_settings_failure(&self.host, "AI 替换槽位无效"),
-        };
+        if !(1..=2).contains(&update.replacement_slots) {
+            return ai_settings_failure(&self.host, "AI 补充候选数无效");
+        }
         let response_speed = match update.response_speed.as_str() {
             "fast" => AiResponseSpeed::Fast,
             "balanced" => AiResponseSpeed::Balanced,
@@ -1071,7 +1131,7 @@ impl DesktopHost {
             l2_enabled: update.l2_enabled,
             l3_auto_consent: update.l3_auto_consent,
             provider,
-            replacement_slots,
+            replacement_slots: current.replacement_slots,
             local_endpoint: update.local_endpoint,
             local_model: update.local_model,
             cloud_endpoint: update.cloud_endpoint,
@@ -1115,10 +1175,16 @@ impl DesktopHost {
     pub fn set_ai_first_row(&mut self, generation: u64, count: u32) {
         let _ = self.host.set_l2_first_row_count(generation, count);
     }
+    /// Confirm the published primary recommendation at its bound display position.
+    pub fn select_promoted(&mut self, token: String, generation: u64) -> DesktopSnapshotObject {
+        self.revalidate_workbench_target();
+        self.host.select_promoted_candidate(&token, generation).into()
+    }
+
     /// Selects the current native L2 token once, never a client L1 index.
     pub fn select_ai(&mut self, token: String, generation: u64) -> DesktopSnapshotObject {
         self.revalidate_workbench_target();
-        if let Ok(token) = token.parse() {
+        if let Some(token) = ai_bridge::current_token(&self.host, &token) {
             let _ = self.host.select_l2_candidate(token, generation);
         }
         self.host.snapshot().into()
@@ -1416,6 +1482,7 @@ impl From<DesktopConfigObject> for DesktopConfig {
             voice: config.voice.map_or_else(Default::default, |voice| lingxi_windows::VoicePreferences {
                 enabled: voice.enabled,
                 overlay_dismiss_ms: voice.overlay_dismiss_ms,
+                windows_preview_key: voice.windows_preview_key.unwrap_or_else(|| "F8".into()),
                 extra: Default::default(),
             }),
             auxiliary: config.auxiliary.map_or_else(Default::default, |auxiliary| lingxi_windows::AuxiliarySettings {
@@ -1466,6 +1533,7 @@ impl From<DesktopConfig> for DesktopConfigObject {
             voice: Some(VoicePreferencesObject {
                 enabled: config.voice.enabled,
                 overlay_dismiss_ms: config.voice.overlay_dismiss_ms,
+                windows_preview_key: Some(config.voice.windows_preview_key),
             }),
             auxiliary: Some(AuxiliarySettingsObject {
                 enabled: config.auxiliary.enabled,
@@ -1574,6 +1642,7 @@ impl From<DesktopSnapshot> for DesktopSnapshotObject {
                     flags: candidate.flags,
                 })
                 .collect(),
+            live_page_size: u32::from(snapshot.live_page_size),
             window_start: snapshot.window_start,
             highlight: snapshot.highlight,
             has_more: snapshot.has_more,

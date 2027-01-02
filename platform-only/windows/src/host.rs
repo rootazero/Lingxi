@@ -116,6 +116,8 @@ pub struct WindowsHost {
     active_extension_ids: Vec<String>,
     pending_catalog: Option<(String, Vec<String>)>,
     pending_adoption_failed: bool,
+    // The FFI page-size setter clears the current highlight. Keep the live size until idle.
+    deferred_live_page_size: Option<u8>,
     engine_epoch: u64,
     library_write_disabled: bool,
     library_save_pending: bool,
@@ -146,6 +148,9 @@ pub struct WindowsHost {
     history: Option<WorkbenchHistory>,
     require_verified_workbench: bool,
     verified_workbench_event: bool,
+    candidate_view_epoch: u64,
+    expanded_generation: Option<u64>,
+    navigated_generation: Option<u64>,
     workbench_target_verified: bool,
     composition_verified: bool,
     history_composition_verified: bool,
@@ -345,6 +350,7 @@ impl WindowsHost {
                     active_extension_ids,
                     pending_catalog: None,
                     pending_adoption_failed: false,
+                    deferred_live_page_size: None,
                     engine_epoch: 0,
                     library_write_disabled,
                     library_save_pending: false,
@@ -373,6 +379,9 @@ impl WindowsHost {
                     history: Some(WorkbenchHistory::new(paths.config.directory())),
                     require_verified_workbench: false,
                     verified_workbench_event: false,
+                    candidate_view_epoch: 0,
+                    expanded_generation: None,
+                    navigated_generation: None,
                     workbench_target_verified: false,
                     composition_verified: false,
                     history_composition_verified: false,
@@ -397,6 +406,7 @@ impl WindowsHost {
                 active_extension_ids,
                 pending_catalog: None,
                 pending_adoption_failed: false,
+                deferred_live_page_size: None,
                 engine_epoch: 0,
                 library_write_disabled: library_startup_error.is_some(),
                 library_save_pending: false,
@@ -425,6 +435,9 @@ impl WindowsHost {
                 history: Some(WorkbenchHistory::new(paths.config.directory())),
                 require_verified_workbench: false,
                 verified_workbench_event: false,
+                candidate_view_epoch: 0,
+                expanded_generation: None,
+                navigated_generation: None,
                 workbench_target_verified: false,
                 composition_verified: false,
                 history_composition_verified: false,
@@ -488,6 +501,7 @@ impl WindowsHost {
             active_extension_ids: vec!["bundled-domain".to_owned()],
             pending_catalog: None,
             pending_adoption_failed: false,
+            deferred_live_page_size: None,
             engine_epoch: 0,
             library_write_disabled: true,
             library_save_pending: false,
@@ -516,6 +530,9 @@ impl WindowsHost {
             history: config_store.map(|store| WorkbenchHistory::new(store.directory())),
             require_verified_workbench: false,
             verified_workbench_event: false,
+            candidate_view_epoch: 0,
+            expanded_generation: None,
+            navigated_generation: None,
             workbench_target_verified: false,
             composition_verified: false,
             history_composition_verified: false,
@@ -634,14 +651,11 @@ impl WindowsHost {
                 self.last_candidate_repeat = None;
                 self.snapshot()
             }
-            InputPhase::KeyDown => {
-                if !input.repeat || input.logical_key != "Unidentified" {
+            InputPhase::KeyDown => self.process_key_down(input),
+            InputPhase::KeyUp => {
+                if self.last_candidate_repeat.as_deref() == Some(input.logical_key.as_str()) {
                     self.last_candidate_repeat = None;
                 }
-                self.process_key_down(input)
-            }
-            InputPhase::KeyUp => {
-                self.last_candidate_repeat = None;
                 self.process_key_up(input)
             }
             InputPhase::Text => {
@@ -1085,6 +1099,18 @@ impl WindowsHost {
                 press.combined = true;
             }
         }
+    }
+
+    /// Resolve candidate shortcuts only after the calculator and auxiliary input have first refusal.
+    pub fn candidate_text_key(&self, text: &str) -> Option<String> {
+        let [byte] = text.as_bytes() else { return None; };
+        if self.input_mode != InputMode::Chinese || self.accepts_composition_punctuation(*byte) { return None; }
+        #[cfg(windows)]
+        if self.calculator_accepts(char::from(*byte)) || (text == " " && self.toolbar_shortcut()) { return None; }
+        if byte.is_ascii_digit() { return Some(text.into()); }
+        if text == " " { return Some("space".into()); }
+        self.config.paging_keys.punctuation_delta(text)
+            .map(|delta| if delta < 0 { "pageup".into() } else { "pagedown".into() })
     }
 
     fn accepts_composition_punctuation(&self, byte: u8) -> bool {
@@ -1689,6 +1715,39 @@ impl WindowsHost {
             || next.l3_auto_consent != self.ai_preferences.l3_auto_consent
     }
 
+    /// The outer result tracks persistence. A saved count survives a runtime failure.
+    pub fn set_candidate_slots(&mut self, slots: u8) -> Result<Option<String>, String> {
+        if !(1..=2).contains(&slots) {
+            return Err("AI 补充候选数只能为 1 或 2".to_owned());
+        }
+        let revision = self.ai_config_revision.checked_add(1)
+            .ok_or_else(|| "AI configuration revision exhausted".to_owned())?;
+        self.config_store.as_ref().ok_or("configuration path is unavailable")?
+            .save_candidate_count("l2_replacement_slots", slots)
+            .map_err(|error| error.to_string())?;
+        #[cfg(windows)]
+        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+        self.ai_preferences.replacement_slots = slots;
+        self.refresh_offline_publication();
+        self.ai_config_revision = revision;
+        self.output.revoke_proof();
+        let was_open = self.ai_admission_open;
+        self.invalidate_ai_input_context();
+        self.ai_admission_open &= was_open;
+        let Some(engine) = self.engine.as_mut() else {
+            return Ok(Some("输入宿主尚未就绪".to_owned()));
+        };
+        let applied = engine.configure_l2(
+            revision,
+            self.ai_preferences.master_enabled && self.ai_preferences.l2_enabled,
+            &self.ai_preferences,
+        );
+        if applied.is_err() {
+            engine.invalidate_l2();
+        }
+        Ok(applied.err())
+    }
+
     pub fn configure_ai(&mut self, update: AiSettingsUpdate) -> Result<AiPreferencesView, String> {
         #[cfg(windows)]
         self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
@@ -1731,6 +1790,9 @@ impl WindowsHost {
         store.save_ai(&next).map_err(|error| {
             save_failed(self, format!("AI settings were not saved: {error}"))
         })?;
+        if self.ai_preferences.replacement_slots != next.replacement_slots {
+            self.refresh_offline_publication();
+        }
         self.ai_preferences = next;
         self.ai_config_revision = next_config_revision;
         if let Some(engine) = self.engine.as_mut() {
@@ -1800,9 +1862,73 @@ impl WindowsHost {
         self.engine.as_ref().and_then(FfiHost::pending_l2_request)
     }
 
+    pub fn candidate_view_epoch(&self) -> u64 {
+        self.candidate_view_epoch
+    }
+
+    pub fn set_candidates_expanded(&mut self, generation: u64, expanded: bool) {
+        if generation != self.frame.generation || (self.expanded_generation == Some(generation)) == expanded { return; }
+        self.candidate_view_epoch = self.candidate_view_epoch.wrapping_add(1);
+        self.expanded_generation = expanded.then_some(generation);
+    }
+
+    pub fn navigate_candidates(&mut self, generation: u64) {
+        if generation == self.frame.generation && self.navigated_generation != Some(generation) {
+            self.selection_navigated = true;
+            self.navigated_generation = Some(generation);
+            self.invalidate_ai_input_context();
+        }
+    }
+
+    fn local_only(&self) -> bool {
+        self.expanded_generation == Some(self.frame.generation) || self.navigated_generation == Some(self.frame.generation)
+    }
+
+    pub fn manual_l2_available(&self) -> bool {
+        self.ai_workbench_allowed() && !self.local_only() && self.ai_admission_open
+            && self.input_mode == InputMode::Chinese && !self.frame.preedit.is_empty()
+            && self.frame.window_start == 0 && self.engine.as_ref().is_some_and(FfiHost::manual_available)
+    }
+
+    /// Read a bounded local window. Projection slots are display identities, never L1 offsets.
+    pub fn local_candidates(&self, generation: u64, start: u32, limit: u32) -> Option<DesktopSnapshot> {
+        if generation != self.frame.generation || !(1..=45).contains(&limit) { return None; }
+        let engine = self.engine.as_ref()?;
+        let mut frame = self.current_snapshot();
+        frame.commit.clear();
+        frame.window_start = start;
+        if engine.l2_promotion_installed() {
+            let indices = engine.local_indices(generation)?;
+            let end = (start as usize + limit as usize).min(indices.len());
+            let slots = indices.get(start as usize..end)?;
+            frame.candidates.clear();
+            for &slot in slots {
+                frame.candidates.push(engine.candidate_slice(generation, slot, 1)?.0.pop()?);
+            }
+            frame.has_more = end < indices.len();
+            frame.highlight = 0;
+        } else {
+            (frame.candidates, frame.has_more) = engine.candidate_slice(generation, start, limit)?;
+        }
+        Some(frame)
+    }
+
+    pub fn select_local_candidate(&mut self, generation: u64, index: u32, verified: bool) -> DesktopSnapshot {
+        if generation != self.frame.generation || !self.local_only() { return self.snapshot(); }
+        let index = match self.engine.as_ref() {
+            Some(engine) if engine.l2_promotion_installed() => {
+                let Some(slot) = engine.local_indices(generation).and_then(|v| v.get(index as usize).copied())
+                    else { return self.snapshot(); };
+                slot
+            }
+            _ => index,
+        };
+        if verified { self.select_verified_workbench_candidate(index) } else { self.select(index) }
+    }
+
     /// The workbench can reuse a fired wake without manufacturing a new identity.
     pub fn manual_l2(&mut self) -> Result<u32, String> {
-        if !self.ai_workbench_allowed() || self.frame.preedit.is_empty() || self.frame.window_start != 0 {
+        if self.local_only() || !self.ai_workbench_allowed() || self.frame.preedit.is_empty() || self.frame.window_start != 0 {
             return Ok(ffi::ai_abi::LX_AI_L2_UNAVAILABLE);
         }
         self.engine.as_mut().ok_or_else(|| "engine is unavailable".to_owned())?.manual_l2()
@@ -1865,17 +1991,60 @@ impl WindowsHost {
             .set_l2_first_row_count(generation, count)
     }
 
+    /// Bind the in-place recommendation to the installed projection and preview presentation.
+    pub fn promoted_candidate_index(&self) -> Option<u32> {
+        if self.local_only() || self.frame.window_start != 0 { return None; }
+        self.engine.as_ref()?.promotion_layout(self.frame.generation).map(|(_, index)| index)
+    }
+
+    pub fn promoted_candidate_token(&self) -> Option<String> {
+        if self.local_only() || !self.ai_workbench_allowed() || self.frame.window_start != 0 {
+            return None;
+        }
+        let (revision, stable_id) = self.engine.as_ref()?.promotion_identity(self.frame.generation)?;
+        Some(format!("promotion:{}:{}:{revision}:{stable_id}", self.engine_epoch, self.candidate_view_epoch))
+    }
+
+    pub fn select_promoted_candidate(&mut self, token: &str, generation: u64) -> DesktopSnapshot {
+        if generation != self.frame.generation || self.promoted_candidate_token().as_deref() != Some(token) {
+            return self.snapshot();
+        }
+        // The serial host validates the projection again in the ordinary commit path.
+        let Some(index) = self.promoted_candidate_index() else { return self.snapshot(); };
+        self.select_verified_workbench_candidate(index)
+    }
+
     /// Presentation-only marker from the actual installed native projection.
     pub fn l2_marked_indices(&self) -> Vec<u32> {
         self.engine.as_ref().map_or_else(Vec::new, FfiHost::l2_marked_indices)
     }
 
     pub fn l2_promotion_installed(&self) -> bool {
-        self.engine.as_ref().is_some_and(FfiHost::l2_promotion_installed)
+        !self.local_only() && self.engine.as_ref().is_some_and(FfiHost::l2_promotion_installed)
+    }
+
+    /// A new first choice uses its own slot, outside the configured local count.
+    pub fn preview_snapshot(&mut self) -> DesktopSnapshot {
+        let mut frame = self.snapshot();
+        if frame.has_more && self.l2_added_first() {
+            if let Some((items, more)) = self.engine.as_ref().and_then(|engine| {
+                engine.candidate_slice(frame.generation, 0, u32::from(frame.live_page_size) + 1)
+            }) {
+                frame.candidates = items;
+                frame.has_more = more;
+            }
+        }
+        frame
+    }
+
+    pub fn l2_added_first(&self) -> bool {
+        self.l2_promotion_installed() && self.frame.window_start == 0
+            && self.engine.as_ref().and_then(|engine| engine.local_indices(self.frame.generation))
+                .is_some_and(|indices| !indices.contains(&0))
     }
 
     pub fn l2_overlay(&self) -> Option<ffi::ai_wire::l2_overlay::L2OverlayView> {
-        if !self.ai_workbench_allowed() || self.frame.window_start != 0 {
+        if self.local_only() || !self.ai_workbench_allowed() || self.frame.window_start != 0 {
             return None;
         }
         self.engine.as_ref().and_then(FfiHost::l2_overlay)
@@ -2624,17 +2793,73 @@ impl WindowsHost {
                 .entry(key.clone())
                 .or_insert_with(|| value.clone());
         }
-        let result = self.apply_settings_inner(next, true);
+        let mut count_only = self.config.clone();
+        count_only.page_size = next.page_size;
+        let result = if count_only == next
+            && (next.page_size != self.config.page_size || self.deferred_live_page_size.is_some())
+        {
+            self.apply_page_size(next)
+        } else {
+            self.apply_settings_inner(next, true)
+        };
         if self.offline_dirty {
             self.refresh_offline_publication();
         }
         result
     }
 
+    fn apply_page_size(&mut self, next: DesktopSettings) -> SettingsResult {
+        #[cfg(windows)]
+        self.invalidate_voice(self.engine.as_ref().map_or(0, FfiHost::now_ms));
+        self.output.revoke_proof();
+        if next.page_size != self.config.page_size {
+            let save = self.config_store.as_ref()
+                .ok_or_else(|| "configuration path is unavailable".to_owned())
+                .and_then(|store| store.save_candidate_count("page_size", next.page_size)
+                    .map_err(|e| e.to_string()));
+            if let Err(error) = save {
+                return SettingsResult {
+                    settings: self.config.clone(),
+                    snapshot: self.current_snapshot(),
+                    persistence_error: format!("保存失败：{error}"),
+                };
+            }
+            self.offline_dirty = self.offline_publication.is_some();
+            self.selection_navigated = false;
+            self.deferred_live_page_size.get_or_insert(self.config.page_size);
+            self.config.page_size = next.page_size;
+        }
+        let persistence_error = self.apply_pending_page_size().err().unwrap_or_default();
+        SettingsResult {
+            settings: self.config.clone(),
+            snapshot: self.current_snapshot(),
+            persistence_error,
+        }
+    }
+
+    fn apply_pending_page_size(&mut self) -> Result<(), String> {
+        if self.deferred_live_page_size.is_none() || !self.frame.raw_input.is_empty() {
+            return Ok(());
+        }
+        let failure = "本地候选数已保存，当前宿主未应用。重启后生效。";
+        let engine = self.engine.as_mut().ok_or(failure)?;
+        if let Some(mut frame) = engine.apply_settings(&self.config).map_err(|_| failure)? {
+            frame.commit = std::mem::take(&mut self.frame.commit);
+            self.frame = frame;
+        }
+        self.deferred_live_page_size = None;
+        Ok(())
+    }
+
     pub fn settings(&mut self) -> DesktopSettings {
         if let Some(engine) = self.engine.as_ref() {
             match engine.reconcile_settings(&self.config) {
-                Ok(settings) => self.config = settings,
+                Ok(mut settings) => {
+                    if self.deferred_live_page_size.is_some() {
+                        settings.page_size = self.config.page_size;
+                    }
+                    self.config = settings;
+                }
                 Err(message) => {
                     self.error = Some(message);
                     self.error_status = "engineError";
@@ -3383,10 +3608,14 @@ impl WindowsHost {
         let applied = if source_change && !deferred {
             self.replace_sources(&mut next)
         } else {
+            let mut runtime = next.clone();
+            if !self.frame.raw_input.is_empty() {
+                runtime.page_size = self.deferred_live_page_size.unwrap_or(previous.page_size);
+            }
             self.engine
                 .as_mut()
                 .expect("checked live engine")
-                .apply_settings(&next)
+                .apply_settings(&runtime)
                 .map(|frame| {
                     if let Some(frame) = frame {
                         self.frame = frame;
@@ -3410,6 +3639,11 @@ impl WindowsHost {
             }
             self.frame.utility_toolbar = None;
         }
+        // A scheme change can end the composition in apply_settings above.
+        // Reconcile its deferred count after adopting the new configuration.
+        if next.page_size != previous.page_size {
+            self.deferred_live_page_size.get_or_insert(previous.page_size);
+        }
         self.adopt_runtime_options(next);
         self.error = None;
         if let Some(message) = pending_failure {
@@ -3422,6 +3656,11 @@ impl WindowsHost {
             self.save_settings()
         } else {
             String::new()
+        };
+        let persistence_error = if persistence_error.is_empty() {
+            self.apply_pending_page_size().err().unwrap_or_default()
+        } else {
+            persistence_error
         };
         if !persistence_error.is_empty() {
             self.sources.pending_message = persistence_error.clone();
@@ -3743,7 +3982,8 @@ impl WindowsHost {
         let candidate = selected_index
             .and_then(|index| index.checked_sub(self.frame.window_start))
             .and_then(|index| self.frame.candidates.get(index as usize))
-            .cloned();
+            .cloned()
+            .or_else(|| self.engine.as_ref()?.candidate_slice(self.frame.generation, selected_index?, 1)?.0.pop());
         let candidate_admitted = candidate.as_ref().is_some_and(|candidate| {
             candidate.flags == 0
                 && matches!(
@@ -4000,11 +4240,16 @@ impl WindowsHost {
             }
         }
         self.drain_pending_sources();
+        if let Err(error) = self.apply_pending_page_size() {
+            self.error = Some(error);
+            self.error_status = "engineError";
+        }
         self.current_snapshot()
     }
 
     fn current_snapshot(&self) -> DesktopSnapshot {
         let mut snapshot = self.frame.clone();
+        snapshot.live_page_size = self.deferred_live_page_size.unwrap_or(self.config.page_size);
         if let Some(message) = &self.error {
             snapshot.status = self.error_status.to_owned();
             snapshot.error = message.clone();
@@ -4152,6 +4397,171 @@ mod tests {
     }
 
     #[test]
+    fn expanded_slices_commit_beyond_the_first_window() {
+        let rows = "你尼拟泥逆倪妮腻昵匿霓溺旎睨呢鲵祢坭铌怩麑蜺猊伲儗暱薿惄慝胒苨狔檷婗棿濔抳眤孨屔柅氼堄郳輗麛".chars()
+            .enumerate().map(|(i, ch)| format!("{ch}\tni\t{}\n", 9000 - i)).collect::<String>();
+        let (mut host, root) = lookup_host_with_input("grid", "ni", Some(&rows), DesktopConfig::default());
+        let baseline = host.snapshot();
+        assert_eq!(host.candidate_text_key("=").as_deref(), Some("pagedown"));
+        assert_eq!(host.candidate_text_key("[").as_deref(), Some("pageup"));
+        assert_eq!(host.candidate_text_key("0").as_deref(), Some("0"));
+        assert!(baseline.has_more);
+        host.set_candidates_expanded(baseline.generation, true);
+        let first = host.local_candidates(baseline.generation, 0, 40).unwrap();
+        assert_eq!(first.candidates.len(), 40);
+        assert!(first.has_more);
+        let tail = host.local_candidates(baseline.generation, 40, 40).unwrap();
+        assert_ne!(tail.candidates[0].text, first.candidates[0].text);
+        assert!(host.local_candidates(baseline.generation + 1, 0, 40).is_none());
+        host.navigate_candidates(baseline.generation);
+        let selected = host.select_local_candidate(baseline.generation, 40, true);
+        assert_eq!(selected.commit, tail.candidates[0].text);
+        host.select_local_candidate(baseline.generation, 40, true);
+        assert_eq!(host.output_snapshot().text, tail.candidates[0].text);
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn promoted_first_rejects_old_view_and_wrong_publication_before_current_commit() {
+        let rows = "好\thao\t8000\n号\thao\t2000\n好好好\thao hao hao\t9000\n好好号\thao hao hao\t8000\n";
+        let (mut host, root) = lookup_host_with_input("promoted-release", "haohaohao", Some(rows), DesktopConfig::default());
+        let generation = host.snapshot().generation;
+        host.set_l2_first_row_count(generation, 2).unwrap();
+        let (_, deadline, _) = host.pending_l2_wake().unwrap();
+        host.engine.as_mut().unwrap().set_test_time(deadline);
+        host.fire_l2_wake(host.ai_now_ms()).unwrap();
+        install_test_promotion(&mut host, "好好号", ["hao"; 3]);
+        let pressed = host.promoted_candidate_token().unwrap();
+        host.set_candidates_expanded(generation, true);
+        assert!(host.promoted_candidate_token().is_none());
+        host.set_candidates_expanded(generation, false);
+        let current = host.promoted_candidate_token().unwrap();
+        assert_ne!(pressed, current);
+        assert!(host.select_promoted_candidate(&pressed, generation).commit.is_empty());
+        assert!(host.select_promoted_candidate(&format!("{current}0"), generation).commit.is_empty());
+        assert!(host.select_promoted_candidate(&current, generation + 1).commit.is_empty());
+        assert!(host.output_snapshot().text.is_empty());
+        assert_eq!(host.select_promoted_candidate(&current, generation).commit, "好好号");
+        assert!(host.select_promoted_candidate(&current, generation).commit.is_empty());
+        assert_eq!(host.output_snapshot().text, "好好号");
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn expanded_local_selection_uses_original_order_after_promotion() {
+        let rows = "好\thao\t8000\n号\thao\t2000\n好好好\thao hao hao\t9000\n好好号\thao hao hao\t8000\n";
+        let (mut host, root) = lookup_host_with_input("grid-promotion", "haohaohao", Some(rows), DesktopConfig::default());
+        let baseline = host.snapshot();
+        host.set_l2_first_row_count(baseline.generation, 2).unwrap();
+        let (_, deadline, _) = host.pending_l2_wake().unwrap();
+        host.engine.as_mut().unwrap().set_test_time(deadline);
+        host.fire_l2_wake(host.ai_now_ms()).unwrap();
+        host.set_candidates_expanded(baseline.generation, true);
+        install_test_promotion(&mut host, "好好号", ["hao"; 3]);
+        assert!(!host.l2_promotion_installed());
+        let local = host.local_candidates(baseline.generation, 0, 40).unwrap();
+        assert_eq!(local.candidates[0].text, baseline.candidates[0].text);
+        let selected = host.select_local_candidate(baseline.generation, 0, true);
+        assert_eq!(selected.commit, baseline.candidates[0].text);
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn live_page_size_follows_the_engine_through_saves_slices_and_space() {
+        let rows = "你尼拟泥逆倪妮腻昵".chars().enumerate()
+            .map(|(i, ch)| format!("{ch}\tni\t{}\n", 9000 - i)).collect::<String>();
+        let (mut host, root) = lookup_host_with_input("live-page", "ni", Some(&rows), DesktopConfig::default());
+        let before = host.move_selection(6);
+        assert_eq!(before.candidates.len(), 8);
+        assert_eq!(before.highlight, 6);
+        let original = host.local_candidates(before.generation, 0, 40).unwrap();
+        // Installed emoji and English resources may add entries to the nine dictionary rows.
+        assert_eq!(original.candidates.iter().filter(|item| item.source == 0).count(), 9);
+        for size in [5, 7, 8, 5] {
+            let mut settings = host.settings();
+            settings.page_size = size;
+            let saved = host.apply_settings(settings);
+            assert_eq!(saved.persistence_error, "");
+            assert_eq!(saved.settings.page_size, size);
+            assert_eq!(saved.snapshot, before);
+            let slice = host.local_candidates(before.generation, 0, 40).unwrap();
+            assert_eq!(slice.live_page_size, 8);
+            assert_eq!(slice.candidates, original.candidates);
+        }
+        let mut settings = host.settings();
+        settings.page_size = 6;
+        let store = host.config_store.take();
+        let failed = host.apply_settings(settings);
+        host.config_store = store;
+        assert!(failed.persistence_error.starts_with("保存失败"));
+        assert_eq!(failed.settings.page_size, 5);
+        assert_eq!(failed.snapshot, before);
+
+        let press = |host: &mut WindowsHost, key: &str| host.process_key(crate::types::DesktopKey {
+            key: key.into(), text: key.into(), shift: false, ctrl: false, alt: false,
+        });
+        let committed = press(&mut host, "Space");
+        assert_eq!(committed.commit, before.candidates[6].text);
+        assert_eq!(host.consume_commit(), committed.commit);
+        assert!(host.consume_commit().is_empty());
+        assert_eq!(committed.live_page_size, 5);
+        press(&mut host, "n");
+        let next = press(&mut host, "i");
+        assert_eq!(next.candidates.len(), 5);
+        let mut settings = host.settings();
+        settings.page_size = 8;
+        assert_eq!(host.apply_settings(settings).snapshot, next);
+        assert_eq!(host.local_candidates(next.generation, 0, 40).unwrap().live_page_size, 5);
+        assert_eq!(press(&mut host, "Escape").live_page_size, 8);
+        let mut settings = host.settings();
+        settings.page_size = 6;
+        assert_eq!(host.apply_settings(settings).snapshot.live_page_size, 6);
+        press(&mut host, "n");
+        assert_eq!(press(&mut host, "i").candidates.len(), 6);
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn candidate_counts_preserve_composition_until_idle() {
+        let (mut host, root) = lookup_host_with_input(
+            "candidate-counts", "nihao", None, DesktopConfig::default(),
+        );
+        let mut frame = host.snapshot();
+        loop {
+            if let Some(index) = frame.candidates.iter().position(|c| c.text == "你" && c.key_span == 2) {
+                frame = host.select_verified_workbench_candidate(frame.window_start + index as u32);
+                break;
+            }
+            assert!(frame.has_more);
+            frame = host.move_page(1);
+        }
+        assert!(frame.preedit.iter().any(|segment| segment.text == "你"));
+        let before = host.move_selection(1);
+        assert_ne!(before.highlight, 0);
+        let mut settings = host.settings();
+        settings.page_size = 5;
+        let result = host.apply_settings(settings);
+        assert_eq!(result.persistence_error, "");
+        assert_eq!(host.set_candidate_slots(1).unwrap(), None);
+        assert_eq!(host.settings().page_size, 5);
+        assert_eq!(host.frame.raw_input, before.raw_input);
+        assert_eq!(host.frame.preedit, before.preedit);
+        assert_eq!(host.frame.highlight, before.highlight);
+        let selected = &before.candidates[(before.highlight - before.window_start) as usize].text;
+        let committed = host.select_verified_workbench_candidate(before.highlight);
+        assert_eq!(committed.commit, format!("你{selected}"));
+        assert!(host.frame.raw_input.is_empty());
+        let applied = host.engine.as_ref().unwrap().reconcile_settings(&host.config).unwrap();
+        assert_eq!(applied.page_size, 5);
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn revoked_projection_preserves_ordinary_choice() {
         verify_revoked_projection("ordinary");
     }
@@ -4183,7 +4593,41 @@ mod tests {
         verify_projection_selection("ordinary", host, root, "细能器", ["xi", "neng", "qi"]);
     }
 
+    #[test]
+    fn expanded_overlay_stays_retired_after_revocation() {
+        let rows = "好\thao\t8000\n号\thao\t2000\n好好好\thao hao hao\t9000\n好好号\thao hao hao\t8000\n";
+        let (mut host, root) = lookup_host_with_input("grid-revoke", "haohaohao", Some(rows), DesktopConfig::default());
+        let baseline = host.snapshot();
+        let generation = baseline.generation;
+        host.set_l2_first_row_count(generation, 2).unwrap();
+        let (_, deadline, _) = host.pending_l2_wake().unwrap();
+        host.engine.as_mut().unwrap().set_test_time(deadline);
+        host.fire_l2_wake(host.ai_now_ms()).unwrap();
+        deliver_test_candidate(&mut host, "号号号", ["hao"; 3], false);
+        let token = host.l2_overlay().unwrap().token_ids[0];
+        host.set_candidates_expanded(generation, true);
+        assert!(host.l2_overlay().is_none());
+        assert!(host.select_l2_candidate(token, generation).is_err());
+        let mut settings = local_settings(&host);
+        settings.l2_enabled = false;
+        host.configure_ai(settings).unwrap();
+        host.set_candidates_expanded(generation, false);
+        assert!(host.l2_overlay().is_none());
+        assert!(host.select_l2_candidate(token, generation).is_err());
+        assert!(host.output_snapshot().text.is_empty());
+        assert_eq!(host.select_verified_workbench_candidate(0).commit, baseline.candidates[0].text);
+        drop(host);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn install_test_promotion(host: &mut WindowsHost, text: &str, syllables: [&str; 3]) {
+        let shown = deliver_test_candidate(host, text, syllables, true);
+        assert!(host.engine.as_ref().unwrap().l2_promotion_installed());
+        assert_eq!(host.l2_marked_indices(), [1]);
+        assert_eq!(shown.candidates[1].text, text);
+    }
+
+    fn deliver_test_candidate(host: &mut WindowsHost, text: &str, syllables: [&str; 3], promote: bool) -> super::DesktopSnapshot {
         use format::ai_contract::{CandidateSource, L2CandidateClaim, ProofKind, ValidatedL2Candidate};
         let stamp = host.pending_l2_request().unwrap().stamp;
         let mut claim = L2CandidateClaim {
@@ -4196,15 +4640,12 @@ mod tests {
         let payload = ffi::ai_wire::l2_codec::encode_l2_result(&ai::L2Result {
             schema_version: 1, request: stamp.clone(), associations: vec![], sentence_candidate: None,
             replacement_candidates: vec![ValidatedL2Candidate::from_wire(claim).unwrap()],
-            decision: Some(ai::DecisionClaim {
+            decision: promote.then(|| ai::DecisionClaim {
                 action: ai::DECISION_ACTION_PROMOTE, target: text.into(), pinyin: syllables.join(" "),
                 span: Some(stamp.remaining_key_span), quote: String::new(), model_confidence_bits: 1.0_f32.to_bits(),
             }),
         }).unwrap();
-        let shown = host.deliver_l2_result(&payload, host.ai_now_ms()).unwrap();
-        assert!(host.l2_promotion_installed());
-        assert_eq!(host.l2_marked_indices(), [1]);
-        assert_eq!(shown.candidates[1].text, text);
+        host.deliver_l2_result(&payload, host.ai_now_ms()).unwrap()
     }
 
     fn verify_revoked_projection(case: &str) {

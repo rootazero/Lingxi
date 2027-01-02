@@ -158,7 +158,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     // MARK: - Existing controls
 
-    private let pinyinCheckbox = NSButton(checkboxWithTitle: "在候选窗显示拼音", target: nil, action: nil)
+    private let pinyinCheckbox = NSButton(checkboxWithTitle: "显示拼音", target: nil, action: nil)
     
     // MARK: - Input mode controls
     
@@ -341,46 +341,82 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     // MARK: - Task 7：九页控制器（通用 / 候选窗口 / 模糊音 / 词库 / 统计 / 高级 / 关于）
 
-    /// 通用页：每页候选数回填（快照已归一化到 5...8）。
-    private func refreshGeneralControls() {
-        let snapshot = PreferencesFieldSnapshot(configuration: (try? configStore.load()) ?? .default)
-        let index = LingxiConfiguration.pageSizeOptions.firstIndex(of: snapshot.pageSize) ?? 0
-        pageSizePopup.selectItem(at: index)
-        generalStatusLabel.textColor = .secondaryLabelColor
-        generalStatusLabel.stringValue = "当前每页 \(snapshot.pageSize) 个候选。"
+    private func refreshCandidateControls() {
+        if let stored = try? configStore.load() {
+            savedPageSize = stored.pageSize
+        }
+        pageSizePopup.selectItem(withTitle: String(savedPageSize))
+        let defaults = UserDefaults.standard
+        let orientation = defaults.string(forKey: CandidateLayoutPreferences.orientationKey)
+            .flatMap(CandidateOrientation.init(rawValue:)) ?? .horizontal
+        let width = defaults.object(forKey: CandidateLayoutPreferences.horizontalWidthKey) as? NSNumber
+        let layout = CandidateLayoutPreferences(orientation: orientation,
+            horizontalWidth: width?.doubleValue ?? CandidateLayoutPreferences.defaultHorizontalWidth)
+        orientationPopup.selectItem(at: layout.orientation == .horizontal ? 0 : 1)
+        widthField.doubleValue = layout.horizontalWidth
+        widthField.isEnabled = layout.orientation == .horizontal
     }
 
-    /// 通用页：每页候选数保存 + 尽可能即时下发到活动宿主。
-    ///
-    /// `page_size` 是宿主创建参数；当前 core 未导出 `lx_host_set_page_size` 时，
-    /// 本次只落盘，下次新建宿主（下次激活）一定生效——文案必须如实说明。
+    @objc private func orientationChanged(_ sender: NSPopUpButton) {
+        let orientation: CandidateOrientation = sender.indexOfSelectedItem == 0 ? .horizontal : .vertical
+        UserDefaults.standard.set(orientation.rawValue, forKey: CandidateLayoutPreferences.orientationKey)
+        widthField.isEnabled = orientation == .horizontal
+    }
+
+    @objc private func widthChanged(_ sender: NSTextField) {
+        guard sender.isEnabled, let width = Double(sender.stringValue), width.isFinite,
+              width >= CandidateLayoutPreferences.minimumHorizontalWidth,
+              width <= CandidateLayoutPreferences.maximumHorizontalWidth else {
+            refreshCandidateControls()
+            countStatus.stringValue = "本地候选宽度须在 280 至 800 之间。"
+            return
+        }
+        UserDefaults.standard.set(width, forKey: CandidateLayoutPreferences.horizontalWidthKey)
+        countStatus.stringValue = "本地候选宽度将在下一次组合生效。"
+    }
+
     @objc private func pageSizeChanged(_ sender: NSPopUpButton) {
         let index = sender.indexOfSelectedItem
         guard LingxiConfiguration.pageSizeOptions.indices.contains(index) else {
-            refreshGeneralControls()
+            sender.selectItem(withTitle: String(savedPageSize))
             return
         }
-        let pageSize = LingxiConfiguration.pageSizeOptions[index]
+        let size = LingxiConfiguration.pageSizeOptions[index]
         do {
-            _ = try updateConfiguration { $0.pageSize = pageSize }
-            var appliedNow = false
-            if let bridge = InputController.active?.bridge, bridge.runtimeCapabilities.pageSize {
-                _ = try bridge.setPageSize(UInt32(pageSize))
-                appliedNow = true
-            }
-            refreshGeneralControls()
-            generalStatusLabel.textColor = .secondaryLabelColor
-            generalStatusLabel.stringValue = appliedNow
-                ? "每页候选数已设为 \(pageSize)，立即生效。"
-                : "每页候选数已设为 \(pageSize)，下次激活输入法时生效。"
+            savedPageSize = try configStore.saveCandidateCount(.local(size)).pageSize
         } catch {
-            refreshGeneralControls()
-            generalStatusLabel.textColor = .systemRed
-            generalStatusLabel.stringValue = "保存失败：\(error.localizedDescription)。设置未改变。"
+            sender.selectItem(withTitle: String(savedPageSize))
+            countStatus.stringValue = "保存失败：\(error.localizedDescription)"
+            return
+        }
+        applySavedPageSize()
+    }
+
+    func savedPageSizeRequest() -> PageSizeRequest {
+        let size = savedPageSize
+        return PageSizeRequest(size: UInt32(size)) { [weak self] outcome in
+            guard let self, self.savedPageSize == size else { return }
+            self.retryPageSize.isHidden = outcome != .failed
+            switch outcome {
+            case .applied:
+                self.countStatus.stringValue = "本地候选数已生效。"
+            case .deferred:
+                self.countStatus.stringValue = "本地候选数已保存，当前组合结束后生效。"
+            case .failed:
+                self.countStatus.stringValue = "本地候选数已保存，当前宿主未应用。可立即重试，下次激活时也会重试。"
+            }
         }
     }
 
-    /// 模糊音页：从同一份快照回填 11 个勾选框，并如实披露运行时是否已接入。
+    @objc private func applySavedPageSize() {
+        guard let controller = activeController() else {
+            retryPageSize.isHidden = true
+            countStatus.stringValue = "本地候选数已保存，下次激活输入法时生效。"
+            return
+        }
+        controller.applyPageSizeWhenIdle(savedPageSizeRequest())
+    }
+
     private func refreshFuzzyControls() {
         let snapshot = PreferencesFieldSnapshot(configuration: (try? configStore.load()) ?? .default)
         for rule in FuzzyRule.allCases {
@@ -427,9 +463,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     /// 词库 / 统计 / 高级 / 关于：只读真实状态；不提供伪造的导入、主题或更新开关。
     private func refreshInformationPages() {
-        // 候选窗口：IMK 候选面板由系统绘制，主题 / 布局不是可配置项。
         candidateThemeNote.stringValue = "未提供：候选面板使用系统外观，不支持自定义主题。"
-        candidateLayoutNote.stringValue = "未提供：候选行 / 字号由面板几何固定，当前版本不开放布局设置。"
 
         // 翻页键：真实键位固定，避免伪造下拉。
         // 键位取自 `KeyEventNormalizer`（第 3 步 keyCode 优先）：leftBracket=展开、
@@ -944,8 +978,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     // MARK: - Task 7：九页导航新增控件
 
     /// 每页候选数（5...8，写入 `config.json` 的 `page_size`，建宿主时生效）。
-    private let pageSizePopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let generalStatusLabel = NSTextField(labelWithString: "")
+    private var savedPageSize = LingxiConfiguration.defaultPageSize
+    let pageSizePopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    let countStatus = PreferencesRowFactory.statusLabel()
+    let retryPageSize = NSButton(title: "重试应用本地候选数", target: nil, action: nil)
+    private let orientationPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let widthField = NSTextField()
 
     /// 模糊音 11 条（与 `FuzzyRule` 一一对应，键名与 Rust TUNABLES 同构）。
     private var fuzzyCheckboxes: [FuzzyRule: NSButton] = [:]
@@ -954,7 +992,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     // 只读信息行（真实数据，不提供假开关）。
     private let candidateThemeNote = NSTextField(labelWithString: "")
-    private let candidateLayoutNote = NSTextField(labelWithString: "")
     private let pageKeyMappingNote = NSTextField(labelWithString: "")
     private let dictionaryPathLabel = NSTextField(labelWithString: "")
     private let dictionarySourceLabel = NSTextField(labelWithString: "")
@@ -1044,7 +1081,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         // pinyin
         pinyinCheckbox.target = self
         pinyinCheckbox.action = #selector(togglePinyin(_:))
-        pinyinCheckbox.setAccessibilityLabel("在候选窗显示拼音")
+        pinyinCheckbox.setAccessibilityLabel("显示拼音")
         pinyinCheckbox.setAccessibilityHelp(Self.explanation)
         let explanationLabel = NSTextField(labelWithString: Self.explanation)
         explanationLabel.textColor = .secondaryLabelColor
@@ -1114,12 +1151,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         modePopup.action = #selector(modeChanged(_:))
 
         tailSlotsPopup.removeAllItems()
-        tailSlotsPopup.addItems(withTitles: ["1 槽", "2 槽"])
+        tailSlotsPopup.addItems(withTitles: ["1", "2"])
+        tailSlotsPopup.setAccessibilityIdentifier("Preferences.candidateSlots")
         tailSlotsPopup.target = self
         tailSlotsPopup.action = #selector(tailSlotsChanged(_:))
 
         let modeRow = Self.formRow(label: "AI 模式", field: modePopup)
-        let tailRow = Self.formRow(label: "尾槽", field: tailSlotsPopup)
 
         l2StatusLabel.textColor = .secondaryLabelColor
         l2StatusLabel.lineBreakMode = .byWordWrapping
@@ -1247,7 +1284,6 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             lookupRow,
             lookupStatus,
             modeRow,
-            tailRow,
             saveL2Button,
             l2StatusLabel
         ])
@@ -1363,8 +1399,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             historyClearStatusLabel
         ])
 
-        let pinyinSection = PreferencesRowFactory.section(title: "候选窗", rows: [
-            pinyinCheckbox,
+        orientationPopup.addItems(withTitles: ["横排", "竖排"])
+        orientationPopup.target = self
+        orientationPopup.action = #selector(orientationChanged(_:))
+        widthField.target = self
+        widthField.action = #selector(widthChanged(_:))
+        (widthField.cell as? NSTextFieldCell)?.sendsActionOnEndEditing = true
+        let layoutSection = PreferencesRowFactory.section(title: "布局", rows: [
+            Self.formRow(label: "排列方向", field: orientationPopup),
+            Self.formRow(label: "本地候选宽度", field: widthField),
+            Self.formRow(label: "", field: pinyinCheckbox),
             explanationLabel
         ])
 
@@ -1374,9 +1418,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         pageSizePopup.target = self
         pageSizePopup.action = #selector(pageSizeChanged(_:))
         pageSizePopup.setAccessibilityIdentifier("Preferences.pageSize")
-        generalStatusLabel.textColor = .secondaryLabelColor
-        generalStatusLabel.lineBreakMode = .byWordWrapping
-        generalStatusLabel.maximumNumberOfLines = 2
+        retryPageSize.target = self
+        retryPageSize.action = #selector(applySavedPageSize)
+        retryPageSize.isHidden = true
 
         for rule in FuzzyRule.allCases {
             let box = NSButton(checkboxWithTitle: rule.displayName, target: self,
@@ -1391,7 +1435,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
 
         // 只读行统一用 wrapping label，避免长路径撑破布局。
-        for label in [candidateThemeNote, candidateLayoutNote, pageKeyMappingNote,
+        for label in [candidateThemeNote, pageKeyMappingNote,
                       dictionaryPathLabel, dictionarySourceLabel, dictionaryAvailabilityLabel,
                       dictionaryPathLabel, dictionarySourceLabel, dictionaryAvailabilityLabel,
                       advancedStatusLabel, cloudTuningNote, aboutVersionLabel, aboutLicenseLabel,
@@ -1443,16 +1487,13 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         openConfigurationDirectoryButton.bezelStyle = .rounded
         openConfigurationDirectoryButton.setAccessibilityIdentifier("Preferences.openConfigurationDirectory")
 
-        let pageSizeRow = Self.formRow(label: "每页候选数", field: pageSizePopup)
-        let pageSizeSection = PreferencesRowFactory.section(title: "候选", rows: [
-            pageSizeRow,
-            PreferencesRowFactory.hint(
-                "5–8 个；写入 config.json，新建输入宿主时生效。")
+        let countSection = PreferencesRowFactory.section(title: "候选数量", rows: [
+            Self.formRow(label: "本地候选数", field: pageSizePopup),
+            Self.formRow(label: "AI 补充候选数", field: tailSlotsPopup),
+            countStatus, retryPageSize
         ])
-
-        let candidateAppearanceSection = PreferencesRowFactory.section(title: "外观（不可用）", rows: [
-            Self.formRow(label: "主题", field: candidateThemeNote),
-            Self.formRow(label: "布局", field: candidateLayoutNote)
+        let candidateAppearanceSection = PreferencesRowFactory.section(title: "外观", rows: [
+            Self.formRow(label: "主题", field: candidateThemeNote)
         ])
 
         let fuzzyInitialSection = PreferencesRowFactory.section(title: "声母", rows: [
@@ -1533,9 +1574,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         // 现有控件按分类装入页面；控件实例与保存/门禁逻辑保持不变。
         // 隐私 / 按应用控制是应用级通用设置，放在「通用」页。
         let pages: [PreferencesCategory: NSView] = [
-            .general: Self.makePage(category: .general, sections: [pageSizeSection, privacyStack]),
+            .general: Self.makePage(category: .general, sections: [privacyStack]),
             .candidateWindow: Self.makePage(category: .candidateWindow,
-                                            sections: [pinyinSection, candidateAppearanceSection]),
+                                            sections: [countSection, layoutSection, candidateAppearanceSection]),
             .chineseInput: Self.makePage(category: .chineseInput, sections: [schemeStack]),
             .fuzzy: Self.makePage(category: .fuzzy, sections: [fuzzyStack]),
             .cloud: Self.makePage(category: .cloud, sections: [aiStack]),
@@ -1561,6 +1602,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             apiKeyField.widthAnchor.constraint(equalTo: endpointField.widthAnchor),
             responseSpeedPopup.widthAnchor.constraint(equalToConstant: 200),
             modePopup.widthAnchor.constraint(equalToConstant: 200),
+            pageSizePopup.widthAnchor.constraint(equalToConstant: 120),
+            orientationPopup.widthAnchor.constraint(equalToConstant: 120),
+            widthField.widthAnchor.constraint(equalToConstant: 120),
             tailSlotsPopup.widthAnchor.constraint(equalToConstant: 120)
         ])
         // 侧栏宽度固定，窗口最小宽度须保证内容页的 Endpoint 行不被压缩。
@@ -1568,7 +1612,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         window?.center()
         readStoredValue()
         refreshPrivacyControls()
-        refreshGeneralControls()
+        refreshCandidateControls()
         refreshFuzzyControls()
         refreshInformationPages()
     }
@@ -2883,7 +2927,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         refreshVoiceRouteSummary()
         refreshPrivacyControls()
         refreshHistoryControls()
-        refreshGeneralControls()
+        refreshCandidateControls()
         refreshFuzzyControls()
         refreshInformationPages()
     }
@@ -3270,13 +3314,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     @objc private func tailSlotsChanged(_ sender: NSPopUpButton) {
+        let previous = PreferencesValidation.popupIndex(forReplacementSlots: displayedL2.l2ReplacementSlots)
         guard let slots = PreferencesValidation.replacementSlots(forPopupIndex: sender.indexOfSelectedItem) else {
-            // 非法选择不进内存模型：回退到已加载值并提示。
-            sender.selectItem(at: PreferencesValidation.popupIndex(forReplacementSlots: loadedL2.l2ReplacementSlots))
-            showAIStatus("无效的尾槽数量：只允许 1 或 2 个槽。未修改任何设置。", error: true)
+            sender.selectItem(at: previous)
+            countStatus.stringValue = "AI 补充候选数只能为 1 或 2。"
             return
         }
-        loadedL2.l2ReplacementSlots = slots
+        do {
+            let saved = try configStore.saveCandidateCount(.supplement(slots))
+            loadedL2.l2ReplacementSlots = saved.l2ReplacementSlots
+            displayedL2.l2ReplacementSlots = saved.l2ReplacementSlots
+            InputController.refreshCloudMirrors(store: configStore, saved: saved)
+            countStatus.stringValue = "AI 补充候选数已保存，下次组合生效。"
+        } catch {
+            sender.selectItem(at: previous)
+            countStatus.stringValue = "保存失败：\(error.localizedDescription)"
+        }
     }
 
     /// L3：勾选 = 展示说明并取显式同意后写入独立 consent；取消 = 保持关闭。
@@ -3410,18 +3463,10 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     @objc private func saveL2(_ sender: NSButton) {
-        // 尾槽只允许 1 / 2：内存值与下拉一致才允许写盘，否则一个字节都不写。
-        guard let selectedSlots = PreferencesValidation.replacementSlots(
-                forPopupIndex: tailSlotsPopup.indexOfSelectedItem),
-              selectedSlots == loadedL2.l2ReplacementSlots else {
-            showAIStatus("保存失败：尾槽数量只允许 1 或 2。未写入任何设置。", error: true)
-            return
-        }
         var updated = activeStore().load()
         if loadedL2.aiMasterEnabled != displayedL2.aiMasterEnabled { updated.aiMasterEnabled = loadedL2.aiMasterEnabled }
         if loadedL2.l2Enabled != displayedL2.l2Enabled { updated.l2Enabled = loadedL2.l2Enabled }
         if loadedL2.provider != displayedL2.provider { updated.provider = loadedL2.provider }
-        if loadedL2.l2ReplacementSlots != displayedL2.l2ReplacementSlots { updated.l2ReplacementSlots = loadedL2.l2ReplacementSlots }
         do {
             if let controller = activeController() {
                 try controller.applyL2Settings(updated, consent: nil)

@@ -1,5 +1,5 @@
 import { expect, test } from "nsh/test";
-import { mapKeystroke, WorkbenchController } from "./workbenchController";
+import { candidateDigit, mapKeystroke, moveCandidateRow, WorkbenchController } from "./workbenchController";
 import type { WorkbenchHost } from "./workbenchController";
 import { DesktopHost, developmentDictionaryPaths } from "./native";
 import type { VoiceState, DesktopKey, DesktopSettings, DesktopSnapshot, AiPreferences, AiSettingsResult, AiSettingsUpdate, DictionaryLibrarySnapshot, DictionaryOperationResult, InputMode, InputState, LearningOperationResult, LearningStatistics, OutputProofStatus, OutputSnapshot, SupplementalSources, WindowInput } from "./native";
@@ -106,6 +106,10 @@ class FakeHost implements WorkbenchHost {
   mode: InputMode = "chinese";
   snapshot(): DesktopSnapshot { return { ...this.frame }; }
   aiPreferences(): AiPreferences { return { ...this.ai }; }
+  setCandidateSlots(slots: number): AiSettingsResult {
+    this.ai.replacementSlots = slots;
+    return { preferences: this.aiPreferences(), saved: true, error: "" };
+  }
   configureAi(update: AiSettingsUpdate): AiSettingsResult {
     this.ai = {
       ...this.ai,
@@ -749,4 +753,17 @@ test("resource commands pass release ids and reload the library once the host ha
   value.dictionaryResource("remove", "moqi");
   value.dictionaryInstall([]);
   expect(commands.length).toBe(2);
+});
+
+
+test("eleventhItem", () => {
+  const items = Array.from({ length: 11 }, (_, i) => i + 1);
+  expect(candidateDigit(items, "0")).toBe(10);
+  expect(candidateDigit(items.slice(0, 8), "9")).toBe(undefined);
+  expect(candidateDigit(items.slice(0, 8), "0")).toBe(undefined);
+});
+
+test("shortRowKeepsIdentity", () => {
+  expect(moveCandidateRow(34, 7, 37, 1)).toBe(36);
+  expect(moveCandidateRow(36, 7, 37, 1)).toBe(36);
 });

@@ -5,6 +5,20 @@ const UP: u32 = 0x101;
 const CHAR: u32 = 0x102;
 
 #[test]
+fn unavailable_manual_lookup_passes_down_and_repeat_to_host() {
+    let mut input = Normalizer { lookup_disabled: true, ..Default::default() };
+    let ctrl = Modifiers { ctrl: true, ..Default::default() };
+    let scan = 0x35 << 16;
+    assert!(!input.message(DOWN, 0xbf, scan, ctrl).0);
+    input.lookup_disabled = false;
+    assert!(!input.message(DOWN, 0xbf, scan | 1 << 30, ctrl).0);
+    assert!(!input.message(UP, 0xbf, scan, ctrl).0);
+    assert!(input.message(DOWN, 0xbf, scan, ctrl).0);
+    input.lookup_disabled = true;
+    assert!(input.message(DOWN, 0xbf, scan | 1 << 30, ctrl).0);
+}
+
+#[test]
 fn manual_lookup_matches_the_physical_slash_and_control_only() {
     let mut input = Normalizer::default();
     let ctrl = Modifiers { ctrl: true, ..Default::default() };
@@ -514,5 +528,47 @@ mod capture_target {
         let mut nested_settings = windows;
         nested_settings[0].owner = Some(30);
         assert!(select_target("input-preview", &nested_settings, 42, 7, 20).is_err());
+    }
+}
+
+#[test]
+fn candidate_key_release_identifies_only_its_digit_or_space() {
+    let mut input = Normalizer::default();
+    for (vk, text) in [(0x31, "1"), (0x69, "9"), (0x30, "0"), (0x20, " ")] {
+        let (_, down) = input.message(DOWN, vk, 1, Modifiers::default());
+        assert_eq!(down[0].logical_key, "Unidentified");
+        let (consumed, chars) = input.message(CHAR, text.as_bytes()[0] as usize, 3, Modifiers::default());
+        assert!(consumed);
+        assert_eq!(chars.iter().map(|event| event.repeat).collect::<Vec<_>>(), [false, true, true]);
+        let (_, up) = input.message(UP, vk, 1 << 30, Modifiers::default());
+        assert_eq!(up[0].logical_key, text);
+        assert!(!up[0].repeat);
+    }
+}
+
+#[test]
+fn candidate_navigation_uses_arrow_down_events_and_only_punctuation_text() {
+    let mut input = Normalizer::default();
+    for (vk, key) in [(0x28, "ArrowDown"), (0x26, "ArrowUp")] {
+        let (consumed, down) = input.message(DOWN, vk, 1, Modifiers::default());
+        assert!(consumed);
+        assert_eq!(down.len(), 1);
+        assert_eq!(down[0].logical_key, key);
+        assert_eq!(down[0].phase, "key_down");
+        assert!(down[0].decoded_text.is_empty());
+    }
+    for (vk, text) in [(0xdb, "["), (0xdd, "]"), (0xbb, "="), (0xbd, "-")] {
+        let (consumed, down) = input.message(DOWN, vk, 1, Modifiers::default());
+        assert!(!consumed);
+        assert_eq!(down[0].logical_key, "Unidentified");
+        assert!(down[0].decoded_text.is_empty());
+        let (consumed, chars) = input.message(CHAR, text.as_bytes()[0] as usize, 1, Modifiers::default());
+        assert!(consumed);
+        assert_eq!(chars.len(), 1);
+        assert_eq!(chars[0].phase, "text");
+        assert_eq!(chars[0].decoded_text, text);
+        let (_, up) = input.message(UP, vk, 1 << 30, Modifiers::default());
+        assert_eq!(up[0].logical_key, "Unidentified");
+        assert!(up[0].decoded_text.is_empty());
     }
 }

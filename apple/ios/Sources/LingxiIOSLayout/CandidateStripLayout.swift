@@ -45,9 +45,11 @@ public struct CandidateStripLayout: Equatable, Sendable {
                 contentHeight: 0, scrollOffset: 0, cells: [], toggle: nil, pageControls: [])
         }
         let fallback: Double = switch contentSize { case .small: 120; case .large: 136; case .accessibility: 184 }
-        var candidates = items ?? frame.candidates.map(IOSCandidatePresentation.init)
+        // Projected ordinals and widths belong to the collapsed view only.
+        let projected = expanded && items?.contains { $0.identity == nil || $0.isAI } == true
+        var candidates = (projected ? nil : items) ?? IOSCandidatePresentation.localItems(in: frame)
         var widths = candidates.enumerated().map { index, item in
-            let measured = itemTextWidths.flatMap { $0.indices.contains(index) ? $0[index] : nil }
+            let measured = (projected ? nil : itemTextWidths).flatMap { $0.indices.contains(index) ? $0[index] : nil }
                 ?? item.absoluteIndex.flatMap { measuredTextWidths[$0] }
             // Measured iPhone row: 20pt CJK text occupies a 41pt cell. Expanded
             // panels and iPad retain their existing sizing until measured separately.

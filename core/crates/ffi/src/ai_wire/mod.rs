@@ -113,3 +113,51 @@ fn check_native_layout<T>(size: u32, version: u32) -> Result<(), WireError> {
     }
     Ok(())
 }
+
+/// Map original local indices to their current display slots without exposing L2 tokens.
+pub fn promotion_local_indices(bytes: &[u8], generation: u64) -> Option<Vec<u32>> {
+    promotion_layout(bytes, generation).map(|(locals, _)| locals)
+}
+
+/// Original local slots and the exact display position bound to the installed identity.
+pub fn promotion_layout(bytes: &[u8], generation: u64) -> Option<(Vec<u32>, u32)> {
+    use crate::host::l2_promotion::SlotTarget;
+    let snapshot = l2_promotion_wire::decode_snapshot(bytes).ok()?;
+    let first = snapshot.slots.first()?;
+    if snapshot.frame_generation != generation {
+        return None;
+    }
+    // In-place recommendations can mark several locals. Only their installed
+    // primary identity authorizes the projection. No index translation is needed.
+    if snapshot.slots.iter().enumerate().all(|(index, slot)| {
+        matches!(slot.target, SlotTarget::L1 { base_index } if base_index as usize == index)
+    }) {
+        let mut primary = snapshot
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, slot)| slot.stable_id == snapshot.promoted_stable_id);
+        let (index, slot) = primary.next()?;
+        if !slot.ai_promoted || primary.next().is_some() {
+            return None;
+        }
+        return Some(((0..snapshot.slots.len() as u32).collect(), index as u32));
+    }
+    // Older snapshots moved an existing entry or prepended one extra token.
+    if first.stable_id != snapshot.promoted_stable_id || !first.ai_promoted {
+        return None;
+    }
+    let extra = usize::from(matches!(first.target, SlotTarget::L2Token { .. }));
+    let mut indices = vec![u32::MAX; snapshot.slots.len() - extra];
+    for (position, slot) in snapshot.slots.iter().enumerate().skip(extra) {
+        let SlotTarget::L1 { base_index } = slot.target else {
+            return None;
+        };
+        let index = indices.get_mut(base_index as usize)?;
+        if *index != u32::MAX || slot.ai_promoted != (position == 0) {
+            return None;
+        }
+        *index = u32::try_from(position).ok()?;
+    }
+    (!indices.contains(&u32::MAX)).then_some((indices, 0))
+}

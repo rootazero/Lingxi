@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "ai"
+version = "0.1.0"
+dependencies = [
+ "format",
+ "thiserror",
+]
+
+[[package]]
 name = "block-buffer"
 version = "0.10.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -111,6 +119,7 @@ dependencies = [
 name = "lingxi-windows-tsf"
 version = "0.1.0"
 dependencies = [
+ "ai",
  "engine",
  "lingxi-windows-offline-settings",
  "pinyin",

@@ -334,7 +334,8 @@ class LingxiKeyboardViewController: UIInputViewController {
         isRendering = true
         defer { isRendering = false }
         session.ai?.refreshPlatformContext()
-        let frame = session.aiCoordinator?.promotionFrame ?? session.frame ?? IOSFrame(generation: 0, sessionID: 0, preedit: [], candidates: [],
+        let displayed = router.candidatesExpanded ? session.frame : session.aiCoordinator?.promotionFrame
+        let frame = displayed ?? session.frame ?? IOSFrame(generation: 0, sessionID: 0, preedit: [], candidates: [],
             windowStart: 0, commit: nil, hasMore: false, truncated: false, persistHint: 0, error: nil)
         let presentationFrame = CandidateStripView.presentationFrame(frame,
             showsPinyin: effectiveConfiguration.showPinyinInCandidates)
@@ -357,7 +358,7 @@ class LingxiKeyboardViewController: UIInputViewController {
         if baseline.mode != .unsupported {
             session.ai?.measure(UInt32(baseline.candidateStrip.cells.filter { $0.hitFrame.width > 0 && $0.hitFrame.height > 0 }.count))
         }
-        let items = session.ai?.items ?? frame.candidates.map(IOSCandidatePresentation.init)
+        let items = CandidateStripView.items(frame: frame, expanded: router.candidatesExpanded, ai: session.ai)
         let layout = KeyboardLayout.make(traits: traits, frame: presentationFrame,
             candidateScrollOffset: router.candidateScrollOffset, candidateTextWidths: widths,
             candidatesExpanded: router.candidatesExpanded, inputState: router.typingState,

@@ -8,7 +8,7 @@ import XCTest
 /// 取代 2026-10-11 `ExpandedPanelGeometryTests` 中恒真占位与常量算式断言。
 final class ExpandedGridLayoutTests: XCTestCase {
     private let width = 398.0
-    private var columnWidth: Double { CandidateExpandedGrid.columnWidth(panelWidth: width) }
+    private var columnWidth: Double { CandidateExpandedGrid.columnWidth(panelWidth: width, columns: 6) }
     private var preferences: CandidateLayoutPreferences {
         CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: width)
     }
@@ -154,7 +154,7 @@ final class ExpandedGridLayoutTests: XCTestCase {
         XCTAssertNil(layout.footer)
     }
 
-    /// 测量输入携带当前收展对应的 packing：收起贪心、展开 6 列 span（列宽随面板宽度）。
+    /// 测量输入携带当前收展对应的 packing：收起和展开使用相同本地上限。
     @MainActor
     func testNavigationMeasurementPackingFollowsExpansion() throws {
         _ = NSApplication.shared
@@ -163,11 +163,11 @@ final class ExpandedGridLayoutTests: XCTestCase {
             presentation: .offscreen
         )
         defer { panel.hide() }
-        XCTAssertEqual(try XCTUnwrap(panel.navigationMeasurement(total: 10)).packing, .greedy)
+        XCTAssertEqual(try XCTUnwrap(panel.navigationMeasurement(total: 10)).packing, .local(limit: 8, expanded: false))
         XCTAssertTrue(panel.expandCandidates())
         XCTAssertEqual(try XCTUnwrap(panel.navigationMeasurement(total: 10)).packing,
-                       .spanGrid(columns: 6, columnWidth: 61))
+                       .local(limit: 8, expanded: true))
         XCTAssertTrue(panel.collapseCandidates())
-        XCTAssertEqual(try XCTUnwrap(panel.navigationMeasurement(total: 10)).packing, .greedy)
+        XCTAssertEqual(try XCTUnwrap(panel.navigationMeasurement(total: 10)).packing, .local(limit: 8, expanded: false))
     }
 }

@@ -12,6 +12,8 @@ use windows::Win32::Foundation::RECT;
 pub(crate) struct Selection {
     pub index: usize,
     pub expanded: bool,
+    pub top_row: usize,
+    pub supplement: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +33,7 @@ pub(crate) enum CandidateHitAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SupplementCandidate {
     pub token: u64,
+    pub local_count: usize,
     pub text: String,
 }
 
@@ -62,7 +65,23 @@ impl CandidateView {
         anchor: RECT,
         work: RECT,
     ) -> Option<Self> {
-        let pages = rows.page_ranges(rows.rows_per_page(anchor, work, selection.expanded)?);
+        let limit = rows.rows_per_page(anchor, work, selection.expanded)?;
+        let pages = if selection.expanded && !draft.vertical {
+            let all = rows.rows();
+            let row = all.partition_point(|r| r.end <= selection.index);
+            let first = selection
+                .top_row
+                .min(row)
+                .max((row + 1).saturating_sub(limit));
+            let before = all.get(..first)?;
+            before
+                .chunks(limit)
+                .chain(all[first..].chunks(limit))
+                .map(|chunk| chunk[0].start..chunk[chunk.len() - 1].end)
+                .collect()
+        } else {
+            rows.page_ranges(limit)
+        };
         let current_page = pages
             .iter()
             .position(|page| page.contains(&selection.index))?;
@@ -98,14 +117,15 @@ impl CandidateView {
 
     pub fn attach_supplements(&mut self, measured: Vec<(SupplementCandidate, CellMeasure)>) {
         self.supplements = None;
-        if self.current_page != 0 {
+        if self.selection.expanded || self.current_page != 0 {
             return;
         }
-        let first_row = self.rows.rows()[0].clone();
+        let first_row = self.active_numbers.clone();
         let mut accepted = Vec::new();
         let mut measures = Vec::new();
         for (candidate, measure) in measured {
-            if candidate.text.is_empty()
+            if candidate.local_count != self.active_numbers.len()
+                || candidate.text.is_empty()
                 || self.draft.candidates[first_row.clone()].contains(&candidate.text)
                 || accepted.iter().any(|other: &SupplementCandidate| {
                     other.token == candidate.token || other.text == candidate.text
@@ -161,6 +181,11 @@ impl CandidateView {
         self.anchor == anchor
     }
 
+    pub fn supplement_number(&self, number: usize) -> Option<u64> {
+        let offset = number.checked_sub(self.active_numbers.len() + 1)?;
+        Some(self.supplements.as_ref()?.candidates.get(offset)?.token)
+    }
+
     pub fn number_target(&self, ordinal: usize) -> Option<usize> {
         let index = self
             .active_numbers
@@ -170,43 +195,120 @@ impl CandidateView {
     }
 
     pub fn page_starts(&self) -> Vec<u32> {
-        self.pages.iter().map(|page| page.start as u32).collect()
+        let extra = self.supplements.as_ref().map_or(0, |o| o.candidates.len());
+        self.pages
+            .iter()
+            .map(|page| {
+                if page.start == 0 {
+                    0
+                } else {
+                    (page.start + extra) as u32
+                }
+            })
+            .collect()
     }
 
     pub fn navigate(&self, key: Key) -> Option<Selection> {
-        let Selection { index, expanded } = self.selection;
+        let Selection {
+            index,
+            expanded,
+            supplement,
+            ..
+        } = self.selection;
         let count = self.draft.candidates.len();
+        let rows = self.rows.rows();
+        let top_row = if expanded {
+            rows.partition_point(|r| r.end <= self.layout.page.start)
+        } else {
+            0
+        };
+        let local = |index| Selection {
+            index,
+            expanded,
+            top_row,
+            supplement: None,
+        };
+        if let Some(overlay) = &self.supplements {
+            let words = &overlay.candidates;
+            let select = |offset: usize| {
+                Some(Selection {
+                    supplement: Some(words.get(offset)?.token),
+                    ..self.selection
+                })
+            };
+            if let Some(token) = supplement {
+                let offset = words.iter().position(|word| word.token == token)?;
+                match key {
+                    Key::Next if offset + 1 < words.len() => return select(offset + 1),
+                    Key::Next => return Some(local(self.active_numbers.end % count)),
+                    Key::Previous if offset > 0 => return select(offset - 1),
+                    Key::Previous => return Some(local(self.active_numbers.end - 1)),
+                    _ => {}
+                }
+            } else if matches!(key, Key::Next) && index + 1 == self.active_numbers.end {
+                return select(0);
+            }
+        }
         let page = match key {
+            Key::Down if !expanded && !self.draft.vertical => return self.toggle_expanded(),
+            Key::Up if !expanded && !self.draft.vertical => self.current_page.checked_sub(1)?,
             Key::Expand if !expanded => return self.toggle_expanded(),
             Key::Collapse if expanded => return self.toggle_expanded(),
+            Key::Down | Key::Up if expanded && !self.draft.vertical => {
+                let row = rows.partition_point(|r| r.end <= index);
+                let target = if matches!(key, Key::Down) {
+                    row + 1
+                } else if row == 0 {
+                    return self.toggle_expanded();
+                } else {
+                    row - 1
+                };
+                let next = rows.get(target)?;
+                let index = (next.start + index - rows[row].start).min(next.end - 1);
+                return Some(Selection {
+                    top_row: top_row.min(target),
+                    ..local(index)
+                });
+            }
             Key::PageForward | Key::Expand => self.current_page + 1,
             Key::PageBackward | Key::Collapse => self.current_page.checked_sub(1)?,
-            Key::Next if count > 1 => {
-                return Some(Selection {
-                    index: (index + 1) % count,
-                    expanded,
-                })
-            }
-            Key::Previous if count > 1 => {
-                return Some(Selection {
-                    index: (index + count - 1) % count,
-                    expanded,
-                })
-            }
+            Key::Next if count > 1 => return Some(local((index + 1) % count)),
+            Key::Previous if count > 1 => return Some(local((index + count - 1) % count)),
             _ => return None,
         };
-        Some(Selection {
-            index: self.pages.get(page)?.start,
-            expanded,
-        })
+        let mut target = local(self.pages.get(page)?.start);
+        if expanded {
+            target.top_row = rows.partition_point(|r| r.end <= target.index);
+        }
+        Some(target)
     }
 
     pub fn toggle_expanded(&self) -> Option<Selection> {
         self.chevron()?;
         Some(Selection {
             expanded: !self.selection.expanded,
-            ..self.selection
+            index: self.selection.index,
+            // Each collapsed horizontal page is one measured local row.
+            top_row: if self.selection.expanded {
+                0
+            } else {
+                self.current_page
+            },
+            supplement: None,
         })
+    }
+
+    pub fn selected_index(&self) -> usize {
+        self.supplements
+            .as_ref()
+            .and_then(|o| {
+                o.candidates
+                    .iter()
+                    .position(|w| Some(w.token) == self.selection.supplement)
+            })
+            .map_or(self.selection.index, |offset| {
+                self.active_numbers.end + offset
+            })
     }
 
     pub fn hit_test(&self, x: i32, y: i32) -> Option<CandidateHit> {

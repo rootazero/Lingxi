@@ -1,7 +1,7 @@
 import { expect, open, test } from "nsh/test";
 
-function candidateApp(params: Record<string, unknown> = {}) {
-  return open("./CandidateView.fixture.tsx", { platform: "windows", width: 1000, height: 800,
+function candidateApp(params: Record<string, unknown> = {}, uiScale = 1) {
+  return open("./CandidateView.fixture.tsx", { platform: "windows", width: 1000, height: 800, uiScale,
     host: { params, handlers: { applySettings: null, reloadConfig: null, configureAi: null, persist: null } } });
 }
 
@@ -116,7 +116,11 @@ test("two long supplements stay visible without taking any L1 slots", async () =
     for (const text of aiTexts.slice(0, count)) expect(app.shows(`AI 候选 ${text}`)).toBe(true);
     await app.press("展开更多候选");
     const originals = app.texts().filter(text => texts.some(original => text === original || text === `✦ ${original}`));
-    expect(originals).toEqual(texts.map((text, i) => i === 1 ? `✦ ${text}` : text));
+    // Expansion shows the five local rows without AI markers.
+    expect(originals).toEqual(texts.slice(0, 5));
+    for (const text of aiTexts) expect(app.shows(`AI 候选 ${text}`)).toBe(false);
+    await app.press(`候选 5 ${texts[4]}`);
+    expect(app.host.posts().filter(post => post.name === "applySettings").at(-1)?.data).toEqual({ index: 4 });
     await app.press("设置过期 AI");
     expect(app.host.posts().filter(post => post.name === "persist").map(post => post.data)).toEqual(before);
     app.dispose();
@@ -140,8 +144,118 @@ test("a full page holds new AI words for lookup and marks only the original inde
   expect(full.shows("AI 推荐 · 候选 2 你号")).toBe(true);
   expect(full.shows("AI 推荐 · 候选 1 你好")).toBe(false);
   full.dispose();
+  for (const [count, hasMore] of [[5, false], [4, true], [4, false]] as const) {
+    const page = await candidateApp({ texts: ["一", "二", "三", "四", "五"].slice(0, count),
+      width: 800, pageSize: 5, hasMore, aiTexts: ["甲", "乙"] });
+    expect(page.shows("AI 候选 甲")).toBe(count === 4 && !hasMore);
+    expect(page.shows("AI 候选 乙")).toBe(false);
+    page.dispose();
+  }
   const empty = await candidateApp({ texts: [], hasMore: false, aiTexts: ["补充"], manual: false });
   await empty.press("AI 候选 补充");
   expect(empty.host.posts().some(post => post.name === "configureAi")).toBe(true);
   empty.dispose();
 });
+
+test("collapsed local row follows the live page size in both directions", async () => {
+  const texts = ["一", "二", "三", "四", "五", "六", "七", "八"];
+  for (const [livePageSize, pageSize, highlight] of [[8, 5, 6], [5, 8, 4]]) {
+    const app = await candidateApp({ texts, width: 800, livePageSize, pageSize, highlight });
+    try {
+      expect(app.texts().filter(text => texts.includes(text))).toEqual(texts.slice(0, livePageSize));
+      expect(app.accessibility(`候选 ${highlight + 1} ${texts[highlight]}`)?.selected).toBe(true);
+    } finally {
+      app.dispose();
+    }
+  }
+});
+
+test("preview uses saved page and supplement counts and clears AI while expanded", async () => {
+  const app = await candidateApp({ texts: ["一", "二", "三", "四", "五", "六"], width: 800, pageSize: 5,
+    replacementSlots: 1, manual: true, aiTexts: ["甲", "乙"] });
+  expect(app.shows("候选 6 六")).toBe(false);
+  expect(app.shows("AI 候选 甲")).toBe(true);
+  expect(app.shows("AI 候选 乙")).toBe(false);
+  await app.press("展开更多候选");
+  expect(app.shows("AI 候选 甲")).toBe(false);
+  await app.press("候选 6 六");
+  expect(app.host.posts().filter(post => post.name === "applySettings").at(-1)?.data).toEqual({ index: 5 });
+  app.dispose();
+});
+
+test("preview keeps local slots independent across the page and AI count matrix", async () => {
+  const texts = ["一", "二", "三", "四", "五", "六", "七", "八"];
+  for (const pageSize of [5, 6, 7, 8]) for (const replacementSlots of [1, 2]) for (const count of [0, 1, 2]) {
+    const aiTexts = ["甲", "乙"].slice(0, count);
+    const app = await candidateApp({ texts, width: 800, pageSize, replacementSlots, aiTexts, manual: true });
+    try {
+      expect(app.texts().filter(text => texts.includes(text))).toEqual(texts.slice(0, pageSize));
+      expect(app.texts().filter(text => aiTexts.includes(text))).toEqual(aiTexts.slice(0, replacementSlots));
+      const panelWidth = () => app.layout("id:candidate-surface")!.width;
+      const width = panelWidth();
+      expect(width > 800).toBe(count > 0);
+      expect(width).toBeLessThanOrEqual(968);
+      if (pageSize < 8) {
+        await app.press("展开更多候选");
+        expect(panelWidth()).toBe(800);
+        expect(app.texts().filter(text => texts.includes(text))).toEqual(texts);
+        expect(aiTexts.every(text => !app.shows(`AI 候选 ${text}`))).toBe(true);
+      }
+    } finally {
+      app.dispose();
+    }
+  }
+});
+
+for (const uiScale of [1, 1.25, 1.5, 2]) {
+  test(`candidate button bounds and edge hits stay aligned at ${uiScale}x zoom`, async () => {
+    const texts = ["混合长候选词组", "二", "三", "第四项完整的长文本", "五", "六", "七", "末行长文本"];
+    // The narrow row cannot show every local item, so the supplement word only
+    // appears after the user asks for it. This case checks the geometry, not the
+    // visibility policy of a full row.
+    const app = await candidateApp({ texts, width: 280, aiTexts: ["补充"], deferAi: true, manual: true }, uiScale);
+    try {
+      const label = (index: number) => `候选 ${index + 1} ${texts[index]}`;
+      const button = (index: number) => app.layout(`label:${label(index)}`)!;
+      const first = [0, 1, 2].map(button);
+      expect(app.shows(label(3))).toBe(false);
+      expect(first[0].width).toBeGreaterThan(first[1].width);
+      const near = (actual: number, expected: number) => {
+        expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1);
+      };
+      await app.press("送达补充候选");
+      expect(app.shows("AI 候选 补充")).toBe(true);
+      for (const [index, before] of first.entries()) near(button(index).x, before.x);
+      await app.press("展开更多候选");
+      const cells = texts.map((_, index) => button(index));
+      for (const [index, cell] of cells.entries()) {
+        const column = first[index % first.length];
+        near(cell.x, column.x);
+        near(cell.x + cell.width, column.x + column.width);
+        near(cell.y, index < 3 ? column.y : cells[index - index % 3].y);
+        if (index >= 3) expect(cell.y).toBeGreaterThan(cells[index - 3].y);
+        expect(cell.clipped).toBe(false);
+      }
+      // NSH press dispatches by selector even outside its bounds. Resolve the
+      // point against every rendered button before sending a local press.
+      const y = cells[6].y + cells[6].height / 2;
+      const hits = (x: number) => cells.flatMap((cell, index) =>
+        x >= cell.x && x < cell.x + cell.width && y >= cell.y && y < cell.y + cell.height ? [index] : []);
+      const pressEdge = async (x: number, expected: number) => {
+        const matches = hits(x);
+        expect(matches).toEqual([expected]);
+        const index = matches[0];
+        await app.press(label(index), { position: { x: x - cells[index].x, y: y - cells[index].y } });
+      };
+      const right = first[0].x + first[0].width;
+      expect(hits((right + first[1].x) / 2)).toEqual([]);
+      expect(hits(first[2].x + first[2].width / 2)).toEqual([]);
+      await pressEdge(right - 1, 6);
+      await pressEdge(first[1].x + 1, 7);
+      expect(app.host.posts().filter(post => post.name === "applySettings").map(post => post.data))
+        .toEqual([{ index: 6 }, { index: 7 }]);
+    } finally {
+      app.dispose();
+    }
+  });
+}

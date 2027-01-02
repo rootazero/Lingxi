@@ -371,9 +371,9 @@ final class CandidateLayoutPreferencesTests: XCTestCase {
         XCTAssertLessThanOrEqual(supplement.frame.maxX, controlFrame.minX + 0.001)
     }
 
-    /// 展开网格仍保留合法 L2 候选：补充项另起一行画在网格下方，L1 cell 几何不变。
+    /// 展开后 AI 补充项既不绘制也不占用命中区域。
     @MainActor
-    func testExpandedGridAppendsSupplementRowWithoutMovingL1() throws {
+    func testExpandedGridHidesAISupplementsWithoutMovingL1() throws {
         let view = CandidateListView()
         view.preferences = CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 398)
         view.snapshot = FrameSnapshot(generation: 1, sessionId: 1,
@@ -395,13 +395,89 @@ final class CandidateLayoutPreferencesTests: XCTestCase {
         plain.expanded = true
         let plainLayout = try XCTUnwrap(plain.currentLayout())
         XCTAssertEqual(expanded.cells, plainLayout.cells)
-        let supplement = try XCTUnwrap(expanded.supplementCells.first)
-        XCTAssertEqual(supplement.text, "继续")
-        XCTAssertEqual(supplement.frame.minY, expanded.size.height - supplement.frame.height
-            - view.theme.contentInsets.bottom, accuracy: 0.01)
-        XCTAssertGreaterThan(expanded.size.height, collapsed.size.height)
-        XCTAssertEqual(expanded.hit(at: CGPoint(x: supplement.frame.midX, y: supplement.frame.midY)),
-                       .supplement(0))
+        let visibleSupplements = expanded.supplementCells
+        XCTAssertTrue(visibleSupplements.isEmpty)
+        XCTAssertEqual(expanded.size, plainLayout.size)
+    }
+
+    func testExpandedColumnsFollowFirstRow() throws {
+        for limit in 5...8 {
+            for width in [500.0, 200.0, 50.0] {
+                let items = (0..<45).map { index in
+                    CandidateLayoutItem(absoluteIndex: UInt32(index), text: "词", width: index == limit ? 900 : 42)
+                }
+                var chain = CandidateRowChain(candidateRevision: 1, layoutRevision: 1,
+                    availableWidth: width, spacing: 10, packing: .local(limit: limit, expanded: true))
+                try chain.append(RowBatch(start: 0, total: 45, items: items, hasMore: false))
+                let page = try XCTUnwrap(chain.viewport(start: 0, highlight: 0, expanded: true))
+                let firstRow = try XCTUnwrap(page.rows.first).start..<page.rows[0].end
+                let columns = page.columnFrames.count
+                XCTAssertEqual(columns, firstRow.count)
+                XCTAssertEqual(columns, width == 500 ? limit : (width == 200 ? 4 : 1))
+                XCTAssertEqual(page.rows.count, 5)
+                let next = try XCTUnwrap(chain.viewport(start: page.rows[4].end, highlight: page.rows[4].end, expanded: true))
+                XCTAssertEqual(next.columnFrames, page.columnFrames)
+                XCTAssertEqual(next.items.first?.absoluteIndex, page.rows[4].end)
+                XCTAssertEqual(chain.confirmedRows.last?.end, 45)
+            }
+        }
+    }
+
+    func testAdditionalPromotionDoesNotDisplaceFullLocalRow() throws {
+        // 8 × 24 + 7 × 8 = 248, W = 280（另留 32 给按钮和边距）。
+        for width in [40.0, 900.0] {
+            let items = (0..<12).map { index in
+                CandidateLayoutItem(absoluteIndex: UInt32(index), text: "词", width: index == 0 ? width : 24)
+            }
+            var chain = CandidateRowChain(candidateRevision: 1, layoutRevision: 1,
+                availableWidth: 248, spacing: 8, packing: .promoted(limit: 8))
+            try chain.append(RowBatch(start: 0, total: 12, items: items, hasMore: false))
+            let page = try XCTUnwrap(chain.viewport(start: 0, highlight: 0, expanded: false))
+            XCTAssertEqual(page.columnFrames.count, 8)
+            XCTAssertEqual(page.items.map(\.absoluteIndex), Array(UInt32(0)...8))
+            XCTAssertEqual(chain.confirmedRows.dropFirst().first?.start, 9)
+            let layout = CandidatePanelLayoutEngine.layout(viewport: page,
+                preferences: CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 280), expanded: false,
+                metrics: CandidateLayoutMetrics(baseLine: 28, itemSpacing: 0, horizontalSpacing: 8,
+                    trailingInset: 32, bottomInset: 0), screenWidth: 340, promotionReserve: 12)
+            XCTAssertEqual(layout.size.width, width == 40 ? 340 : 280)
+            XCTAssertEqual(layout.cells.count, 9)
+            XCTAssertEqual(layout.firstRowCount, 8)
+            let promotion = try XCTUnwrap(layout.cells.first)
+            let local = try XCTUnwrap(layout.cells.dropFirst().first)
+            XCTAssertEqual(local.frame.width, 24)
+            XCTAssertEqual(local.frame.minY > promotion.frame.minY, width == 900)
+            XCTAssertLessThanOrEqual(promotion.frame.maxX, layout.size.width - 32)
+            for cell in layout.cells {
+                XCTAssertEqual(layout.cell(at: CGPoint(x: cell.frame.midX, y: cell.frame.midY)), cell)
+            }
+        }
+    }
+
+    func testMixedWidthsFreezeFirstRowAndClipFollowingLongWords() throws {
+        let items = [90.0, 35, 35, 35, 900, 35, 35, 35, 35].enumerated().map {
+            CandidateLayoutItem(absoluteIndex: UInt32($0.offset), text: "候选", width: $0.element)
+        }
+        func layout(expanded: Bool) throws -> CandidatePanelLayout {
+            var chain = CandidateRowChain(candidateRevision: 1, layoutRevision: 1, availableWidth: 248,
+                spacing: 10, packing: .local(limit: 8, expanded: expanded, rows: 2))
+            try chain.append(RowBatch(start: 0, total: UInt32(items.count), items: items, hasMore: false))
+            let page = try XCTUnwrap(chain.viewport(start: 0, highlight: 0, expanded: expanded))
+            return CandidatePanelLayoutEngine.layout(viewport: page,
+                preferences: CandidateLayoutPreferences(orientation: .horizontal, horizontalWidth: 280),
+                expanded: expanded, metrics: CandidateLayoutMetrics(baseLine: 28, itemSpacing: 0,
+                    horizontalSpacing: 10, trailingInset: 32, bottomInset: 0))
+        }
+        let collapsed = try layout(expanded: false)
+        let grid = try layout(expanded: true)
+        XCTAssertEqual(grid.size.width, 280)
+        XCTAssertEqual(grid.cells.count, 8)
+        XCTAssertEqual(collapsed.cells, Array(grid.cells.prefix(4)))
+        for (first, next) in zip(collapsed.cells, grid.cells.dropFirst(4)) {
+            XCTAssertEqual(first.frame.minX, next.frame.minX)
+            XCTAssertEqual(first.frame.width, next.frame.width)
+            XCTAssertEqual(grid.cell(at: CGPoint(x: next.frame.midX, y: next.frame.minY)), next)
+        }
     }
 
     /// 竖排同样保留可绘/可点的补充行，且不移动任何 L1 cell。

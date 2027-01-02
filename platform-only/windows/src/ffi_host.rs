@@ -517,8 +517,11 @@ impl FfiHost {
     }
 
     pub(crate) fn l2_promotion_installed(&self) -> bool {
-        self.current_frame()
-            .is_ok_and(|frame| l2::promotion_installed(self.handle.as_ptr(), frame.generation))
+        self.current_frame().is_ok_and(|frame| self.promotion_identity(frame.generation).is_some())
+    }
+
+    pub(crate) fn promotion_identity(&self, generation: u64) -> Option<(u64, u64)> {
+        l2::promotion_identity(self.handle.as_ptr(), generation)
     }
 
     #[cfg(test)]
@@ -773,6 +776,56 @@ impl FfiHost {
         let payload = unsafe { std::slice::from_raw_parts(frame.payload, frame.payload_len as usize) };
         let payload = serde_json::from_slice(payload).map_err(|error| error.to_string())?;
         Ok((copy_frame(self.handle, frame.frame)?, payload))
+    }
+
+    pub(crate) fn manual_available(&self) -> bool {
+        self.l2.manual_available()
+    }
+
+    pub(crate) fn local_indices(&self, generation: u64) -> Option<Vec<u32>> {
+        self.promotion_layout(generation).map(|(locals, _)| locals)
+    }
+
+    pub(crate) fn promotion_layout(&self, generation: u64) -> Option<(Vec<u32>, u32)> {
+        let mut bytes = empty_bytes();
+        // SAFETY: decode the borrowed snapshot before any further same-handle call.
+        let status = unsafe { ffi::ai_abi::lx_host_l2_promotion_snapshot(self.handle.as_ptr(), generation, &mut bytes) };
+        if status != LxStatus::Ok || bytes.ptr.is_null() { return None; }
+        let wire = unsafe { std::slice::from_raw_parts(bytes.ptr, bytes.len as usize) };
+        ffi::ai_wire::promotion_layout(wire, generation)
+    }
+
+    pub(crate) fn candidate_slice(&self, generation: u64, start: u32, limit: u32) -> Option<(Vec<CandidateItem>, bool)> {
+        let request = ffi::LxSliceRequest {
+            size: size_of::<ffi::LxSliceRequest>() as u32, version: LX_ABI_VERSION,
+            expected_generation: generation, start, limit, flags: 0, reserved0: 0,
+        };
+        let mut result = std::ptr::null();
+        // SAFETY: the live serial handle owns all borrowed rows until the next call.
+        let status = unsafe { ffi::lx_host_query_slice(self.handle.as_ptr(), &request, &mut result) };
+        if status != LxStatus::Ok { return None; }
+        let slice = unsafe { result.as_ref()? };
+        if slice.generation != generation || slice.actual_start != start || slice.count > limit
+            || slice.candidate_abi_version != LX_CANDIDATE_ABI_VERSION
+            || slice.candidate_stride as usize != size_of::<ffi::LxCandidate>() { return None; }
+        let count = slice.count;
+        let more = slice.has_more != 0;
+        if count == 0 { return Some((Vec::new(), false)); }
+        if slice.items.is_null() { return None; }
+        let items = unsafe { std::slice::from_raw_parts(slice.items, count as usize) };
+        let mut candidates = items.iter().map(copy_candidate).collect::<Result<Vec<_>, _>>().ok()?;
+        let mut view = std::mem::MaybeUninit::uninit();
+        // SAFETY: the candidate bytes have been copied. Copy annotations in the same generation.
+        if unsafe { ffi::lx_host_auxiliary_slice(self.handle.as_ptr(), generation, start, count, view.as_mut_ptr()) } == LxStatus::Ok {
+            let view = unsafe { view.assume_init() };
+            if view.row_count == count && !view.annotations.is_null() {
+                let labels = unsafe { std::slice::from_raw_parts(view.annotations, count as usize) };
+                for (candidate, label) in candidates.iter_mut().zip(labels) {
+                    candidate.auxiliary_annotation = copy_bytes(*label).ok()?;
+                }
+            }
+        }
+        Some((candidates, more))
     }
 
     pub(crate) fn current_frame(&self) -> Result<DesktopSnapshot, String> {
@@ -1407,17 +1460,7 @@ fn copy_frame(handle: NonNull<LxHost>, frame: *const LxFrame) -> Result<DesktopS
         let items = unsafe {
             std::slice::from_raw_parts(frame.candidates_ptr, frame.candidate_count as usize)
         };
-        candidates.reserve(items.len());
-        for item in items {
-            candidates.push(CandidateItem {
-                text: copy_bytes(item.text)?,
-                auxiliary_annotation: String::new(),
-                key_span: item.key_span,
-                kind: item.kind,
-                source: item.source,
-                flags: item.flags,
-            });
-        }
+        candidates = items.iter().map(copy_candidate).collect::<Result<_, _>>()?;
     }
     let commit = copy_bytes(frame.commit)?;
     let generation = frame.generation;
@@ -1471,6 +1514,13 @@ fn copy_frame(handle: NonNull<LxHost>, frame: *const LxFrame) -> Result<DesktopS
         }
     }
     Ok(snapshot)
+}
+
+fn copy_candidate(item: &ffi::LxCandidate) -> Result<CandidateItem, String> {
+    Ok(CandidateItem {
+        text: copy_bytes(item.text)?, auxiliary_annotation: String::new(),
+        key_span: item.key_span, kind: item.kind, source: item.source, flags: item.flags,
+    })
 }
 
 fn copy_bytes(bytes: LxBytes) -> Result<String, String> {

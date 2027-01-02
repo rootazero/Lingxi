@@ -57,7 +57,7 @@ for (const mode of ["word-reuse", "word-manual", "promotion-reuse"]) {
       expect(app.texts()).toContain("正在补查");
       await app.press("finish");
       const promoted = mode === "promotion-reuse";
-      const label = promoted ? "AI 推荐 · 候选 2 你号" : "AI 候选 妮你";
+      const label = promoted ? "AI 推荐 · 第 2 项 · 快捷键 2 · 你号" : "AI 候选 · 第 2 项 · 快捷键 2 · 妮你";
       expect(app.shows(label)).toBe(true);
       expect(app.texts()).not.toContain("正在补查");
       expect(app.texts()).toContain("follow-ups 0");
@@ -243,7 +243,7 @@ test("dictionary picker ignores a delayed export result after applySettings", as
   await app.press("设置分类：词库");
   await app.press("导出词库 bundled-base");
   expect(app.texts()).toContain("fixture-dialog-open");
-  await app.press("设置分类：通用");
+  await app.press("设置分类：候选窗口");
   await app.press("id:settings-page-size");
   await app.press("5 个");
   await new Promise((resolve) => setTimeout(resolve, 1100));
@@ -273,8 +273,8 @@ test("real Workbench renders prerecorded input, candidates, commit, paging and s
 
   await app.press("设置");
   await app.press("设置分类：中文输入");
-  expect(app.texts()).toContain("输入方案：quanpin");
-  await app.press("设置分类：通用");
+  expect(app.texts()).toContain("输入方案：全拼");
+  await app.press("设置分类：候选窗口");
   expect(app.texts()).toContain("8 个");
   await app.keyboard.press("ctrl+shift+p");
   expect(app.texts()).toContain("编码：—");
@@ -327,7 +327,7 @@ test("real keymap edits, selects, and handles empty candidates", async () => {
 
 test("page-two candidates render and absolute-index selection commits exactly once", async () => {
   const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 700 });
-  await app.keyboard.press("]");
+  await app.keyboard.press("plus");
   expect(app.texts()).toContain("您");
   expect(app.texts()).toContain("逆差");
   await app.press("您");
@@ -335,11 +335,11 @@ test("page-two candidates render and absolute-index selection commits exactly on
   expect(app.texts()).not.toContain("已提交：您您");
 });
 
-test("bracket paging returns from page-local candidates to page one", async () => {
+test("minus paging returns from page-local candidates to page one", async () => {
   const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 700 });
-  await app.keyboard.press("]");
+  await app.keyboard.press("plus");
   expect(app.texts()).toContain("您");
-  await app.keyboard.press("[");
+  await app.keyboard.press("minus");
   expect(app.texts()).toContain("你好");
   expect(app.texts()).not.toContain("您");
 });
@@ -388,6 +388,32 @@ test("capture release sends a typed focus boundary before Preferences remount", 
   await app.keyboard.press("ctrl+shift+p");
   await app.press("设置");
   expect(app.texts()).toContain("focusLost calls: 2");
+});
+
+test("disclosure restores input focus without retrying capture until the input is clicked", async () => {
+  const app = await open("./Workbench.fixture.tsx", {
+    platform: "windows", width: 820, height: 720,
+    host: { params: { controlledCapture: true, backgroundCapture: true, unavailableCaptureSessions: [1, 3], observeKeys: true, observeFocusLost: true } },
+  });
+  try {
+    await app.waitFor("展开更多候选");
+    expect(app.texts()).toContain("focusLost calls: 1");
+    await app.press("展开更多候选");
+    await app.waitFor("收起候选");
+    expect(app.texts()).toContain("capture session: 1 active: false");
+    await app.press("收起候选");
+    await app.waitFor("展开更多候选");
+    expect(app.texts()).toContain("focusLost calls: 1");
+    await app.press("展开更多候选");
+    await app.press("拼音输入框");
+    expect(app.texts()).toContain("capture session: 3 active: false");
+    expect(app.texts()).toContain("focusLost calls: 2");
+    expect(app.shows("收起候选")).toBe(true);
+    await app.keyboard.press("Tab");
+    expect(app.accessibility("第 2 项 · 快捷键 2 · 你号")?.selected).toBe(true);
+  } finally {
+    app.dispose();
+  }
 });
 
 test("Workbench captures on the first reported preview focus and after close/reopen", async () => {
@@ -695,10 +721,10 @@ test("fallback focus release invalidates the native owner even after capture is 
 test("native AI overlay words render with their own one-shot token selection", async () => {
   const app = await open("./Workbench.fixture.tsx", { platform: "windows", host: { params: { controlledCapture: true, injectLookup: true, aiWords: true } } });
   await app.press("fixture-control-slash");
-  expect(app.shows("AI 候选 妮你")).toBe(true);
-  await app.press("AI 候选 妮你");
+  expect(app.shows("id:candidate-ai-1")).toBe(true);
+  await app.press("id:candidate-ai-1");
   expect(app.texts()).toContain("已提交：妮你");
-  expect(app.shows("AI 候选 妮你")).toBe(false);
+  expect(app.shows("id:candidate-ai-1")).toBe(false);
   expect(app.texts()).toContain("编码：—");
 });
 
@@ -707,10 +733,289 @@ test("vertical AI overlays preserve every original L1 candidate at narrow and wi
     const app = await open("./Workbench.fixture.tsx", { platform: "windows", width, height: 800,
       host: { params: { controlledCapture: true, injectLookup: true, vertical: true, aiWords: true, twoAiWords: true } } });
     await app.press("fixture-control-slash");
-    expect(app.shows("AI 候选 妮你")).toBe(true);
-    expect(app.shows("AI 候选 你妮")).toBe(true);
+    expect(app.shows("id:candidate-ai-1")).toBe(true);
+    expect(app.shows("id:candidate-ai-2")).toBe(true);
     expect(app.texts()).toContain("妮好");
     await app.press("妮好");
     expect(app.texts()).toContain("已提交：妮好");
   }
+});
+
+test("slotFailureRollsBack", async () => {
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 1000, height: 800,
+    host: { params: { aiSaveError: "无法写入配置" }, handlers: { setCandidateSlots: null } } });
+  await app.press("设置");
+  await app.press("设置分类：候选窗口");
+  await app.press("id:settings-candidate-slots");
+  await app.press("1 个");
+  expect(app.shows("label:AI 补充候选数：2 个")).toBe(true);
+  expect(app.texts().join(" ")).toContain("无法写入配置");
+});
+
+test("saved slot survives active host failure and offers retry", async () => {
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 1000, height: 800,
+    host: { params: { slotApplyError: "配置未应用" }, handlers: { setCandidateSlots: null } } });
+  await app.press("设置");
+  await app.press("设置分类：候选窗口");
+  await app.press("id:settings-candidate-slots");
+  await app.press("1 个");
+  expect(app.shows("label:AI 补充候选数：1 个")).toBe(true);
+  expect(app.texts().join(" ")).toContain("重启后生效");
+  await app.press("重试应用 AI 补充候选数");
+  expect(app.shows("label:AI 补充候选数：1 个")).toBe(true);
+});
+
+test("lateReplyWhileExpanded", async () => {
+  const app = await open("./Workbench.fixture.tsx", { platform: "windows", width: 640, height: 1100,
+    host: { params: { controlledCapture: true, injectLookup: true, controlLookup: "word-manual", grid: true } } });
+  await app.press("展开更多候选");
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("manualRequests 0");
+  expect(app.texts()).toContain("当前无法补查");
+  expect(app.shows("第 10 项 · 逆差")).toBe(true);
+  await app.press("第 10 项 · 逆差");
+  expect(app.texts()).toContain("已提交：逆差");
+});
+
+function previewGrid(overrides: Record<string, unknown> = {}) {
+  return open("./Workbench.fixture.tsx", { platform: "windows", width: 1050, height: 1200,
+    host: { params: { controlledCapture: true, injectLookup: true, controlLookup: "pending", grid: true,
+      aiWords: true, twoAiWords: true, width: 580, ...overrides } } });
+}
+
+test("eleventhItem digit0 and click11 use distinct targets", async () => {
+  const app = await previewGrid({ addedFirst: true });
+  await app.press("fixture-control-slash");
+  expect(app.shows("第 9 项 · 快捷键 9 · 妮好")).toBe(true);
+  expect(app.shows("AI 候选 · 第 10 项 · 快捷键 0 · 妮你")).toBe(true);
+  expect(app.shows("AI 候选 · 第 11 项 · 你妮")).toBe(true);
+  await app.press("digit0");
+  expect(app.texts()).toContain("已提交：妮你");
+  app.dispose();
+  const click = await previewGrid({ addedFirst: true });
+  await click.press("fixture-control-slash");
+  await click.press("AI 候选 · 第 11 项 · 你妮");
+  expect(click.texts()).toContain("已提交：你妮");
+  click.dispose();
+});
+
+test("shortRowKeepsIdentity across scrolling, collapse and re-expansion", async () => {
+  const app = await previewGrid({ longGrid: true });
+  await app.press("展开更多候选");
+  for (let i = 0; i < 5; i++) await app.press("row-down");
+  expect(app.shows("第 1 项 · 你好")).toBe(false);
+  expect(app.shows("第 42 项 · 快捷键 2 · 完整候选文本第42项")).toBe(true);
+  await app.press("digit9");
+  await app.press("digit0");
+  expect(app.texts()).toContain("已提交：—");
+  await app.press("收起候选");
+  await app.press("row-up");
+  await app.press("展开更多候选");
+  await app.press("row-down");
+  await app.press("confirm-word");
+  expect(app.texts()).toContain("已提交：完整候选文本第41项");
+  app.dispose();
+});
+
+
+test("failed local slice cannot turn a promoted item into a local target", async () => {
+  const app = await previewGrid({ addedFirst: true, sliceFailure: true });
+  await app.press("展开更多候选");
+  expect(app.texts()).toContain("当前无法展开候选");
+  expect(app.texts()).not.toContain("新增");
+  await app.press("confirm-word");
+  expect(app.texts()).toContain("已提交：—");
+  await app.press("收起候选");
+  app.dispose();
+});
+
+test("hidden eighth local cannot steal the first visible supplement digit", async () => {
+  const app = await previewGrid({ sevenColumns: true });
+  expect(app.shows("AI 候选 · 第 8 项 · 快捷键 8 · 妮你")).toBe(false);
+  await app.press("fixture-control-slash");
+  expect(app.texts()).toContain("倪好");
+  expect(app.texts()).not.toContain("妮好");
+  expect(app.shows("AI 候选 · 第 8 项 · 快捷键 8 · 妮你")).toBe(true);
+  await app.press("digit8");
+  expect(app.texts()).toContain("已提交：妮你");
+  app.dispose();
+});
+
+test("late manual reply cannot reset the active row or restore expanded targets", async () => {
+  const app = await previewGrid({ controlLookup: "word-manual", longGrid: true, aiWords: false });
+  await app.press("fixture-control-slash");
+  await app.press("展开更多候选");
+  for (let i = 0; i < 5; i++) await app.press("row-down");
+  await app.press("finish");
+  expect(app.texts()).toContain("manualRequests 1");
+  expect(app.shows("id:candidate-ai-1")).toBe(false);
+  expect(app.shows("第 42 项 · 快捷键 2 · 完整候选文本第42项")).toBe(true);
+  expect(app.shows("第 9 项 · 您")).toBe(true);
+  await app.press("第 42 项 · 快捷键 2 · 完整候选文本第42项");
+  expect(app.texts()).toContain("已提交：完整候选文本第42项");
+  app.dispose();
+});
+
+for (const [action, repeated, expected, expand] of [
+  ["digit1", "repeat1", "你好", false],
+  ["digit9", "repeat9", "妮你", false],
+  ["confirm-word", "repeatSpace", "你好", true],
+] as const) {
+  test(`held preview choice consumes repeats until release: ${action}`, async () => {
+    const app = await previewGrid();
+    if (action === "digit9") await app.press("fixture-control-slash");
+    if (expand) await app.press("展开更多候选");
+    await app.press(action);
+    await app.press(repeated);
+    await app.press("releaseOther");
+    await app.press(repeated);
+    expect(app.texts()).toContain(`已提交：${expected}`);
+    expect(app.texts()).toContain("consumed 3 text 0 promoted 0");
+    await app.press(repeated.replace("repeat", "release"));
+    await app.press(action);
+    expect(app.texts()).toContain("consumed 3 text 1 promoted 0");
+    app.dispose();
+  });
+}
+
+for (const supplement of [false, true]) {
+  test(`held collapsed space confirms once: ${supplement ? "AI supplement" : "local"}`, async () => {
+    const app = await previewGrid();
+    if (supplement) {
+      for (let i = 0; i < 7; i++) await app.press("next-word");
+      await app.press("fixture-control-slash");
+      await app.press("next-word");
+    }
+    await app.press("confirm-word");
+    await app.press("repeatSpace");
+    await app.press("releaseOther");
+    await app.press("repeatSpace");
+    expect(app.texts()).toContain(supplement ? "已提交：妮你" : "已提交：你好");
+    const initial = supplement ? 0 : 1;
+    expect(app.texts()).toContain(`consumed 2 text ${initial} promoted 0`);
+    await app.press("releaseSpace");
+    await app.press("repeatSpace");
+    await app.press("confirm-word");
+    await app.press("repeatSpace");
+    expect(app.texts()).toContain(`consumed 2 text ${initial + 3} promoted 0`);
+    app.dispose();
+  });
+}
+
+test("focus loss releases a held preview selection", async () => {
+  const app = await previewGrid();
+  await app.press("digit1");
+  await app.press("blur");
+  await app.press("repeat1");
+  expect(app.texts()).toContain("consumed 1 text 1 promoted 0");
+  app.dispose();
+});
+
+test("two marks route only the installed primary through its publication", async () => {
+  for (const [action, text, count] of [
+    ["digit1", "你好", 0], ["digit2", "你号", 1],
+    ["AI 推荐 · 第 2 项 · 快捷键 2 · 你号", "你号", 1],
+  ] as const) {
+    const app = await previewGrid({ secondPrimary: true });
+    await app.press(action);
+    expect(app.texts()).toContain(`已提交：${text}`);
+    expect(app.texts().some(line => line.endsWith(`promoted ${count}`))).toBe(true);
+    app.dispose();
+  }
+});
+
+test("promoted first choice uses its publication for click, digit and space", async () => {
+  for (const action of ["AI 推荐 · 第 1 项 · 快捷键 1 · 新增", "digit1", "confirm-word"]) {
+    const app = await previewGrid({ addedFirst: true });
+    await app.press(action);
+    expect(app.texts()).toContain("已提交：新增");
+    expect(app.texts().some(text => text.endsWith("promoted 1"))).toBe(true);
+    app.dispose();
+  }
+});
+
+test("ArrowDown opens in place and ArrowUp collapses only at the first row", async () => {
+  const app = await previewGrid({ longGrid: true });
+  await app.press("row-down");
+  expect(app.shows("收起候选")).toBe(true);
+  expect(app.shows("第 1 项 · 快捷键 1 · 你好")).toBe(true);
+  await app.press("row-down");
+  expect(app.shows("第 9 项 · 快捷键 1 · 您")).toBe(true);
+  await app.press("row-up");
+  expect(app.shows("第 1 项 · 快捷键 1 · 你好")).toBe(true);
+  await app.press("row-up");
+  expect(app.shows("展开更多候选")).toBe(true);
+  app.dispose();
+});
+
+test("Win32 punctuation acts once per text event across slices and preserves the last row", async () => {
+  const app = await previewGrid({ longGrid: true, navigationKeys: true });
+  await app.press("open-bracket");
+  expect(app.shows("第 1 项 · 快捷键 1 · 你好")).toBe(true);
+  expect(app.shows("收起候选")).toBe(true);
+  await app.press("open-bracket");
+  expect(app.shows("第 41 项 · 快捷键 1 · 完整候选文本第41项")).toBe(true);
+  await app.press("row-down");
+  await app.press("close-bracket");
+  expect(app.shows("展开更多候选")).toBe(true);
+  await app.press("close-bracket");
+  expect(app.shows("第 1 项 · 快捷键 1 · 完整候选文本第33项")).toBe(true);
+  await app.press("minus-key");
+  expect(app.texts()).toContain("完整候选文本第25项");
+  await app.press("equals");
+  expect(app.texts()).toContain("完整候选文本第33项");
+  expect(app.texts()).toContain("consumed 7 text 0 promoted 0");
+  await app.press("row-up");
+  await app.press("展开更多候选");
+  expect(app.shows("第 1 项 · 你好")).toBe(false);
+  expect(app.shows("第 25 项 · 快捷键 1 · 完整候选文本第25项")).toBe(true);
+  await app.press("confirm-word");
+  expect(app.texts()).toContain("已提交：完整候选文本第25项");
+  app.dispose();
+});
+
+test("reopening a later collapsed row keeps that row at the top", async () => {
+  const app = await previewGrid({ longGrid: true });
+  await app.press("展开更多候选");
+  await app.press("row-down");
+  await app.press("收起候选");
+  await app.press("展开更多候选");
+  expect(app.shows("第 1 项 · 你好")).toBe(false);
+  expect(app.shows("第 9 项 · 快捷键 1 · 您")).toBe(true);
+  app.dispose();
+});
+
+test("seven measured columns override pageSize eight for row and page navigation", async () => {
+  const app = await previewGrid({ sevenColumns: true, longGrid: true, navigationKeys: true });
+  await app.press("equals");
+  expect(app.shows("第 1 项 · 快捷键 1 · 妮好")).toBe(true);
+  await app.press("row-down");
+  expect(app.shows("第 8 项 · 快捷键 1 · 妮好")).toBe(true);
+  expect(app.shows("第 1 项 · 你好")).toBe(false);
+  expect(app.shows("第 42 项 · 完整候选文本第42项")).toBe(true);
+  await app.press("next-word");
+  await app.press("equals");
+  expect(app.shows("第 36 项 · 快捷键 1 · 完整候选文本第36项")).toBe(true);
+  await app.press("minus-key");
+  expect(app.shows("第 1 项 · 快捷键 1 · 你好")).toBe(true);
+  await app.press("row-down");
+  await app.press("close-bracket");
+  await app.press("open-bracket");
+  await app.press("confirm-word");
+  expect(app.texts()).toContain("已提交：您");
+  await app.press("open-bracket");
+  expect(app.texts()).toContain("consumed 9 text 1 promoted 0");
+  app.dispose();
+});
+
+test("empty expanded slice has no digit or space target and still closes via bracket", async () => {
+  const app = await previewGrid({ addedFirst: true, sliceFailure: true, navigationKeys: true });
+  await app.press("row-down");
+  expect(app.texts()).toContain("当前无法展开候选");
+  await app.press("digit1");
+  await app.press("confirm-word");
+  expect(app.texts()).toContain("已提交：—");
+  await app.press("close-bracket");
+  expect(app.shows("展开更多候选")).toBe(true);
+  app.dispose();
 });

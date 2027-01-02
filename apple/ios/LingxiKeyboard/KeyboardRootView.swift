@@ -201,12 +201,21 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
 
     @objc private func transparencyChanged() { updateMaterial() }
 
+    private var candidateRevision: UInt64 = 0
+
     func render(layout: KeyboardLayout, frame: IOSFrame, tokens: [KeyboardCandidateToken]) {
         let stale = Set(contacts.filter {
             if case .inputModeList = $0.value.target { return false }
+            if candidateRevision != router.candidateRevision {
+                switch $0.value.target {
+                case .candidate, .key(.candidate), .key(.aiCandidate), .key(.toggle), .key(.key(.page)): return true
+                default: break
+                }
+            }
             return !router.acceptsText || $0.value.epoch != router.engineEpoch
                 || $0.value.inputState.language != router.inputState.language || $0.value.inputState.layer != router.inputState.layer
         }.keys)
+        candidateRevision = router.candidateRevision
         cancelTouches(ids: stale)
         keyboardLayout = layout
         renderedFrame = frame
@@ -610,7 +619,7 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             case .candidate(let activation, let frame):
                 guard !contact.candidateEscaped, frame.cgRect.contains(point),
                       let current = keyboardLayout?.candidateStrip.cells.first(where: {
-                          KeyboardActivation.bind($0.candidate, tokens: tokens, epoch: router.engineEpoch) == activation
+                          KeyboardActivation.bind($0.candidate, tokens: tokens, epoch: router.engineEpoch, revision: candidateRevision) == activation
                       }),
                       current.hitFrame.width > 0, current.hitFrame.height > 0,
                       current.hitFrame.cgRect.contains(point) else { router.rejectStaleCandidate(); break }
@@ -618,7 +627,7 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             case .emojiGrid:
                 guard !contact.scrolling, let key = contact.key,
                       let binding = KeyboardActivation.bind(key.action, tokens: tokens,
-                          items: keyboardLayout?.candidateStrip.cells.map(\.candidate), epoch: router.engineEpoch) else { break }
+                          items: keyboardLayout?.candidateStrip.cells.map(\.candidate), epoch: router.engineEpoch, revision: candidateRevision) else { break }
                 _ = router.activate(binding)
             case .inputModeList, nil: break
             }
@@ -679,14 +688,14 @@ final class KeyboardRootView: UIView, UIGestureRecognizerDelegate {
             }
         }
         for cell in layout.candidateStrip.cells where cell.hitFrame.cgRect.contains(point) && router.acceptsText {
-            if let binding = KeyboardActivation.bind(cell.candidate, tokens: tokens, epoch: router.engineEpoch) {
+            if let binding = KeyboardActivation.bind(cell.candidate, tokens: tokens, epoch: router.engineEpoch, revision: candidateRevision) {
                 return (.candidate(binding, cell.hitFrame), nil)
             }
         }
         for key in layout.keys where key.hitFrame.cgRect.contains(point) && key.isEnabled {
             if key.action == .shift { return (.shift, key) }
             if let binding = KeyboardActivation.bind(key.action, tokens: tokens,
-                items: layout.candidateStrip.cells.map(\.candidate), epoch: router.engineEpoch) { return (.key(binding), key) }
+                items: layout.candidateStrip.cells.map(\.candidate), epoch: router.engineEpoch, revision: candidateRevision) { return (.key(binding), key) }
         }
         return (nil, nil)
     }

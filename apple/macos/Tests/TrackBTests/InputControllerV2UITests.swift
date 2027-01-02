@@ -151,9 +151,20 @@ final class InputControllerV2UITests: XCTestCase {
     }
 
 
+    // nihap 只能选择 ni 前缀；即使撤销纠错，窄屏下也必须有多行纯 L1。
+    @MainActor
+    private func expansionHarness() throws -> RealUIHarness {
+        let path = try temporaryDirectory().appendingPathComponent("expanded.tsv")
+        let entries = ["你", "泥", "拟", "逆", "妮", "腻", "倪", "尼", "匿", "霓", "溺", "昵"]
+        let rows = entries.enumerated().map { "\($0.element)\tni\t\(9000 - $0.offset)" }
+        try (rows + ["好\thao\t8000", "你好\tni hao\t9500"]).joined(separator: "\n")
+            .write(to: path, atomically: true, encoding: .utf8)
+        return try RealUIHarness(test: self, dictPath: path.path)
+    }
+
     @MainActor
     func testV2FirstExpandRepairsMissingVisibleSnapshot() throws {
-        let h = try RealUIHarness(test: self)
+        let h = try expansionHarness()
         try h.prepare(); h.publish()
         let frame = try XCTUnwrap(h.panel.currentFrame)
         h.panel.update(frame: frame)
@@ -164,8 +175,8 @@ final class InputControllerV2UITests: XCTestCase {
         let expanded = try XCTUnwrap(h.panel.currentViewport)
         XCTAssertTrue(h.panel.isExpanded)
         XCTAssertGreaterThan(expanded.rows.count, 1)
-        XCTAssertTrue(h.panel.visibleSnapshot?.isAIActive ?? false)
-        XCTAssertNotNil(h.controller.installedV2Publication)
+        XCTAssertFalse(h.panel.visibleSnapshot?.isAIActive ?? true)
+        XCTAssertNil(h.controller.installedV2Publication)
     }
 
     @MainActor
@@ -303,54 +314,35 @@ final class InputControllerV2UITests: XCTestCase {
         XCTAssertEqual(try h.ai.snapshot().identity.frame_generation, after)
     }
 
-    /// 展开是宿主侧几何变化（`packing` → span 网格），不推进 Rust publication /
-    /// geometry revision，因此**保留** AI 高亮身份，也绝不写文档。
-    /// 2026-10-22 修正：旧断言要求“几何变化必须撤销 publication”，那会把
-    /// `isExpanded` 一起抹掉，导致首次按 `]` / `↓` 只出一行。
+    /// Expanding retires the publication before any local target becomes selectable.
     @MainActor
-    func testExpansionGeometryChangeKeepsRealPublicationWithoutDocumentWrite() throws {
-        let h = try RealUIHarness(test: self)
+    func testExpansionRetiresRealPublicationWithoutDocumentWrite() throws {
+        let h = try expansionHarness()
         try h.prepare(); h.publish()
         let visible = try XCTUnwrap(h.panel.visibleSnapshot)
+        XCTAssertTrue(visible.isAIActive)
         let old = try XCTUnwrap(visible.payload(forHighlight: visible.highlight))
         let marks = h.client.marks
-        // keyboard v2：无 Shift 时 `]`(30) = 展开，`[`(33) = 收起。
         XCTAssertTrue(h.press(30, characters: "]"))
-        try assertKeptWithoutWrite(h, payload: old, marks: marks)
+        try assertRevokedWithoutWrite(h, old: old, marks: marks)
         XCTAssertTrue(h.panel.isExpanded)
         XCTAssertGreaterThan(try XCTUnwrap(h.panel.currentViewport).rows.count, 1)
     }
 
-    /// 收起同样是宿主侧几何变化：保留 publication，视口回到单行，不写文档。
     @MainActor
-    func testCollapseGeometryChangeKeepsRealPublicationWithoutDocumentWrite() throws {
-        let h = try RealUIHarness(test: self)
-        try h.prepare()
-        XCTAssertTrue(h.panel.expandCandidates())
-        h.publish()
-        XCTAssertTrue(h.panel.isExpanded)
+    func testCollapseDoesNotRestoreRetiredPublicationOrWriteDocument() throws {
+        let h = try expansionHarness()
+        try h.prepare(); h.publish()
         let visible = try XCTUnwrap(h.panel.visibleSnapshot)
+        XCTAssertTrue(visible.isAIActive)
         let old = try XCTUnwrap(visible.payload(forHighlight: visible.highlight))
         let marks = h.client.marks
+        XCTAssertTrue(h.press(30, characters: "]"))
+        XCTAssertTrue(h.panel.isExpanded)
         XCTAssertTrue(h.press(33, characters: "["))
-        try assertKeptWithoutWrite(h, payload: old, marks: marks)
+        try assertRevokedWithoutWrite(h, old: old, marks: marks)
         XCTAssertFalse(h.panel.isExpanded)
         XCTAssertEqual(try XCTUnwrap(h.panel.currentViewport).rows.count, 1)
-    }
-
-    /// 几何变化后 publication 仍在、面板仍认 AI 身份、且未写文档；旧 payload 必须仍可用。
-    @MainActor
-    private func assertKeptWithoutWrite(_ h: RealUIHarness, payload old: CandidateSelectionPayload,
-                                       marks: [String], file: StaticString = #filePath,
-                                       line: UInt = #line) throws {
-        XCTAssertNotNil(h.controller.installedV2Publication, file: file, line: line)
-        XCTAssertNotNil(h.controller.v2Geometry, file: file, line: line)
-        XCTAssertTrue(h.panel.visibleSnapshot?.isAIActive ?? false, file: file, line: line)
-        XCTAssertTrue(h.client.insertions.isEmpty, file: file, line: line)
-        XCTAssertEqual(h.client.marks, marks, file: file, line: line)
-        XCTAssertTrue(h.controller.selectCandidate(payload: old), file: file, line: line)
-        XCTAssertTrue(h.client.insertions.isEmpty, file: file, line: line)
-        XCTAssertEqual(h.client.marks, marks, file: file, line: line)
     }
 
     @MainActor
@@ -426,21 +418,12 @@ final class InputControllerV2UITests: XCTestCase {
         XCTAssertNil(h.controller.installedV2Publication)
     }
 
-    // MARK: - Bug 5（2026-10-22）：首次展开必须一次到 5 行
-
-    /// 收起态按 `]` / `↓`（同一条 `.candidateExpand` 分支）必须**一次**显示满
-    /// ``CandidateLayoutEngine/expandedRows`` 行，且高亮仍停在首行。
-    ///
-    /// 回归的是 `v2GeometryIsCurrent` 比较的两个冻结字段：`expanded` 与 `packing`（展开后
-    /// `makeNavigationMeasurement` 切到 `.spanGrid`）。切换后不刷新冻结快照时
-    /// `navigateV2(.reconcile)` 会判成失效并走 `failV2Navigation()` → reset →
-    /// `trackBRecoverPublicationFailure()` → `panel.hide(preserveComposition:)`，
-    /// 而 `hide` 把 `isExpanded` 归零：第一次按键只出一行，第二次才展开。
+    /// 同一次按键完成排序撤销、L1 重取和展开，不能等待第二次按键。
     @MainActor
     func testSingleExpandDirectiveShowsAllExpandedRowsOnFirstPress() throws {
         // `]` = keyCode 30，`↓` = keyCode 125；两者在归一化后都是 `.candidateExpand`。
         for (label, code, chars) in [("]", UInt16(30), "]"), ("↓", UInt16(125), "\u{F701}")] {
-            let h = try RealUIHarness(test: self)
+            let h = try expansionHarness()
             try h.prepare(); h.publish()
             let before = try XCTUnwrap(h.controller.installedV2Publication)
             XCTAssertFalse(h.panel.isExpanded, "\(label)：前置条件应为收起态")
@@ -455,26 +438,39 @@ final class InputControllerV2UITests: XCTestCase {
             // 立即达到可用行数，不能等第二次按键才重算 viewport。
             XCTAssertGreaterThan(viewport.rows.count, collapsedRows,
                                  "\(label)：首次展开必须立即跨过单行视口，不能等第二次按键")
-            XCTAssertEqual(viewport.rows.first?.start, before.visibleEntries.first?.absoluteIndex,
-                           "\(label)：首行仍定位在第一行")
-            XCTAssertEqual(viewport.highlight, before.highlight, "\(label)：展开不移动高亮")
-            // 展开只改变宿主侧 packing（6 列 span 网格），不推进 Rust publication /
-            // geometry revision：用户不得因为展开而失去 AI 高亮身份。
-            XCTAssertNotNil(h.controller.installedV2Publication, "\(label)：展开后仍须保留 V2 publication")
-            XCTAssertNotNil(h.controller.v2Geometry, "\(label)：展开后仍须保留冻结几何")
-            XCTAssertTrue(h.panel.visibleSnapshot?.isAIActive ?? false, "\(label)：展开后仍须保留 AI 高亮身份")
-            XCTAssertEqual(h.controller.v2Geometry?.expanded, true, "\(label)：冻结几何须同步为展开态")
-            XCTAssertEqual(h.panel.currentViewport?.highlight, before.highlight,
-                           "\(label)：展开后仍停在高亮所在行")
+            XCTAssertEqual(viewport.rows.first?.start, 0)
+            XCTAssertNil(h.controller.installedV2Publication)
+            XCTAssertFalse(h.panel.visibleSnapshot?.isAIActive ?? true)
+            XCTAssertFalse(viewport.items.contains { before.correctionIndices.contains($0.absoluteIndex) &&
+                $0.text == before.entry(forAbsolute: $0.absoluteIndex)?.text })
             XCTAssertTrue(h.client.insertions.isEmpty, "\(label)：展开不得上屏任何文本")
         }
     }
 
     @MainActor
-    func testExpandedTypedRowNavigationKeepsViewportAndRebindsNumberSelection() throws {
-        let h = try RealUIHarness(test: self)
-        try h.prepare(); h.publish()
+    func testDelayedPromotionCannotReenterGrid() throws {
+        let h = try expansionHarness()
+        try h.prepare()
+        let local = try XCTUnwrap(h.panel.currentViewport).items.map(\.text)
+        XCTAssertTrue(h.press(30, characters: "]"))
+        h.publish()
+        XCTAssertNil(h.controller.installedV2Publication)
+        XCTAssertEqual(Array(try XCTUnwrap(h.panel.currentViewport).items.prefix(local.count)).map(\.text), local)
+        XCTAssertTrue(h.press(33, characters: "["))
+        XCTAssertNil(h.controller.installedV2Publication)
+        XCTAssertTrue(h.client.insertions.isEmpty)
+    }
+
+    @MainActor
+    func testExpandedLocalRowNavigationKeepsViewportAndRebindsNumberSelection() throws {
+        let h = try expansionHarness()
+        try h.prepare()
+        let local = try XCTUnwrap(h.panel.currentViewport).items.map(\.text)
+        h.publish()
+        let retired = try XCTUnwrap(h.panel.visibleSelectionPayload(forSlot: 0))
         XCTAssertTrue(h.press(125, characters: "\u{F701}"))
+        XCTAssertTrue(h.controller.selectCandidate(payload: retired))
+        XCTAssertTrue(h.client.insertions.isEmpty)
         let viewport = try XCTUnwrap(h.panel.currentViewport)
         let initial = try XCTUnwrap(h.panel.visibleSnapshot)
         let oldNumberOne = try XCTUnwrap(h.panel.visibleSelectionPayload(forSlot: 0))
@@ -487,7 +483,7 @@ final class InputControllerV2UITests: XCTestCase {
         XCTAssertEqual(next.candidateRevision, initial.candidateRevision, "Navigation does not replace the candidate order")
         XCTAssertGreaterThan(next.generation, initial.generation)
 
-        XCTAssertTrue(h.controller.navigateV2(.reconcile))
+        XCTAssertEqual(Array(viewport.items.prefix(local.count)).map(\.text), local)
         XCTAssertEqual(h.panel.currentViewport?.rows, viewport.rows)
         XCTAssertEqual(h.panel.visibleSnapshot?.highlight, secondRow.start)
         let numberOne = try XCTUnwrap(h.panel.visibleSelectionPayload(forSlot: 0))
@@ -496,10 +492,10 @@ final class InputControllerV2UITests: XCTestCase {
         // Stale clicks are consumed but must not write to the client.
         XCTAssertTrue(h.controller.selectCandidate(payload: oldNumberOne))
         XCTAssertTrue(h.client.insertions.isEmpty)
-        let publication = try XCTUnwrap(h.controller.installedV2Publication)
-        let expected = try XCTUnwrap(publication.entry(forAbsolute: secondRow.start)?.text)
+        let expected = try XCTUnwrap(viewport.items.first { $0.absoluteIndex == secondRow.start }).text
         XCTAssertTrue(h.press(18, characters: "1"))
-        XCTAssertEqual(h.client.insertions, [expected])
+        XCTAssertEqual(h.panel.currentFrame?.preedit.first { $0.kind == .committed }?.text, expected)
+        XCTAssertTrue(h.client.insertions.isEmpty)
     }
 
     /// 收起态 `[` / `↑` 同样走一条分支：本已收起时只是消费，不得改变视口行数。
@@ -639,7 +635,13 @@ private final class RealUIHarness {
 
     func type(_ keys: String) throws -> FrameSnapshot {
         var result: FrameSnapshot?
-        for byte in keys.utf8 { result = host.process(.char(byte, nowMs: 1)) }
+        // Use the same target for typing and selection. A first utility event on
+        // a different target correctly cancels the previous composition.
+        for byte in keys.utf8 {
+            result = controller.hostContext.sync {
+                controller.processUtilityAware(.char(byte, nowMs: 1), selectionIntent: .passive, client: client)
+            }
+        }
         return try XCTUnwrap(result)
     }
 

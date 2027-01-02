@@ -49,11 +49,11 @@ struct KeyboardSessionTests {
         }
     }
 
-    @Test func expandedClippedStarLeavesTextAndHitBoxSeparate() throws {
+    @Test func collapsedClippedStarLeavesTextAndHitBoxSeparate() throws {
         let item = IOSCandidatePresentation(text: "很长的候选词", target: .l2(tokenID: 7, generation: 1), isAI: true)
         let strip = CandidateStripLayout.make(frame: testFrame(1),
-            bounds: KeyboardRect(x: 0, y: 0, width: 144, height: 46), expanded: true,
-            items: [item], itemTextWidths: [280])
+            bounds: KeyboardRect(x: 0, y: 0, width: 144, height: 46), expanded: false,
+            items: [item], itemTextWidths: [280], manualSupplements: true)
         let cell = try #require(strip.cells.first)
         let text = CandidateStripView.labelFrame(for: cell)
         #expect(text.maxX <= cell.textFrame.maxX - 10)

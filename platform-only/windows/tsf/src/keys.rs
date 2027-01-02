@@ -77,6 +77,8 @@ impl Draft {
                     | Key::Number(_)
                     | Key::Next
                     | Key::Previous
+                    | Key::Up
+                    | Key::Down
                     | Key::Expand
                     | Key::Collapse
                     | Key::PageForward
@@ -92,6 +94,8 @@ impl Key {
             && matches!(
                 self,
                 Self::Number(_)
+                    | Self::Up
+                    | Self::Down
                     | Self::Expand
                     | Self::Collapse
                     | Self::PageForward
@@ -124,8 +128,6 @@ impl Key {
                     Self::PageForward
                 })
             }
-            Self::Down if current.is_some_and(|draft| !draft.vertical) => Some(Self::Expand),
-            Self::Up if current.is_some_and(|draft| !draft.vertical) => Some(Self::Collapse),
             Self::Punctuation(b'[' | b']') if current.is_some_and(|draft| !draft.vertical) => {
                 Some(if matches!(self, Self::Punctuation(b'[')) {
                     Self::Expand
@@ -181,6 +183,7 @@ impl Key {
                                 || draft.auxiliary_trigger == Some(letter))
                     })
             }
+            Self::Number(n) if view.is_some_and(|v| v.supplement_number(n).is_some()) => true,
             Self::Space | Self::Number(_) => {
                 self.candidate_target(view, fallback).is_some_and(|index| {
                     current.is_some_and(|draft| draft.candidates.get(index).is_some())
@@ -190,9 +193,10 @@ impl Key {
             | Self::Previous
             | Self::Expand
             | Self::Collapse
+            | Self::Up
+            | Self::Down
             | Self::PageBackward
             | Self::PageForward => view.is_some_and(|view| view.navigate(self).is_some()),
-            Self::Up | Self::Down => false,
             Self::Backspace | Self::Enter | Self::Escape => current.is_some(),
             Self::Punctuation(_) => current.is_none(),
         }
@@ -276,8 +280,10 @@ pub(crate) fn plan(
         | Key::Previous
         | Key::Expand
         | Key::Collapse
+        | Key::Up
+        | Key::Down
         | Key::PageBackward
         | Key::PageForward => Some(Action::Navigate(view?.navigate(key)?)),
-        Key::Punctuation(_) | Key::Up | Key::Down => None,
+        Key::Punctuation(_) => None,
     }
 }

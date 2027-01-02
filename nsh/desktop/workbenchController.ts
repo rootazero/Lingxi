@@ -29,7 +29,6 @@ import type {
   SupplementalSources,
   OutputProofStatus,
   OutputSnapshot,
-  PreferencesLocation,
   PreferencesLocationResult,
   UtilityToolbarAction,
 } from "./native";
@@ -46,6 +45,13 @@ export type WorkbenchHost = {
   snapshot(): DesktopSnapshot;
   processKey(key: DesktopKey): DesktopSnapshot;
   select(index: number): DesktopSnapshot;
+  localCandidates?(generation: number, start: number, limit: number): DesktopSnapshot | null;
+  selectLocalCandidate?(generation: number, index: number): DesktopSnapshot;
+  setCandidatesExpanded?(generation: number, expanded: boolean): void;
+  navigateCandidates?(generation: number): void;
+  candidateTextKey?(text: string): string | null;
+  acknowledgeCandidateInput?(input: WindowInput): boolean;
+  setLookupAvailable?(available: boolean): void;
   utilityToolbarAction?(action: UtilityToolbarAction, value: string): DesktopSnapshot;
   outputSnapshot(): OutputSnapshot;
   outputProof(): OutputProofStatus;
@@ -59,10 +65,12 @@ export type WorkbenchHost = {
   beginManualL2(generation: number): number | null;
   manualL2(generation: number, request: string): Promise<AiState>;
   setCloudConsent(scope: string, granted: boolean, target: string): AiSettingsResult;
+  selectPromoted?(token: string, generation: number): DesktopSnapshot;
   selectAi(token: string, generation: number): DesktopSnapshot;
   startRewrite(): Promise<AiState>;
   confirmRewrite(field: string, request: string): AiState;
   cancelRewrite(): AiState;
+  setCandidateSlots(slots: number): AiSettingsResult;
   configureAi(update: AiSettingsUpdate): AiSettingsResult;
   clearOutput(): OutputSnapshot;
   undoOutput(expectedRevision: number): boolean;
@@ -77,7 +85,6 @@ export type WorkbenchHost = {
   reloadConfig(): SettingsResult;
   offlinePublication?(): { status: OfflinePublicationStatus };
   retryOfflinePublication?(): { status: OfflinePublicationStatus };
-  openPreferencesLocation?(target: PreferencesLocation): PreferencesLocationResult;
   supplementalSources(): SupplementalSources;
   dictionaryLibrary(): DictionaryLibrarySnapshot;
   importDictionary(role: DictionaryRole, source: string): DictionaryOperationResult;
@@ -272,6 +279,11 @@ export class WorkbenchController {
     return true;
   }
 
+  navigateCandidates(generation: number) {
+    this.host.navigateCandidates?.(generation);
+    if (this.state.supplementalSources.pending) this.state.supplementalSources = this.host.supplementalSources();
+  }
+
   select(index: number): boolean {
     if (
       this.disposed ||
@@ -444,4 +456,14 @@ function namedKey(key: string): DesktopKey {
 
 function voiceActive(state: VoiceState): boolean {
   return state.stage === "preparing" || state.stage === "capturing" || state.stage === "finalizing";
+}
+
+export function candidateDigit<T>(items: readonly T[], key: string): T | undefined {
+  return /^[0-9]$/.test(key) ? items[key === "0" ? 9 : Number(key) - 1] : undefined;
+}
+
+export function moveCandidateRow(index: number, columns: number, count: number, delta: number): number {
+  const row = Math.floor(index / columns) + delta;
+  if (row < 0 || row * columns >= count) return index;
+  return Math.min(count - 1, row * columns + index % columns);
 }

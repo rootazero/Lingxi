@@ -59,6 +59,7 @@ export type DesktopSnapshot = {
   displayPinyin: string;
   rawInput: string;
   candidates: CandidateItem[];
+  livePageSize?: number;
   windowStart: number;
   highlight: number;
   hasMore: boolean;
@@ -172,6 +173,7 @@ export type AiSettingsDraft = Omit<AiPreferences, "provider"> & {
 };
 export type AiSettingsUpdate = Omit<AiSettingsDraft, "hasCloudKey" | "cloudConsent">;
 export type CloudCheckResult = { autoFill?: boolean; models: string[]; message: string };
+// A saved value with a nonempty error is persisted but still needs runtime application.
 export type AiSettingsResult = {
   preferences: AiPreferences;
   saved: boolean;
@@ -261,7 +263,7 @@ export type DictionaryOperationResult = DictionaryOperationStatus & {
   snapshot: DesktopSnapshot;
   entry?: DictionaryEntry | null;
 };
-export type VoicePreferences = { enabled: boolean; overlayDismissMs: number };
+export type VoicePreferences = { enabled: boolean; overlayDismissMs: number; windowsPreviewKey?: string | null };
 export type WorkbenchHistorySettings = { enabled: boolean; ttlDays: number; maxRecords: number; maxMib: number };
 export type WorkbenchHistoryResult = { recordCount: number; byteCount: number; error: string };
 
@@ -315,7 +317,8 @@ export type AiWord = { text: string; token: string; generation: number };
 export type RewritePreview = { original: string; replacement: string; field: string; request: string };
 export type AiState = {
   availability: string; cloudTarget: string; l2Status: string; l3Status: string; rewriteStatus: string;
-  lookupRequest: string; lookupOutcome: string;
+  lookupAvailable?: boolean; lookupRequest: string; lookupOutcome: string;
+  addedFirst?: boolean; promoted?: boolean; promotionIndex?: number | null; promotionToken?: string | null;
   markedIndices: number[]; words: AiWord[]; preview?: RewritePreview | null;
 };
 export const cloudScopes = {

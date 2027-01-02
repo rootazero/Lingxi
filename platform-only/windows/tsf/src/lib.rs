@@ -65,6 +65,11 @@ fn trace(event: &str) {
     }
 }
 
+// Restoring a minimized settings test window changes the foreground HWND.
+// Keep that operation out of tests which lease the current foreground window.
+#[cfg(test)]
+static TEST_FOREGROUND: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 #[cfg(test)]
 mod composition_tests;
 #[cfg(test)]

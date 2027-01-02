@@ -61,8 +61,11 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     public private(set) var lookupMessage: String? {
         didSet { if oldValue != lookupMessage { publicationDidChange?() } }
     }
+    public var candidatesExpanded = false {
+        didSet { if candidatesExpanded { dismissLookupMessage() } }
+    }
     public var canLookup: Bool {
-        admitted() && rankWake != nil && frame?.preedit.isEmpty == false && frame?.windowStart == 0
+        !candidatesExpanded && admitted() && rankWake != nil && frame?.preedit.isEmpty == false && frame?.windowStart == 0
     }
 
     public func manualLookup() {
@@ -251,7 +254,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
     }
 
     public func selectL2Candidate(tokenID: UInt64, generation: UInt64, selectionIntent: IOSSelectionIntent) throws(IOSAICoordinatorError) -> IOSFrame {
-        guard active, let publication, publication.frameGeneration == generation,
+        guard !candidatesExpanded, active, let publication, publication.frameGeneration == generation,
               frame?.generation == generation, publication.tokenIDs.contains(tokenID), admitted() else { throw .staleSelection }
         let selected: IOSFrame
         do { selected = try engine.selectL2Candidate(tokenID: tokenID, generation: generation, selectionIntent: selectionIntent) }
@@ -267,7 +270,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
 
     public func selectPromotionTarget(stableID: UInt64, displayRevision: UInt64, generation: UInt64,
                                       selectionIntent: IOSSelectionIntent) throws(IOSAICoordinatorError) -> IOSFrame {
-        guard active, admitted(), let promotion, promotion.frameGeneration == generation,
+        guard !candidatesExpanded, active, admitted(), let promotion, promotion.frameGeneration == generation,
               promotion.displayRevision == displayRevision, promotion.slot(stableID: stableID) != nil,
               let native = engine as? any IOSRustPromotionEngine else { throw .staleSelection }
         let selected: IOSFrame
@@ -355,7 +358,7 @@ public enum IOSAIKeyboardInvalidation: Sendable {
             case 28:
                 let overlay: AIL2ValidatedOverlay
                 do { overlay = try AIL2WireCodec.decodeOverlay(effect.payload) } catch { throw .wire }
-                guard admitted(), overlay.frameGeneration == frame?.generation else { clearPublication(); continue }
+                guard !candidatesExpanded, admitted(), overlay.frameGeneration == frame?.generation else { clearPublication(); continue }
                 manualSupplements = lookupToken != nil
                 visibleSupplementLimit = AIL2ValidatedOverlay.supplementLimit(
                     l1Count: overlay.appendIndex, firstRowCount: measurement?.count ?? 0,

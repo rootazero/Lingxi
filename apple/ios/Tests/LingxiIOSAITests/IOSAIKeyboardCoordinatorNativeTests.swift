@@ -1169,5 +1169,40 @@ import Testing
         if scenario == "unavailable" { #expect(rig.transport.preparations == 0 && rig.local.calls == 0) }
         try rig.assertL1Survives()
     }
+
+    @Test func testLateResultAndOldTouchDoNotCommit() async throws {
+        let rig = try CoordinatorRig()
+        defer { try? rig.close() }
+        rig.local.suspended = false
+        try rig.typeHao()
+        _ = try rig.measure()
+        try rig.wake()
+        let work = try #require(rig.coordinator.task)
+        await work.value
+        let overlay = try #require(rig.coordinator.publication)
+        let token = try #require(overlay.tokenIDs.first)
+        rig.coordinator.candidatesExpanded = true
+        #expect(!rig.coordinator.canLookup)
+        rig.coordinator.manualLookup()
+        #expect(rig.coordinator.lookupMessage == "当前无法补查")
+        var oldTouchCommits = 0
+        do throws(IOSAICoordinatorError) {
+            _ = try rig.coordinator.selectL2Candidate(tokenID: token, generation: overlay.frameGeneration,
+                selectionIntent: .explicit)
+            oldTouchCommits += 1
+        } catch { #expect(error == .staleSelection) }
+        #expect(oldTouchCommits == 0)
+
+        let late = try CoordinatorRig(promote: true)
+        defer { try? late.close() }
+        _ = try preparePromotion(late)
+        try late.wake()
+        let pending = try #require(late.coordinator.task)
+        late.coordinator.candidatesExpanded = true
+        await pending.value
+        #expect(late.local.calls == 1)
+        #expect(late.coordinator.promotion == nil && late.coordinator.publication == nil)
+        #expect(late.coordinator.lastError == nil)
+    }
 }
 #endif

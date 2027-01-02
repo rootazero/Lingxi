@@ -1,8 +1,10 @@
-import { host, mount, signal, Text, View } from "nsh";
+import { cleanup, host, keymap, mount, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { SettingsWindow } from "./SettingsWindow";
 import { Workbench } from "./Workbench";
-import { CandidateTextMeasurement, LibraryDialog, OwnedWindowInput } from "./native";
+import { CandidateTextMeasurement, LibraryDialog, OwnedWindowInput, measureCandidateText } from "./native";
+import { candidateMetrics } from "./theme";
+import { CANDIDATE_CELL_RESERVED_WIDTH, HORIZONTAL_CELL_SPACING } from "./candidate/candidate-layout";
 import type { WorkbenchHost } from "./workbenchController";
 import type {
   VoiceState,
@@ -66,6 +68,10 @@ type ControlledCaptureProps = {
 };
 
 let failAutomatic: (() => void) | undefined;
+const manualRequests = signal(0);
+const acknowledgements = signal(0);
+const textEvents = signal(0);
+const promotedSelections = signal(0);
 const followUps = signal(0);
 let finishManual: (() => void) | undefined;
 let poll: (() => void) | undefined;
@@ -77,6 +83,7 @@ if (host.params.controlLookup) {
     return 0;
   }) as typeof setTimeout;
 }
+let emitVoiceKey: (phase: "key_down" | "key_up") => void;
 let controlledCaptureSession: number | null = null;
 const observedCaptureSession = signal(-1);
 const observedCaptureActive = signal(false);
@@ -97,18 +104,33 @@ function ControlledCapture(props: ControlledCaptureProps) {
     props.onStatus({ status: {
       session: props.session,
       available: !unavailable,
-      error: unavailable ? "fixture_capture_unavailable" : "",
+      error: unavailable ? (host.params.backgroundCapture ? "owned_window_not_foreground" : "fixture_capture_unavailable") : "",
     } });
     observedCaptureSession.set(props.session);
     observedCaptureActive.set(props.active);
     controlledCaptureSession = props.session;
   }
+  if (host.params.controlVoiceKey === true) {
+    const { session, onInput } = props;
+    emitVoiceKey = phase => onInput({ input: { session, input: {
+      phase, logicalKey: "F8", decodedText: "", shift: false, ctrl: false, alt: false,
+      meta: false, capsLock: false, altGr: false, repeat: false,
+    } } });
+    // Inject the down transition without moving focus off the composition input.
+    cleanup(keymap.bind("ctrl+shift+8", () => emitVoiceKey("key_down"), { when: "always" }));
+    return <Button onPress={() => {}}><Text>fixture-other-control</Text></Button>;
+  }
   if (host.params.injectLookup === true) {
     const emit = (phase: WindowInput["phase"], repeat = false, logicalKey = "Slash") => props.onInput({
-      input: { session: props.session, input: { phase, logicalKey, decodedText: phase === "text" ? " " : "",
-        ctrl: phase !== "focus_lost" && phase !== "text" && logicalKey !== "Tab" && logicalKey !== "ArrowLeft",
+      input: { session: props.session, input: { phase, logicalKey, decodedText: phase === "text" ? logicalKey : "",
+        ctrl: phase !== "focus_lost" && phase !== "text" && logicalKey !== "Tab" && logicalKey !== "Unidentified" && !logicalKey.startsWith("Arrow"),
         shift: false, alt: false, meta: false, capsLock: false, altGr: false, repeat } },
     });
+    const punctuation = (text: string) => {
+      emit("key_down", false, "Unidentified");
+      emit("text", false, text);
+      emit("key_up", false, "Unidentified");
+    };
     return <View>
       <Button accessibilityLabel="fixture-control-slash" onPress={() => emit("key_down")}><Text>fixture-control-slash</Text></Button>
       <If when={!!host.params.controlLookup}>
@@ -120,6 +142,30 @@ function ControlledCapture(props: ControlledCaptureProps) {
         <Button onPress={() => emit("key_down", false, "Tab")}><Text>next-word</Text></Button>
         <Button onPress={() => emit("key_down", false, "ArrowLeft")}><Text>previous-word</Text></Button>
         <Button onPress={() => emit("text", false, " ")}><Text>confirm-word</Text></Button>
+        <If when={host.params.grid === true}>
+          <Text>{`consumed ${acknowledgements()} text ${textEvents()} promoted ${promotedSelections()}`}</Text>
+          <Button onPress={() => emit("text", false, "1")}><Text>digit1</Text></Button>
+          <Button onPress={() => emit("text", false, "2")}><Text>digit2</Text></Button>
+          <Button onPress={() => emit("text", true, "1")}><Text>repeat1</Text></Button>
+          <Button onPress={() => emit("text", true, "9")}><Text>repeat9</Text></Button>
+          <Button onPress={() => emit("text", true, " ")}><Text>repeatSpace</Text></Button>
+          <Button onPress={() => emit("key_up", false, "Unidentified")}><Text>releaseOther</Text></Button>
+          <Button onPress={() => emit("key_up", false, "1")}><Text>release1</Text></Button>
+          <Button onPress={() => emit("key_up", false, "9")}><Text>release9</Text></Button>
+          <Button onPress={() => emit("key_up", false, " ")}><Text>releaseSpace</Text></Button>
+          <Button onPress={() => emit("text", false, "0")}><Text>digit0</Text></Button>
+          <Button onPress={() => emit("text", false, "8")}><Text>digit8</Text></Button>
+          <Button onPress={() => emit("text", false, "9")}><Text>digit9</Text></Button>
+          <Button onPress={() => emit("key_down", false, "ArrowDown")}><Text>row-down</Text></Button>
+          <Button onPress={() => emit("key_down", false, "ArrowUp")}><Text>row-up</Text></Button>
+          <If when={!!host.params.navigationKeys}>
+            <Button onPress={() => punctuation("[")}><Text>open-bracket</Text></Button>
+            <Button onPress={() => punctuation("]")}><Text>close-bracket</Text></Button>
+            <Button onPress={() => punctuation("=")}><Text>equals</Text></Button>
+            <Button onPress={() => punctuation("-")}><Text>minus-key</Text></Button>
+          </If>
+        </If>
+        <Text>{`manualRequests ${manualRequests()}`}</Text>
         <Text>{`follow-ups ${followUps()}`}</Text>
         <Button onPress={() => finishManual?.()}><Text>finish</Text></Button>
         <Button onPress={() => { fixtureAi.lookupOutcome = "unavailable"; fixtureAi.l2Status = "L2：请求中"; }}><Text>invalidate</Text></Button>
@@ -134,6 +180,9 @@ const controlledCapture = ControlledCapture as unknown as typeof OwnedWindowInpu
 const candidates = ["你好", "你号", "尼好", "尼号", "拟好", "泥蒿", "倪好", "妮好", "您", "逆差"].map((text) => ({
   text, keySpan: 2, kind: 0, source: 0, flags: 0,
 }));
+if (host.params.longGrid) {
+  for (let i = 11; i <= 42; i++) candidates.push({ ...candidates[0], text: `完整候选文本第${i}项` });
+}
 const distinctPreedit = host.params.distinctPreedit === true;
 const rawPreedit = host.params.rawPreedit === true;
 let frame: DesktopSnapshot = {
@@ -288,10 +337,17 @@ function fixtureCloudTarget(endpoint: string) {
   if (!base.endsWith("/chat/completions")) base += "/chat/completions";
   return base + (query.length ? "?" + query.join("?") : "");
 }
-let fixtureAi: AiState = { lookupRequest: "", lookupOutcome: "", availability: "fixture AI 未联网", cloudTarget: fixtureCloudTarget(aiPreferencesState.cloudEndpoint), l2Status: "", l3Status: "", rewriteStatus: "", markedIndices: [], words: host.params.aiWords ? [{ text: "妮你", token: "42", generation: frame.generation }, ...(host.params.twoAiWords ? [{ text: "你妮", token: "43", generation: frame.generation }] : [])] : [], preview: null };
+let fixtureAi: AiState = { lookupRequest: "", lookupOutcome: "", availability: "fixture AI 未联网", cloudTarget: fixtureCloudTarget(aiPreferencesState.cloudEndpoint), l2Status: "", l3Status: "", rewriteStatus: "", markedIndices: [], promoted: false, words: host.params.aiWords ? [{ text: "妮你", token: "42", generation: frame.generation }, ...(host.params.twoAiWords ? [{ text: "你妮", token: "43", generation: frame.generation }] : [])] : [], preview: null };
+if (host.params.secondPrimary) {
+  fixtureAi = { ...fixtureAi, markedIndices: [0, 1], promoted: true, promotionIndex: 1 };
+}
+if (host.params.addedFirst) {
+  frame = { ...frame, candidates: [{ ...candidates[0], text: "新增" }, ...frame.candidates] };
+  fixtureAi = { ...fixtureAi, markedIndices: [0], promoted: true, promotionIndex: 0, addedFirst: true };
+}
 const fixtureAiState = () => {
   if (fixtureAi.preview && previewRevision !== outputRevision) fixtureAi = { ...fixtureAi, preview: null, rewriteStatus: "预览已失效；请重新请求" };
-  return { ...fixtureAi };
+  return { ...fixtureAi, promotionToken: fixtureAi.promoted ? "fixture-promotion" : null };
 };
 async function publishLookupWord() {
   await new Promise<void>(resolve => { finishManual = resolve; });
@@ -372,12 +428,24 @@ const auxiliaryBindings: Partial<WorkbenchHost> = {
 };
 
 let resolveCloudCheck: (() => void) | undefined;
-const fakeHost: WorkbenchHost = {
-  openPreferencesLocation: host.params.observeLocations === true ? (target) => {
+function applySourcesAfterKey() {
+  if (typeof host.params.sourceAfterKey === "object" && host.params.sourceAfterKey !== null) {
+    sourceState = host.params.sourceAfterKey as SupplementalSources;
+  }
+}
+
+const openFixtureLocation = host.params.observeLocations === true ? (target: "file" | "directory") => {
     host.post("persist", { location: target });
     const missing = target === "file" && applyCount === 0;
     return { opened: !missing, error: missing ? "配置文件不存在" : "" };
-  } : undefined,
+  } : undefined;
+const fakeHost: WorkbenchHost = {
+  workbenchStatistics: () => {
+    if (!host.params.zeroStatistics) return null;
+    const empty = { hanzi: 0, chineseWords: 0, englishWords: 0, commits: 0 };
+    return { today: empty, recent7Days: empty, total: empty, activeDays: 0, firstDay: 0,
+      seen: 0, familiar: 0, committed: 0, used: 0, newThisWeek: 0, levels: [] };
+  },
   openMicrophoneSettings: () => ({
     opened: false,
     error: "测试：Windows 麦克风设置不可用",
@@ -442,6 +510,7 @@ const fakeHost: WorkbenchHost = {
     return fixtureAiState();
   },
   beginManualL2: () => {
+    manualRequests.update(count => count + 1);
     if (fixtureAi.words.length) return 3;
     if (host.params.controlLookup === "unavailable") return 0;
     const reused = fixtureAi.lookupOutcome === "pending";
@@ -478,6 +547,12 @@ const fakeHost: WorkbenchHost = {
     const origin = target.split("/").slice(0, 3).join("/");
     aiPreferencesState = { ...aiPreferencesState, cloudConsent: { origin, target, policyRevision: 1, fieldScope: scope, granted } };
     return { preferences: { ...aiPreferencesState }, saved: true, error: "" };
+  },
+  selectPromoted: (token, generation) => {
+    if (generation !== frame.generation || !fixtureAi.promoted || token !== "fixture-promotion") return frame;
+    promotedSelections.update(count => count + 1);
+    fixtureAi = { ...fixtureAi, promoted: false, addedFirst: false, words: [] };
+    return commitFrame(frame.candidates[fixtureAi.promotionIndex ?? 0].text);
   },
   selectAi: (token, generation) => {
     const word = fixtureAi.words.find((word) => word.token === token && word.generation === generation);
@@ -520,6 +595,13 @@ const fakeHost: WorkbenchHost = {
   outputSnapshot,
   outputProof,
   aiPreferences: () => ({ ...aiPreferencesState, cloudConsent: aiPreferencesState.cloudConsent ? { ...aiPreferencesState.cloudConsent } : null }),
+  setCandidateSlots: (slots): AiSettingsResult => {
+    host.post("setCandidateSlots", { slots });
+    const error = String(host.params.aiSaveError ?? "");
+    if (error) return { preferences: { ...aiPreferencesState }, saved: false, error };
+    aiPreferencesState = { ...aiPreferencesState, replacementSlots: slots };
+    return { preferences: { ...aiPreferencesState }, saved: true, error: String(host.params.slotApplyError ?? "") };
+  },
   configureAi: (update): AiSettingsResult => {
     host.post("configureAi", {
       provider: update.provider,
@@ -571,10 +653,9 @@ const fakeHost: WorkbenchHost = {
     pendingCommit = "";
     return commit;
   },
+  navigateCandidates: applySourcesAfterKey,
   processKey: (key) => {
-    if (typeof host.params.sourceAfterKey === "object" && host.params.sourceAfterKey !== null) {
-      sourceState = host.params.sourceAfterKey as SupplementalSources;
-    }
+    applySourcesAfterKey();
     if (host.params.observeKeys === true) processKeyCount.update((count) => count + 1);
     if (key.ctrl || key.alt) return { ...frame };
     if (key.key === "=" || key.key === "]" || key.key === "PageDown") {
@@ -620,8 +701,15 @@ const fakeHost: WorkbenchHost = {
     }
     return { ...frame };
   },
+  localCandidates: (generation, start, limit) => host.params.sliceFailure || generation !== frame.generation ? null : {
+    ...frame, windowStart: start, candidates: candidates.slice(start, start + limit), hasMore: start + limit < candidates.length,
+  },
+  selectLocalCandidate: (generation, index) => generation === frame.generation ? commitFrame(candidates[index].text) : frame,
   select: (index) => commitFrame(frame.candidates[index - frame.windowStart]?.text ?? ""),
+  candidateTextKey: text => text === "[" || text === "-" ? "pageup" : text === "]" || text === "=" ? "pagedown" : text === " " ? "space" : text,
+  acknowledgeCandidateInput: () => { acknowledgements.update(count => count + 1); return true; },
   processInput: (input) => {
+    if (input.phase === "text") textEvents.update(count => count + 1);
     if (input.phase === "key_up" || (input.phase === "key_down" && !input.decodedText && input.logicalKey === "Unidentified")) return { ...frame };
     if (input.phase === "focus_lost") {
       if (host.params.observeFocusLost === true) focusLostCount.update((count) => count + 1);
@@ -701,7 +789,8 @@ const fakeHost: WorkbenchHost = {
     if (typeof host.params.sourceAfterApply === "object" && host.params.sourceAfterApply !== null) {
       sourceState = host.params.sourceAfterApply as SupplementalSources;
     }
-    const returnedSettings = { ...next, ...settingOverrides("returnedSettings") };
+    const pageSizeFailed = next.pageSize !== actualSettings.pageSize && typeof host.params.saveError === "string";
+    const returnedSettings = { ...(pageSizeFailed ? actualSettings : next), ...settingOverrides("returnedSettings") };
     const effectiveSettings: DesktopSettings = {
       ...returnedSettings,
       englishCandidatesEnabled: sourceState.english.available && returnedSettings.englishCandidatesEnabled,
@@ -717,7 +806,8 @@ const fakeHost: WorkbenchHost = {
     return {
       settings: { ...actualSettings },
       snapshot: { ...frame },
-      persistenceError: typeof host.params.saveError === "string" ? `已生效但未保存：${host.params.saveError}` : "",
+      persistenceError: pageSizeFailed ? `保存失败：${host.params.saveError}`
+        : typeof host.params.saveError === "string" ? `已生效但未保存：${host.params.saveError}` : "",
     };
   },
   reloadConfig: () => {
@@ -772,7 +862,7 @@ if (host.params.firstInstall === true) Object.assign(fakeHost, firstInstallBindi
 // `appRoot` mounts what App.tsx does. The other tests add Workbench later, inside the window NSH opens for a root
 // without a `<Window>`, so they cannot tell whether the app opens a window itself.
 mount(() => host.params.appRoot === true ? (
-  <SettingsWindow host={fakeHost} settings={actualSettings} capture={captureComponent} libraryDialog={dialogComponent} />
+  <SettingsWindow onOpenLocation={openFixtureLocation} host={fakeHost} settings={actualSettings} capture={captureComponent} libraryDialog={dialogComponent} />
 ) : (
   <View>
     <CandidateTextMeasurement />
@@ -780,11 +870,25 @@ mount(() => host.params.appRoot === true ? (
       <Text>dictionary import calls: {dictionaryImportCount()}</Text>
       <Text>dictionary export calls: {dictionaryExportCount()}</Text>
     </If>
+    <If when={host.params.controlVoiceKey === true}>
+      <Button onPress={() => emitVoiceKey("key_down")}><Text>fixture-stale-F8-down</Text></Button>
+      <Button onPress={() => emitVoiceKey("key_up")}><Text>fixture-F8-up</Text></Button>
+    </If>
     <If when={host.params.observeFocusLost === true}><Text>focusLost calls: {focusLostCount()}</Text></If>
     <If when={host.params.observeKeys === true}><Text>processKey calls: {processKeyCount()}</Text></If>
     <If when={host.params.observeKeys === true}><Text>capture session: {observedCaptureSession()} active: {observedCaptureActive() ? "true" : "false"}</Text></If>
     <If when={host.params.observeKeys === true}><Text>capture window: {observedCaptureWindowId()}</Text></If>
-    <If when={ready()}><Workbench host={fakeHost} settings={actualSettings} initialPreviewOpen={host.params.startPreviewClosed !== true} capture={captureComponent} libraryDialog={dialogComponent} /></If>
+    <If when={ready()}><Workbench onOpenLocation={openFixtureLocation} host={fakeHost} settings={actualSettings} initialPreviewOpen={host.params.startPreviewClosed !== true} capture={captureComponent} libraryDialog={dialogComponent} /></If>
   </View>
 ));
-setTimeout(() => ready.set(true), 0);
+setTimeout(() => {
+  // The test runner and Windows can use different fonts. Fit exactly seven words.
+  if (host.params.sevenColumns) {
+    const { contentInsets, tailControlWidth } = candidateMetrics;
+    const width = candidates.slice(0, 7).reduce((sum, item) =>
+      sum + measureCandidateText(item.text) + CANDIDATE_CELL_RESERVED_WIDTH,
+      contentInsets.left + contentInsets.right + tailControlWidth + 6 * HORIZONTAL_CELL_SPACING);
+    actualSettings = { ...actualSettings, candidateHorizontalWidth: Math.ceil(width) };
+  }
+  ready.set(true);
+}, 0);

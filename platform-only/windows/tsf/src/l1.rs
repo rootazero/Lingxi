@@ -30,6 +30,15 @@ impl LocalPinyin {
         Self(engine)
     }
 
+    /// The current frame is read-only evidence for a locally verified L2 result.
+    pub fn proof_engine(&self) -> &Engine {
+        &self.0
+    }
+
+    pub fn clear_frame(&mut self) {
+        self.0.reset();
+    }
+
     pub fn load_auxiliary(&mut self, index: engine::AuxiliaryIndex) {
         self.0.set_auxiliary_index(Some(index));
     }
@@ -126,7 +135,6 @@ impl LocalPinyin {
                 .map(|item| self.0.resolve(&item.text).to_owned());
             state.segment = Some(Segment { pinyin, first });
         }
-        self.0.reset();
         state
     }
 }

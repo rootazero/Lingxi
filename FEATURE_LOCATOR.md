@@ -7,3 +7,7 @@
 [Windows 候选框、Android 键盘和 Linux 设置](docs/reference/FEATURE_LOCATOR.md#原生输入界面) · [操作与验证记录](docs/eval/2026-12-31-native-ui.md)
 
 [中文输入准确性评测与放行结论](docs/eval/2026-12-29-dictionary-accuracy.md) · [macOS 本地解码实验](docs/eval/2026-12-29-dictionary-accuracy.md#macos-本地接入验证) · [系统输入与 AI 补查操作清单](docs/guides/2026-12-25-system-input-method-checklist.md)
+
+## 候选窗口
+
+本地候选数（`page_size`）和 AI 补充候选数（`l2_replacement_slots`）只在候选窗口设置。参见[设置、预览与系统输入入口](docs/reference/FEATURE_LOCATOR.md#候选窗口)、[十页清单](docs/reference/desktop-preferences.md)和[原生验收与未验证项](docs/superpowers/verification/2027-01-01-nsh-desktop-candidate-parity.md)。

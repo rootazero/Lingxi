@@ -90,6 +90,10 @@ impl Inline {
                 .all(|(&unit, &ascii)| unit == u16::from(ascii)))
     }
 
+    pub fn range(&self) -> Result<ITfRange> {
+        unsafe { self.0.GetRange() }
+    }
+
     pub fn is_live(&self) -> bool {
         self.1.get()
     }

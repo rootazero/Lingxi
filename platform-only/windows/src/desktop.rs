@@ -18,14 +18,19 @@ fn dispatch_preferences_location(
     target: &str,
     open: impl FnOnce(&Path, bool) -> Result<(), String>,
 ) -> Result<(), String> {
+    let path = resolve_preferences_location(host, target)?;
+    open(&path, target == "file")
+}
+
+/// Resolve only the current store's targets, without dispatching a shell action.
+pub fn resolve_preferences_location(host: &NativeHost, target: &str) -> Result<PathBuf, String> {
     let path = host.preferences_location(target).map_err(|error| match &error {
         crate::ConfigError::Io(source) if target == "file" && source.kind() == std::io::ErrorKind::NotFound => {
             "配置文件不存在".to_owned()
         }
         _ => error.to_string(),
     })?;
-    let path = std::path::absolute(path).map_err(|error| error.to_string())?;
-    open(&path, target == "file")
+    std::path::absolute(path).map_err(|error| error.to_string())
 }
 
 #[cfg(windows)]

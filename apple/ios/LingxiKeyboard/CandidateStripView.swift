@@ -61,6 +61,12 @@ enum CandidateStripView {
         return items.map { Double(($0.text as NSString).size(withAttributes: [.font: font]).width) }
     }
 
+    static func items(frame: IOSFrame, expanded: Bool, ai: KeyboardAIContext?) -> [IOSCandidatePresentation] {
+        guard ai?.acceptsCandidates != false else { return [] }
+        if !expanded, let ai { return ai.items }
+        return IOSCandidatePresentation.localItems(in: frame)
+    }
+
     /// Hide only presentation pinyin; the session retains the original frame for marked and commit text.
     static func presentationFrame(_ frame: LingxiIOSShared.IOSFrame, showsPinyin: Bool) -> LingxiIOSShared.IOSFrame {
         showsPinyin ? frame : frame.withDisplayPinyin("")

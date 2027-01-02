@@ -8,13 +8,14 @@ const texts = (host.params.texts ?? ["你好", "你号", "尼好", "尼号", "�
 const snapshot = signal<DesktopSnapshot>({
   status: "ready", generation: 1, preedit: [{ text: "nihao", kind: 1 }], displayPinyin: "ni hao", rawInput: "nihao",
   candidates: texts.map(text => ({ text, keySpan: 5, kind: 0, source: 0, flags: 0 })),
-  windowStart: Number(host.params.windowStart ?? 0), highlight: Number(host.params.windowStart ?? 0),
+  livePageSize: host.params.livePageSize as number | undefined,
+  windowStart: Number(host.params.windowStart ?? 0), highlight: Number(host.params.highlight ?? host.params.windowStart ?? 0),
   hasMore: host.params.hasMore !== false, commit: "", error: "",
   ...(typeof host.params.auxiliaryCode === "string" ? { auxiliaryActive: true, auxiliaryCode: host.params.auxiliaryCode } : {}),
 });
 const settings = signal<DesktopSettings>({
   inputScheme: "quanpin", inputModeSwitchKey: "shift", chinesePunctuationMode: "fullwidth", englishPunctuationMode: "halfwidth",
-  smartPunctuationEnabled: true, jianpinEnabled: true, fuzzyMask: 0, pageSize: 8, selectionThreshold: 1,
+  smartPunctuationEnabled: true, jianpinEnabled: true, fuzzyMask: 0, pageSize: Number(host.params.pageSize ?? 8), selectionThreshold: 1,
   learningPaused: true, englishCandidatesEnabled: true, emojiCandidatesEnabled: true,
   candidateOrientation: host.params.vertical === true ? "vertical" : "horizontal",
   candidateHorizontalWidth: Number(host.params.width ?? 398), showPinyinInCandidates: host.params.showPinyin !== false,
@@ -37,6 +38,7 @@ mount(() => <View style={{ padding: 16, flexDirection: "column", gap: 12 }}>
     if (!nativeFixture) host.post("reloadConfig", { fixtureWidth: bounds.size.width });
   }}>
     <If when={ready()}><CandidateView snapshot={snapshot()} settings={settings()} preeditText="ni hao" aiWords={aiWords()}
+      replacementSlots={Number(host.params.replacementSlots ?? 2)}
       markedIndices={host.params.markedIndices as number[] | undefined}
       manualLookup={host.params.manual === true}
       availablePanelWidth={availableWidth()}

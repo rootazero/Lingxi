@@ -496,9 +496,14 @@ fn focused_l2_space_requires_current_token_and_commits_only_once() {
     host.process_verified_l2_key(space.clone(), token, generation);
     assert_eq!(host.consume_commit(), "你妮");
     host.process_verified_l2_key(space, token, generation);
-    host.process_verified_workbench_input(repeat);
+    host.process_verified_workbench_input(repeat.clone());
+    host.process_verified_workbench_input(window_input(InputPhase::KeyUp, "Unidentified", ""));
+    host.process_verified_workbench_input(repeat.clone());
     assert_eq!(host.output_snapshot().text, "你妮");
     assert!(host.consume_commit().is_empty());
+    host.process_verified_workbench_input(window_input(InputPhase::KeyUp, " ", ""));
+    host.process_verified_workbench_input(repeat);
+    assert_eq!(host.consume_commit(), " ");
 }
 
 #[test]

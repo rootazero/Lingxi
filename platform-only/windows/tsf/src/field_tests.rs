@@ -80,3 +80,31 @@ fn stale_secure_disabled_empty_readonly_noncollapsed_and_failed_checks_bypass() 
         assert!(!admits_offline(target));
     }
 }
+
+#[test]
+fn full_composition_must_fit_the_declared_field() {
+    use crate::{
+        edit_session::request_write, edit_session_tests::with_document, field::covers_composition,
+    };
+    use std::{cell::Cell, rc::Rc};
+    with_document(|_, _, context, client| {
+        let ran = Rc::new(Cell::new(false));
+        let result = ran.clone();
+        let edit = context.clone();
+        request_write(&context, client, 0, move |cookie, _| unsafe {
+            let source = edit.GetStart(cookie)?;
+            source.SetText(cookie, 0, &[88, 110, 105, 89])?;
+            let composition = edit.GetStart(cookie)?;
+            let mut moved = 0;
+            composition.ShiftEnd(cookie, 3, &mut moved, std::ptr::null())?;
+            composition.ShiftStart(cookie, 1, &mut moved, std::ptr::null())?;
+            assert!(covers_composition(&edit, cookie, &composition, &(1..3))?);
+            for span in [0..2, 2..4, 1..1, 0..5, -1..3] {
+                assert!(!covers_composition(&edit, cookie, &composition, &span)?);
+            }
+            result.set(true);
+            Ok(())
+        });
+        assert!(ran.get());
+    });
+}

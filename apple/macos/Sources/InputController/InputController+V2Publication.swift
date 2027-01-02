@@ -30,7 +30,7 @@ extension InputController {
     }
 
     func v2GeometryIsCurrent(_ frozen: V2UIGeometry) -> Bool {
-        guard !secureInputProvider(),
+        guard !frozen.expanded, !secureInputProvider(),
               hostContext.sync({ session?.isActive == true && session?.hasComposition == true
                   && currentActivation == frozen.activation
                   && session?.client.map({ ObjectIdentifier($0) }) == frozen.client }),
@@ -39,51 +39,10 @@ extension InputController {
         return MainActor.assumeIsolated { panel.layoutPreferences == frozen.preferences && panel.isExpanded == frozen.expanded }
     }
 
-    /// 面板展开 / 收起后就地刷新冻结几何快照（保留 `revision`）。
-    ///
-    /// 展开只改变宿主侧 `packing`（`.greedy` → `.spanGrid`）与可用行数，不推进 Rust 的
-    /// publication / geometry revision。若不刷新，``v2GeometryIsCurrent`` 会在第一次切换
-    /// 就判定失效，`navigateV2(.reconcile)` 走 `failV2Navigation()` → reset →
-    /// ``trackBRecoverPublicationFailure()`` → `panel.hide(preserveComposition:)`，
-    /// 而 `hide` 会把 `isExpanded` 归零：用户看到的就是「第一次按 `]` / `↓` 只出一行，
-    /// 第二次才展开」。刷新后同一次 reconcile 即以 `expanded: true` 重排到整页。
-    func v2GeometrySyncPanelState() {
-        guard var frozen = v2Geometry else { return }
-        let panel = self.panel
-        let state = MainActor.assumeIsolated { (panel.layoutPreferences, panel.isExpanded) }
-        CandidatePanelDebugTrace.write("[geometry.sync.begin] expanded=\(state.1) frozenExpanded=\(frozen.expanded) navMeasure=\(navigationMeasurement != nil)")
-        // 必须与 ``v2GeometryIsCurrent`` 的取法一致（`hasCorrections: false`）：
-        // 那里整份 `measurement` 做相等比较，`textLeading` 不同就会判成失效。
-        guard let measurement = v2Measurement(hasCorrections: false) else {
-            CandidatePanelDebugTrace.write("[geometry.sync.fail] reason=no-measurement")
-            return
-        }
-        let navigationReady = hostContext.sync { () -> Bool in
-            guard let navigation else { return false }
-            do {
-                try navigation.reconfigureHostPacking(
-                    availableWidth: measurement.availableWidth,
-                    spacing: measurement.spacing,
-                    packing: measurement.packing)
-                return true
-            } catch {
-                return false
-            }
-        }
-        guard navigationReady else { return }
-        guard state.0 != frozen.preferences || state.1 != frozen.expanded
-                || measurement != frozen.measurement else { return }
-        frozen.preferences = state.0
-        frozen.expanded = state.1
-        frozen.measurement = measurement
-        navigationMeasurement = measurement
-        v2Geometry = frozen
-        CandidatePanelDebugTrace.write("[geometry.sync.done] expanded=\(frozen.expanded) packing=\(String(describing: measurement.packing)) navMeasure=true")
-    }
-
     func trackBInitialV2PageCount() -> UInt32? {
         v2Geometry = nil
-        guard !secureInputProvider(),
+        let candidatePanel = panel
+        guard MainActor.assumeIsolated({ !candidatePanel.isExpanded }), !secureInputProvider(),
               let state = hostContext.sync({ () -> (UInt64, ObjectIdentifier, UInt64)? in
                   guard let session, session.isActive, session.hasComposition, let client = session.client else { return nil }
                   return (currentActivation, ObjectIdentifier(client), lastAppliedGeneration)

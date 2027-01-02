@@ -155,6 +155,7 @@ public enum L2PublicationResult: Equatable { case failed, unchanged, displayed }
 /// 输入控制器侧的发布面：几何预构建、同 tuple 帧展示、续写独立区。全部只显示，不写文档。
 @MainActor
 public protocol TrackBPublishing: AnyObject {
+    var candidatesExpanded: Bool { get }
     /// install 前预构建几何；`false` 时不安装（契约 §11.3：几何失败在 install 前退出）。
     func canPublishInstalledOrder(_ prepared: OwnedPreparedOrder) -> Bool
     /// 展示 install 后同 tuple 的真实 Frame；返回实际展示身份，`nil` 表示发布失败。
@@ -188,6 +189,7 @@ public protocol TrackBPublishing: AnyObject {
 }
 
 public extension TrackBPublishing {
+    var candidatesExpanded: Bool { false }
     func publishL2Overlay(_ overlay: AIL2ValidatedOverlay) -> L2PublicationResult { .failed }
     func clearL2Overlay() {}
 }
@@ -261,7 +263,7 @@ public final class TrackBCoordinator {
     var lookupFeedback: ((String?) -> Void)?
 
     var canLookup: Bool {
-        guard let rankWake, host != nil, !cloudSecure, currentL2Config?.aiEnabled == true,
+        guard publisher?.candidatesExpanded != true, let rankWake, host != nil, !cloudSecure, currentL2Config?.aiEnabled == true,
               rankWake.generation == generation, rankWake.input_epoch == inputEpoch,
               rankWake.composition_revision == compositionRevision else { return false }
         if currentL2Config?.mode == .local { return localAIAllowed }
@@ -882,6 +884,14 @@ public final class TrackBCoordinator {
         os_log(.info, log: logger, "[Coordinator] handle: batch.effects.count=%{public}d trusted=%{public}@",
                batch.effects.count, String(describing: trusted))
         for effect in batch.effects {
+            // 展开冻结候选请求；取消、隐私清除及非候选功能仍按原路径处理。
+            if publisher?.candidatesExpanded == true {
+                switch effect {
+                case .rankWake, .rankRequest, .rankPrepared, .rankRequestV2, .rankPreparedV2, .l2Request:
+                    continue
+                default: break
+                }
+            }
             os_log(.info, log: logger, "[Coordinator] effect case: %{public}@",
                    Mirror(reflecting: effect).children.first?.label ?? String(describing: effect))
             switch effect {

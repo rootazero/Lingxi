@@ -27,11 +27,16 @@ pub struct AiStateObject {
     pub availability: String,
     pub cloud_target: String,
     pub l2_status: String,
+    pub lookup_available: bool,
     pub lookup_request: String,
     pub lookup_outcome: String,
     pub l3_status: String,
     pub rewrite_status: String,
     pub marked_indices: Vec<u32>,
+    pub promoted: bool,
+    pub promotion_index: Option<u32>,
+    pub promotion_token: Option<String>,
+    pub added_first: bool,
     pub words: Vec<AiWordObject>,
     pub preview: Option<RewritePreviewObject>,
 }
@@ -156,7 +161,7 @@ impl AiBridge {
                     .zip(o.token_ids)
                     .map(|(c, t)| AiWordObject {
                         text: c.text.clone(),
-                        token: t.to_string(),
+                        token: view_token(host, t),
                         generation: o.frame_generation,
                     })
                     .collect()
@@ -166,11 +171,16 @@ impl AiBridge {
             availability: availability.into(),
             cloud_target: cloud_completion_endpoint(&p.cloud_endpoint).unwrap_or_default(),
             l2_status: self.l2_status.clone(),
+            lookup_available: host.manual_l2_available(),
             lookup_request: self.lookup.as_ref().map(Lookup::key).unwrap_or_default(),
             lookup_outcome: self.lookup.as_ref().map_or("", |l| l.outcome).into(),
             l3_status: self.l3_status.clone(),
             rewrite_status: self.rewrite_status.clone(),
             marked_indices: host.l2_marked_indices(),
+            promoted: host.promoted_candidate_token().is_some(),
+            promotion_index: host.promoted_candidate_index(),
+            promotion_token: host.promoted_candidate_token(),
+            added_first: host.l2_added_first(),
             words,
             preview: self.preview.as_ref().map(|p| RewritePreviewObject {
                 original: p.expected_text.clone(),
@@ -181,6 +191,20 @@ impl AiBridge {
         }
     }
 }
+pub fn set_candidate_slots(host: &mut NativeHost, slots: u32) -> AiSettingsResultObject {
+    let Ok(slots @ 1..=2) = u8::try_from(slots) else {
+        return super::ai_settings_failure(host, "AI 补充候选数只能为 1 或 2");
+    };
+    match host.set_candidate_slots(slots) {
+        Ok(error) => AiSettingsResultObject {
+            preferences: host.ai_preferences().into(),
+            saved: true,
+            error: error.unwrap_or_default(),
+        },
+        Err(error) => super::ai_settings_failure(host, &error),
+    }
+}
+
 fn update_from(v: AiPreferencesView) -> AiSettingsUpdate {
     AiSettingsUpdate {
         master_enabled: v.master_enabled,
@@ -262,16 +286,30 @@ fn admission(host: &NativeHost, scope: &str) -> AdmissionRequest {
         deadline: Instant::now() + Duration::from_millis(8300),
     }
 }
+fn view_token(host: &NativeHost, id: u64) -> String {
+    format!("{}:{}:{id}", host.engine_epoch(), host.candidate_view_epoch())
+}
+
+pub fn current_token(host: &NativeHost, token: &str) -> Option<u64> {
+    let prefix = format!("{}:{}:", host.engine_epoch(), host.candidate_view_epoch());
+    token.strip_prefix(&prefix)?.parse().ok()
+}
+
 fn disposed() -> AiStateObject {
     AiStateObject {
         availability: "已关闭".into(),
         cloud_target: String::new(),
         l2_status: String::new(),
+        lookup_available: false,
         lookup_request: String::new(),
         lookup_outcome: String::new(),
         l3_status: String::new(),
         rewrite_status: String::new(),
         marked_indices: Vec::new(),
+        promoted: false,
+        promotion_index: None,
+        promotion_token: None,
+        added_first: false,
         words: Vec::new(),
         preview: None,
     }
@@ -591,6 +629,21 @@ pub fn confirm(s: &mut DesktopHost, field: &str, request: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn press_expand_collapse_release_never_resolves_the_retired_token() {
+        let mut host = NativeHost::failed(Default::default(), None, "unavailable", String::new());
+        let generation = host.snapshot().generation;
+        let pressed = view_token(&host, 42);
+        assert_eq!(current_token(&host, &pressed), Some(42));
+        host.set_candidates_expanded(generation, true);
+        assert_eq!(current_token(&host, &pressed), None);
+        host.set_candidates_expanded(generation, false);
+        assert_eq!(current_token(&host, &pressed), None);
+        assert_eq!(current_token(&host, &view_token(&host, 42)), Some(42));
+        assert_eq!(current_token(&host, "42"), None);
+        assert!(host.output_snapshot().text.is_empty());
+    }
 
     #[test]
     fn lookup_completion_belongs_to_the_engine_that_issued_the_request() {

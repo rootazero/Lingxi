@@ -30,6 +30,7 @@ struct Normalizer {
     high_surrogate: Option<u16>,
     command_char: Option<u16>,
     lookup_held: bool,
+    lookup_disabled: bool,
 }
 
 impl Normalizer {
@@ -52,12 +53,18 @@ impl Normalizer {
             if slash && repeat && self.lookup_held {
                 return (true, Vec::new());
             }
-            let lookup = slash && !repeat && modifiers.ctrl
+            let lookup = !self.lookup_disabled && slash && !repeat && modifiers.ctrl
                 && !modifiers.shift && !modifiers.alt && !modifiers.meta;
             if slash && !repeat {
                 self.lookup_held = message == 0x100 && lookup;
             }
+            // WM_CHAR owns text on press. On release there is no WM_CHAR, so
+            // identify the corresponding choice without dispatching a second press.
+            const DIGITS: [&str; 10] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
             let logical = match key {
+                0x30..=0x39 if !down => DIGITS[key - 0x30],
+                0x60..=0x69 if !down => DIGITS[key - 0x60],
+                0x20 if !down => " ",
                 _ if lookup => "Slash",
                 0x10 => {
                     if (bits >> 16) & 0xff == 0x36 {
@@ -539,6 +546,13 @@ mod native {
     }
 }
 
+pub(crate) fn set_lookup_available(available: bool) {
+    #[cfg(target_os = "windows")]
+    native::set_lookup_available(available);
+    #[cfg(not(target_os = "windows"))]
+    let _ = available;
+}
+
 pub(crate) fn verified_workbench_target(event: Option<&WindowInputObject>) -> bool {
     #[cfg(target_os = "windows")]
     { native::verified_capture(event) }
@@ -665,6 +679,13 @@ mod native {
     // The NSH bridge executes on the engine thread, not the UI thread which owns
     // CAPTURES. Publish only the HWND verified at install and a weak lifetime.
     static PROVEN_CAPTURE: Mutex<Option<(usize, std::sync::Weak<Inbox>)>> = Mutex::new(None);
+
+    pub(super) fn set_lookup_available(available: bool) {
+        let proof = PROVEN_CAPTURE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if let Some(inbox) = proof.and_then(|(_, inbox)| inbox.upgrade()) {
+            inbox.lock().normalizer.lookup_disabled = !available;
+        }
+    }
 
     pub(super) fn verified_capture(event: Option<&WindowInputObject>) -> bool {
         let proof = PROVEN_CAPTURE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();

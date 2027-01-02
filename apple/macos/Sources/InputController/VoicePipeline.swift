@@ -356,8 +356,9 @@ public final class VoicePipeline: NSObject {
     }
 
     private func refreshRefinementRoute(loadPolicy: Bool = true) {
+        let routeStore = routeSettingsStore ?? L2SettingsStore()
         if loadPolicy, refinementRouter != nil {
-            let settings = (routeSettingsStore ?? L2SettingsStore()).load()
+            let settings = routeStore.load()
             routeProvider = settings.provider
             routeAIEnabled = settings.aiMasterEnabled && (settings.provider == .local || settings.l2Enabled)
             routeConfigurationRevision = max(routeConfigurationRevision &+ 1, settings.behaviorRevision)
@@ -403,7 +404,11 @@ public final class VoicePipeline: NSObject {
                 cloudEndpoint: endpoint,
                 cloudModel: model,
                 voiceConsent: saved?.voiceCloudConsent,
-                savedGate: { [weak self] in
+                savedGate: { [weak self, routeProvider] in
+                    if routeProvider == .local {
+                        guard let current = routeStore.savedConfiguration() else { return false }
+                        return current.aiEnabled && current.provider == .local
+                    }
                     guard let self, let store, let saved,
                           !store.cloudSuspended,
                           let voice = try? self.settingsStore.load(), voice.enabled,

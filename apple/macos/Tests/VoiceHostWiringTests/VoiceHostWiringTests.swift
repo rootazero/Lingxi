@@ -45,7 +45,8 @@ final class WiringCapture: AudioCapturing, @unchecked Sendable {
 final class WiringEnvironment: VoiceEnvironment, VoiceTakeLifecycle {
     private(set) var admissionCount = 0
     private(set) var discardCount = 0
-    private let target = VoiceTargetToken()
+    private let target: VoiceTargetToken
+    init(target: VoiceTargetToken = VoiceTargetToken()) { self.target = target }
     var beforeTargetRead: (() -> Void)?
 
     func requestPermissions() async -> VoicePermissionStatus { .authorized }
@@ -877,13 +878,70 @@ private final class WiringASRClock: VoiceClock, Sendable {
 private actor WiringTierRefiner: VoiceRefining {
     let timeout: Duration = .seconds(1)
     private(set) var calls = 0
+    private let duringRefinement: @MainActor @Sendable () throws -> Void
+    init(duringRefinement: @escaping @MainActor @Sendable () throws -> Void = {}) {
+        self.duringRefinement = duringRefinement
+    }
     func refine(text: String, locale: Locale, requestID: UUID) async throws -> String {
         calls += 1
+        try await duringRefinement()
         return text + "。"
     }
 }
 
 extension VoiceHostWiringTests {
+    @Test(arguments: [VoiceRecognitionMode.system, .localModel])
+    func disablingAIDuringCaptureSkipsLocalRefinement(_ mode: VoiceRecognitionMode) async throws {
+        try await checkMasterSwitch(mode, disableDuringRefinement: false)
+    }
+
+    @Test(arguments: [VoiceRecognitionMode.system, .localModel])
+    func disablingAIDuringLocalRefinementPublishesRaw(_ mode: VoiceRecognitionMode) async throws {
+        try await checkMasterSwitch(mode, disableDuringRefinement: true)
+    }
+
+    private func checkMasterSwitch(_ mode: VoiceRecognitionMode, disableDuringRefinement: Bool) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"))
+        var saved = LingxiConfiguration.default
+        saved.aiEnabled = true
+        saved.l2Enabled = false
+        saved.provider = .local
+        try store.save(saved)
+        let editor = L2SettingsStore(configStore: store)
+        let disable: @MainActor @Sendable () throws -> Void = {
+            var next = editor.load()
+            next.aiMasterEnabled = false
+            try InputController.saveCloudChange(store: store) { try editor.save(next) }
+        }
+        let refiner = WiringTierRefiner { if disableDuringRefinement { try disable() } }
+        let router = VoiceRefinementRouter(local: refiner, cloudTransport: FakeCloudTransport())
+        let adapter = VoicePipelineTargetAdapter(secureInputProvider: { false })
+        adapter.activate(client: WiringTextInput())
+        let environment = WiringEnvironment(target: try #require(adapter.currentTarget()))
+        let output = WiringOutput()
+        let settings = VoiceSettings(selectedLocaleIdentifier: "zh-CN", refinementEnabled: true,
+            recognitionMode: mode, localModelRefinementEnabled: true, localModelDirectory: directory)
+        let voice = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice.json"))
+        try voice.save(settings)
+        let host = VoiceHost(bridge: try RustVoiceBridge(), capture: WiringCapture(),
+            providerFactory: { _ in WiringProvider(finalOnStop: "测试原文") }, environment: environment,
+            output: output, clock: WiringReplayClock(), refiner: router, settings: settings)
+        let pipeline = VoicePipeline(host: host, settingsStore: voice, targetAdapter: adapter,
+            refinementRouter: router, cloudSettingsStore: CloudAISettingsStore(configStore: store),
+            routeSettingsStore: L2SettingsStore(configStore: store), overlayPresentation: .headless)
+        defer { pipeline.cancel() }
+        pipeline.start()
+        try await waitForWiring { host.state == .capturing(preview: "") }
+        if !disableDuringRefinement { try disable() }
+        pipeline.stop()
+        try await waitForWiring { host.currentTake == nil }
+        #expect(try store.load().aiEnabled == false)
+        #expect(await refiner.calls == (disableDuringRefinement ? 1 : 0))
+        #expect(output.texts == ["测试原文"])
+    }
+
     @Test func systemAndLocalModelUseOnlyTheirOwnRefinementPreference() async throws {
         for mode in [VoiceRecognitionMode.system, .localModel] {
             for enabled in [false, true] {

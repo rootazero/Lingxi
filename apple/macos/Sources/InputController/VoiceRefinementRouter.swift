@@ -64,7 +64,7 @@ public struct VoiceRefinementRouteState: Sendable {
         cloudEndpoint: String = CloudAIConfiguration.defaultEndpoint,
         cloudModel: String = CloudAIConfiguration.defaultModel,
         voiceConsent: VoiceCloudConsent? = nil,
-        savedGate: @escaping @MainActor @Sendable () -> Bool = { false }
+        savedGate: (@MainActor @Sendable () -> Bool)? = nil
     ) {
         self.recognitionMode = recognitionMode
         self.voiceEnabled = voiceEnabled
@@ -77,7 +77,7 @@ public struct VoiceRefinementRouteState: Sendable {
         self.cloudEndpoint = cloudEndpoint
         self.cloudModel = cloudModel
         self.voiceConsent = voiceConsent
-        self.savedGate = savedGate
+        self.savedGate = savedGate ?? { provider == .local }
     }
 
 }
@@ -208,7 +208,7 @@ public final class VoiceRefinementRouter: VoiceRefining, VoiceRefinementLifecycl
 
     public func canUseResult(requestID: UUID) -> Bool {
         guard activeRequest?.requestID == requestID else { return false }
-        return state.provider == .local || isCloudRequestValid(requestID: requestID, snapshot: state)
+        return state.provider == .local ? isRouteEnabled(state) : isCloudRequestValid(requestID: requestID, snapshot: state)
     }
 
     public func cancel(requestID: UUID) {
@@ -235,7 +235,7 @@ public final class VoiceRefinementRouter: VoiceRefining, VoiceRefinementLifecycl
         }
         if snapshot.provider == .local {
             let result = try await local.refine(text: text, locale: locale, requestID: requestID)
-            guard isActive(activeRequest) else { throw VoiceRefinementError.requestInvalidated }
+            try validateGate(snapshot: snapshot, activeRequest: activeRequest)
             return try VoiceRefinementPolicy.validated(result, raw: text, locale: locale)
         }
         return try await refineCloud(text: text, locale: locale, requestID: requestID, snapshot: snapshot)
@@ -396,6 +396,7 @@ public final class VoiceRefinementRouter: VoiceRefining, VoiceRefinementLifecycl
     private func isRouteEnabled(_ state: VoiceRefinementRouteState) -> Bool {
         state.recognitionMode != .cloud && state.voiceEnabled && state.refinementEnabled
             && state.aiEnabled && !state.secureInputEnabled
-            && (state.provider == .local || (state.voiceConsent?.authorizes(state.cloudEndpoint) == true && state.savedGate()))
+            && (state.provider == .local || state.voiceConsent?.authorizes(state.cloudEndpoint) == true)
+            && state.savedGate()
     }
 }

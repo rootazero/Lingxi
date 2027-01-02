@@ -1940,6 +1940,28 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         } catch { voiceRouteLabel.stringValue = cloudPauseReason ?? "未能保存语音精修授权，请重试。" }
     }
 
+    func saveVoiceASR(confirmed: VoiceASRConfiguration?, endpoint: String, model: String, key: CloudKeyUpdate) throws {
+        try persistVoiceASR(confirmed: confirmed) {
+            try $0.updateVoiceASR(endpoint: endpoint, model: model, key: key)
+        }
+    }
+
+    func saveVoiceASRConsent(confirmed: VoiceASRConfiguration, granted: Bool) throws {
+        try persistVoiceASR(confirmed: confirmed) { try $0.voiceASR?.setConsent(granted: granted) }
+    }
+
+    private func persistVoiceASR(confirmed: VoiceASRConfiguration?,
+                                 update: (inout LingxiConfiguration) throws -> Void) throws {
+        let store = activeController()?.configStore ?? configStore
+        try InputController.saveCloudChange(store: store) {
+            var current = try store.load()
+            guard current.voiceASR == confirmed else { throw VoiceASRAdmission.Failure.unavailable }
+            try update(&current)
+            try store.save(current)
+            guard try store.loadIfPresent()?.voiceASR == current.voiceASR else { throw VoiceASRAdmission.Failure.unavailable }
+        }
+    }
+
     private func reloadVoiceModels() {
         voiceRefreshTask?.cancel()
         voiceRefreshTask = Task { [weak self] in await self?.refreshVoiceModels() }
@@ -2798,6 +2820,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             let address = try CloudEndpoint(endpoint)
             func state(_ enabled: Bool) -> String { enabled ? "开" : "关" }
             func grant(_ valid: Bool) -> String { valid ? "已授权" : "未授权" }
+            let audio = saved.voiceASR
+            let audioTarget = audio?.validatedTarget ?? (audio == nil ? "未设置" : "地址无效")
             guard confirm("""
             目的地址：\(address.consentTarget)
             模型：\(saved.cloudModel)　密钥：\((saved.cloudApiKey ?? "").isEmpty ? "未设置" : "已设置")
@@ -2806,6 +2830,9 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             L3：\(state(saved.l3AutoSentenceCorrection))，\(grant(saved.l3AutoConsentIsValid))
             翻译：随 AI 总开关（\(state(saved.aiEnabled))），\(grant(TranslationSettingsController.isApproved(saved)))
             语音：\(state(voice.enabled))，精修：\(state(voice.refinementEnabled))，\(grant(saved.voiceCloudConsent?.authorizes(endpoint) == true))
+            录音目的地址：\(audioTarget)
+            录音模型：\(audio?.model ?? "未设置")　密钥：\((audio?.apiKey ?? "").isEmpty ? "未设置" : "已设置")
+            录音授权：\(grant(audio?.isAuthorized == true))　字段：\(VoiceASRConfiguration.Consent.requiredFieldScope)
             """) else { return }
             if try store.load() == saved && voiceSettingsStore.load() == voice {
                 InputController.refreshCloudMirrors(store: store, saved: saved)

@@ -53,6 +53,177 @@ struct VoiceCloudConsentTests {
         return try await router.refine(text: "Hello", locale: Locale(identifier: "en-US"), requestID: id)
     }
 
+    private let audioURL = "https://audio.example/v1/audio/transcriptions?team=a"
+
+    private func cloudPipeline(_ store: LingxiConfigurationStore) throws -> VoicePipeline {
+        let voice = pipeline(store, FakeCloudTransport(startError: CloudRewriteStartFailure.gateClosed))
+        var settings = voice.host.settings
+        settings.recognitionMode = .cloud
+        try voice.settingsStore.save(settings)
+        voice.start()
+        return voice
+    }
+
+    private func authorizeAudio(_ store: LingxiConfigurationStore) throws {
+        var config = try store.load()
+        try config.updateVoiceASR(endpoint: audioURL, model: "asr", key: .set("audio-fixture"))
+        try config.voiceASR?.setConsent(granted: true)
+        try store.save(config)
+    }
+
+    @Test func textConsentNeverAuthorizesAudio() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try configuredStore()
+        var config = try store.load()
+        config.voiceCloudConsent = .init(origin: "https://voice.example", target: destination, policyRevision: 1, granted: true)
+        try config.updateVoiceASR(endpoint: audioURL, model: "asr", key: .set("audio-fixture"))
+        try store.save(config)
+        let voice = try cloudPipeline(store)
+        defer { voice.cancel() }
+        let take = try #require(voice.host.currentTake)
+        var sendCount = 0
+        if (try? voice.asrAdmission?.validate(take: take, revision: voice.host.configurationRevision)) != nil { sendCount += 1 }
+        #expect(sendCount == 0)
+        try config.updateVoiceASR(endpoint: audioURL, model: "asr", key: .clear)
+        try config.voiceASR?.setConsent(granted: true)
+        try store.save(config)
+        voice.cancel()
+        voice.start()
+        #expect(voice.asrAdmission == nil)
+    }
+
+    @Test(arguments: ["revoke", "query", "model", "key"])
+    func revokeFromSecondController(_ change: String) throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try configuredStore()
+        try authorizeAudio(store)
+        let voice = try cloudPipeline(store)
+        defer { voice.cancel() }
+        let admission = try #require(voice.asrAdmission)
+        let take = try #require(voice.host.currentTake)
+        let revision = voice.host.configurationRevision
+        let audio = try admission.validate(take: take, revision: revision)
+        #expect(audio.keyTarget == audioURL)
+        let editor = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { nil },
+                                                 voiceSettingsStore: voice.settingsStore)
+        if change == "revoke" {
+            try editor.saveVoiceASRConsent(confirmed: audio, granted: false)
+        } else {
+            try editor.saveVoiceASR(confirmed: audio, endpoint: change == "query" ? audioURL + "2" : audioURL,
+                                    model: change == "model" ? "other" : "asr", key: change == "key" ? .set("other") : .keep)
+        }
+        #expect(voice.host.currentTake == nil)
+        let saved = try store.load()
+        if change == "query" {
+            #expect(saved.voiceASR?.apiKey == nil)
+            #expect(saved.voiceASR?.consent == nil)
+        } else if change == "revoke" {
+            #expect(saved.voiceASR?.isAuthorized == false)
+        } else {
+            #expect(saved.voiceASR?.isAuthorized == true)
+        }
+        var sendCount = 0
+        if (try? admission.validate(take: take, revision: revision)) != nil { sendCount += 1 }
+        #expect(sendCount == 0)
+    }
+
+    @Test(arguments: ["local", "master", "privacy", "blockedApp", "read", "voiceRead", "mode",
+                      "unknownTarget", "focus", "model", "key", "revision", "take"])
+    func audioRechecksBothFilesAndTarget(_ change: String) throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try configuredStore()
+        try authorizeAudio(store)
+        var saved = try store.load()
+        saved.l2Enabled = false
+        saved.cloudApiKey = nil
+        try store.save(saved)
+        let voice = try cloudPipeline(store)
+        defer { voice.cancel() }
+        let admission = try #require(voice.asrAdmission)
+        var take = try #require(voice.host.currentTake)
+        var revision = voice.host.configurationRevision
+        _ = try admission.validate(take: take, revision: revision)
+        switch change {
+        case "local": saved.provider = .local
+        case "master": saved.aiEnabled = false
+        case "privacy": saved.privacyMode = true
+        case "blockedApp": saved.aiDisabledBundleIDs = ["com.lingxi.inputmethod.test"]
+        case "read": try Data("{".utf8).write(to: directory.appendingPathComponent("config.json"))
+        case "voiceRead": try Data("{".utf8).write(to: directory.appendingPathComponent("voice.json"))
+        case "mode":
+            var settings = voice.host.settings
+            settings.recognitionMode = .system
+            try voice.settingsStore.save(settings)
+        case "unknownTarget": voice.targetAdapter.deactivate()
+        case "focus": voice.targetAdapter.activate(client: WiringTextInput())
+        case "model": try saved.updateVoiceASR(endpoint: audioURL, model: "changed", key: .keep)
+        case "key": try saved.updateVoiceASR(endpoint: audioURL, model: "asr", key: .set("changed"))
+        case "revision": revision &+= 1
+        default: take = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+        }
+        if change != "read" { try store.save(saved) }
+        #expect(throws: (any Error).self) { _ = try admission.validate(take: take, revision: revision) }
+    }
+
+    @Test func staleAudioConfirmationCannotRestoreAnOldTarget() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try configuredStore()
+        let editor = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { nil },
+                                                 voiceSettingsStore: VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice.json")))
+        try editor.saveVoiceASR(confirmed: nil, endpoint: audioURL, model: "asr", key: .set("audio-fixture"))
+        let first = try #require(try store.load().voiceASR)
+        try editor.saveVoiceASR(confirmed: first, endpoint: audioURL + "2", model: "asr", key: .keep)
+        #expect(throws: (any Error).self) { try editor.saveVoiceASRConsent(confirmed: first, granted: true) }
+        let saved = try store.load()
+        #expect(saved.voiceASR?.endpoint == audioURL + "2")
+        #expect(saved.voiceASR?.apiKey == nil)
+        #expect(saved.voiceASR?.consent == nil)
+    }
+
+    @Test func failedSaveStaysSuspended() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let initial = try configuredStore()
+        try authorizeAudio(initial)
+        let store = LingxiConfigurationStore(fileURL: directory.appendingPathComponent("config.json"), beforeWrite: { saved in
+            if saved.voiceASR?.isAuthorized == false { throw CocoaError(.fileWriteNoPermission) }
+        })
+        let voice = try cloudPipeline(store)
+        defer { voice.cancel() }
+        let audio = try #require(try store.load().voiceASR)
+        let editor = PreferencesWindowController(configStore: store, presentsWindows: false, activeController: { nil },
+                                                 voiceSettingsStore: voice.settingsStore)
+        #expect(throws: (any Error).self) { try editor.saveVoiceASRConsent(confirmed: audio, granted: false) }
+        #expect(store.cloudSuspended)
+        #expect(voice.host.currentTake == nil)
+        try editor.saveVoiceASR(confirmed: audio, endpoint: audioURL, model: "retry", key: .keep)
+        #expect(store.cloudSuspended)
+        voice.start()
+        #expect(voice.asrAdmission == nil)
+        editor.confirmCloudRecovery { message in
+            #expect(message.contains(audioURL))
+            #expect(message.contains("录音授权：已授权"))
+            #expect(!message.contains("fixture"))
+            var current = try! store.load()
+            try! current.updateVoiceASR(endpoint: audioURL, model: "changed", key: .keep)
+            try! store.save(current)
+            return true
+        }
+        #expect(store.cloudSuspended)
+        editor.confirmCloudRecovery { _ in
+            var settings = voice.host.settings
+            settings.enabled = false
+            try! voice.settingsStore.save(settings)
+            return true
+        }
+        #expect(store.cloudSuspended)
+        try voice.settingsStore.save(voice.host.settings)
+        editor.confirmCloudRecovery { $0.contains("changed") }
+        #expect(!store.cloudSuspended)
+        voice.cancel()
+        voice.start()
+        #expect(voice.asrAdmission != nil)
+    }
+
     @Test func missingConsentPublishesOriginalOnceWithoutCloudTimeout() async throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try configuredStore()

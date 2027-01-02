@@ -18,6 +18,9 @@ public final class VoicePipeline: NSObject {
     static func suspendCloud(store: LingxiConfigurationStore) {
         for pipeline in pipelines.allObjects where pipeline.cloudSettingsStore?.configStore === store {
             pipeline.refinementRouter?.suspendCloud()
+            if pipeline.host.settings.recognitionMode == .cloud, pipeline.host.currentTake != nil {
+                pipeline.host.cancel()
+            }
         }
     }
 
@@ -29,6 +32,7 @@ public final class VoicePipeline: NSObject {
     public let settingsStore: VoiceSettingsStore
     public let targetAdapter: VoicePipelineTargetAdapter
     public private(set) var refinementRouter: VoiceRefinementRouter?
+    private(set) var asrAdmission: VoiceASRAdmission?
     private let modelController: SpeechModelController?
     private let cloudSettingsStore: CloudAISettingsStore?
     private let routeSettingsStore: L2SettingsStore?
@@ -84,7 +88,17 @@ public final class VoicePipeline: NSObject {
             Self.startupLog.notice("monitor \(String(describing: ObjectIdentifier(self)), privacy: .public) status=\(String(describing: status), privacy: .public)")
             self.onHotkeyStatusChange?(status)
         }
-        _ = host.addStateObserver { [weak self] state in self?.updateHotkeyTakeState(for: state) }
+        _ = host.addStateObserver { [weak self] state in
+            guard let self else { return }
+            if case .preparing = state {
+                self.asrAdmission = self.cloudSettingsStore.flatMap {
+                    VoiceASRAdmission(pipeline: self, store: $0.configStore)
+                }
+            } else if self.host.currentTake == nil {
+                self.asrAdmission = nil
+            }
+            self.updateHotkeyTakeState(for: state)
+        }
         refreshRefinementRoute(loadPolicy: false)
     }
 
@@ -458,6 +472,7 @@ public final class VoicePipelineTargetAdapter: NSObject, IMKVoiceTargetSource, I
         token = nil
     }
 
+    var currentBundleID: String? { client?.bundleIdentifier() }
     public func currentTarget() -> VoiceTargetToken? { token }
     public func isSecureInputEnabled() -> Bool { secureInputProvider() }
 

@@ -43,6 +43,74 @@ final class CloudAISettingsStoreTests: XCTestCase {
         try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: configURL)) as? [String: Any])
     }
 
+    func testAudioTargetIncludesQueryAndKeepsTextSettingsIndependent() throws {
+        var saved = try configStore.load()
+        XCTAssertNil(saved.voiceASR)
+        try saved.updateCloud(endpoint: "https://text.example", model: "text", key: .set("chat-fixture"))
+        saved.voiceCloudConsent = .init(origin: "https://text.example", target: "https://text.example/v1/chat/completions",
+                                        policyRevision: 1, granted: true)
+        let textConsent = saved.voiceCloudConsent
+        let url = "https://audio.example/v1/audio/transcriptions/?team=a%2Fb"
+        try saved.updateVoiceASR(endpoint: "HTTPS://AUDIO.example:443/v1/audio/transcriptions/?team=a%2Fb",
+                                 model: "asr", key: .set("audio-fixture"))
+        XCTAssertNil(saved.voiceASR?.consent)
+        try saved.voiceASR?.setConsent(granted: true)
+        try configStore.save(saved)
+        saved = try configStore.load()
+        XCTAssertEqual(saved.voiceASR?.keyTarget, url)
+        XCTAssertEqual(saved.voiceASR?.consent?.target, url)
+        XCTAssertEqual(saved.voiceASR?.consent?.origin, "https://audio.example")
+        XCTAssertEqual(saved.voiceASR?.consent?.policyRevision, 1)
+        XCTAssertEqual(saved.voiceASR?.consent?.fieldScope, "audio.wav,model,language")
+        XCTAssertEqual(saved.voiceASR?.isAuthorized, true)
+        XCTAssertEqual(saved.provider, .local)
+        XCTAssertFalse(saved.aiEnabled)
+        try saved.updateVoiceASR(endpoint: url + "2", model: "asr", key: .keep)
+        try configStore.save(saved)
+        saved = try configStore.load()
+        XCTAssertNil(saved.voiceASR?.apiKey)
+        XCTAssertNil(saved.voiceASR?.keyTarget)
+        XCTAssertNil(saved.voiceASR?.consent)
+        XCTAssertTrue(saved.cloudApiKey == "chat-fixture")
+        XCTAssertEqual(saved.voiceCloudConsent, textConsent)
+    }
+
+    func testAudioRejectsUnboundKeysAndUnrecognizedConsentOnDisk() throws {
+        var config = LingxiConfiguration.default
+        try config.updateVoiceASR(endpoint: "https://audio.example/asr?x=1", model: "asr", key: .set("audio-fixture"))
+        try config.voiceASR?.setConsent(granted: true)
+        try configStore.save(config)
+        let original = try rawConfigObject()
+        for field in ["keyTarget", "origin", "target", "policyRevision", "granted", "fieldScope", "consent", "apiKey", "model"] {
+            var object = original
+            var audio = try XCTUnwrap(object["voiceASR"] as? [String: Any])
+            var consent = try XCTUnwrap(audio["consent"] as? [String: Any])
+            switch field {
+            case "keyTarget": audio[field] = nil
+            case "apiKey", "model": audio[field] = "  "
+            case "origin", "target": consent[field] = "https://other.example"
+            case "policyRevision": consent[field] = 2
+            case "granted": consent[field] = false
+            case "fieldScope": consent[field] = VoiceCloudConsent.requiredFieldScope
+            default: consent.removeAll()
+            }
+            audio["consent"] = consent
+            object["voiceASR"] = audio
+            try JSONSerialization.data(withJSONObject: object).write(to: configURL)
+            let saved = try configStore.load()
+            XCTAssertFalse(saved.voiceASR?.canTranscribe == true, field)
+            XCTAssertEqual(saved.cloudModel, config.cloudModel)
+        }
+    }
+
+    func testAudioEndpointRequiresSharedAddressPolicyAndHTTPS() throws {
+        var saved = LingxiConfiguration.default
+        for url in ["", "http://127.0.0.1/v1", "https://user@audio.example/v1", "https://audio.example/%2e%2e/v1",
+                    "https://audio.example/v1?%74oken=x", "https://audio.example/v1#fragment", "https://localhost/v1"] {
+            XCTAssertThrowsError(try saved.updateVoiceASR(endpoint: url, model: "asr", key: .keep))
+        }
+    }
+
     // MARK: - 默认值 / 往返
 
     func testLoadReturnsDefaultsWhenNothingStored() {

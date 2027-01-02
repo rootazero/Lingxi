@@ -29,6 +29,15 @@ public final class AudioFormatConverter: AudioConverting, @unchecked Sendable {
         )!)
     }
 
+    func pcm16Buffer(_ samples: ArraySlice<Int16>) throws -> AVAudioPCMBuffer {
+        guard !samples.isEmpty, let frames = AVAudioFrameCount(exactly: samples.count),
+              let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: frames),
+              let channel = output.int16ChannelData?[0] else { throw AudioConversionError.conversionFailed }
+        output.frameLength = frames
+        _ = UnsafeMutableBufferPointer(start: channel, count: samples.count).update(from: samples)
+        return output
+    }
+
     func pcm16Data(_ buffer: AVAudioPCMBuffer) throws -> Data {
         let output = try convert(buffer)
         guard let samples = output.int16ChannelData, output.frameLength > 0 else {

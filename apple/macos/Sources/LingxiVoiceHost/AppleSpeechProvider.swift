@@ -40,6 +40,7 @@ public actor AppleSpeechProvider: SpeechProvider {
 
     private let backend: any SpeechRecognitionBackend
     private let modelController: SpeechModelController
+    private let privacyRouter: AppleTranscriberRouter?
     private let audioCapture: (any AudioCapturing)?
     private var activeTake: ActiveTake?
     private var startingTake: StartingTake?
@@ -61,6 +62,23 @@ public actor AppleSpeechProvider: SpeechProvider {
         self.backend = backend
         self.modelController = modelController
         self.audioCapture = audioCapture
+        privacyRouter = nil
+    }
+
+    /// Preflight may only use an already installed module. Its stream carries failures only.
+    init(privacyRouter: AppleTranscriberRouter, backend: any SpeechRecognitionBackend) {
+        self.privacyRouter = privacyRouter
+        self.backend = backend
+        modelController = SpeechModelController()
+        audioCapture = nil
+    }
+
+    private func canonicalLocale(for locale: Locale) async -> Locale? {
+        if let privacyRouter {
+            guard let route = await privacyRouter.route(for: locale), route.isInstalled else { return nil }
+            return route.locale
+        }
+        return await modelController.canonicalLocale(for: locale)
     }
 
     public var isActive: Bool {
@@ -77,11 +95,11 @@ public actor AppleSpeechProvider: SpeechProvider {
     public func prepare(locale: Locale) async throws -> SpeechModelStatus {
         prepareGeneration &+= 1
         let generation = prepareGeneration
-        guard let canonical = await modelController.canonicalLocale(for: locale) else {
+        guard let canonical = await canonicalLocale(for: locale) else {
             guard prepareGeneration == generation else { throw SpeechFailure.cancelled }
             return .unavailable(reason: "unsupported locale")
         }
-        let modelStatus = try await modelController.prepare(locale: canonical)
+        let modelStatus = privacyRouter == nil ? try await modelController.prepare(locale: canonical) : .ready
         guard prepareGeneration == generation else { throw SpeechFailure.cancelled }
         guard modelStatus == .ready else { return modelStatus }
         let backendStatus = try await backend.prepare(locale: canonical)
@@ -115,7 +133,7 @@ public actor AppleSpeechProvider: SpeechProvider {
         for release in pendingReleases { await release.value }
         try checkStart(take: take, generation: generation)
 
-        let canonical = await modelController.canonicalLocale(for: locale)
+        let canonical = await canonicalLocale(for: locale)
         try checkStart(take: take, generation: generation)
         guard let canonical, preparedLocaleIdentifier == canonical.identifier else {
             startingTake = nil
@@ -148,32 +166,42 @@ public actor AppleSpeechProvider: SpeechProvider {
     /// After the caller closes input, finalizes the analyzer, drains results, then publishes
     /// exactly one take-level `.final`. A second stop, or a stop after cancel, is a no-op.
     public func stop(take: VoiceTake) async {
+        _ = await finish(take: take)
+    }
+
+    func finishPrivacyCheck(take: VoiceTake) async -> SpeechTranscript? {
+        guard privacyRouter != nil else { return nil }
+        return await finish(take: take)
+    }
+
+    private func finish(take: VoiceTake) async -> SpeechTranscript? {
         guard var active = activeTake, active.take == take,
-              active.generation == startGeneration, active.phase == .running else { return }
+              active.generation == startGeneration, active.phase == .running else { return nil }
         let generation = active.generation
         active.phase = .finalizing
         activeTake = active
 
         let finalized = await finalize(active.session)
-        guard currentActive(take: take, generation: generation) != nil else { return }
+        guard currentActive(take: take, generation: generation) != nil else { return nil }
         if case let .failure(failure) = finalized {
             await fail(take: take, generation: generation, failure: failure)
-            return
+            return nil
         }
         await currentActive(take: take, generation: generation)?.resultTask?.value
-        guard let drained = currentActive(take: take, generation: generation) else { return }
+        guard let drained = currentActive(take: take, generation: generation) else { return nil }
         if let failure = drained.resultFailure {
             await fail(take: take, generation: generation, failure: failure)
-            return
+            return nil
         }
         // The terminal yield is the newest element, so `bufferingNewest` cannot evict it.
-        if case .terminated = drained.continuation.yield(.final(take, drained.transcript.finalText)) {
+        if privacyRouter == nil, case .terminated = drained.continuation.yield(.final(take, drained.transcript.finalText)) {
             await beginRelease(take: take)?.value
-            return
+            return nil
         }
         activeTake = nil
         lastRetiredTake = take
         drained.continuation.finish()
+        return drained.transcript
     }
 
     /// Cancel releases registered startup or finalization for this take only. The
@@ -231,6 +259,10 @@ public actor AppleSpeechProvider: SpeechProvider {
     private func apply(_ result: SpeechRecognitionResult, take: VoiceTake, generation: UInt64) -> Bool {
         guard var active = currentActive(take: take, generation: generation) else { return false }
         active.transcript.apply(result)
+        if privacyRouter != nil {
+            activeTake = active
+            return true
+        }
         let stableText = active.transcript.finalText
         let previewText = active.transcript.previewText
         var events: [SpeechEvent] = []
@@ -371,6 +403,13 @@ struct SpeechTranscript {
            current.range.overlaps(result.range) || current.range.startMicroseconds < result.range.endMicroseconds {
             volatile = nil
         }
+    }
+
+    var completeFinalRanges: [SpeechTimeRange]? {
+        guard volatile == nil, !finals.isEmpty,
+              finals.values.allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        else { return nil }
+        return finals.keys.sorted()
     }
 
     var finalText: String {

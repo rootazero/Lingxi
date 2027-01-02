@@ -11,6 +11,25 @@ use ffi::{
 };
 use serde_json::{Value, json};
 
+#[test]
+fn voice_audio_requires_valid_nonempty_utf8_and_clear_policy() {
+    use ffi::voice_abi::lx_voice_audio_allowed;
+    let allowed = |bytes: &[u8]| {
+        // SAFETY: The slice remains valid for the duration of the synchronous call.
+        unsafe { lx_voice_audio_allowed(bytes.as_ptr(), bytes.len() as u32) }
+    };
+    // SAFETY: Null pointers and oversized lengths are rejected before reading any bytes.
+    unsafe {
+        assert_eq!(lx_voice_audio_allowed(std::ptr::null(), 4), 0);
+        assert_eq!(lx_voice_audio_allowed(b"a".as_ptr(), u32::MAX), 0);
+    }
+    assert_eq!(allowed(b""), 0);
+    assert_eq!(allowed(&[0xff]), 0);
+    assert_eq!(allowed(b"reply@example.org"), 0);
+    assert_eq!(allowed("幺三八 零零幺三 八零零零".as_bytes()), 0);
+    assert_eq!(allowed("今天去散步".as_bytes()), 1);
+}
+
 fn envelope(payload: &[u8]) -> LxVoiceEnvelope {
     LxVoiceEnvelope {
         api_version: LX_VOICE_API_VERSION,

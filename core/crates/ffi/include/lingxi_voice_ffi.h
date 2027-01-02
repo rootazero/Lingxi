@@ -22,6 +22,10 @@ enum {
     LX_VOICE_MAX_RESPONSE_BYTES = 1048576,
 };
 
+/* Borrowed local transcript only. Exactly 1 passes the audio privacy check.
+ * Null, empty, invalid UTF-8 and lengths above LX_VOICE_MAX_PAYLOAD_BYTES fail closed. */
+int32_t lx_voice_audio_allowed(const uint8_t *text, uint32_t len);
+
 /* Creation preserves the existing cloud-compatible defaults. New privacy-aware hosts must
  * successfully submit their closed privacy snapshot before exposing start to the user. */
 LxVoiceHost *lx_voice_create(void);

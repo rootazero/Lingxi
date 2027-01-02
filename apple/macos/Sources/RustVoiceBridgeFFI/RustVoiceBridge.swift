@@ -30,6 +30,12 @@ enum RustVoiceBridgeError: Error, Equatable {
 
 @MainActor
 public final class RustVoiceBridge: VoiceHostBridge {
+    public nonisolated static func allowsVoiceAudio(_ text: String) -> Bool {
+        guard let count = UInt32(exactly: text.utf8.count) else { return false }
+        var text = text
+        return text.withUTF8 { lx_voice_audio_allowed($0.baseAddress, count) == 1 }
+    }
+
     /// One active take plus recent tombstones; Rust itself keeps a single tombstone.
     static let sessionCapacity = 4
     /// Rust has at most a few outstanding refinements; older identities are forgotten.

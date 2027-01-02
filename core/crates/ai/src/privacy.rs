@@ -63,6 +63,25 @@ impl PrivacyPolicy {
         sanitize_for_cloud(text)
     }
 
+    /// 录音无法局部脱敏。原文及口述形式都须通过，存疑的长数字串整段拒绝。
+    #[must_use]
+    pub fn allows_voice_audio(text: &str) -> bool {
+        if !text.chars().any(char::is_alphanumeric)
+            || text.chars().any(|c| c.is_control() && !c.is_whitespace())
+            || text.contains(['@', '＠'])
+            || text.contains(REDACTED)
+            || sanitize_for_cloud(text) != text
+        {
+            return false;
+        }
+        let normalized = normalize_voice_text(text);
+        !normalized.contains('@')
+            && sanitize_for_cloud(&normalized) == normalized
+            && !normalized
+                .split(|c: char| !c.is_ascii_digit())
+                .any(|digits| digits.len() >= 11)
+    }
+
     /// 依据 PrivacyContext 与 Intent 决定隐私路径与脱敏文本。
     ///
     /// 决策表：
@@ -100,6 +119,47 @@ impl PrivacyPolicy {
             }
         }
     }
+}
+
+fn normalize_voice_text(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let lower = text.to_ascii_lowercase();
+    let spoken_mail = lower.contains(" dot ") || lower.contains('点');
+    for word in lower.split_inclusive(|c: char| !c.is_ascii_alphabetic()) {
+        let letters = word.trim_end_matches(|c: char| !c.is_ascii_alphabetic());
+        output.push_str(match letters {
+            "zero" | "oh" => "0",
+            "one" => "1",
+            "two" => "2",
+            "three" => "3",
+            "four" => "4",
+            "five" => "5",
+            "six" => "6",
+            "seven" => "7",
+            "eight" => "8",
+            "nine" => "9",
+            "at" if spoken_mail => "@",
+            _ => letters,
+        });
+        if let Some(c) = word.chars().last().filter(|c| !c.is_ascii_alphabetic()) {
+            match c {
+                '零' | '〇' | '洞' => output.push('0'),
+                '一' | '幺' | '壹' => output.push('1'),
+                '二' | '两' | '兩' | '贰' => output.push('2'),
+                '三' | '叁' => output.push('3'),
+                '四' | '肆' => output.push('4'),
+                '五' | '伍' => output.push('5'),
+                '六' | '陆' => output.push('6'),
+                '七' | '柒' => output.push('7'),
+                '八' | '捌' => output.push('8'),
+                '九' | '玖' => output.push('9'),
+                '０'..='９' => output.push(char::from(b'0' + (c as u32 - '０' as u32) as u8)),
+                _ if c.is_alphanumeric() => output.push(c),
+                _ => {}
+            }
+        }
+    }
+    output.replace("艾特", "@")
 }
 
 /// 对称、确定性的本地 PII 脱敏；只命中中国手机号、中国身份证与电子邮件本地部分。
@@ -205,6 +265,32 @@ fn email_domain_end(chars: &[char], start: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spoken_digits_are_rejected() {
+        assert!(!PrivacyPolicy::allows_voice_audio(
+            "电话一三八 零零一三 八零零零"
+        ));
+        for text in [
+            "电话幺三八，〇〇幺三-８０００",
+            "+86 (138) 0013 8000",
+            "one three eight zero zero one three eight zero zero zero",
+            "身份 110105 19491231 002 X",
+            "１１０１０５１９４９１２３１００２１",
+            "me@example.com",
+            "me ＠ example.com",
+            "me at example dot com",
+            "  ",
+            "。",
+            "a\0b",
+        ] {
+            assert!(!PrivacyPolicy::allows_voice_audio(text));
+        }
+        assert!(PrivacyPolicy::allows_voice_audio("明天上午十点开会。"));
+        assert!(PrivacyPolicy::allows_voice_audio("Meet me at noon."));
+        let raw = "电话一三八 零零一三 八零零零";
+        assert_eq!(PrivacyPolicy::sanitize_for_cloud(raw), raw);
+    }
 
     #[test]
     fn phone_redacted_in_cloud_path() {

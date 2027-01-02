@@ -22,6 +22,27 @@ pub const LX_VOICE_MAX_RESPONSE_BYTES: usize = 1_048_576;
 const LX_HANDLE_KIND_VOICE: u64 = 0x4c58_564f_4943_4531;
 static PANIC_RESPONSE: &[u8] = br#"{"version":1,"flags":0,"status":"internal"}"#;
 
+/// Check an on-device final transcript without retaining text or touching a voice handle.
+///
+/// # Safety
+/// Non-null `text` with a nonzero length within the payload limit must be readable
+/// for `len` bytes and remain unchanged until the call returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lx_voice_audio_allowed(text: *const u8, len: u32) -> i32 {
+    ffi_guard(
+        || {
+            let len = len as usize;
+            if text.is_null() || len == 0 || len > LX_VOICE_MAX_PAYLOAD_BYTES {
+                return 0;
+            }
+            // SAFETY: Checked pointer and bounded length, caller guarantees readable bytes.
+            let bytes = unsafe { slice::from_raw_parts(text, len) };
+            i32::from(std::str::from_utf8(bytes).is_ok_and(ai::PrivacyPolicy::allows_voice_audio))
+        },
+        0,
+    )
+}
+
 /// Opaque independent voice host handle.
 #[repr(C)]
 pub struct LxVoiceHost {

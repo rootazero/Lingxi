@@ -18,6 +18,34 @@ struct VoiceOverlayTests {
         )
     }
 
+    @Test func cloudOverlayShowsStateOnly() throws {
+        let host = makeHost()
+        host.settings.recognitionMode = .cloud
+        let overlay = VoiceOverlayController(host: host, presentation: .headless)
+        overlay.start()
+        defer { overlay.cancel() }
+        let old = try #require(host.currentTake)
+        host.onStateChange?(.capturing(preview: "private"))
+        #expect(overlay.displayState.previewText == nil)
+        overlay.warnRecordingLimit(for: old)
+        #expect(overlay.phaseTitle.contains("10 秒"))
+        host.onStateChange?(.finalizing(preview: "private"))
+        #expect(overlay.phaseTitle.contains("检查"))
+        overlay.waitForCloudService(for: old)
+        #expect(overlay.phaseTitle.contains("服务"))
+        host.onStateChange?(.failed(reason: "audio_too_long", text: "private"))
+        #expect(overlay.phaseTitle.contains("缩短"))
+        #expect(overlay.displayState.rawText == nil)
+        overlay.start(anchor: nil, replacingCurrentTake: true)
+        #expect(host.currentTake != old)
+        host.onStateChange?(.capturing(preview: ""))
+        overlay.warnRecordingLimit(for: old)
+        #expect(!overlay.phaseTitle.contains("10 秒"))
+        host.onStateChange?(.finalizing(preview: ""))
+        overlay.waitForCloudService(for: old)
+        #expect(overlay.phaseTitle.contains("检查"))
+    }
+
     @Test
     func testOverlayShowsOnlyReplaceablePreview() {
         let host = makeHost()

@@ -7,6 +7,9 @@ import HostSupport
 private actor PreferencesSpeechInventory: SpeechAssetInventory {
     private(set) var downloads = [String]()
     private var installed = false
+    private var duringDownload: (@MainActor @Sendable () -> Void)?
+
+    func onDownload(_ action: @escaping @MainActor @Sendable () -> Void) { duringDownload = action }
 
     func supportedLocales() async -> [Locale] {
         [Locale(identifier: "en_US"), Locale(identifier: "en-US"), Locale(identifier: "it_IT")]
@@ -21,6 +24,7 @@ private actor PreferencesSpeechInventory: SpeechAssetInventory {
     }
     func download(locale: Locale) async throws -> SpeechModelStatus {
         downloads.append(locale.identifier(.bcp47))
+        await duringDownload?()
         if downloads.count == 1 { throw CocoaError(.fileReadUnknown) }
         installed = true
         return .ready
@@ -102,6 +106,7 @@ final class PreferencesSidebarTests: XCTestCase {
         XCTAssertEqual(Set(PreferencesCategory.voice.itemIdentifiers), Set([
             "voiceEnabled", "voiceHotkey", "voiceHotkeyReset", "voiceOverlayDismissDelay",
             "voiceHotkeyStatus", "voiceHotkeyRetry", "voiceHotkeyPermissions",
+            "voiceMode", "voiceModelDirectory", "voiceASRConfigure", "voiceASRConsent",
             "voiceLocale", "voiceModelStatus", "voiceModelDownload", "voiceRefinement",
             "voiceRoute", "voicePrivacy", "voiceCloudSettings", "voicePermissions", "voiceSystemSettings"
         ]))
@@ -184,6 +189,31 @@ final class PreferencesSidebarTests: XCTestCase {
         XCTAssertEqual(controller.selectedCategory, .cloud)
         XCTAssertFalse(try XCTUnwrap(controller.window).isVisible)
         controller.close()
+    }
+
+    @MainActor
+    func testVoiceSwitchIgnoresOldSystemDownloadFailure() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = VoiceSettingsStore(fileURL: directory.appending(path: "voice.json"))
+        try store.save(VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false))
+        let inventory = PreferencesSpeechInventory()
+        let controller = PreferencesWindowController(presentation: .headless, voiceSettingsStore: store,
+            speechModelController: SpeechModelController(assetInventory: inventory))
+        defer { controller.close() }
+        controller.select(category: .voice)
+        await controller.refreshVoiceModels()
+        let views = descendants(of: try XCTUnwrap(controller.window?.contentView))
+        let mode = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "Preferences.voiceMode" } as? NSPopUpButton)
+        let status = try XCTUnwrap(views.first { $0.accessibilityIdentifier() == "Preferences.voiceModelStatus" } as? NSTextField)
+        await inventory.onDownload {
+            mode.selectItem(at: 1)
+            NSApp.sendAction(mode.action!, to: mode.target, from: mode)
+        }
+        await controller.prepareVoiceModel()
+        XCTAssertEqual(try store.load().recognitionMode, .localModel)
+        XCTAssertTrue(status.stringValue.contains("模型目录"))
+        XCTAssertFalse(status.stringValue.contains("下载失败"))
     }
 
     @MainActor

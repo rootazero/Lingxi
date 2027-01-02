@@ -1080,7 +1080,7 @@ final class CloudL2SettingsTests: XCTestCase {
         XCTAssertTrue(store.cloudSuspended)
         try voice.save(.init(selectedLocaleIdentifier: "en-US", refinementEnabled: false))
         preferences.confirmCloudRecovery { message in
-            XCTAssertTrue(message.contains("精修：关"))
+            XCTAssertTrue(message.contains("润色：关"))
             return true
         }
         XCTAssertFalse(store.cloudSuspended)

@@ -140,3 +140,38 @@ struct ReplayOutcomeRefiner: VoiceRefining {
         }
     }
 }
+
+// Keep the extra conversion work out of the baseline benchmark's concurrent test group.
+@MainActor
+struct VoiceStreamingReplayTests {
+    @Test(arguments: [VoiceRecognitionMode.system, .localModel, .cloud])
+    func shortPressDuringPreparationNeverStartsCapture(_ mode: VoiceRecognitionMode) async throws {
+        let replay = try VoiceReplay()
+        replay.host.settings.recognitionMode = mode
+        replay.host.start()
+        try #require(replay.host.state == .preparing)
+        replay.host.stop()
+        await Task.yield()
+        #expect(replay.host.state == .cancelled)
+        #expect(replay.host.currentTake == nil)
+        #expect(replay.source.isStopped)
+        #expect(await replay.backend.session == nil)
+        #expect(replay.output.texts.isEmpty)
+    }
+
+    @Test func streamingReplayDeliversEveryBufferBeforeStop() async throws {
+        let replay = try VoiceReplay()
+        let session = try await replay.start()
+        for count in 1...10 {
+            replay.source.feed()
+            try #require(await replayEventually { await session.frameCount >= 1_500 * count })
+        }
+        await session.setTail("complete")
+        replay.host.stop()
+        try #require(await replayEventually { replay.host.state == .completed(text: "complete") })
+        #expect(await session.drained)
+        #expect(await session.validFormat)
+        #expect(replay.output.texts == ["complete"])
+        print("VOICE_STREAM packets=10 frames=\(await session.frameCount) rate=16000")
+    }
+}

@@ -105,8 +105,14 @@ unsigned_sha256_of() {
   codesign --display --entitlements :- "${tmp}" >"${entitlements}" 2>/dev/null || true
   codesign --remove-signature "${tmp}" >/dev/null 2>&1 || true
   local sign_args=(--force --sign - --timestamp=none --pagesize 4096)
+  if [[ "$(basename "$1")" == "LingxiHost" ]]; then
+    sign_args+=(--identifier com.lingxi.inputmethod.TrackA)
+    # 链接器签名无权限。临时副本也要分配权限签名所需的 __LINKEDIT 页，去签后才能逐字节比较。
+    if [[ ! -s "${entitlements}" ]]; then
+      sign_args+=(--entitlements "${REPO_ROOT}/apple/macos/LingxiHost.entitlements")
+    fi
+  fi
   if [[ -s "${entitlements}" ]]; then sign_args+=(--entitlements "${entitlements}"); fi
-  if [[ "$(basename "$1")" == "LingxiHost" ]]; then sign_args+=(--identifier com.lingxi.inputmethod.TrackA); fi
   codesign "${sign_args[@]}" "${tmp}" >/dev/null 2>&1 || true
   codesign --remove-signature "${tmp}" >/dev/null 2>&1 || true
   sha256_of "${tmp}"

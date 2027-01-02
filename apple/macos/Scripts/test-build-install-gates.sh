@@ -374,6 +374,26 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
                     self.assertIn(key, result.stdout)
         path.write_bytes(original)
 
+    def test_voice_host_signature_crosses_linkedit_page_and_rejects_tampering(self):
+        # Leave less than one entitlement blob of space in the first __LINKEDIT page.
+        source = self.root / 'fixture.c'
+        source.write_text(source.read_text() + 'int pad' + 'a' * 7500 + ' = 1;\n')
+        self.cmd(['clang', '-arch', 'arm64', str(source), '-o', str(self.exe)])
+        result = self.run_build('--app-only')
+        self.assertEqual(result.returncode, 0, result.stdout)
+        bundle = self.manifest.parents[2]
+        self.cmd([REAL_CODESIGN, '--verify', '--strict', str(bundle)])
+        shutil.copy2(self.manifest, self.root / 'receipt.json')
+        reuse = self.reuse('--app-only')
+        self.assertEqual(reuse.returncode, 0, reuse.stdout)
+        built = self.repo / 'apple/macos/.build/release/LingxiHost'
+        data = built.read_bytes()
+        self.assertIn(b'pad' + b'a' * 7500, data)
+        built.write_bytes(data.replace(b'pad' + b'a' * 7500, b'bad' + b'a' * 7500, 1))
+        rejected = self.reuse('--app-only')
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn('executable sha256', rejected.stdout)
+
     def test_voice_signed_entitlements_are_inspected_even_after_valid_resigning(self):
         result = self.run_build()
         self.assertEqual(result.returncode, 0, result.stdout)

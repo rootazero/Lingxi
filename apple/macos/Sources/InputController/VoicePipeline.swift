@@ -33,7 +33,6 @@ public final class VoicePipeline: NSObject {
     public let targetAdapter: VoicePipelineTargetAdapter
     public private(set) var refinementRouter: VoiceRefinementRouter?
     private(set) var asrAdmission: VoiceASRAdmission?
-    public var onCloudRecordingWarning: ((VoiceTake) -> Void)?
     private let modelController: SpeechModelController?
     private let cloudSettingsStore: CloudAISettingsStore?
     private let routeSettingsStore: L2SettingsStore?
@@ -487,7 +486,7 @@ final class VoiceProviderFactory {
                 Task { @MainActor in
                     guard let pipeline = self?.pipeline, pipeline.host.currentTake == take,
                           case .capturing = pipeline.host.state else { return }
-                    pipeline.onCloudRecordingWarning?(take)
+                    pipeline.overlay.warnRecordingLimit(for: take)
                 }
             }, transcribe: { [weak self] audio, take in
                 guard let self else { throw CancellationError() }
@@ -499,6 +498,7 @@ final class VoiceProviderFactory {
     func transcribe(_ audio: CheckedVoiceAudio, take: VoiceTake, plan: VoiceRecognitionPlan) async throws -> String {
         guard let admission = pipeline?.asrAdmission else { throw VoiceASRAdmission.Failure.unavailable }
         let service = try admission.validate(take: take, revision: plan.revision)
+        pipeline?.overlay.waitForCloudService(for: take)
         let transport = VoiceASRTransport(configuration: configuration) {
             try admission.remainingMilliseconds(take: take, revision: plan.revision)
         }

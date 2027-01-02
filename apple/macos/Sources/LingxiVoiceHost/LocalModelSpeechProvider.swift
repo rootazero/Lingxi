@@ -17,17 +17,21 @@ public actor LocalModelSpeechProvider: SpeechProvider {
         self.modelDirectory = modelDirectory
     }
 
-    public func prepare(locale: Locale) async throws -> SpeechModelStatus {
-        await cleanup?.value
-        guard channel == nil, modelDirectory.isFileURL, helperURL.isFileURL,
-              let language = locale.language.languageCode?.identifier, ["zh", "en"].contains(language) else {
-            throw SpeechFailure.modelUnavailable
-        }
+    public static func hasModelFiles(in modelDirectory: URL) -> Bool {
+        guard modelDirectory.isFileURL else { return false }
         for file in ["encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt"] {
             let url = modelDirectory.appending(path: file)
             guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                  values.isRegularFile == true, (values.fileSize ?? 0) > 0 else { throw SpeechFailure.modelUnavailable }
+                  values.isRegularFile == true, (values.fileSize ?? 0) > 0 else { return false }
         }
+        return true
+    }
+
+    public func prepare(locale: Locale) async throws -> SpeechModelStatus {
+        await cleanup?.value
+        guard channel == nil, helperURL.isFileURL,
+              let language = locale.language.languageCode?.identifier, ["zh", "en"].contains(language),
+              Self.hasModelFiles(in: modelDirectory) else { throw SpeechFailure.modelUnavailable }
         try Task.checkCancellation()
         guard let child = try? VoiceHelperChannel(executable: helperURL) else { throw SpeechFailure.modelUnavailable }
         channel = child

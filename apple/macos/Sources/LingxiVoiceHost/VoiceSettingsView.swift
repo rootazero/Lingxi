@@ -8,7 +8,7 @@ public final class VoiceSettingsView: NSView {
     public var onSettingsChange: ((VoiceSettings) -> Void)?
 
     private let localePopup = NSPopUpButton()
-    private let refinementButton = NSButton(checkboxWithTitle: "Refine locally after recognition", target: nil, action: nil)
+    private let refinementButton = NSButton(checkboxWithTitle: "识别后进行 AI 润色", target: nil, action: nil)
 
     public init(settings: VoiceSettings, languages: [VoiceLanguageOption] = []) {
         self.settings = Self.normalized(settings)
@@ -61,7 +61,11 @@ public final class VoiceSettingsView: NSView {
     }
 
     @objc private func refinementChanged(_ sender: Any?) {
-        settings.refinementEnabled = refinementButton.state == .on
+        switch settings.recognitionMode {
+        case .system: settings.refinementEnabled = refinementButton.state == .on
+        case .localModel: settings.localModelRefinementEnabled = refinementButton.state == .on
+        case .cloud: return
+        }
         onSettingsChange?(settings)
     }
 
@@ -79,6 +83,7 @@ public final class VoiceSettingsView: NSView {
         if let index = languages.firstIndex(where: { $0.localeIdentifier == settings.selectedLocaleIdentifier }) {
             localePopup.selectItem(at: index)
         }
-        refinementButton.state = settings.refinementEnabled ? .on : .off
+        refinementButton.isHidden = settings.recognitionMode == .cloud
+        refinementButton.state = VoiceRecognitionPlan(settings: settings, revision: 0).refinementEnabled ? .on : .off
     }
 }

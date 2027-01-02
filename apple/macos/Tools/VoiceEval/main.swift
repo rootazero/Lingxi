@@ -1,6 +1,6 @@
-// lingxi-voice-eval: batch evaluation of one forced Apple transcriber route.
+// lingxi-voice-eval: batch evaluation of a forced Apple route or the local helper.
 //
-//   swift run -c release lingxi-voice-eval --list FILE --route speech|dictation \
+//   swift run -c release lingxi-voice-eval --list FILE --route speech|dictation|local \
 //       --pace fast|realtime [--locale zh-CN] [--name NAME]
 //
 // Reads `key<TAB>wav` lines and writes the tools/voice-eval JSONL contract to stdout: one row per
@@ -15,7 +15,9 @@ import Speech
 
 struct Options {
     var list = ""
-    var route = AppleTranscriberKind.speech
+    var route = "speech"
+    var modelDirectory: URL?
+    var helper: URL?
     var pace = "fast"
     var locale = "zh-CN"
     var name: String?
@@ -34,8 +36,10 @@ func parseOptions() -> Options {
         switch arg {
         case "--list": options.list = value
         case "--route":
-            guard let kind = AppleTranscriberKind(rawValue: value) else { fail("--route must be speech or dictation") }
-            options.route = kind
+            guard ["speech", "dictation", "local"].contains(value) else { fail("invalid route") }
+            options.route = value
+        case "--model-directory": options.modelDirectory = URL(fileURLWithPath: value)
+        case "--helper": options.helper = URL(fileURLWithPath: value)
         case "--pace":
             guard ["fast", "realtime"].contains(value) else { fail("--pace must be fast or realtime") }
             options.pace = value
@@ -199,6 +203,42 @@ func recognize(url: URL, route: AppleTranscriberRoute, realtime: Bool) async thr
     return row
 }
 
+func recognizeLocal(url: URL, locale: Locale, helper: URL, directory: URL, realtime: Bool) async throws -> Row {
+    let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)!
+    let (chunks, audioMs) = try buffers(of: url, in: format)
+    let provider = LocalModelSpeechProvider(helperURL: helper, modelDirectory: directory)
+    let take = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
+    _ = try await provider.prepare(locale: locale)
+    let (stream, feed) = AsyncStream<AudioSegment>.makeStream()
+    let events = try await provider.start(take: take, locale: locale, audio: stream)
+    let started = ContinuousClock.now
+    let collector = Task {
+        var row = Row(key: "", audio_ms: audioMs)
+        for await event in events {
+            switch event {
+            case let .preview(_, text) where row.first_partial_ms == nil && !text.isEmpty:
+                row.first_partial_ms = millis(since: started)
+            case let .final(_, text): row.text = text
+            case .failed: row.error = "recognizer_failed"
+            default: break
+            }
+        }
+        return row
+    }
+    for (index, chunk) in chunks.enumerated() {
+        if realtime { try await Task.sleep(until: started + .milliseconds(100 * index), clock: .continuous) }
+        feed.yield(AudioSegment(buffer: chunk, sequence: UInt64(index), hostTime: 0))
+    }
+    let lastSent = ContinuousClock.now
+    feed.finish()
+    await provider.stop(take: take)
+    var row = await collector.value
+    row.compute_ms = millis(since: started)
+    row.final_after_stop_ms = millis(since: lastSent)
+    if row.text.isEmpty && row.error == nil { row.error = "empty_result" }
+    return row
+}
+
 /// Forces `kind` for `locale`, installing the model when it is missing. Returns the route and
 /// whether an install happened.
 func forcedRoute(_ kind: AppleTranscriberKind, _ locale: Locale) async throws -> (AppleTranscriberRoute, Bool) {
@@ -238,10 +278,29 @@ func emit<T: Encodable>(_ value: T) {
 }
 
 let loading = ContinuousClock.now
-let (route, installedNow) = try await forcedRoute(options.route, Locale(identifier: options.locale))
+let locale = Locale(identifier: options.locale)
+let installedNow: Bool
+let recognizer: String
+let selectedLocale: Locale
+let run: (URL, Bool) async throws -> Row
+if let kind = AppleTranscriberKind(rawValue: options.route) {
+    let (route, installed) = try await forcedRoute(kind, locale)
+    installedNow = installed
+    recognizer = "apple-\(kind.rawValue)"
+    selectedLocale = route.locale
+    run = { try await recognize(url: $0, route: route, realtime: $1) }
+} else {
+    guard let directory = options.modelDirectory, let helper = options.helper,
+          LocalModelSpeechProvider.hasModelFiles(in: directory), FileManager.default.isExecutableFile(atPath: helper.path)
+    else { fail("local route requires --model-directory and --helper", 66) }
+    installedNow = false
+    recognizer = "local-x-asr"
+    selectedLocale = locale
+    run = { try await recognizeLocal(url: $0, locale: locale, helper: helper, directory: directory, realtime: $1) }
+}
 // Warm-up on the first item so `load_ms` covers model load and is not charged to item one.
 if let first = items.first {
-    _ = try? await recognize(url: URL(fileURLWithPath: first.1), route: route, realtime: false)
+    _ = try? await run(URL(fileURLWithPath: first.1), false)
 }
 let loadMs = millis(since: loading)
 let idle = residentKB()
@@ -249,7 +308,7 @@ var failed = 0
 for (key, path) in items {
     var row: Row
     do {
-        row = try await recognize(url: URL(fileURLWithPath: path), route: route, realtime: options.pace == "realtime")
+        row = try await run(URL(fileURLWithPath: path), options.pace == "realtime")
     } catch {
         row = Row(key: key, error: "recognizer_failed")
     }
@@ -273,8 +332,8 @@ struct Summary: Encodable {
 }
 
 emit(Summary(
-    recognizer: options.name ?? "apple-\(options.route.rawValue)",
+    recognizer: options.name ?? recognizer,
     pace: options.pace, load_ms: loadMs, idle_rss_kb: idle, peak_rss_kb: peakKB(),
-    route: route.kind.rawValue, locale: route.locale.identifier(.bcp47),
+    route: options.route, locale: selectedLocale.identifier(.bcp47),
     installed_during_run: installedNow, items: items.count, failed: failed
 ))

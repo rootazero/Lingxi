@@ -146,10 +146,17 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     private let voiceHotkeyRecorder = VoicePreferencesHotkeyRecorder()
     private let voiceHotkeyStatusLabel = NSTextField(wrappingLabelWithString: "")
     private let voiceOverlayDismissDelayPopup = NSPopUpButton()
+    private let voiceModePopup = NSPopUpButton()
+    private let voiceDirectoryButton = NSButton(title: "选择模型目录…", target: nil, action: nil)
+    private let voiceConsentButton = NSButton(title: "授权或撤销云端语音润色…", target: nil, action: nil)
+    private let voiceASRButton = NSButton(title: "配置识别服务…", target: nil, action: nil)
+    private let voiceASRConsentButton = NSButton(title: "授权发送录音…", target: nil, action: nil)
+    private let voicePrivacyLabel = NSTextField(wrappingLabelWithString: "")
+    private var voiceSettingsUnreadable = false
     private let voiceLocalePopup = NSPopUpButton()
     private let voiceModelStatusLabel = NSTextField(wrappingLabelWithString: "正在查询语音模型…")
     private let voiceDownloadButton = NSButton(title: "下载语音模型", target: nil, action: nil)
-    private let voiceRefinementButton = NSButton(checkboxWithTitle: "识别后进行 AI 精修", target: nil, action: nil)
+    private let voiceRefinementButton = NSButton(checkboxWithTitle: "识别后进行 AI 润色", target: nil, action: nil)
     private let voiceRouteLabel = NSTextField(wrappingLabelWithString: "")
     private let voicePermissionsLabel = NSTextField(wrappingLabelWithString: "")
     private var voiceRefreshTask: Task<Void, Never>?
@@ -1789,7 +1796,15 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         voiceOverlayDismissDelayPopup.target = self
         voiceOverlayDismissDelayPopup.action = #selector(voiceSettingsChanged(_:))
+        voiceOverlayDismissDelayPopup.setAccessibilityLabel("完成后胶囊显示时长")
         voiceOverlayDismissDelayPopup.setAccessibilityIdentifier("Preferences.voiceOverlayDismissDelay")
+        voiceModePopup.addItems(withTitles: ["系统识别", "本地小模型（实验）", "云端识别"])
+        voiceModePopup.target = self
+        voiceModePopup.action = #selector(voiceModeChanged)
+        voiceModePopup.setAccessibilityIdentifier("Preferences.voiceMode")
+        voiceDirectoryButton.target = self
+        voiceDirectoryButton.action = #selector(chooseVoiceDirectory)
+        voiceDirectoryButton.setAccessibilityIdentifier("Preferences.voiceModelDirectory")
         voiceLocalePopup.target = self
         voiceLocalePopup.action = #selector(voiceLocaleChanged(_:))
         voiceLocalePopup.setAccessibilityIdentifier("Preferences.voiceLocale")
@@ -1801,13 +1816,22 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         voiceRefinementButton.target = self
         voiceRefinementButton.action = #selector(voiceSettingsChanged(_:))
         voiceRefinementButton.setAccessibilityIdentifier("Preferences.voiceRefinement")
-        let consent = NSButton(title: "授权或撤销云端语音精修…", target: self, action: #selector(changeVoiceConsent))
-        consent.setAccessibilityIdentifier("Preferences.voiceConsent")
+        voiceConsentButton.target = self
+        voiceConsentButton.action = #selector(changeVoiceConsent)
+        voiceConsentButton.setAccessibilityIdentifier("Preferences.voiceConsent")
+        voiceASRButton.target = self
+        voiceASRButton.action = #selector(configureVoiceASR)
+        voiceASRButton.setAccessibilityIdentifier("Preferences.voiceASRConfigure")
+        voiceASRConsentButton.target = self
+        voiceASRConsentButton.action = #selector(changeVoiceASRConsent)
+        voiceASRConsentButton.setAccessibilityIdentifier("Preferences.voiceASRConsent")
         voiceRouteLabel.setAccessibilityIdentifier("Preferences.voiceRoute")
-        let privacy = NSTextField(wrappingLabelWithString:
-            "语音识别在设备上完成，不保存原始音频。开启云端 AI 精修后，完整转写会发送至上方显示的服务商，按其隐私政策处理；本地模式不上传。AI 关闭或精修失败时保留原始识别结果。")
-        privacy.setAccessibilityIdentifier("Preferences.voicePrivacy")
-        privacy.textColor = .secondaryLabelColor
+        voicePrivacyLabel.setAccessibilityIdentifier("Preferences.voicePrivacy")
+        voicePrivacyLabel.textColor = .secondaryLabelColor
+        for label in [voiceRouteLabel, voicePrivacyLabel, voiceModelStatusLabel, voiceHotkeyStatusLabel] {
+            label.preferredMaxLayoutWidth = PreferencesLayout.pageWidth - 40
+            label.widthAnchor.constraint(equalToConstant: PreferencesLayout.pageWidth - 40).isActive = true
+        }
         let cloud = NSButton(title: "打开云端 AI 设置…", target: self, action: #selector(openVoiceCloudSettings(_:)))
         cloud.setAccessibilityIdentifier("Preferences.voiceCloudSettings")
         voicePermissionsLabel.setAccessibilityIdentifier("Preferences.voicePermissions")
@@ -1816,13 +1840,16 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         let hint = NSTextField(wrappingLabelWithString: "点击快捷键后按下 Fn/Globe 或带修饰键的组合；Esc 取消录制。按住说话，松开完成。若 Fn/Globe 触发系统功能，可在系统设置 → 键盘中将其设为“不执行任何操作”，或改用组合键。")
         hint.textColor = .secondaryLabelColor
         let stack = NSStackView(views: [
-            voiceEnabledButton, Self.formRow(label: "按住快捷键", field: hotkeys), hint,
-            voiceHotkeyStatusLabel, hotkeyActions,
-            Self.formRow(label: "完成后胶囊显示时长", field: voiceOverlayDismissDelayPopup),
+            voiceEnabledButton, Self.formRow(label: "识别方式", field: voiceModePopup),
             Self.formRow(label: "识别语言", field: voiceLocalePopup),
-            voiceModelStatusLabel, voiceDownloadButton, voicePermissionsLabel, permissions,
-            voiceRefinementButton, voiceRouteLabel, privacy, consent, cloud
+            voiceModelStatusLabel, voiceDirectoryButton, voiceDownloadButton,
+            voiceRefinementButton, voiceRouteLabel, voiceASRButton, voiceASRConsentButton,
+            voiceConsentButton, voicePrivacyLabel, cloud,
+            Self.formRow(label: "按住快捷键", field: hotkeys), hint, voiceHotkeyStatusLabel, hotkeyActions,
+            Self.formRow(label: "完成提示时长", field: voiceOverlayDismissDelayPopup),
+            voicePermissionsLabel, permissions
         ])
+        stack.setAccessibilityIdentifier("Preferences.voiceSection")
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
@@ -1832,22 +1859,20 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     private func refreshVoiceControls() {
-        voiceSettings = (try? voiceSettingsStore.load()) ?? voicePipeline?.host.settings
-            ?? VoiceSettings(selectedLocaleIdentifier: Locale.current.identifier, refinementEnabled: false)
+        let saved = try? voiceSettingsStore.load()
+        voiceSettingsUnreadable = saved == nil
+        voiceSettings = saved ?? VoiceSettings(selectedLocaleIdentifier: Locale.current.identifier, refinementEnabled: false)
         voiceEnabledButton.state = voiceSettings.enabled ? .on : .off
-        voiceRefinementButton.state = voiceSettings.refinementEnabled ? .on : .off
+        updateVoiceModeControls()
         voiceHotkeyRecorder.hotkey = voiceSettings.hotkey
         refreshVoiceHotkeyStatus()
         let dismissDelay = VoiceSettings.normalizedOverlayDismissDelaySeconds(voiceSettings.overlayDismissDelaySeconds)
         if let item = voiceOverlayDismissDelayPopup.itemArray.first(where: { ($0.representedObject as? Int) == dismissDelay }) {
             voiceOverlayDismissDelayPopup.select(item)
         }
-        if let item = voiceLocalePopup.itemArray.first(where: { ($0.representedObject as? String) == voiceSettings.selectedLocaleIdentifier }) {
-            voiceLocalePopup.select(item)
-        }
         refreshVoiceRouteSummary()
         switch SystemVoicePermissionSource().permissionStatus() {
-        case .authorized: voicePermissionsLabel.stringValue = "麦克风权限：已允许（语音在本机识别）"
+        case .authorized: voicePermissionsLabel.stringValue = "麦克风权限已允许"
         case .notDetermined: voicePermissionsLabel.stringValue = "首次开始语音输入时请求麦克风权限。"
         case .denied: voicePermissionsLabel.stringValue = "麦克风权限被拒绝，请在系统设置中允许。"
         case .restricted: voicePermissionsLabel.stringValue = "系统限制了麦克风权限。"
@@ -1890,21 +1915,165 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         (activeController()?.configStore ?? configStore).cloudPauseReason
     }
 
-    private func refreshVoiceRouteSummary() {
-        let reason = cloudPauseReason ??
-            (!voiceSettings.refinementEnabled ? "语音精修开关已关闭。" : "")
-        voiceRouteLabel.stringValue = reason + Self.voiceRouteSummary(configuration: (try? configStore.load()) ?? .default)
+    private static let voiceModes: [VoiceRecognitionMode] = [.system, .localModel, .cloud]
+
+    private func updateVoiceModeControls() {
+        let mode = voiceSettings.recognitionMode
+        voiceModePopup.selectItem(at: voiceSettingsUnreadable ? -1 : Self.voiceModes.firstIndex(of: mode) ?? 0)
+        voiceDirectoryButton.isHidden = mode != .localModel
+        voiceDownloadButton.isHidden = mode == .localModel
+        voiceRefinementButton.isHidden = mode == .cloud
+        voiceRefinementButton.state = VoiceRecognitionPlan(settings: voiceSettings, revision: 0).refinementEnabled ? .on : .off
+        voiceConsentButton.isHidden = mode == .cloud
+        voiceASRButton.isHidden = mode != .cloud
+        voiceASRConsentButton.isHidden = mode != .cloud
+        voicePrivacyLabel.stringValue = mode == .cloud
+            ? "最长 60 秒。松开后通过本机检查即自动发送录音、模型和语言。检查可能漏检，录音可能暴露身份，服务商可能留存数据并计费。撤权无法收回已发送的数据。"
+            : "录音留在本机，不保存音频。授权云端润色时仅发送完整转写文字。润色失败保留识别原文。"
+        voiceLocalePopup.isEnabled = mode == .localModel
+        if mode == .localModel {
+            voiceLocalePopup.removeAllItems()
+            var identifiers = ["zh-CN", "en-US"]
+            let selected = voiceSettings.selectedLocaleIdentifier
+            if !identifiers.contains(selected) { identifiers.append(selected) }
+            for id in identifiers {
+                voiceLocalePopup.addItem(withTitle: Locale.current.localizedString(forIdentifier: id) ?? id)
+                voiceLocalePopup.lastItem?.representedObject = id
+            }
+            voiceLocalePopup.selectItem(at: identifiers.firstIndex(of: selected) ?? 0)
+            let lang = Locale(identifier: selected).language.languageCode?.identifier
+            if lang != "zh" && lang != "en" {
+                voiceModelStatusLabel.stringValue = "本地模型仅支持中文和英文，请更换语言。"
+            } else if let url = voiceSettings.localModelDirectory {
+                let status = LocalModelSpeechProvider.hasModelFiles(in: url)
+                    ? "文件齐全，录音前校验模型内容" : "模型文件缺失，请重新选择目录"
+                voiceModelStatusLabel.stringValue = "\(status)\n\(url.path)"
+            } else {
+                voiceModelStatusLabel.stringValue = "请选择 X-ASR 960 ms 中英 int8 模型目录（2026-06-05）。"
+            }
+        } else {
+            let identifier = voiceSettings.selectedLocaleIdentifier
+            voiceLocalePopup.removeAllItems()
+            voiceLocalePopup.addItem(withTitle: Locale.current.localizedString(forIdentifier: identifier) ?? identifier)
+            voiceLocalePopup.lastItem?.representedObject = identifier
+            voiceModelStatusLabel.stringValue = "正在查询系统语音模型…"
+            voiceDownloadButton.isEnabled = false
+        }
     }
 
-    static func voiceRouteSummary(configuration: LingxiConfiguration) -> String {
-        if configuration.provider == .local { return "本地 · Apple 系统模型（转写不离开设备）" }
-        guard let address = try? CloudEndpoint(configuration.cloudEndpoint) else { return "无效目的地址，保留原始转写。" }
-        let route = "云端 · \(address.consentTarget) · \(configuration.cloudModel)"
-        if !configuration.aiEnabled { return "AI 总开关已关闭。" + route }
-        if !configuration.l2Enabled { return "AI 候选开关已关闭，保留原始转写。" + route }
-        if (configuration.cloudApiKey ?? "").isEmpty { return "请先填写密钥。" + route }
-        return (configuration.voiceCloudConsent?.authorizes(configuration.cloudEndpoint) == true
-                ? "已授权语音精修。" : "尚未授权语音精修，保留原始转写。") + route
+    @objc private func voiceModeChanged() {
+        let index = voiceModePopup.indexOfSelectedItem
+        guard Self.voiceModes.indices.contains(index) else { return }
+        voiceSettings.recognitionMode = Self.voiceModes[index]
+        saveVoiceSettings(changesRoute: true)
+        updateVoiceModeControls()
+        reloadVoiceModels()
+    }
+
+    @objc private func chooseVoiceDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = voiceSettings.localModelDirectory
+        guard panel.runModal() == .OK, let directory = panel.url else { return }
+        voiceSettings.localModelDirectory = directory
+        saveVoiceSettings(changesRoute: true)
+        updateVoiceModeControls()
+    }
+
+    private func refreshVoiceRouteSummary() {
+        let config = try? (activeController()?.configStore ?? configStore).load()
+        let audio = config?.voiceASR
+        voiceASRConsentButton.isEnabled = audio?.validatedTarget != nil
+        voiceASRConsentButton.title = audio?.isAuthorized == true ? "撤销录音授权…" : "授权发送录音…"
+        guard !voiceSettingsUnreadable, let config else {
+            voiceRouteLabel.stringValue = "无法读取设置，已禁止外发。请检查配置并重新选择识别方式。"
+            return
+        }
+        voiceRouteLabel.stringValue = Self.voiceRouteSummary(configuration: config, settings: voiceSettings, pause: cloudPauseReason)
+    }
+
+    static func voiceRouteSummary(configuration: LingxiConfiguration,
+                                  settings: VoiceSettings = VoiceSettings(selectedLocaleIdentifier: "zh-CN", refinementEnabled: true),
+                                  pause: String? = nil) -> String {
+        guard settings.enabled else { return "语音输入已关闭，不发送录音或文字。" }
+        let plan = VoiceRecognitionPlan(settings: settings, revision: 0)
+        if plan.mode == .cloud {
+            let audio = configuration.voiceASR
+            let destination = audio?.validatedTarget ?? "未配置"
+            let route = "录音目的地址 \(destination)\n使用服务终稿，不再润色。"
+            if let pause { return pause + "禁止上传。" + route }
+            guard configuration.aiEnabled else { return "AI 总开关已关闭，禁止上传。" + route }
+            guard configuration.provider == .cloud else { return "本地提供方禁止上传，请前往 AI 设置。" + route }
+            guard !configuration.privacyMode else { return "隐私模式禁止上传。" + route }
+            guard let audio, audio.validatedTarget != nil else { return "请配置识别服务。" + route }
+            guard audio.isAuthorized else { return "未授权录音上传。" + route }
+            guard audio.canTranscribe else { return "请检查识别模型和密钥。" + route }
+            return "已授权，本机检查通过后发送。" + route
+        }
+        let original = "录音留在本机，仅用识别原文。"
+        guard plan.refinementEnabled else { return original + "润色开关已关闭。" }
+        guard configuration.aiEnabled else { return original + "AI 总开关已关闭。" }
+        if configuration.provider == .local { return "录音和文字留在本机，使用本地 Apple 模型润色。" }
+        if let pause { return original + pause }
+        guard let address = try? CloudEndpoint(configuration.cloudEndpoint) else { return original + "目的地址无效。" }
+        let route = "\(address.consentTarget) · \(configuration.cloudModel)"
+        if configuration.privacyMode { return original + "隐私模式已开启。" }
+        if !configuration.l2Enabled { return original + "AI 候选开关已关闭。" + route }
+        if (configuration.cloudApiKey ?? "").isEmpty { return original + "请先填写密钥。" + route }
+        guard configuration.voiceCloudConsent?.authorizes(configuration.cloudEndpoint) == true else {
+            return original + "尚未授权语音润色。" + route
+        }
+        return "录音留在本机，转写文字发送到 \(route)"
+    }
+
+    @objc private func configureVoiceASR() {
+        do {
+            let saved = try (activeController()?.configStore ?? configStore).load().voiceASR
+            let endpoint = NSTextField(string: saved?.endpoint ?? "")
+            let model = NSTextField(string: saved?.model ?? "")
+            let key = NSSecureTextField(string: "")
+            let clear = NSButton(checkboxWithTitle: "清除已保存的密钥", target: nil, action: nil)
+            let fields = NSStackView()
+            fields.orientation = .vertical
+            fields.alignment = .leading
+            for (label, field) in [("完整 HTTPS 转录地址", endpoint), ("识别模型", model), ("密钥", key)] {
+                field.setAccessibilityLabel(label)
+                fields.addArrangedSubview(NSTextField(labelWithString: label))
+                fields.addArrangedSubview(field)
+                field.widthAnchor.constraint(equalToConstant: 360).isActive = true
+            }
+            fields.addArrangedSubview(clear)
+            let alert = NSAlert()
+            alert.messageText = "配置云端识别服务"
+            let state = saved?.apiKey == nil ? "未设置" : "已设置，留空保留"
+            alert.informativeText = "密钥\(state)。更换目的地址会清除旧密钥和授权。保存后需另行授权录音。"
+            fields.frame.size = fields.fittingSize
+            alert.accessoryView = fields
+            alert.addButton(withTitle: "保存")
+            alert.addButton(withTitle: "取消")
+            alert.window.initialFirstResponder = endpoint
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            let update: CloudKeyUpdate = clear.state == .on ? .clear : (key.stringValue.isEmpty ? .keep : .set(key.stringValue))
+            try saveVoiceASR(confirmed: saved, endpoint: endpoint.stringValue, model: model.stringValue, key: update)
+            refreshVoiceRouteSummary()
+        } catch { voiceRouteLabel.stringValue = cloudPauseReason ?? "无法保存，请检查 HTTPS 转录地址并重新配置。" }
+    }
+
+    @objc private func changeVoiceASRConsent() {
+        do {
+            guard let audio = try (activeController()?.configStore ?? configStore).load().voiceASR,
+                  let address = audio.validatedTarget else { refreshVoiceRouteSummary(); return }
+            let alert = NSAlert()
+            alert.messageText = audio.isAuthorized ? "撤销录音授权" : "允许检查通过后自动发送录音？"
+            alert.informativeText = "\(address)\n\(VoiceASRConfiguration.Consent.requiredFieldScope)\n\(voicePrivacyLabel.stringValue)"
+            alert.addButton(withTitle: "取消")
+            alert.addButton(withTitle: audio.isAuthorized ? "撤销" : "允许")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+            try saveVoiceASRConsent(confirmed: audio, granted: !audio.isAuthorized)
+            refreshVoiceRouteSummary()
+        } catch { voiceRouteLabel.stringValue = cloudPauseReason ?? "未能保存录音授权，请重新确认目的地址。" }
     }
 
     @objc private func changeVoiceConsent() {
@@ -1914,8 +2083,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         }
         let revoke = saved.voiceCloudConsent?.authorizes(saved.cloudEndpoint) == true
         let alert = NSAlert()
-        alert.messageText = revoke ? "撤销云端语音精修授权" : "确认云端语音精修授权"
-        alert.informativeText = "仅发送完整转写文本用于精修，不发送音频。\n\(address.consentTarget)\n\(VoiceCloudConsent.requiredFieldScope)"
+        alert.messageText = revoke ? "撤销云端语音润色授权" : "确认云端语音润色授权"
+        alert.informativeText = "仅发送完整转写文本用于润色，不发送音频。\n\(address.consentTarget)\n\(VoiceCloudConsent.requiredFieldScope)"
         alert.addButton(withTitle: "取消")
         alert.addButton(withTitle: revoke ? "撤销" : "允许")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
@@ -1937,7 +2106,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
                                                policyRevision: max(1, revision), granted: !revoke)
             try InputController.saveCloudChange(store: configStore) { try configStore.save(current) }
             refreshVoiceRouteSummary()
-        } catch { voiceRouteLabel.stringValue = cloudPauseReason ?? "未能保存语音精修授权，请重试。" }
+        } catch { voiceRouteLabel.stringValue = cloudPauseReason ?? "未能保存语音润色授权，请重试。" }
     }
 
     func saveVoiceASR(confirmed: VoiceASRConfiguration?, endpoint: String, model: String, key: CloudKeyUpdate) throws {
@@ -1964,18 +2133,21 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
 
     private func reloadVoiceModels() {
         voiceRefreshTask?.cancel()
+        guard voiceSettings.recognitionMode != .localModel else { return }
         voiceRefreshTask = Task { [weak self] in await self?.refreshVoiceModels() }
     }
 
     public func refreshVoiceModels() async {
+        let mode = voiceSettings.recognitionMode
+        guard mode != .localModel else { return }
         let controller = speechModelController
         let identifier = voiceSettings.selectedLocaleIdentifier
         let locales = await controller.supportedLocales()
         let canonical = await controller.canonicalLocale(for: Locale(identifier: identifier))
         let status = await controller.status(locale: canonical ?? Locale(identifier: identifier))
-        guard !Task.isCancelled, identifier == voiceSettings.selectedLocaleIdentifier else { return }
+        guard !Task.isCancelled, mode == voiceSettings.recognitionMode, identifier == voiceSettings.selectedLocaleIdentifier else { return }
         let selectedIdentifier = canonical?.identifier(.bcp47) ?? identifier
-        if selectedIdentifier != identifier {
+        if selectedIdentifier != identifier && !voiceSettingsUnreadable {
             voiceSettings.selectedLocaleIdentifier = selectedIdentifier
             saveVoiceSettings()
         }
@@ -2005,7 +2177,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             return
         }
         switch status {
-        case .ready: voiceModelStatusLabel.stringValue = "语音模型已安装，可离线识别。"
+        case .ready: voiceModelStatusLabel.stringValue = voiceSettings.recognitionMode == .cloud
+            ? "本机隐私检查模型已安装。" : "语音模型已安装，可离线识别。"
         case .requiresDownload: voiceModelStatusLabel.stringValue = "此语言需要下载语音模型。"
         case let .unavailable(reason): voiceModelStatusLabel.stringValue = "语音模型不可用：\(reason)"
         }
@@ -2019,13 +2192,14 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             } else {
                 try voiceSettingsStore.save(voiceSettings)
             }
+            voiceSettingsUnreadable = false
             voicePipeline?.applySavedSettings(voiceSettings, refreshRoute: changesRoute)
             refreshVoiceRouteSummary()
             refreshVoiceHotkeyStatus()
         } catch {
             refreshVoiceControls()
             refreshVoiceRouteSummary()
-            voiceModelStatusLabel.stringValue = "保存语音设置失败：\(error.localizedDescription)"
+            voiceRouteLabel.stringValue = cloudPauseReason ?? "保存语音设置失败，请检查设置后重试。"
         }
     }
 
@@ -2033,8 +2207,12 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
         var changesRoute = true
         if sender as? NSButton === voiceEnabledButton, voiceSettings.enabled != (voiceEnabledButton.state == .on) {
             voiceSettings.enabled = voiceEnabledButton.state == .on
-        } else if sender as? NSButton === voiceRefinementButton, voiceSettings.refinementEnabled != (voiceRefinementButton.state == .on) {
-            voiceSettings.refinementEnabled = voiceRefinementButton.state == .on
+        } else if sender as? NSButton === voiceRefinementButton {
+            switch voiceSettings.recognitionMode {
+            case .system: voiceSettings.refinementEnabled = voiceRefinementButton.state == .on
+            case .localModel: voiceSettings.localModelRefinementEnabled = voiceRefinementButton.state == .on
+            case .cloud: return
+            }
         } else {
             changesRoute = false
         }
@@ -2047,7 +2225,8 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     @objc private func voiceLocaleChanged(_ sender: Any?) {
         guard let identifier = voiceLocalePopup.selectedItem?.representedObject as? String else { return }
         voiceSettings.selectedLocaleIdentifier = identifier
-        saveVoiceSettings()
+        saveVoiceSettings(changesRoute: true)
+        updateVoiceModeControls()
         reloadVoiceModels()
     }
 
@@ -2064,23 +2243,24 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
     }
 
     public func prepareVoiceModel() async {
-        guard !voiceModelPreparing else { return }
+        let mode = voiceSettings.recognitionMode
+        guard !voiceModelPreparing, mode != .localModel else { return }
         voiceModelPreparing = true
         displayVoiceModelStatus(.requiresDownload)
         let identifier = voiceSettings.selectedLocaleIdentifier
         do {
             let status = try await speechModelController.prepare(locale: Locale(identifier: identifier))
             voiceModelPreparing = false
-            if identifier == voiceSettings.selectedLocaleIdentifier { displayVoiceModelStatus(status) }
+            if mode == voiceSettings.recognitionMode, identifier == voiceSettings.selectedLocaleIdentifier { displayVoiceModelStatus(status) }
         } catch {
             voiceModelPreparing = false
-            if identifier == voiceSettings.selectedLocaleIdentifier {
+            if mode == voiceSettings.recognitionMode, identifier == voiceSettings.selectedLocaleIdentifier {
                 voiceModelStatusLabel.stringValue = "下载失败，可重试：\(error.localizedDescription)"
                 voiceDownloadButton.title = "重试下载"
                 voiceDownloadButton.isEnabled = true
             }
         }
-        if identifier != voiceSettings.selectedLocaleIdentifier { reloadVoiceModels() }
+        if mode != voiceSettings.recognitionMode || identifier != voiceSettings.selectedLocaleIdentifier { reloadVoiceModels() }
     }
 
     @objc private func openVoiceCloudSettings(_ sender: Any?) { select(category: .cloud) }
@@ -2829,7 +3009,7 @@ public final class PreferencesWindowController: NSWindowController, NSWindowDele
             候选：\(state(saved.l2Enabled))，\(grant(CloudGatekeeper.authorizesCandidate(saved.candidateConsent, address: address)))
             L3：\(state(saved.l3AutoSentenceCorrection))，\(grant(saved.l3AutoConsentIsValid))
             翻译：随 AI 总开关（\(state(saved.aiEnabled))），\(grant(TranslationSettingsController.isApproved(saved)))
-            语音：\(state(voice.enabled))，精修：\(state(voice.refinementEnabled))，\(grant(saved.voiceCloudConsent?.authorizes(endpoint) == true))
+            语音：\(state(voice.enabled))，润色：\(state(VoiceRecognitionPlan(settings: voice, revision: 0).refinementEnabled))，\(grant(saved.voiceCloudConsent?.authorizes(endpoint) == true))
             录音目的地址：\(audioTarget)
             录音模型：\(audio?.model ?? "未设置")　密钥：\((audio?.apiKey ?? "").isEmpty ? "未设置" : "已设置")
             录音授权：\(grant(audio?.isAuthorized == true))　字段：\(VoiceASRConfiguration.Consent.requiredFieldScope)

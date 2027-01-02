@@ -1092,3 +1092,56 @@ extension VoiceHostWiringTests {
         }
     }
 }
+
+extension VoiceHostWiringTests {
+    @Test func reopenRetainsIndependentSwitches() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = VoiceSettingsStore(fileURL: root.appending(path: "voice.json"))
+        let config = LingxiConfigurationStore(fileURL: root.appending(path: "config.json"))
+        try config.save(.default)
+        try store.save(VoiceSettings(selectedLocaleIdentifier: "zh-CN", refinementEnabled: true,
+                                     localModelDirectory: URL(fileURLWithPath: "/missing/语音模型/2026-06-05")))
+        for pass in 0...1 {
+            let editor = PreferencesWindowController(configStore: config, activeController: { nil },
+                                                      presentation: .headless, voiceSettingsStore: store)
+            defer { editor.close() }
+            editor.show(category: .voice)
+            let rootView = try #require(editor.window?.contentView)
+            func control(_ id: String) -> NSView? {
+                voicePreferenceViews(rootView).first { $0.accessibilityIdentifier() == "Preferences.voice" + id }
+            }
+            let mode = try #require(control("Mode") as? NSPopUpButton)
+            let refine = try #require(control("Refinement") as? NSButton)
+            func select(_ index: Int) throws {
+                mode.selectItem(at: index)
+                NSApp.sendAction(try #require(mode.action), to: mode.target, from: mode)
+                rootView.layoutSubtreeIfNeeded()
+                if let path = ProcessInfo.processInfo.environment["LINGXI_VOICE_SCREENSHOTS"], pass == 0 {
+                    let view = try #require(control("Section"))
+                    let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                    view.cacheDisplay(in: view.bounds, to: bitmap)
+                    try #require(bitmap.representation(using: .png, properties: [:])).write(
+                        to: URL(fileURLWithPath: path).appending(path: "task8-settings-\(index).png"))
+                }
+            }
+            #expect(mode.indexOfSelectedItem == 0)
+            #expect(refine.state == (pass == 0 ? .on : .off))
+            try select(1)
+            #expect(refine.state == (pass == 0 ? .off : .on))
+            #expect((control("ModelStatus") as? NSTextField)?.stringValue.contains("缺失") == true)
+            #expect(control("ModelDirectory")?.isHiddenOrHasHiddenAncestor == false)
+            if pass == 0 { refine.performClick(nil) }
+            try select(2)
+            let showsRefinementSwitch = !refine.isHiddenOrHasHiddenAncestor && refine.superview != nil
+            #expect(!showsRefinementSwitch)
+            #expect(control("ASRConfigure")?.isHiddenOrHasHiddenAncestor == false)
+            #expect(try store.load().recognitionMode == .cloud)
+            try select(0)
+            #expect(refine.state == (pass == 0 ? .on : .off))
+            if pass == 0 { refine.performClick(nil) }
+            #expect(try store.load().localModelRefinementEnabled)
+            #expect(try !store.load().refinementEnabled)
+        }
+    }
+}

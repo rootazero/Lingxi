@@ -96,8 +96,10 @@ class ManifestTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {}, clear=True):
             with self.assertRaises(SystemExit):
                 manifest.eval_dir()
-        with mock.patch.dict(os.environ, {"LINGXI_VOICE_EVAL_DIR": str(self.dir)}):
-            self.assertEqual(manifest.eval_dir(), self.dir.resolve())
+        # TMPDIR can be a worktree-local build directory. This check only resolves a path.
+        outside = REPO.parent / "voice-eval-test-external"
+        with mock.patch.dict(os.environ, {"LINGXI_VOICE_EVAL_DIR": str(outside)}):
+            self.assertEqual(manifest.eval_dir(), outside.resolve())
 
 
 if __name__ == "__main__":

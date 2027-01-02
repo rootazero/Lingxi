@@ -96,6 +96,7 @@ public enum PreferencesCategory: String, CaseIterable, Sendable {
             return [
                 "voiceEnabled", "voiceHotkey", "voiceHotkeyReset", "voiceOverlayDismissDelay",
                 "voiceHotkeyStatus", "voiceHotkeyRetry", "voiceHotkeyPermissions",
+                "voiceMode", "voiceModelDirectory", "voiceASRConfigure", "voiceASRConsent",
                 "voiceLocale", "voiceModelStatus", "voiceModelDownload", "voiceRefinement",
                 "voiceRoute", "voicePrivacy", "voiceCloudSettings", "voicePermissions", "voiceSystemSettings"
             ]

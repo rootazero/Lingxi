@@ -50,6 +50,7 @@ python3 -m voice_eval.manifest verify
 - Linux（sherpa-onnx）：在测试机上构建 `platform-only/linux/voice` 后运行
   `LINGXI_VOICE_EVAL_DIR=… LINGXI_VOICE_BIN=…/lingxi-voice [LINGXI_VOICE_MODELS=…] scripts/run-linux.sh`，
   跑 960ms greedy / beam / beam+热词（dev、names 两类的专名）和已安装时的 480ms greedy，各 fast 与 realtime。
+- macOS（2027-01-02 修订，实验小模型）。在同一次运行中设置绝对路径 `LINGXI_VOICE_MODEL_DIR`，指向[指定版本的本地模型目录](../../docs/voice-input.md)，再运行 `bash scripts/run-macos.sh`。脚本先验证仓库外的语料清单，显式指定模型时会构建助手（首次下载并校验 sherpa-onnx v2.0.4 原生依赖，不下载模型），同一份清单额外生成 `macos-local-x-asr-{fast,realtime}.jsonl`。未指定目录时只跑原有 Apple 路径。各组只在本机回放，禁止将真人语料发往外部服务。汇总时只选本次同一清单生成的各组文件，比较 CER、整句完全正确率和实时模式首预览、松键至终稿 P50/P95。小模型每条重新准备独立助手，首预览从送入第一块开始，不含准备时间。`load_ms` 含预热首条，运行器内存不含子进程。
 - macOS（Apple 端侧识别）：`LINGXI_VOICE_EVAL_DIR=… scripts/run-macos.sh`，分别强制 `SpeechTranscriber`（`apple-speech`）与 `DictationTranscriber`（`apple-dictation`），各 fast 与 realtime；模型未安装时先经 `AssetInventory` 安装，摘要 `installed_during_run` 记录。识别在系统语音服务进程内完成，运行器的内存只反映本进程，不含模型；`load_ms` 含一次预热识别。
 - Windows（SAPI，产品同一条 `VoiceOwner` + zh-CN 识别器路径）：在 Mac 上 `manifest derive --rate 22050` 并用 `manifest list --rate 22050 --root <远端数据目录>` 生成列表，同步源码（含根 `Cargo.toml`/`Cargo.lock`）与 WAV 后在测试机运行 `pwsh -NoProfile -File scripts/run-windows.ps1 -Source … -List … -Out …`。合成输入是整段内存流，SAPI 尽快读取，只有 fast，没有 realtime 延迟数据；`first_partial_ms` 仅供参考。
 

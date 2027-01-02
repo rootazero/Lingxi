@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs both forced Apple routes (SpeechTranscriber, DictationTranscriber), fast and realtime.
+# Runs both forced Apple routes and, with LINGXI_VOICE_MODEL_DIR, the local helper.
 #
 #   LINGXI_VOICE_EVAL_DIR=~/lingxi-voice-eval tools/voice-eval/scripts/run-macos.sh
 #
@@ -10,13 +10,20 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 package="$(cd "$here/../../apple/macos" && pwd)"
 : "${LINGXI_VOICE_EVAL_DIR:?set LINGXI_VOICE_EVAL_DIR to the eval dir outside the repo}"
 
-(cd "$package" && swift build -c release --product lingxi-voice-eval >&2)
-bin="$package/.build/release/lingxi-voice-eval"
 cd "$here"
 python3 -m voice_eval.manifest verify
+scratch="$package/../../.build/voice-tier"
+mkdir -p "$scratch"
+if [[ -n ${LINGXI_VOICE_MODEL_DIR:-} ]]; then
+  bash "$package/Scripts/build-voice-helper.sh" >&2
+fi
+swift build --package-path "$package" --cache-path "$scratch/cache" --scratch-path "$scratch/mac" \
+  --jobs 2 -c release --product lingxi-voice-eval >&2
+bin="$scratch/mac/release/lingxi-voice-eval"
 results="$LINGXI_VOICE_EVAL_DIR/results"
 mkdir -p "$results"
-list="$results/macos-list.tsv"
+list=$(mktemp "$results/macos-list.XXXXXX")
+trap 'rm -f "$list"' EXIT
 python3 -m voice_eval.manifest list >"$list"
 for route in speech dictation; do
   for pace in fast realtime; do
@@ -24,5 +31,11 @@ for route in speech dictation; do
     "$bin" --list "$list" --route "$route" --pace "$pace" >"$results/macos-apple-$route-$pace.jsonl"
   done
 done
-rm -f "$list"
+if [[ -n ${LINGXI_VOICE_MODEL_DIR:-} ]]; then
+  for pace in fast realtime; do
+    echo "== local-x-asr $pace" >&2
+    "$bin" --list "$list" --route local --pace "$pace" --model-directory "$LINGXI_VOICE_MODEL_DIR" \
+      --helper "$package/.build/voice-helper/LingxiVoiceHelper" >"$results/macos-local-x-asr-$pace.jsonl"
+  done
+fi
 ls -1 "$results"/macos-*.jsonl

@@ -41,10 +41,15 @@ source_lines() {
     echo "mode=$mode jobs=2"
 } | tee "$log"
 if [[ $mode == test ]]; then
-    voice_cargo test --locked -p ai --test voice_timeout
+    voice_cargo fmt --all -- --check
+    voice_cargo test --locked -p ai --tests
     voice_cargo test --locked -p ffi --test voice_abi
     voice_bridge
-    voice_swift VoiceWireCodecTests
+    # Fetch/check pinned sherpa-onnx build inputs on a clean checkout. No model download.
+    bash apple/macos/Scripts/build-voice-helper.sh
+    voice_swift 'Voice|Speech|AudioCapture|CloudAI'
+    swift test --package-path apple/shared --scratch-path "$VROOT/shared" --cache-path "$VROOT/cache" \
+        --jobs 2 --filter Voice
     exit 0
 fi
 if [[ $mode == baseline ]]; then
@@ -54,6 +59,7 @@ else
     source_lines --untracked | tee -a "$log"
 fi
 voice_bridge
+if [[ $mode == compare ]]; then bash apple/macos/Scripts/build-voice-helper.sh; fi
 filter='VoicePerformanceTests|VoiceReplayTests|VoiceHostWiringTests'
 voice_swift "$filter" >/dev/null
 for run in 1 2 3 4 5; do

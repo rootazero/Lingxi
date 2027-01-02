@@ -1,5 +1,16 @@
 # Lingxi 功能定位
 
+## macOS 语音输入
+
+2027-01-02 修订。[使用与权限](../voice-input.md) · [设计](../superpowers/specs/2027-01-02-macos-voice-tier-routing-design.md) · [验收](../superpowers/verification/2027-01-02-macos-voice-tier-routing.md)
+
+| 功能 | 生产入口 | 验证 |
+|---|---|---|
+| 三档设置、文字与录音授权 | [语音分区](../../apple/macos/Sources/InputController/PreferencesWindowController.swift)、[语音设置](../../apple/macos/Sources/LingxiVoiceHost/VoiceSettingsStore.swift)、[独立录音配置](../../apple/macos/Sources/HostSupport/VoiceASRConfiguration.swift) | [切换与重开](../../apple/macos/Tests/VoiceHostWiringTests/VoiceHostWiringTests.swift)、[撤权和恢复](../../apple/macos/Tests/VoiceHostWiringTests/VoiceCloudConsentTests.swift) |
+| 采音、装配与发布 | [VoicePipeline](../../apple/macos/Sources/InputController/VoicePipeline.swift)、[VoiceHost](../../apple/macos/Sources/LingxiVoiceHost/VoiceHost.swift)、[胶囊](../../apple/macos/Sources/LingxiVoiceHost/VoiceOverlayController.swift) | [回放](../../apple/macos/Tests/LingxiVoiceHostTests/VoiceReplayTests.swift)、[三档测试脚本](../../apple/macos/Scripts/test-voice-tiers.sh) |
+| 系统双转写器、实验小模型 | [AppleTranscriber](../../apple/macos/Sources/LingxiVoiceHost/AppleTranscriber.swift)、[本地提供方](../../apple/macos/Sources/LingxiVoiceHost/LocalModelSpeechProvider.swift)、[助手](../../apple/macos/VoiceHelper/main.cpp) | [助手测试](../../apple/macos/Tests/LingxiVoiceHostTests/LocalModelSpeechProviderTests.swift)、[评测工具](../../tools/voice-eval/README.md) |
+| 云端整段转录 | [本机检查](../../apple/macos/Sources/LingxiVoiceHost/CloudSpeechProvider.swift)、[授权复核](../../apple/macos/Sources/InputController/VoiceASRAdmission.swift)、[传输](../../apple/macos/Sources/CloudAI/VoiceASRTransport.swift) | [拒发与合成回放](../../apple/macos/Tests/LingxiVoiceHostTests/CloudSpeechProviderTests.swift) |
+
 ## 词源、构建与分发
 
 | 要定位的行为 | 入口 |

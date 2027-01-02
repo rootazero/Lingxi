@@ -68,6 +68,22 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
     private var dismissTimer: Timer?
     private var anchor: VoiceOverlayAnchor?
     private var hasPendingAnchor = false
+    private var warningTake: VoiceTake?
+    private var serviceTake: VoiceTake?
+
+    public func warnRecordingLimit(for take: VoiceTake) {
+        guard host.currentTake == take, host.settings.recognitionMode == .cloud,
+              displayState.phase == .listening else { return }
+        warningTake = take
+        updateView()
+    }
+
+    public func waitForCloudService(for take: VoiceTake) {
+        guard host.currentTake == take, host.settings.recognitionMode == .cloud,
+              displayState.phase == .stopping else { return }
+        serviceTake = take
+        updateView()
+    }
 
     public init(host: VoiceHost, openSystemSettings: @escaping () -> Void = {}, presentation: VoiceOverlayPresentation = .normal) {
         // Accepted for legacy callers; the capsule has no settings action.
@@ -174,6 +190,8 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
         guard replacingCurrentTake || host.currentTake == nil else { show(); return }
         self.anchor = anchor
         hasPendingAnchor = false
+        warningTake = nil
+        serviceTake = nil
         displayState = VoiceOverlayDisplayState(modelStatus: displayState.modelStatus)
         show()
         host.start()
@@ -209,6 +227,11 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
         case .cancelled: next.phase = .cancelled
         case let .failed(reason, text): next.phase = .failed; next.failureReason = reason; next.rawText = text ?? next.rawText
         }
+        if host.settings.recognitionMode == .cloud {
+            next.previewText = nil
+            next.rawText = nil
+            next.finalText = nil
+        }
         if next.phase != displayState.phase {
             dismissTimer?.invalidate()
             dismissTimer = nil
@@ -226,7 +249,7 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
     }
     private func updateView() {
         phaseLabel.stringValue = phaseTitle
-        let showingText = displayState.phase != .listening
+        let showingText = displayState.phase != .listening || showingWarning
         phaseLabel.isHidden = !showingText
         waveform.isHidden = showingText
         waveform.samples = VoiceWaveform.samples(level: displayState.audioLevel)
@@ -234,17 +257,25 @@ public final class VoiceOverlayController: NSObject, NSWindowDelegate {
         effectView.setThinking(isShown && displayState.phase == .refining)
     }
     public static func durationText(_ milliseconds: UInt64) -> String { let seconds = milliseconds / 1000; return String(format: "%02d:%02d", seconds / 60, seconds % 60) }
-    private var phaseTitle: String {
+    private var showingWarning: Bool { warningTake != nil && warningTake == host.currentTake }
+
+    var phaseTitle: String {
         switch displayState.phase {
         case .idle: return "Ready"
         case .preparing: return "Preparing"
-        case .listening: return "Listening"
-        case .stopping: return "Stopping"
+        case .listening: return showingWarning ? "剩余 ≤10 秒" : "Listening"
+        case .stopping:
+            guard host.settings.recognitionMode == .cloud else { return "Stopping" }
+            return serviceTake != nil && serviceTake == host.currentTake ? "等待服务" : "本机检查"
         case .refining: return "Refining"
         case .completed: return "Completed"
         case .cancelled: return "Cancelled"
         case .failed:
             switch displayState.failureReason {
+            case "audio_too_long": return "请缩短录音"
+            case "audio_privacy": return "未发，请重录"
+            case "audio_authorization": return "请检查授权"
+            case "audio_transcription": return "请检查服务"
             case "permission_denied": return "Allow access"
             case "model_unavailable": return "Model"
             case "secure_input": return "Secure input"

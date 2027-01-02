@@ -71,6 +71,34 @@ struct VoiceCloudConsentTests {
         try store.save(config)
     }
 
+    @Test func modeControlsFollowEffectiveRoute() throws {
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try configuredStore()
+        try authorizeAudio(store)
+        var config = try store.load()
+        config.voiceCloudConsent = .init(origin: "https://voice.example", target: destination, policyRevision: 1, granted: true)
+        var settings = VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: true)
+        func summaryForMode() -> String {
+            PreferencesWindowController.voiceRouteSummary(configuration: config, settings: settings)
+        }
+        let summary = summaryForMode()
+        #expect(summary.contains(destination))
+        #expect(!summary.contains(audioURL))
+        settings.recognitionMode = .localModel
+        #expect(!summaryForMode().contains(destination))
+        settings.localModelRefinementEnabled = true
+        #expect(summaryForMode().contains(destination))
+        settings.recognitionMode = .cloud
+        #expect(summaryForMode().contains(audioURL))
+        #expect(!summaryForMode().contains(destination))
+        #expect(!summaryForMode().contains("audio-fixture"))
+        config.provider = .local
+        #expect(summaryForMode().contains("禁止上传"))
+        config.provider = .cloud
+        config.aiEnabled = false
+        #expect(summaryForMode().contains("AI 总开关"))
+    }
+
     @Test func textConsentNeverAuthorizesAudio() throws {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try configuredStore()

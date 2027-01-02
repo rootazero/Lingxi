@@ -72,11 +72,13 @@
 
 ## 5. 语音路由
 
+2027-01-02 修订。macOS [三档语音设计](../superpowers/specs/2027-01-02-macos-voice-tier-routing-design.md)取代旧 Whisper 设想。每次由 VoicePipeline 选择提供方。VoiceHost 复用单一采音和输出，Rust 只处理会话、期限、调度、文字和发布判定。macOS 运行时只请求麦克风权限。iOS 的方案不代表已接入 macOS 三档。
+
 | 端 | 方案 | 理由 |
 |---|---|---|
-| macOS | Lingxi Voice 完整体验：Swift 采音 + `SpeechProvider`（Core ML whisper 或系统识别）→ Rust 精炼流水线（听写文本 → 意图 → 表达） | 无扩展沙盒限制，是完整 AI 语音的实验场 |
+| macOS | Swift 采音。SpeechAnalyzer 选择 SpeechTranscriber 或 DictationTranscriber，本地小模型走独立助手，云端通过本机检查后整段转录 | 仅小模型隔离进程，系统与小模型可独立润色，云端直接采用服务终稿 |
 | iOS 键盘扩展 | 无麦克风权限：系统听写按钮 → 文本变化检测 → AI 精炼（Track C） | Apple 明确限制，且 HIG 不建议重复系统听写 |
-| iOS 主 App | 同 macOS 完整体验 | 主 App 无扩展限制 |
+| iOS 主 App | 规划为独立语音体验 | 主 App 无扩展限制 |
 | 云端语音 | 只是 `SpeechProvider` 的一种实现，由 Swift 传输；扩展端不录音、不编码 | 与 Rust / Swift 边界一致 |
 
 作废：Rust 内集成端侧识别、iOS 键盘扩展内借用系统识别器、iOS Pro 扩展端 VAD + 音频编码上云。

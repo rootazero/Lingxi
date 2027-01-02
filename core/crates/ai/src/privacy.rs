@@ -77,9 +77,7 @@ impl PrivacyPolicy {
         let normalized = normalize_voice_text(text);
         !normalized.contains('@')
             && sanitize_for_cloud(&normalized) == normalized
-            && !normalized
-                .split(|c: char| !c.is_ascii_digit())
-                .any(|digits| digits.len() >= 11)
+            && !contains_voice_number(&normalized)
     }
 
     /// 依据 PrivacyContext 与 Intent 决定隐私路径与脱敏文本。
@@ -121,6 +119,35 @@ impl PrivacyPolicy {
     }
 }
 
+/// Match at every offset: one transcript boundary can split a word while the next
+/// joins two digits. Only the last five prefix counts can feed another digit word.
+fn contains_voice_number(normalized: &str) -> bool {
+    const WORDS: [&[u8]; 11] = [
+        b"zero", b"oh", b"one", b"two", b"three", b"four", b"five", b"six", b"seven", b"eight",
+        b"nine",
+    ];
+    let bytes = normalized.as_bytes();
+    let mut counts = [0; 6];
+    for (index, byte) in bytes.iter().enumerate() {
+        let end = index + 1;
+        let count = if byte.is_ascii_digit() {
+            counts[index % counts.len()] + 1
+        } else {
+            WORDS
+                .iter()
+                .filter(|word| bytes[..end].ends_with(word))
+                .map(|word| counts[(end - word.len()) % counts.len()] + 1)
+                .max()
+                .unwrap_or(0)
+        };
+        if count >= 11 {
+            return true;
+        }
+        counts[end % counts.len()] = count;
+    }
+    false
+}
+
 fn normalize_voice_text(text: &str) -> String {
     let mut output = String::with_capacity(text.len());
     let lower = text.to_ascii_lowercase();
@@ -134,19 +161,10 @@ fn normalize_voice_text(text: &str) -> String {
         });
     for word in lower.split_inclusive(|c: char| !c.is_ascii_alphabetic()) {
         let letters = word.trim_end_matches(|c: char| !c.is_ascii_alphabetic());
-        output.push_str(match letters {
-            "zero" | "oh" => "0",
-            "one" => "1",
-            "two" => "2",
-            "three" => "3",
-            "four" => "4",
-            "five" => "5",
-            "six" => "6",
-            "seven" => "7",
-            "eight" => "8",
-            "nine" => "9",
-            "at" if spoken_mail => "@",
-            _ => letters,
+        output.push_str(if letters == "at" && spoken_mail {
+            "@"
+        } else {
+            letters
         });
         if let Some(c) = word.chars().last().filter(|c| !c.is_ascii_alphabetic()) {
             match c {
@@ -297,6 +315,27 @@ mod tests {
         assert!(PrivacyPolicy::allows_voice_audio("Meet me at noon."));
         let raw = "电话一三八 零零一三 八零零零";
         assert_eq!(PrivacyPolicy::sanitize_for_cloud(raw), raw);
+    }
+
+    #[test]
+    fn mixed_digit_word_boundaries_are_rejected_for_voice_only() {
+        for text in [
+            "one three eightzero zero one three eight zero zero zero",
+            "ONETHREEEIGHTZEROZEROONETHREEEIGHTZEROZEROZERO",
+            "one thr ee ei gh tze ro zer oon eth ree ei ght zero ze ro zero",
+            "one三eightoh0one３eightzero00",
+            "callonethreeeightzerozeroonethreeeightzerozerozeroagain",
+        ] {
+            assert!(!PrivacyPolicy::allows_voice_audio(text));
+            assert_eq!(PrivacyPolicy::sanitize_for_cloud(text), text);
+        }
+        assert!(PrivacyPolicy::allows_voice_audio(
+            "one two three four five six seven eight nine zero"
+        ));
+        assert!(PrivacyPolicy::allows_voice_audio(
+            "Someone brought eight books to the office."
+        ));
+        assert!(PrivacyPolicy::allows_voice_audio(&"one note ".repeat(4096)));
     }
 
     #[test]

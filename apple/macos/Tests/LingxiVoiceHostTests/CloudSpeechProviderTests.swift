@@ -177,6 +177,23 @@ private final class Fixture: Sendable {
         }
     }
 
+    @Test func mixedDigitWordBoundariesNeverSend() async throws {
+        let digits = "onethreeeightzerozeroonethreeeightzerozerozero"
+        for pieces in [["one three eig", "ht", "zero zero one three eight zero zero zero"],
+                       [digits], digits.map { String($0) }] {
+            let transcript = pieces.enumerated().map { index, text in
+                result(text, start: Int64(index * 10_000 / pieces.count),
+                       end: Int64((index + 1) * 10_000 / pieces.count))
+            }
+            let fixture = Fixture(transcript)
+            try await fixture.requireRejection(fixture.run([sound()]))
+        }
+        let ordinary = Fixture([result("one three eig", end: 3_000), result("ht", start: 3_000, end: 5_000),
+                                result("zero zero one three eight zero zero", start: 5_000)])
+        _ = try await ordinary.run([sound()])
+        #expect(ordinary.recording.sent.withLock { $0.count == 1 })
+    }
+
     @Test func mixedSpokenAddressesNeverSend() async throws {
         for transcript in [[result("alice at example.com")],
                            [result("alice", end: 5_000), result("AT mail.example.org", start: 5_000)]] {

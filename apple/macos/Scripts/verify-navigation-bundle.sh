@@ -230,6 +230,10 @@ check_receipt() {
       || fail_check "archive sha256 与 manifest 不一致: manifest '${m_archive}'，实际 ${actual_archive}"
     assert_ar_archive "${ARCHIVE}" "libffi.a"
   fi
+  local voice_helper="${REPO_ROOT}/apple/macos/.build/voice-helper/LingxiVoiceHelper"
+  [[ -x "${voice_helper}" ]] || fail_check "缺少 receipt 对应的语音 helper"
+  [[ "$(jget generated.voiceHelperUnsignedSha256)" == "$(unsigned_sha256_of "${voice_helper}")" ]] \
+    || fail_check "语音 helper 与 receipt 不一致"
   local m_emoji_search actual_emoji_search
   if [[ -f "${REPO_ROOT}/apple/macos/Runtime/llama-runtime.lock.json" ]]; then
     [[ "$(jget generated.translationRuntimeSha256)" == "$(sha256_of "${REPO_ROOT}/apple/macos/Runtime/llama-runtime.lock.json")" ]] \
@@ -356,6 +360,14 @@ if [[ "${MODE}" == "emit" ]]; then
 
   put_dict generated
   put_string generated.configuration "${CONFIGURATION}"
+  voice_helper="${contents}/Helpers/LingxiVoiceHelper"
+  [[ -x "${voice_helper}" ]] || blocked "bundle 缺少语音 helper"
+  assert_macho_executable "${voice_helper}" "语音 helper"
+  cmp -s "${REPO_ROOT}/apple/macos/.build/voice-helper/LingxiVoiceHelper" "${voice_helper}" \
+    || blocked "语音 helper 与构建产物不一致"
+  put_string generated.voiceHelperUnsignedSha256 "$(unsigned_sha256_of "${voice_helper}")"
+  put_string generated.voiceNoticeSha256 "$(sha256_of "${res}/VoiceRuntime/NOTICE.txt")"
+  put_string generated.voiceLicenseSha256 "$(sha256_of "${res}/VoiceRuntime/LICENSE-Apache-2.0.txt")"
   if [[ -x "${contents}/Helpers/LingxiTranslationHelper" ]]; then
     put_string generated.translationHelperUnsignedSha256 "$(unsigned_sha256_of "${contents}/Helpers/LingxiTranslationHelper")"
     put_string generated.translationRuntimeSha256 "$(sha256_of "${res}/TranslationRuntime/llama-runtime.lock.json")"
@@ -425,6 +437,7 @@ if [[ -d "${res}" ]]; then
   while IFS= read -r file; do
     case "${file#"${res}"/}" in
       navigation-build.json|AppIcon.icns|MenuBarIcon.tiff) ;;
+      VoiceRuntime/NOTICE.txt|VoiceRuntime/LICENSE-Apache-2.0.txt) ;;
       TranslationRuntime/llama-runtime.lock.json|TranslationRuntime/LICENSE-llama.txt) ;;
       zh-Hans.lproj/InfoPlist.strings|en.lproj/InfoPlist.strings) ;;
       LocalContextModel/lm_step.ort|LocalContextModel/model.json|LocalContextModel/vocab.json|LocalContextModel/manifest.json|LocalContextModel/NOTICE|LocalContextModel/LICENSE-Apache-2.0.txt|LocalContextModel/LICENSE-ORT-MIT.txt|LocalContextModel/ORT-ThirdPartyNotices.txt) ;;
@@ -460,6 +473,15 @@ compare_hash() { # 名称 manifest键 实际值
     fail_check "$1 sha256 不一致: manifest ${expected}，实际 $3"
   fi
 }
+voice_helper="${contents}/Helpers/LingxiVoiceHelper"
+[[ -x "${voice_helper}" ]] || fail_check "bundle 缺少语音 helper"
+assert_macho_executable "${voice_helper}" "语音 helper"
+compare_hash "语音 helper" generated.voiceHelperUnsignedSha256 "$(unsigned_sha256_of "${voice_helper}")"
+voice_resources="${REPO_ROOT}/apple/macos/Resources"
+cmp -s "${voice_resources}/VoiceRuntime/NOTICE.txt" "${res}/VoiceRuntime/NOTICE.txt" || fail_check "语音运行时声明不匹配"
+cmp -s "${voice_resources}/LocalContextModel/LICENSE-Apache-2.0.txt" "${res}/VoiceRuntime/LICENSE-Apache-2.0.txt" || fail_check "语音运行时许可不匹配"
+compare_hash "语音运行时声明" generated.voiceNoticeSha256 "$(sha256_of "${res}/VoiceRuntime/NOTICE.txt")"
+compare_hash "语音运行时许可" generated.voiceLicenseSha256 "$(sha256_of "${res}/VoiceRuntime/LICENSE-Apache-2.0.txt")"
 if [[ -f "${REPO_ROOT}/apple/macos/Runtime/llama-runtime.lock.json" ]] || [[ -n "$(jget generated.translationHelperUnsignedSha256)" ]]; then
   helper="${contents}/Helpers/LingxiTranslationHelper"
   [[ -x "${helper}" ]] || fail_check "bundle 缺少翻译 helper"
@@ -560,6 +582,7 @@ fi
 
 # 6) 签名（构建脚本在签名后要求；夹具与未签名产物不要求）。
 if [[ "${REQUIRE_SIGNATURE}" -eq 1 ]]; then
+  codesign --verify --strict "${voice_helper}" >/dev/null 2>&1 || fail_check "语音 helper 签名校验失败"
   codesign --verify --strict "${BUNDLE}" >/dev/null 2>&1 || fail_check "bundle 签名校验失败（codesign --verify --strict）"
   # Inspect the embedded signature, not a source-file hash or a copied entitlement plist.
   if ! voice_metadata_error="$(codesign --display --entitlements :- "${BUNDLE}" 2>/dev/null | python3 "${SCRIPT_DIR}/verify-voice-metadata.py" entitlements - 2>&1)"; then

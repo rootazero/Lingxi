@@ -259,6 +259,12 @@ else
   BIN_DIR="$(swift build -c "${CONFIGURATION}" --package-path "${PACKAGE_DIR}" --show-bin-path)"
 fi
 EXECUTABLE="${BIN_DIR}/${EXECUTABLE_NAME}"
+VOICE_HELPER="${PACKAGE_DIR}/.build/voice-helper/LingxiVoiceHelper"
+if [[ "${DO_BUILD}" -eq 1 ]]; then
+  step "构建本地语音识别 helper"
+  bash "${SCRIPT_DIR}/build-voice-helper.sh" || fail "语音 helper 构建失败"
+fi
+[[ -x "${VOICE_HELPER}" ]] || fail "缺少语音 helper"
 TRANSLATION_LOCK="${PACKAGE_DIR}/Runtime/llama-runtime.lock.json"
 TRANSLATION_HELPER="${PACKAGE_DIR}/TranslationHelper/.build/release/LingxiTranslationHelper"
 if [[ -f "${TRANSLATION_LOCK}" ]]; then
@@ -318,6 +324,10 @@ mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
 
 cp "${EXECUTABLE}" "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}"
 chmod 0755 "${APP_DIR}/Contents/MacOS/${EXECUTABLE_NAME}"
+mkdir -p "${APP_DIR}/Contents/Helpers" "${APP_DIR}/Contents/Resources/VoiceRuntime"
+cp "${VOICE_HELPER}" "${APP_DIR}/Contents/Helpers/LingxiVoiceHelper"
+cp "${PACKAGE_DIR}/Resources/VoiceRuntime/NOTICE.txt" "${PACKAGE_DIR}/Resources/LocalContextModel/LICENSE-Apache-2.0.txt" \
+  "${APP_DIR}/Contents/Resources/VoiceRuntime/"
 if [[ -f "${TRANSLATION_LOCK}" ]]; then
   mkdir -p "${APP_DIR}/Contents/Helpers" "${APP_DIR}/Contents/Resources/TranslationRuntime"
   cp "${TRANSLATION_HELPER}" "${APP_DIR}/Contents/Helpers/LingxiTranslationHelper"
@@ -475,6 +485,9 @@ if [[ "${DO_SIGN}" -eq 1 ]]; then
   step "ad-hoc 签名"
   # 固定 4 KiB 页：与链接器签名一致，去签名后 Mach-O 头字节不变，manifest 的
   # executableUnsignedSha256 才能在签名后复核（默认 16 KiB 页会改动头部 2 字节）。
+  codesign --force --sign "${SIGNING_IDENTITY}" --timestamp=none --pagesize 4096 "${APP_DIR}/Contents/Helpers/LingxiVoiceHelper" >/dev/null \
+    || fail "语音 helper 签名失败"
+  codesign --verify --strict "${APP_DIR}/Contents/Helpers/LingxiVoiceHelper" || fail "语音 helper 签名校验失败"
   if [[ -f "${TRANSLATION_LOCK}" ]]; then
     codesign --force --sign "${SIGNING_IDENTITY}" --timestamp=none --pagesize 4096 "${APP_DIR}/Contents/Helpers/LingxiTranslationHelper" >/dev/null \
       || fail "翻译 helper 签名失败"

@@ -93,6 +93,10 @@ class ReleaseGates(unittest.TestCase):
         source.write_text('int lx_host_query_slice(void){return 0;}\nint lx_host_set_view(void){return 0;}\nint main(void){return 0;}\n')
         self.exe = self.root / 'LingxiHost'
         self.cmd(['clang', str(source), '-o', str(self.exe)])
+        self.voice = self.repo / 'apple/macos/.build/voice-helper/LingxiVoiceHelper'
+        (self.scripts / 'build-voice-helper.sh').write_text(
+            'set -eu\nmkdir -p "$TEST_REPO/apple/macos/.build/voice-helper"\n'
+            'cp "$TEST_EXE" "$TEST_REPO/apple/macos/.build/voice-helper/LingxiVoiceHelper"\n')
         obj = self.root / 'fixture.o'
         self.cmd(['clang', '-c', str(source), '-o', str(obj)])
         self.template = self.root / 'libffi.a'
@@ -220,10 +224,12 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         self.assertEqual(len(images), 1, result.stdout)
         self.assertEqual(list((self.repo / 'apple/macos/dist').glob('Lingxi-*.pkg')), [])
         image = images[0]
-        mounted = self.root / 'mounted'
-        mounted.mkdir()
-        self.cmd(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', str(mounted), str(image)])
+        # Match make-installer-dmg.sh. macOS refuses mount points on external volumes.
+        mounted = Path(tempfile.mkdtemp(dir='/tmp', prefix='lingxi-test-mount.'))
+        attached = False
         try:
+            self.cmd(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', str(mounted), str(image)])
+            attached = True
             self.assertEqual(sorted(p.name for p in mounted.iterdir() if not p.name.startswith('.')),
                              sorted(['README-安装说明.txt', '许可与来源'] + [p.name for p in mounted.glob('*.pkg')]))
             packages = list(mounted.glob('*.pkg'))
@@ -293,7 +299,9 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
             self.assertIn('请求管理员授权', readme)
             self.assertIn(self.git('rev-parse', 'HEAD').strip(), readme)
         finally:
-            self.cmd(['hdiutil', 'detach', '-quiet', str(mounted)])
+            if attached:
+                self.cmd(['hdiutil', 'detach', '-quiet', str(mounted)])
+            mounted.rmdir()
         self.assert_old()  # Packaging never installs into the live user directory.
 
     def test_dictionary_bundling_flags_are_rejected(self):
@@ -531,6 +539,28 @@ if [[ "${@: -1}" == *.snapshot.* && "${TEST_SWAP_SIGNAL:-}" != "" ]]; then kill 
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertNotIn('swift ', (self.root / 'events').read_text())
         self.assert_old()
+
+    def test_voice_helper_is_required_and_bound_to_receipt(self):
+        self.save_receipt()
+        generated = json.loads(self.manifest.read_text())['generated']
+        self.assertIn('voiceHelperUnsignedSha256', generated)
+        bundled = self.manifest.parents[1] / 'Helpers/LingxiVoiceHelper'
+        self.assertTrue(bundled.is_file())
+        for target in [bundled, self.voice]:
+            for replacement in [None, '/usr/bin/true']:
+                with self.subTest(target=target.name, bundled=target == bundled, replacement=replacement):
+                    target.unlink(missing_ok=True)
+                    if replacement:
+                        shutil.copy(replacement, target)
+                    if target == bundled:
+                        result = subprocess.run(['bash', str(self.verifier), '--bundle', str(self.manifest.parents[2]),
+                                                 '--manifest', str(self.manifest), '--repo-root', str(self.repo),
+                                                 '--archive', str(self.archive)], text=True, stdout=subprocess.PIPE,
+                                                stderr=subprocess.STDOUT, timeout=60)
+                    else:
+                        result = self.reuse('--no-sign')
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn('语音 helper', result.stdout)
 
     def test_no_build_accepts_only_registered_receipt(self):
         self.save_receipt()

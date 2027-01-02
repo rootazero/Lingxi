@@ -23,6 +23,20 @@ public final class AudioFormatConverter: AudioConverting, @unchecked Sendable {
         )!
     }
 
+    static func pcm16() -> AudioFormatConverter {
+        AudioFormatConverter(outputFormat: AVAudioFormat(
+            commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: false
+        )!)
+    }
+
+    func pcm16Data(_ buffer: AVAudioPCMBuffer) throws -> Data {
+        let output = try convert(buffer)
+        guard let samples = output.int16ChannelData, output.frameLength > 0 else {
+            throw AudioConversionError.conversionFailed
+        }
+        return Data(bytes: samples[0], count: Int(output.frameLength) * MemoryLayout<Int16>.size)
+    }
+
     public func convert(_ buffer: AVAudioPCMBuffer) throws -> AVAudioPCMBuffer {
         guard buffer.frameLength > 0, buffer.format.sampleRate > 0 else {
             throw AudioConversionError.unsupportedFormat

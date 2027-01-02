@@ -91,12 +91,12 @@ actor VoiceHelperChannel {
         }
         try? input.fileHandleForWriting.close()
         try? output.fileHandleForReading.close()
-        for _ in 0..<10 where process.isRunning && !Task.isCancelled {
+        for _ in 0..<10 where process.isRunning {
             try? await Task.sleep(for: .milliseconds(5))
         }
         if process.isRunning {
             kill(process.processIdentifier, SIGKILL)
-            for _ in 0..<20 where process.isRunning && !Task.isCancelled {
+            for _ in 0..<20 where process.isRunning {
                 try? await Task.sleep(for: .milliseconds(5))
             }
         }

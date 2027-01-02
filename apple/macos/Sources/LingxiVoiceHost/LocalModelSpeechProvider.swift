@@ -10,6 +10,7 @@ public actor LocalModelSpeechProvider: SpeechProvider {
     private var pump: Task<Void, Never>?
     private var idle: Task<Void, Never>?
     private var stopping = false
+    private var cleanup: Task<Void, Never>?
 
     public init(helperURL: URL, modelDirectory: URL) {
         self.helperURL = helperURL
@@ -17,6 +18,7 @@ public actor LocalModelSpeechProvider: SpeechProvider {
     }
 
     public func prepare(locale: Locale) async throws -> SpeechModelStatus {
+        await cleanup?.value
         guard channel == nil, modelDirectory.isFileURL, helperURL.isFileURL,
               let language = locale.language.languageCode?.identifier, ["zh", "en"].contains(language) else {
             throw SpeechFailure.modelUnavailable
@@ -87,27 +89,34 @@ public actor LocalModelSpeechProvider: SpeechProvider {
         do {
             let text = try await child.exchange(.end, expecting: .final).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { throw SpeechFailure.recognition(reason: "no_speech") }
-            guard channel === child else { return }
-            continuation?.yield(.final(take, text))
-            await retire(child, cancel: false)
+            await retire(child, cancel: false, terminal: .final(take, text))
         } catch {
             await fail(child, take: take, error: error)
         }
     }
 
     public func cancel(take: VoiceTake) async {
+        if let cleanup {
+            await cleanup.value
+            return
+        }
         guard let child = channel, self.take == nil || self.take == take else { return }
         await retire(child, cancel: true)
     }
 
     private func fail(_ child: VoiceHelperChannel, take: VoiceTake, error: Error) async {
-        guard channel === child else { return }
-        continuation?.yield(.failed(take, error as? SpeechFailure ?? .audio))
-        await retire(child, cancel: true)
+        await retire(child, cancel: true, terminal: .failed(take, error as? SpeechFailure ?? .audio))
     }
 
-    private func retire(_ child: VoiceHelperChannel, cancel: Bool) async {
+    private func retire(_ child: VoiceHelperChannel, cancel: Bool, terminal: SpeechEvent? = nil) async {
         guard channel === child else { return }
+        // VoiceHost treats cancel's return as a release acknowledgement. Publish the
+        // same independent cleanup task before a terminal event can trigger cancel.
+        let release = Task {
+            await child.close(cancel: cancel)
+            cleanup = nil
+        }
+        cleanup = release
         channel = nil
         preparedLanguage = nil
         take = nil
@@ -116,8 +125,9 @@ public actor LocalModelSpeechProvider: SpeechProvider {
         idle = nil
         pump?.cancel()
         pump = nil
+        if let terminal { continuation?.yield(terminal) }
         continuation?.finish()
         continuation = nil
-        await child.close(cancel: cancel)
+        await release.value
     }
 }

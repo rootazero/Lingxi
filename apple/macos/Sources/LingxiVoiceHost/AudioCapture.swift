@@ -6,6 +6,13 @@ public protocol AudioCapturing: Sendable {
     func stop(take: VoiceTake) async
     func cancel(take: VoiceTake)
     func backpressure(for take: VoiceTake) -> AudioBackpressure?
+    func failure(for take: VoiceTake) -> SpeechFailure?
+}
+
+public extension AudioCapturing {
+    func failure(for take: VoiceTake) -> SpeechFailure? {
+        backpressure(for: take) == nil ? nil : .backpressure
+    }
 }
 
 /// Optional side channel for capsule metering. Audio consumers do not need to implement it.
@@ -102,13 +109,13 @@ private final class AudioCaptureTake: @unchecked Sendable {
 
     func markBackpressure() {
         stateLock.lock()
-        if case .running = reason { reason = .backpressure }
+        if reason == .running || reason == .requested { reason = .backpressure }
         stateLock.unlock()
     }
 
     func markFailure() {
         stateLock.lock()
-        if case .running = reason { reason = .failed }
+        if reason == .running || reason == .requested { reason = .failed }
         stateLock.unlock()
     }
 
@@ -133,11 +140,12 @@ private final class AudioCaptureTake: @unchecked Sendable {
         return false
     }
 
-    func isBackpressured() -> Bool {
+    func failure() -> SpeechFailure? {
         stateLock.lock()
         defer { stateLock.unlock() }
-        if case .backpressure = reason { return true }
-        return false
+        if reason == .backpressure { return .backpressure }
+        if reason == .failed { return .audio }
+        return nil
     }
 
     func needsGraphCleanup() -> Bool {
@@ -194,7 +202,7 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, AudioReadi
     private var activeTake: AudioCaptureTake?
     private var worker: Task<Void, Never>?
     private var nextGeneration: UInt64 = 0
-    private var terminalBackpressureTake: VoiceTake?
+    private var terminalFailure: (take: VoiceTake, failure: SpeechFailure)?
     private var lastAudioLevelReportNanoseconds: UInt64 = 0
 
     public init() {
@@ -249,7 +257,7 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, AudioReadi
             firstPCMHook: onFirstAcceptedPCM
         )
         activeTake = takeState
-        terminalBackpressureTake = nil
+        terminalFailure = nil
         lastAudioLevelReportNanoseconds = 0
         stateLock.unlock()
         voiceDiagnosticsLog.notice("capture start input=\(String(describing: self.source.inputFormat), privacy: .public)")
@@ -257,9 +265,9 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, AudioReadi
         source.installTap(bufferSize: source.bufferFrameCapacity) { [weak takeState] buffer, time in
             takeState?.receive(buffer: buffer, time: time)
         }
-        routeMonitor.onInputRouteChange = { [weak self, weak takeState] in
+        routeMonitor.onInputRouteChange = { [weak takeState] in
             guard let takeState else { return }
-            Task { await self?.stop(take: takeState) }
+            takeState.markFailure()
         }
 
         do {
@@ -302,7 +310,7 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, AudioReadi
         stopGraphLocked(for: takeState)
         activeTake = nil
         worker = nil
-        terminalBackpressureTake = nil
+        terminalFailure = nil
         lastAudioLevelReportNanoseconds = 0
         stateLock.unlock()
 
@@ -312,15 +320,11 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, AudioReadi
     }
 
     public func backpressure(for take: VoiceTake) -> AudioBackpressure? {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        guard terminalBackpressureTake == take else { return nil }
-        return AudioBackpressure()
+        failure(for: take) == .backpressure ? AudioBackpressure() : nil
     }
 
-    private func stop(take: AudioCaptureTake) async {
-        let task = requestStop(for: take)
-        await task?.value
+    public func failure(for take: VoiceTake) -> SpeechFailure? {
+        stateLock.withLock { terminalFailure?.take == take ? terminalFailure?.failure : nil }
     }
 
     private func requestStop(for take: AudioCaptureTake) -> Task<Void, Never>? {
@@ -386,6 +390,7 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, AudioReadi
             }
         }
 
+        if take.ring.takeOverflow() { take.markBackpressure() }
         finish(take: take)
     }
 
@@ -428,14 +433,15 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, AudioReadi
             stateLock.unlock()
             return
         }
-        let isBackpressured = take.isBackpressured()
+        let failure = take.failure()
+        let isBackpressured = failure == .backpressure
         voiceDiagnosticsLog.notice("capture finish backpressure=\(isBackpressured)")
         if take.needsGraphCleanup() {
             stopGraphLocked(for: take)
         }
         activeTake = nil
         worker = nil
-        terminalBackpressureTake = isBackpressured ? take.voiceTake : nil
+        terminalFailure = failure.map { (take.voiceTake, $0) }
         lastAudioLevelReportNanoseconds = 0
         stateLock.unlock()
         take.finishStream()

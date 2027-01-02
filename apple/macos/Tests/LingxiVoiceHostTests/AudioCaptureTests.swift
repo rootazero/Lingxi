@@ -280,7 +280,8 @@ struct AudioCaptureTests {
         let routeMonitor = FakeRouteMonitor()
         let source = FakeCaptureSource()
         let capture = AudioCapture(source: source, converter: FailingConverter(), routeMonitor: routeMonitor)
-        let stream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1))
+        let take = makeVoiceTake()
+        let stream = try capture.start(take: take)
         source.emit()
 
         await waitUntil { source.stopCount == 1 && routeMonitor.stopCount == 1 }
@@ -288,6 +289,7 @@ struct AudioCaptureTests {
         #expect(source.removeTapCount == 1)
         #expect(source.stopCount == 1)
         #expect(routeMonitor.stopCount == 1)
+        #expect(capture.failure(for: take) == .audio)
     }
 
     @Test func testIntegratedQueueOverflowStopsWithoutClaimingDelivery() async throws {
@@ -297,7 +299,8 @@ struct AudioCaptureTests {
         let stream = try capture.start(take: take)
         (0..<6).forEach { _ in source.emit() }
 
-        await waitUntil { source.stopCount == 1 }
+        await capture.stop(take: take)
+        #expect(source.stopCount == 1)
         let sequences = await collectSequences(from: stream)
         #expect(sequences.count == 4)
         #expect(sequences == [0, 1, 2, 3])
@@ -308,7 +311,8 @@ struct AudioCaptureTests {
         let routeMonitor = FakeRouteMonitor()
         let source = FakeCaptureSource()
         let capture = AudioCapture(source: source, converter: PassthroughConverter(), routeMonitor: routeMonitor)
-        let stream = try capture.start(take: VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1))
+        let take = makeVoiceTake()
+        let stream = try capture.start(take: take)
 
         routeMonitor.triggerInputRouteChange()
         await waitUntil { source.stopCount > 0 }
@@ -316,6 +320,7 @@ struct AudioCaptureTests {
         let sequences = await collectSequences(from: stream)
         #expect(sequences.isEmpty)
         #expect(source.removeTapCount == 1)
+        #expect(capture.failure(for: take) == .audio)
     }
 
     private func collectSequences(from stream: AsyncStream<AudioSegment>) async -> [UInt64] {

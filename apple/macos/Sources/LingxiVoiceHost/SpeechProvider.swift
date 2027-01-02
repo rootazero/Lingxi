@@ -33,6 +33,7 @@ public protocol SpeechProvider: Actor {
         locale: Locale,
         audio: AsyncStream<AudioSegment>
     ) async throws -> AsyncStream<SpeechEvent>
+    /// The host has closed the producer. Drain accepted audio and emit one terminal event.
     func stop(take: VoiceTake) async
     func cancel(take: VoiceTake) async
 }

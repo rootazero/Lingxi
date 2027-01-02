@@ -41,10 +41,15 @@ private final class VoiceCleanupOperation {
         waiters[waitingTake] = nil
     }
 
-    func startNormalStop(provider: any SpeechProvider, capture: any AudioCapturing) {
-        Task { [take] in
-            await provider.stop(take: take)
+    func startNormalStop(
+        provider: any SpeechProvider, capture: any AudioCapturing,
+        didDrain: @escaping @MainActor (SpeechFailure?) -> Bool
+    ) {
+        Task {
+            guard !releasing else { return }
             await capture.stop(take: take)
+            guard !releasing, didDrain(capture.failure(for: take)) else { return }
+            await provider.stop(take: take)
         }
     }
 
@@ -117,6 +122,11 @@ private final class VoiceCleanupRace: @unchecked Sendable {
 @MainActor
 public final class VoiceHost {
     public var settings: VoiceSettings
+    public var configurationRevision: UInt64 = 0 {
+        didSet {
+            if session?.plan.mode == .cloud, session?.plan.revision != configurationRevision { cancel() }
+        }
+    }
     public private(set) var state: VoiceHostState = .idle {
         didSet {
             onStateChange?(state)
@@ -136,7 +146,7 @@ public final class VoiceHost {
 
     private let bridge: any VoiceHostBridge
     private let capture: any AudioCapturing
-    private let provider: any SpeechProvider
+    private let providerFactory: @MainActor (VoiceRecognitionPlan) throws -> any SpeechProvider
     private let environment: any VoiceEnvironment
     private let output: any VoiceTextOutput
     private let clock: any VoiceClock
@@ -144,7 +154,6 @@ public final class VoiceHost {
     private var session: VoiceSessionState?
     private var pipelineTask: Task<Void, Never>?
     private(set) var pipelineTake: VoiceTake?
-    private var dispatchedProviderTake: VoiceTake?
     private var publicationTask: Task<Void, Never>?
     private var publicationTake: VoiceTake?
     private var cleanupOperations: [VoiceTake: VoiceCleanupOperation] = [:]
@@ -165,7 +174,7 @@ public final class VoiceHost {
     public func removeStateObserver(_ id: UUID) {
         stateObservers.removeValue(forKey: id)
     }
-    public init(
+    public convenience init(
         bridge: any VoiceHostBridge,
         capture: any AudioCapturing,
         provider: any SpeechProvider,
@@ -173,18 +182,32 @@ public final class VoiceHost {
         output: any VoiceTextOutput,
         clock: any VoiceClock,
         refiner: (any VoiceRefining)?,
-        settings: VoiceSettings,
-        refinementTimeoutMilliseconds: UInt64 = 750
+        settings: VoiceSettings
+    ) {
+        self.init(bridge: bridge, capture: capture, providerFactory: { plan in
+            guard plan.mode == .system else { throw SpeechFailure.modelUnavailable }
+            return provider
+        }, environment: environment, output: output, clock: clock, refiner: refiner, settings: settings)
+    }
+
+    public init(
+        bridge: any VoiceHostBridge,
+        capture: any AudioCapturing,
+        providerFactory: @escaping @MainActor (VoiceRecognitionPlan) throws -> any SpeechProvider,
+        environment: any VoiceEnvironment,
+        output: any VoiceTextOutput,
+        clock: any VoiceClock,
+        refiner: (any VoiceRefining)?,
+        settings: VoiceSettings
     ) {
         self.bridge = bridge
         self.capture = capture
-        self.provider = provider
+        self.providerFactory = providerFactory
         self.environment = environment
         self.output = output
         self.clock = clock
         self.refiner = refiner
         self.settings = settings
-        _ = refinementTimeoutMilliseconds
     }
 
     public func start() {
@@ -214,16 +237,15 @@ public final class VoiceHost {
 
         let take = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: intent)
         let oldTake = currentTake
+        if let oldTake { scheduleCancelCleanup(take: oldTake) }
         retireReadiness()
         currentTake = take
         session = VoiceSessionState(
             take: take,
             target: target,
-            settings: settings,
-            locale: Locale(identifier: settings.selectedLocaleIdentifier)
+            plan: VoiceRecognitionPlan(settings: settings, revision: configurationRevision)
         )
         if let oldTake {
-            scheduleCancelCleanup(take: oldTake)
             if let lifecycle = environment as? any VoiceTakeLifecycle {
                 lifecycle.discardTake(oldTake)
             }
@@ -258,12 +280,16 @@ public final class VoiceHost {
             cancel()
         case .capturing:
             let take = session.take
+            let stoppedAt = clock.nowMilliseconds
+            guard validateTarget(for: take) else { return }
             state = .finalizing(preview: session.latestHypothesis)
             guard isCurrent(take) else { return }
             do {
-                let frame = try bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .finish))
+                let frame = try bridge.process(VoiceInput(take: take, nowMilliseconds: stoppedAt, payload: session.finishPayload))
                 guard isCurrent(take) else { return }
                 consume(frame, take: take)
+                guard isCurrent(take), case .finalizing = state else { return }
+                scheduleStopCleanup(take: take, effects: frame.effects)
             } catch {
                 guard isCurrent(take) else { return }
                 publishFallback(
@@ -272,8 +298,6 @@ public final class VoiceHost {
                     terminalState: .failed(reason: "bridge_failed", text: session.fallbackText)
                 )
             }
-            guard isCurrent(take) else { return }
-            scheduleStopCleanup(take: take)
         case .finalizing, .awaitingRefinement, .publishing, .completed, .cancelled, .failed, .idle:
             break
         }
@@ -290,10 +314,10 @@ public final class VoiceHost {
         publicationTake = nil
         executor.cancelAll()
         retireReadiness()
+        if let take { scheduleCancelCleanup(take: take) }
         currentTake = nil
         session = nil
         if let take {
-            scheduleCancelCleanup(take: take)
             if let lifecycle = environment as? any VoiceTakeLifecycle {
                 lifecycle.discardTake(take)
             }
@@ -312,7 +336,7 @@ public final class VoiceHost {
         }
         guard await waitForCleanup(cleanup, take: take), isCurrent(take) else { return }
         guard let session, session.take == take else { return }
-        let locale = session.locale
+        let locale = Locale(identifier: session.plan.localeIdentifier)
         if let lifecycle = environment as? any VoiceTakeLifecycle {
             let admitted = await lifecycle.admitTake(take)
             guard isCurrent(take) else { return }
@@ -328,16 +352,17 @@ public final class VoiceHost {
             return
         }
         do {
+            guard validateTarget(for: take) else { return }
+            let provider = try providerFactory(session.plan)
+            guard isCurrent(take) else { return }
+            self.session?.provider = provider
             let status = try await provider.prepare(locale: locale)
             guard isCurrent(take) else { return }
             guard status == .ready else {
                 fail(reason: "model_unavailable")
                 return
             }
-            guard !environment.isSecureInputEnabled() else {
-                fail(reason: "secure_input")
-                return
-            }
+            guard validateTarget(for: take) else { return }
             let clock = self.clock
             let recorder = VoiceReadinessRecorder(take: take, nowMilliseconds: { clock.nowMilliseconds })
             readiness = recorder
@@ -347,23 +372,15 @@ public final class VoiceHost {
                 }
             }
             let audio = try capture.start(take: take)
-            guard isCurrent(take) else { return }
-            guard !environment.isSecureInputEnabled() else {
-                fail(reason: "secure_input")
-                return
-            }
-            guard isCurrent(take) else { return }
-            // Record that native work may need releasing. This call stays in pipelineTask,
-            // whose cancellation also fences registration if it hasn't reached the provider.
-            dispatchedProviderTake = take
+            guard validateTarget(for: take) else { return }
             let events = try await provider.start(take: take, locale: locale, audio: audio)
-            guard isCurrent(take) else { return }
+            guard validateTarget(for: take) else { return }
             let ready = try bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .ready))
             consume(ready, take: take)
             guard isCurrent(take) else { return }
             state = .capturing(preview: session.latestHypothesis)
             for await event in events {
-                guard isCurrent(take) else { return }
+                guard recognitionTerminatedTake != take, validateTarget(for: take) else { return }
                 handle(event, take: take)
             }
             guard !Task.isCancelled, isCurrent(take), recognitionTerminatedTake != take else { return }
@@ -384,19 +401,30 @@ public final class VoiceHost {
         }
     }
 
-    private func scheduleStopCleanup(take: VoiceTake) {
-        guard cleanupOperations[take] == nil else { return }
+    private func scheduleStopCleanup(take: VoiceTake, effects: [VoiceEffect]) {
+        guard cleanupOperations[take] == nil, let provider = session?.provider else { return }
         let operation = VoiceCleanupOperation(take: take)
         cleanupOperations[take] = operation
-        operation.startNormalStop(provider: provider, capture: capture)
+        operation.startNormalStop(provider: provider, capture: capture) { [weak self] failure in
+            guard let self, self.validateTarget(for: take) else { return false }
+            // The drain may resume before the due timer gets its turn on the main actor.
+            for case let .wakeAt(generation, deadline) in effects where self.clock.nowMilliseconds >= deadline {
+                self.process(.timerFired(generation: generation), take: take)
+                return false
+            }
+            if let failure {
+                self.handleFailure(failure, take: take)
+                return false
+            }
+            self.session?.captureDrained = true
+            return true
+        }
     }
 
     private func scheduleCancelCleanup(take: VoiceTake) {
         let operation = cleanupOperations[take] ?? VoiceCleanupOperation(take: take)
         cleanupOperations[take] = operation
-        let providerWasDispatched = dispatchedProviderTake == take
-        if providerWasDispatched { dispatchedProviderTake = nil }
-        operation.release(provider: providerWasDispatched ? provider : nil, capture: capture)
+        operation.release(provider: session?.provider, capture: capture)
     }
 
     private func waitForCleanup(_ operations: [VoiceCleanupOperation], take: VoiceTake) async -> Bool {
@@ -448,17 +476,23 @@ public final class VoiceHost {
     }
 
     private func handle(_ event: SpeechEvent, take: VoiceTake) {
-        guard isCurrent(take) else { return }
+        guard isCurrent(take), session?.phase == .active else { return }
         switch event {
         case let .preview(eventTake, text):
-            guard eventTake == take else { return }
+            guard eventTake == take, session?.plan.mode != .cloud else { return }
             updateHypothesis(text, take: take, payload: .hypothesis(text))
         case let .stable(eventTake, text):
-            guard eventTake == take else { return }
+            guard eventTake == take, session?.plan.mode != .cloud else { return }
             updateCommitted(text, take: take)
         case let .final(eventTake, text):
             guard eventTake == take else { return }
             recognitionTerminatedTake = take
+            if session?.plan.mode != .system {
+                guard session?.captureDrained == true, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    fail(reason: "missing_final")
+                    return
+                }
+            }
             processFinal(text, take: take)
         case let .failed(eventTake, failure):
             guard eventTake == take else { return }
@@ -502,6 +536,11 @@ public final class VoiceHost {
             let frame = try bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .final(text)))
             consume(frame, take: take)
         } catch {
+            guard isCurrent(take) else { return }
+            guard session.plan.mode == .system else {
+                fail(reason: "bridge_failed")
+                return
+            }
             publishFallback(
                 for: take,
                 text: text,
@@ -523,7 +562,7 @@ public final class VoiceHost {
 
     private func consume(_ frame: VoiceFrame, take: VoiceTake) {
         guard isCurrent(take), (frame.take == nil || frame.take == take) else { return }
-        if let preview = frame.preview, var session, session.take == take,
+        if let preview = frame.preview, var session, session.take == take, session.plan.mode != .cloud,
            preview.hasPrefix(session.committed) {
             session.latestHypothesis = preview
             self.session = session
@@ -553,6 +592,10 @@ public final class VoiceHost {
         // `terminal` flag only echoes the already-sealed recognition session and must not end the take.
         if case .dropped = frame.outcome { return }
         guard frame.terminal else { return }
+        if session?.plan.mode != .system, frame.state == .failed || frame.finalSource == .previewFallback {
+            fail(reason: frame.failure?.code ?? "missing_final")
+            return
+        }
         if let final = frame.final, !final.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if frame.finalSource == .refined || frame.finalSource == .refineFallback {
                 publish(final, take: take)
@@ -599,12 +642,12 @@ public final class VoiceHost {
             return
         }
         self.session = session
-        if session.settings.refinementEnabled, refiner != nil {
+        if session.plan.refinementEnabled, refiner != nil {
             session.phase = .refining
             self.session = session
             state = .awaitingRefinement
             guard isCurrent(take) else { return }
-            process(.refine(text: raw, localeIdentifier: session.settings.selectedLocaleIdentifier), take: take)
+            process(.refine(text: raw, localeIdentifier: session.plan.localeIdentifier), take: take)
             return
         }
         publish(raw, take: take)
@@ -647,10 +690,7 @@ public final class VoiceHost {
             completeWithoutOutput(take: take)
             return
         }
-        guard !environment.isSecureInputEnabled(), environment.currentTarget() == session.target else {
-            cancel()
-            return
-        }
+        guard validateTarget(for: take) else { return }
         var publishing = session
         publishing.phase = .publishing
         self.session = publishing
@@ -738,15 +778,25 @@ public final class VoiceHost {
         publicationTake = nil
         executor.cancelAll()
         retireReadiness()
+        scheduleCancelCleanup(take: take)
         currentTake = nil
         session = nil
-        scheduleCancelCleanup(take: take)
         if let lifecycle = environment as? any VoiceTakeLifecycle {
             lifecycle.discardTake(take)
         }
         _ = try? bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .cancel))
         _ = try? bridge.process(VoiceInput(take: take, nowMilliseconds: clock.nowMilliseconds, payload: .dispose))
         if generation == take.generation, currentTake == nil { self.state = state }
+    }
+
+    private func validateTarget(for take: VoiceTake) -> Bool {
+        guard isCurrent(take) else { return false }
+        let secure = environment.isSecureInputEnabled()
+        let target = environment.currentTarget()
+        guard isCurrent(take) else { return false }
+        if secure { fail(reason: "secure_input"); return false }
+        guard target == session?.target else { cancel(); return false }
+        return true
     }
 
     private func isCurrent(_ take: VoiceTake) -> Bool { currentTake == take && session?.take == take }

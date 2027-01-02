@@ -93,12 +93,7 @@ public final class VoicePipeline: NSObject {
         permissions: any IMKVoicePermissionSource = SystemVoicePermissionSource(),
         targetAdapter: VoicePipelineTargetAdapter = VoicePipelineTargetAdapter()
     ) throws {
-        let settings: VoiceSettings
-        do {
-            settings = try settingsStore.load()
-        } catch {
-            settings = VoiceSettings(selectedLocaleIdentifier: Locale.current.identifier, refinementEnabled: false)
-        }
+        let settings = Self.loadSettings(from: settingsStore)
         let environment = IMKVoiceEnvironment(permissions: permissions, target: targetAdapter)
         let output = IMKVoiceTextOutput(client: targetAdapter, environment: environment)
         let capture = AudioCapture()
@@ -117,7 +112,10 @@ public final class VoicePipeline: NSObject {
         let host = VoiceHost(
             bridge: try RustVoiceBridge(),
             capture: capture,
-            provider: AppleSpeechProvider(modelController: modelController, audioCapture: capture),
+            providerFactory: { plan in
+                guard plan.mode == .system else { throw SpeechFailure.modelUnavailable }
+                return AppleSpeechProvider(modelController: modelController, audioCapture: capture)
+            },
             environment: environment,
             output: output,
             clock: VoicePipelineClock(),
@@ -139,8 +137,12 @@ public final class VoicePipeline: NSObject {
                 self.overlay.updateAudioLevel(level)
             }
         }
-        update(settings: settings)
+        refreshRefinementRoute()
         PreferencesWindowController.shared.configureVoice(pipeline: self)
+    }
+
+    private static func loadSettings(from store: VoiceSettingsStore) -> VoiceSettings {
+        (try? store.load()) ?? VoiceSettings(selectedLocaleIdentifier: Locale.current.identifier, refinementEnabled: false)
     }
 
     public func activate(client: any IMKTextInput) {
@@ -165,21 +167,25 @@ public final class VoicePipeline: NSObject {
 
     private func start(replacingCurrentTake: Bool) {
         Self.startupLog.notice("trigger \(String(describing: ObjectIdentifier(self)), privacy: .public) active=\(self.isActivated) target=\(self.targetAdapter.isAvailable)")
-        refreshRefinementRoute()
-        guard host.settings.enabled else { return }
         guard replacingCurrentTake || host.currentTake == nil else {
             overlay.show()
             return
         }
+        let saved = Self.loadSettings(from: settingsStore)
+        if saved != host.settings { applySavedSettings(saved, refreshRoute: false) }
+        refreshRefinementRoute()
+        guard host.settings.enabled else { return }
         let anchor = targetAdapter.currentOverlayAnchor()
-        if let modelController {
-            let locale = Locale(identifier: host.settings.selectedLocaleIdentifier)
+        overlay.updateModelStatus(.ready)
+        overlay.start(anchor: anchor, replacingCurrentTake: replacingCurrentTake)
+        if let modelController, saved.recognitionMode != .localModel, let take = host.currentTake {
+            let locale = Locale(identifier: saved.selectedLocaleIdentifier)
             Task { [weak self] in
                 let status = await modelController.status(locale: locale)
-                self?.overlay.updateModelStatus(status)
+                guard let self, self.host.currentTake == take else { return }
+                self.overlay.updateModelStatus(status)
             }
         }
-        overlay.start(anchor: anchor, replacingCurrentTake: replacingCurrentTake)
     }
 
     public func stop() {
@@ -200,6 +206,12 @@ public final class VoicePipeline: NSObject {
     }
 
     func applySavedSettings(_ settings: VoiceSettings, refreshRoute: Bool) {
+        let previous = host.settings
+        if !settings.enabled || previous.recognitionMode != settings.recognitionMode ||
+            previous.selectedLocaleIdentifier != settings.selectedLocaleIdentifier ||
+            previous.localModelDirectory != settings.localModelDirectory {
+            host.cancel()
+        }
         host.settings = settings
         _ = hotkeyMonitor?.update(hotkey: settings.hotkey)
         syncHotkeyMonitor()
@@ -327,13 +339,15 @@ public final class VoicePipeline: NSObject {
     }
 
     private func refreshRefinementRoute(loadPolicy: Bool = true) {
-        guard let router = refinementRouter else { return }
-        if loadPolicy {
+        if loadPolicy, refinementRouter != nil {
             let settings = (routeSettingsStore ?? L2SettingsStore()).load()
             routeProvider = settings.provider
             routeAIEnabled = settings.aiMasterEnabled && settings.l2Enabled
             routeConfigurationRevision = max(routeConfigurationRevision &+ 1, settings.behaviorRevision)
         }
+        host.configurationRevision = routeConfigurationRevision
+        guard let router = refinementRouter else { return }
+        let plan = VoiceRecognitionPlan(settings: host.settings, revision: routeConfigurationRevision)
         let store = cloudSettingsStore?.configStore
         let saved = try? store?.load()
         let cloudSettings = cloudSettingsStore?.load()
@@ -362,7 +376,7 @@ public final class VoicePipeline: NSObject {
         router.update(
             state: VoiceRefinementRouteState(
                 voiceEnabled: host.settings.enabled,
-                refinementEnabled: host.settings.refinementEnabled,
+                refinementEnabled: plan.refinementEnabled,
                 aiEnabled: routeAIEnabled,
                 provider: routeProvider,
                 configurationRevision: routeConfigurationRevision,
@@ -374,7 +388,8 @@ public final class VoicePipeline: NSObject {
                 savedGate: { [weak self] in
                     guard let self, let store, let saved,
                           !store.cloudSuspended,
-                          let voice = try? self.settingsStore.load(), voice.enabled, voice.refinementEnabled,
+                          let voice = try? self.settingsStore.load(), voice.enabled,
+                          VoiceRecognitionPlan(settings: voice, revision: plan.revision) == plan, plan.refinementEnabled,
                           !self.targetAdapter.isSecureInputEnabled(),
                           self.targetAdapter.currentTarget() == self.refinementRouter?.routeState.target,
                           let current = try? store.load(), current.aiEnabled, current.l2Enabled,

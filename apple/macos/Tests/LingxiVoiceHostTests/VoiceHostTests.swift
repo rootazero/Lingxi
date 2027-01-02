@@ -641,15 +641,25 @@ struct VoiceHostTests {
         #expect(await eventually { capture.starts == 2 })
     }
 
-    @Test
-    func testCleanupTimeoutCanBeCausedByASRAndExplicitStartRetries() async throws {
+    @Test(arguments: [VoiceRecognitionMode.system, .cloud])
+    func testCleanupTimeoutCanBeCausedByASRAndExplicitStartRetries(mode: VoiceRecognitionMode) async throws {
         let capture = VoiceHostTestCapture()
         let provider = VoiceHostTestProvider()
         let clock = ManualVoiceClock()
-        let host = makeHost(capture: capture, provider: provider, clock: clock)
+        let host = VoiceHost(
+            bridge: try RustVoiceBridge(), capture: capture, providerFactory: { _ in provider },
+            environment: VoiceHostTestEnvironment(), output: VoiceHostTestOutput(), clock: clock, refiner: nil,
+            settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false, recognitionMode: mode)
+        )
         host.start()
-        #expect(await eventually { await provider.started })
+        try #require(await eventually { await MainActor.run { host.state == .capturing(preview: "") } })
         let oldTake = try #require(host.currentTake)
+        if mode == .cloud {
+            host.stop()
+            try #require(await eventually { await provider.stopCount == 1 && clock.sleeperCount == 1 })
+            clock.advance(milliseconds: 2_001)
+            #expect(host.currentTake == oldTake)
+        }
         let releaseGate = TestGate()
         defer { releaseGate.open() }
         await provider.setCancelGate(releaseGate)
@@ -752,20 +762,196 @@ struct VoiceHostTests {
     }
 
     @Test
-    func testRepeatedStopDrainsTakeOnlyOnce() async throws {
+    func cancelDuringPrepareCannotStartNextTake() async throws {
+        let old = VoiceHostTestProvider()
+        let next = VoiceHostTestProvider()
+        let gate = TestGate()
+        await old.setPrepareGate(gate)
+        defer { gate.open() }
+        let output = VoiceHostTestOutput()
         let capture = VoiceHostTestCapture()
+        var plans: [VoiceRecognitionPlan] = []
+        let host = VoiceHost(
+            bridge: VoiceHostTestBridge(), capture: capture, providerFactory: { plan in
+                plans.append(plan)
+                return plan.mode == .system ? old : next
+            }, environment: VoiceHostTestEnvironment(), output: output, clock: ManualVoiceClock(),
+            refiner: nil, settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: true)
+        )
+        host.start()
+        try #require(await eventually { gate.enteredCount == 1 })
+        host.cancel()
+        host.settings.recognitionMode = .localModel
+        host.settings.localModelDirectory = URL(fileURLWithPath: "/model")
+        host.start()
+        let take = try #require(host.currentTake)
+        try #require(await eventually { await next.take == take })
+        gate.open()
+        await next.emit(.preview(take, "new"))
+        try #require(await eventually { await MainActor.run { host.state == .capturing(preview: "new") } })
+        #expect(plans.map(\.mode) == [.system, .localModel])
+        #expect(plans.last?.localModelDirectory == host.settings.localModelDirectory)
+        #expect(await old.started == false)
+        #expect(capture.startedTakes == [take])
+        let staleCommits = output.texts
+        #expect(staleCommits.isEmpty)
+        host.cancel()
+        #expect(await eventually { await next.cancelCount == 1 })
+    }
+
+    @Test
+    func finishDrainsExactlyOnce() async throws {
+        let capture = VoiceHostTestCapture()
+        let gate = TestGate()
+        capture.stopGate = gate
+        defer { gate.open() }
         let provider = VoiceHostTestProvider()
         let host = makeHost(capture: capture, provider: provider)
         host.start()
-        #expect(await eventually { await provider.started })
+        try #require(await eventually { await MainActor.run { host.state == .capturing(preview: "") } })
+        host.stop()
+        host.stop()
+        host.stop()
+        try #require(await eventually { gate.enteredCount == 1 })
+        #expect(await provider.stopCount == 0)
+        gate.open()
+        try #require(await eventually { await provider.stopCount == 1 })
+        let stopCount = capture.stops
+        #expect(stopCount == 1)
+        host.cancel()
+    }
 
+    @Test
+    func cloudSkipsRefinerEvenWithOldSwitch() async throws {
+        let provider = VoiceHostTestProvider()
+        let output = VoiceHostTestOutput()
+        let clock = ManualVoiceClock()
+        let refiner = RecordingVoiceHostRefiner(value: "refined")
+        let host = VoiceHost(
+            bridge: try RustVoiceBridge(), capture: VoiceHostTestCapture(), providerFactory: { _ in provider },
+            environment: VoiceHostTestEnvironment(), output: output, clock: clock, refiner: refiner,
+            settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: true, recognitionMode: .cloud)
+        )
+        host.start()
+        try #require(await eventually { await MainActor.run { host.state == .capturing(preview: "") } })
+        let take = try #require(host.currentTake)
+        await provider.emit(.preview(take, "private"))
+        await provider.emit(.stable(take, "private"))
         host.stop()
+        try #require(await eventually { clock.sleeperCount == 1 })
+        try #require(await eventually { await provider.stopCount == 1 })
+        clock.advance(milliseconds: 2_001)
         host.stop()
-        host.stop()
+        #expect(host.state == .finalizing(preview: ""))
+        await provider.emit(.final(take, "service"))
+        try #require(await eventually { await MainActor.run { output.texts == ["service"] } })
+        let refinerCalls = refiner.locales.count
+        #expect(refinerCalls == 0)
+    }
 
-        #expect(await eventually { capture.stops == 1 })
-        #expect(await provider.stopCount == 1)
-        #expect(capture.stops == 1)
+    @Test(arguments: [VoiceRecognitionMode.localModel, .cloud])
+    func rejectsFinalBeforeCaptureDrain(mode: VoiceRecognitionMode) async throws {
+        let capture = VoiceHostTestCapture()
+        let gate = TestGate()
+        capture.stopGate = gate
+        defer { gate.open() }
+        let provider = VoiceHostTestProvider()
+        let output = VoiceHostTestOutput()
+        let host = VoiceHost(
+            bridge: try RustVoiceBridge(), capture: capture, providerFactory: { _ in provider },
+            environment: VoiceHostTestEnvironment(), output: output, clock: ManualVoiceClock(), refiner: nil,
+            settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false, recognitionMode: mode)
+        )
+        host.start()
+        try #require(await eventually { await MainActor.run { host.state == .capturing(preview: "") } })
+        let take = try #require(host.currentTake)
+        host.stop()
+        try #require(await eventually { gate.enteredCount == 1 })
+        await provider.emit(.final(take, "incomplete"))
+        try #require(await eventually { await MainActor.run { host.currentTake == nil } })
+        #expect(output.texts.isEmpty)
+        #expect(host.state == .failed(reason: "missing_final", text: nil))
+    }
+
+    @Test
+    func cloudRevisionChangeCancelsPendingResult() async throws {
+        let provider = VoiceHostTestProvider()
+        let output = VoiceHostTestOutput()
+        let host = VoiceHost(
+            bridge: try RustVoiceBridge(), capture: VoiceHostTestCapture(), providerFactory: { plan in
+                #expect(plan.revision == 7)
+                return provider
+            }, environment: VoiceHostTestEnvironment(), output: output, clock: ManualVoiceClock(), refiner: nil,
+            settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false, recognitionMode: .cloud)
+        )
+        host.configurationRevision = 7
+        host.start()
+        try #require(await eventually { await MainActor.run { host.state == .capturing(preview: "") } })
+        let take = try #require(host.currentTake)
+        host.stop()
+        try #require(await eventually { await provider.stopCount == 1 })
+        host.configurationRevision = 8
+        await provider.emit(.final(take, "late"))
+        try #require(await eventually { await provider.cancelCount == 1 })
+        #expect(host.state == .cancelled)
+        #expect(output.texts.isEmpty)
+    }
+
+    @Test
+    func localModelUsesItsOwnRefinementSettingAndPreservesRawOnFailure() async throws {
+        let provider = VoiceHostTestProvider()
+        let output = VoiceHostTestOutput()
+        let bridge = VoiceHostTestBridge()
+        let host = VoiceHost(
+            bridge: bridge, capture: VoiceHostTestCapture(), providerFactory: { _ in provider },
+            environment: VoiceHostTestEnvironment(), output: output, clock: ManualVoiceClock(), refiner: FailingVoiceHostRefiner(),
+            settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false, recognitionMode: .localModel,
+                                    localModelRefinementEnabled: true)
+        )
+        host.start()
+        try #require(await eventually { await MainActor.run { host.state == .capturing(preview: "") } })
+        let take = try #require(host.currentTake)
+        host.stop()
+        try #require(await eventually { await provider.stopCount == 1 })
+        await provider.emit(.final(take, "raw"))
+        try #require(await eventually { await MainActor.run { output.texts == ["raw"] } })
+        #expect(bridge.refinementText == "raw")
+        #expect(bridge.delivered.count == 1)
+    }
+
+    @Test(arguments: [VoiceRecognitionMode.localModel, .cloud])
+    func firstStopStartsDeadlineBeforeDrainAndNeverCommitsPreview(mode: VoiceRecognitionMode) async throws {
+        let capture = VoiceHostTestCapture()
+        let gate = TestGate()
+        capture.stopGate = gate
+        defer { gate.open() }
+        let provider = VoiceHostTestProvider()
+        let output = VoiceHostTestOutput()
+        let clock = ManualVoiceClock()
+        let host = VoiceHost(
+            bridge: try RustVoiceBridge(), capture: capture, providerFactory: { _ in provider },
+            environment: VoiceHostTestEnvironment(), output: output, clock: clock, refiner: nil,
+            settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false, recognitionMode: mode)
+        )
+        host.start()
+        try #require(await eventually { await MainActor.run { host.state == .capturing(preview: "") } })
+        let take = try #require(host.currentTake)
+        await provider.emit(.preview(take, "partial"))
+        if mode == .localModel {
+            try #require(await eventually { await MainActor.run { host.state == .capturing(preview: "partial") } })
+        }
+        host.stop()
+        try #require(await eventually { gate.enteredCount == 1 && clock.sleeperCount == 1 })
+        clock.advance(milliseconds: mode == .cloud ? 19_999 : 1_999)
+        host.stop()
+        #expect(host.currentTake == take)
+        clock.advance(milliseconds: 1)
+        try #require(await eventually { await MainActor.run { host.state == .failed(reason: "final_timeout", text: nil) } })
+        gate.open()
+        await provider.emit(.final(take, "late"))
+        try #require(await eventually { capture.stops == 1 })
+        #expect(await provider.stopCount == 0)
+        #expect(output.texts.isEmpty)
     }
 
     @Test
@@ -786,7 +972,7 @@ struct VoiceHostTests {
         let newTake = try #require(host.currentTake)
         try #require(await eventually { await provider.take == newTake })
         #expect(newTake != oldTake)
-        #expect(capture.stops == 0)
+        #expect(capture.stops == 1)
         let stopCount = await provider.stopCount
 
         stopGate.open()

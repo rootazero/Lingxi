@@ -22,10 +22,9 @@ final class VoiceEffectExecutor {
     var onTimer: ((UInt64) -> Void)?
     var onResult: ((VoiceProviderResult) -> Void)?
 
-    init(clock: any VoiceClock, refiner: (any VoiceRefining)?, timeoutMilliseconds: UInt64 = 750) {
+    init(clock: any VoiceClock, refiner: (any VoiceRefining)?) {
         self.clock = clock
         self.refiner = refiner
-        _ = timeoutMilliseconds
     }
 
     func execute(_ effects: [VoiceEffect], take: VoiceTake, target: VoiceTargetToken = VoiceTargetToken()) {
@@ -38,9 +37,9 @@ final class VoiceEffectExecutor {
             case let .wakeAt(generation, deadline):
                 timerTask?.cancel()
                 timerGeneration = generation
-                let delay = max(0, deadline > clock.nowMilliseconds ? deadline - clock.nowMilliseconds : 0)
-                timerTask = Task { [weak self] in
-                    await self?.clock.sleep(milliseconds: delay)
+                timerTask = Task { [weak self, clock] in
+                    let now = clock.nowMilliseconds
+                    if now < deadline { await clock.sleep(milliseconds: deadline - now) }
                     guard !Task.isCancelled else { return }
                     self?.fireTimer(generation)
                 }

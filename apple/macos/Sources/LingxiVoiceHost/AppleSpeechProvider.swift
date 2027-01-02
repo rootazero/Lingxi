@@ -6,7 +6,6 @@ import Foundation
 public actor AppleSpeechProvider: SpeechProvider {
     private enum TakePhase {
         case running
-        case stopping
         case finalizing
     }
 
@@ -146,21 +145,16 @@ public actor AppleSpeechProvider: SpeechProvider {
         }
     }
 
-    /// Stops input, drains accepted audio, finalizes the analyzer, drains results, then publishes
+    /// After the caller closes input, finalizes the analyzer, drains results, then publishes
     /// exactly one take-level `.final`. A second stop, or a stop after cancel, is a no-op.
     public func stop(take: VoiceTake) async {
         guard var active = activeTake, active.take == take,
               active.generation == startGeneration, active.phase == .running else { return }
         let generation = active.generation
-        active.phase = .stopping
+        active.phase = .finalizing
         activeTake = active
 
-        await audioCapture?.stop(take: take)
-        guard var stopping = currentActive(take: take, generation: generation) else { return }
-        stopping.phase = .finalizing
-        activeTake = stopping
-
-        let finalized = await finalize(stopping.session)
+        let finalized = await finalize(active.session)
         guard currentActive(take: take, generation: generation) != nil else { return }
         if case let .failure(failure) = finalized {
             await fail(take: take, generation: generation, failure: failure)
@@ -182,7 +176,7 @@ public actor AppleSpeechProvider: SpeechProvider {
         drained.continuation.finish()
     }
 
-    /// Cancel releases registered startup, capture or finalization for this take only. The
+    /// Cancel releases registered startup or finalization for this take only. The
     /// caller cancels the task invoking `start` to fence work still queued before registration.
     public func cancel(take: VoiceTake) async {
         guard let release = beginRelease(take: take) else { return }
@@ -258,13 +252,13 @@ public actor AppleSpeechProvider: SpeechProvider {
         return false
     }
 
-    /// The event consumer went away: release the native session and capture for this take only.
+    /// The event consumer went away: release the native session for this take only.
     private func consumerDidLeave(take: VoiceTake, generation: UInt64) async {
         guard currentActive(take: take, generation: generation) != nil else { return }
         await beginRelease(take: take)?.value
     }
 
-    /// Publishes one terminal failure and tears down the native session and capture/feed.
+    /// Publishes one terminal failure and tears down the native session.
     private func fail(take: VoiceTake, generation: UInt64, failure: SpeechFailure) async {
         guard let active = currentActive(take: take, generation: generation) else { return }
         _ = active.continuation.yield(.failed(take, failure))
@@ -324,15 +318,13 @@ public actor AppleSpeechProvider: SpeechProvider {
         active?.resultTask?.cancel()
 
         let id = UUID()
-        let task = Task { [weak self, audioCapture] in
-            async let graph: Void = discardAudioGraph(audioCapture, take: take)
+        let task = Task { [weak self] in
             if let task = starting?.task, case let .success(session) = await task.result {
                 await session.cancelAndFinishNow()
             }
             if let active {
                 await active.session.cancelAndFinishNow()
             }
-            await graph
             await self?.finishRelease(take: take, id: id)
         }
         releases[take] = TakeRelease(id: id, task: task)

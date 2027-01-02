@@ -174,6 +174,24 @@ final class WiringTextInput: NSObject, IMKTextInput {
 @MainActor
 struct VoiceHostWiringTests {
     @Test
+    func corruptSavedRecognitionSettingsDisableOutboundRoutesOnNextStart() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let host = VoiceHost(
+            bridge: WiringBridge(), capture: WiringCapture(), provider: WiringProvider(),
+            environment: WiringEnvironment(), output: WiringOutput(), clock: WiringClock(), refiner: nil,
+            settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: true, recognitionMode: .cloud)
+        )
+        let pipeline = VoicePipeline(host: host, settingsStore: VoiceSettingsStore(fileURL: file), overlayPresentation: .headless)
+        defer { pipeline.cancel() }
+        try Data(#"{"selectedLocaleIdentifier":"en-US","refinementEnabled":true,"recognitionMode":"unknown"}"#.utf8).write(to: file)
+        pipeline.start()
+        #expect(host.settings.recognitionMode == .system)
+        #expect(!host.settings.refinementEnabled)
+        #expect(!host.settings.localModelRefinementEnabled)
+    }
+
+    @Test
     func testSystemPermissionRequestsSurviveBackgroundCallbacks() async {
         // Microphone authorization callbacks arrive on arbitrary queues.
         let permissions = SystemVoicePermissionSource(
@@ -656,9 +674,12 @@ struct VoiceHostWiringTests {
             refiner: refiner,
             settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: phase == .refinement, hotkey: hotkey)
         )
+        let store = VoiceSettingsStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at: store.fileURL) }
+        try store.save(host.settings)
         let pipeline = VoicePipeline(
             host: host,
-            settingsStore: VoiceSettingsStore(fileURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)),
+            settingsStore: store,
             targetAdapter: VoicePipelineTargetAdapter(secureInputProvider: { false }),
             overlayPresentation: .headless,
             hotkeyMonitor: monitor

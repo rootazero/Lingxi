@@ -34,6 +34,7 @@ final class VoiceLiveTests: XCTestCase {
             return result
         }
         source.feed()
+        await capture.stop(take: take)
         await provider.stop(take: take)
         let result = await collected.value
         XCTAssertTrue(source.isStopped)

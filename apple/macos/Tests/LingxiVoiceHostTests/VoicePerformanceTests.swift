@@ -59,7 +59,7 @@ struct VoicePerformanceTests {
         for _ in 0..<20 {
             let refiner = BlockingVoiceHostRefiner()
             let clock = ManualVoiceClock()
-            let executor = VoiceEffectExecutor(clock: clock, refiner: refiner, timeoutMilliseconds: 750)
+            let executor = VoiceEffectExecutor(clock: clock, refiner: refiner)
             let take = makeVoiceTake()
             var result: VoiceProviderResult?
             executor.onResult = { result = $0 }

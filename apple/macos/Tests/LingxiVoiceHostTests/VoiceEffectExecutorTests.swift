@@ -132,7 +132,7 @@ struct VoiceEffectExecutorTests {
             let box = ExecutorResults()
             let refiner = BudgetExecutorRefiner(timeout: timeout)
             let take = makeVoiceTake()
-            let executor = VoiceEffectExecutor(clock: clock, refiner: refiner, timeoutMilliseconds: 1)
+            let executor = VoiceEffectExecutor(clock: clock, refiner: refiner)
             executor.onResult = { box.results.append($0) }
             let request = VoiceProviderRequest(requestID: UUID(), generation: take.generation, localeIdentifier: "en-US", text: "x")
 
@@ -152,7 +152,7 @@ struct VoiceEffectExecutorTests {
     func testTimerFromPreviousTakeCannotFireForCurrentTake() async {
         let clock = ManualVoiceClock()
         let box = ExecutorResults()
-        let executor = VoiceEffectExecutor(clock: clock, refiner: nil, timeoutMilliseconds: 100)
+        let executor = VoiceEffectExecutor(clock: clock, refiner: nil)
         executor.onTimer = { box.generations.append($0) }
         let first = makeVoiceTake()
         let second = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: first.generation + 1)
@@ -170,7 +170,7 @@ struct VoiceEffectExecutorTests {
     func testLatestWakeReplacesEarlierTimer() async {
         let clock = ManualVoiceClock()
         let box = ExecutorResults()
-        let executor = VoiceEffectExecutor(clock: clock, refiner: nil, timeoutMilliseconds: 100)
+        let executor = VoiceEffectExecutor(clock: clock, refiner: nil)
         executor.onTimer = { box.generations.append($0) }
         let take = makeVoiceTake()
         executor.execute([.wakeAt(generation: 1, deadlineMilliseconds: 100)], take: take)
@@ -188,7 +188,7 @@ struct VoiceEffectExecutorTests {
         let clock = ManualVoiceClock()
         let box = ExecutorResults()
         let take = makeVoiceTake()
-        let executor = VoiceEffectExecutor(clock: clock, refiner: ExecutorRefiner(result: .success("ok")), timeoutMilliseconds: 100)
+        let executor = VoiceEffectExecutor(clock: clock, refiner: ExecutorRefiner(result: .success("ok")))
         executor.onResult = { box.results.append($0) }
         let requestID = UUID()
         let request = VoiceProviderRequest(
@@ -251,7 +251,7 @@ struct VoiceEffectExecutorTests {
         let refiner = BlockingExecutorRefiner()
         let first = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
         let second = VoiceTake(sessionID: UUID(), takeID: UUID(), generation: 1)
-        let executor = VoiceEffectExecutor(clock: clock, refiner: refiner, timeoutMilliseconds: 100)
+        let executor = VoiceEffectExecutor(clock: clock, refiner: refiner)
         executor.onResult = { box.results.append($0) }
         executor.execute([.providerRequest(VoiceProviderRequest(requestID: UUID(), generation: 3, localeIdentifier: "en-US", text: "old"))], take: first)
         executor.execute([.providerRequest(VoiceProviderRequest(requestID: UUID(), generation: 4, localeIdentifier: "en-US", text: "current"))], take: second)
@@ -267,7 +267,7 @@ struct VoiceEffectExecutorTests {
         let box = ExecutorResults()
         let requestID = UUID()
         let take = makeVoiceTake()
-        let executor = VoiceEffectExecutor(clock: clock, refiner: ExecutorRefiner(result: .failure(VoiceRefinementError.unsupportedLocale)), timeoutMilliseconds: 100)
+        let executor = VoiceEffectExecutor(clock: clock, refiner: ExecutorRefiner(result: .failure(VoiceRefinementError.unsupportedLocale)))
         executor.onResult = { box.results.append($0) }
         executor.execute([.providerRequest(VoiceProviderRequest(requestID: requestID, generation: take.generation, localeIdentifier: "xx", text: "x"))], take: take)
         #expect(await eventually { box.results.count == 1 })
@@ -282,7 +282,7 @@ struct VoiceEffectExecutorTests {
         let box = ExecutorResults()
         let refiner = BlockingExecutorRefiner()
         let take = makeVoiceTake()
-        let executor = VoiceEffectExecutor(clock: clock, refiner: refiner, timeoutMilliseconds: 100)
+        let executor = VoiceEffectExecutor(clock: clock, refiner: refiner)
         executor.onResult = { box.results.append($0) }
         let requestID = UUID()
         executor.execute([.providerRequest(VoiceProviderRequest(requestID: requestID, generation: take.generation, localeIdentifier: "en-US", text: "x"))], take: take)
@@ -302,7 +302,7 @@ struct VoiceEffectExecutorTests {
         let refiner = BlockingExecutorRefiner()
         let take = makeVoiceTake()
         let request = VoiceProviderRequest(requestID: UUID(), generation: take.generation, localeIdentifier: "en-US", text: "x")
-        let executor = VoiceEffectExecutor(clock: clock, refiner: refiner, timeoutMilliseconds: 100)
+        let executor = VoiceEffectExecutor(clock: clock, refiner: refiner)
         executor.onResult = { box.results.append($0) }
         executor.execute([.providerRequest(request)], take: take)
         executor.execute([.cancelRequest(request)], take: take)

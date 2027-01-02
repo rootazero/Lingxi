@@ -11,14 +11,7 @@ public final class VoiceSettingsView: NSView {
     private let refinementButton = NSButton(checkboxWithTitle: "Refine locally after recognition", target: nil, action: nil)
 
     public init(settings: VoiceSettings, languages: [VoiceLanguageOption] = []) {
-        self.settings = VoiceSettings(
-            enabled: settings.enabled,
-            selectedLocaleIdentifier: VoiceSettingsStore.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier),
-            refinementEnabled: settings.refinementEnabled,
-            overlayPlacement: settings.overlayPlacement,
-            hotkey: settings.hotkey,
-            overlayDismissDelaySeconds: settings.overlayDismissDelaySeconds
-        )
+        self.settings = Self.normalized(settings)
         self.languages = languages
         super.init(frame: .zero)
         localePopup.target = self
@@ -44,15 +37,15 @@ public final class VoiceSettingsView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     public func update(settings: VoiceSettings) {
-        self.settings = VoiceSettings(
-            enabled: settings.enabled,
-            selectedLocaleIdentifier: VoiceSettingsStore.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier),
-            refinementEnabled: settings.refinementEnabled,
-            overlayPlacement: settings.overlayPlacement,
-            hotkey: settings.hotkey,
-            overlayDismissDelaySeconds: settings.overlayDismissDelaySeconds
-        )
+        self.settings = Self.normalized(settings)
         updateControls()
+    }
+
+    private static func normalized(_ settings: VoiceSettings) -> VoiceSettings {
+        var result = settings
+        result.selectedLocaleIdentifier = VoiceSettingsStore.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier)
+        result.overlayDismissDelaySeconds = VoiceSettings.normalizedOverlayDismissDelaySeconds(settings.overlayDismissDelaySeconds)
+        return result
     }
 
     public func update(languages: [VoiceLanguageOption]) {

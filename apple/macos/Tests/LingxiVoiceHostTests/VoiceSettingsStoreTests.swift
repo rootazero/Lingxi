@@ -6,6 +6,7 @@ struct VoiceSettingsStoreTests {
     @Test
     func testLegacySettingsMigrateToVoiceDefaults() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("voice-settings.json")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try Data(#"{"selectedLocaleIdentifier":"fr-FR","refinementEnabled":true}"#.utf8).write(to: url)
@@ -18,6 +19,127 @@ struct VoiceSettingsStoreTests {
         #expect(settings.overlayPlacement == .bottomCenter)
         #expect(settings.overlayDismissDelaySeconds == 15)
         #expect(settings.hotkey == .functionGlobe)
+    }
+
+    @Test
+    func oldSettingsPreserveOnlySystemPreference() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("voice-settings.json")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data = Data(#"{"selectedLocaleIdentifier":"zh_cn","refinementEnabled":true}"#.utf8)
+        try data.write(to: url)
+
+        let loaded = try VoiceSettingsStore(fileURL: url).load()
+        let plan = VoiceRecognitionPlan(settings: loaded, revision: 7)
+        #expect(plan.mode == .system)
+        #expect(plan.refinementEnabled)
+        #expect(!loaded.localModelRefinementEnabled)
+        #expect(loaded.localModelDirectory == nil)
+        #expect(plan.localeIdentifier == VoiceSettingsStore.canonicalLocaleIdentifier("zh_cn"))
+        #expect(plan.revision == 7)
+        #expect(try Data(contentsOf: url) == data)
+    }
+
+    @Test(arguments: [true, false])
+    func modeRoundTrip(systemRefinement: Bool) throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("voice-settings.json")
+        let model = directory.appendingPathComponent("本地 model", isDirectory: true)
+        var settings = VoiceSettings(
+            selectedLocaleIdentifier: "en-US", refinementEnabled: systemRefinement,
+            localModelRefinementEnabled: !systemRefinement, localModelDirectory: model
+        )
+        let selections: [(VoiceRecognitionMode, Bool)] = [
+            (.localModel, !systemRefinement), (.cloud, false), (.system, systemRefinement),
+            (.cloud, false), (.localModel, !systemRefinement)
+        ]
+        for (mode, expectedRefinement) in selections {
+            settings.recognitionMode = mode
+            try VoiceSettingsStore(fileURL: url).save(settings)
+            settings = try VoiceSettingsStore(fileURL: url).load()
+            let plan = VoiceRecognitionPlan(settings: settings, revision: 8)
+            #expect(plan.mode == mode)
+            #expect(plan.refinementEnabled == expectedRefinement)
+            #expect(settings.refinementEnabled == systemRefinement)
+            #expect(settings.localModelRefinementEnabled == !systemRefinement)
+            #expect(plan.localModelDirectory == model)
+        }
+        let frozen = VoiceRecognitionPlan(settings: settings, revision: 9)
+        settings.recognitionMode = .system
+        settings.localModelDirectory = nil
+        settings.localModelRefinementEnabled.toggle()
+        #expect(frozen.mode == .localModel)
+        #expect(frozen.localModelDirectory == model)
+        #expect(frozen.refinementEnabled == !systemRefinement)
+        let object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(object["localModelDirectory"] as? String == model.absoluteString)
+        #expect(object["recognitionMode"] as? String == "localModel")
+    }
+
+    @Test
+    func cloudSkipsRefinementEvenWhenBothPreferencesAreOn() {
+        let settings = VoiceSettings(
+            selectedLocaleIdentifier: "en-US", refinementEnabled: true,
+            recognitionMode: .cloud, localModelRefinementEnabled: true
+        )
+        #expect(!VoiceRecognitionPlan(settings: settings, revision: 10).refinementEnabled)
+    }
+
+    @Test(arguments: [
+        #""recognitionMode":"unknown""#, #""recognitionMode":1"#, #""recognitionMode":null"#,
+        #""recognitionMode":"cloud","localModelRefinementEnabled":"false""#,
+        #""localModelRefinementEnabled":null"#, #""localModelDirectory":null"#, #""localModelDirectory":1"#,
+        #""localModelDirectory":"https://example.invalid/model""#, #""localModelDirectory":"file:relative""#,
+        #""localModelDirectory":"file://remote/model""#, #""localModelDirectory":"file://user:pass@localhost/model""#,
+        #""enabled":null"#, #""recognitionMode":"cloud"!"#
+    ])
+    func invalidSettingsThrowWithoutOverwritingFile(field: String) throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("voice-settings.json")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data = Data(#"{"selectedLocaleIdentifier":"en-US","refinementEnabled":true,\#(field)}"#.utf8)
+        try data.write(to: url)
+
+        #expect(throws: (any Error).self) { try VoiceSettingsStore(fileURL: url).load() }
+        #expect(try Data(contentsOf: url) == data)
+    }
+
+    @Test
+    func invalidModelDirectoryCannotOverwriteSavedSettings() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = VoiceSettingsStore(fileURL: directory.appendingPathComponent("voice-settings.json"))
+        var settings = VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
+        try store.save(settings)
+        let saved = try Data(contentsOf: store.fileURL)
+        settings.localModelDirectory = URL(string: "file://user:pass@localhost/model")
+        #expect(throws: (any Error).self) { try store.save(settings) }
+        #expect(try Data(contentsOf: store.fileURL) == saved)
+    }
+
+    @Test
+    @MainActor
+    func viewUpdatePreservesModelPreference() {
+        var original = VoiceSettings(
+            selectedLocaleIdentifier: "zh_cn", refinementEnabled: false, overlayDismissDelaySeconds: 30,
+            recognitionMode: .localModel, localModelRefinementEnabled: true,
+            localModelDirectory: URL(fileURLWithPath: "/models/first", isDirectory: true)
+        )
+        let view = VoiceSettingsView(settings: original)
+        original.selectedLocaleIdentifier = VoiceSettingsStore.canonicalLocaleIdentifier("zh_cn")
+        #expect(view.settings == original)
+        original.recognitionMode = .cloud
+        original.localModelDirectory = URL(fileURLWithPath: "/models/second", isDirectory: true)
+        original.selectedLocaleIdentifier = "fr_fr"
+        original.overlayDismissDelaySeconds = 25
+        view.update(settings: original)
+        #expect(view.settings.localModelDirectory == original.localModelDirectory)
+        original.selectedLocaleIdentifier = VoiceSettingsStore.canonicalLocaleIdentifier("fr_fr")
+        original.overlayDismissDelaySeconds = VoiceSettings.defaultOverlayDismissDelaySeconds
+        #expect(view.settings == original)
     }
 
     @Test
@@ -67,6 +189,7 @@ struct VoiceSettingsStoreTests {
     @Test
     func testSettingsRoundTripPersistsVoiceFields() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("voice-settings.json")
         let settings = VoiceSettings(
             enabled: false,
@@ -87,7 +210,10 @@ struct VoiceSettingsStoreTests {
             hotkey: settings.hotkey
         ))
         let object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect(object.keys.sorted() == ["enabled", "hotkey", "overlayDismissDelaySeconds", "overlayPlacement", "refinementEnabled", "selectedLocaleIdentifier"])
+        #expect(object.keys.sorted() == [
+            "enabled", "hotkey", "localModelRefinementEnabled", "overlayDismissDelaySeconds",
+            "overlayPlacement", "recognitionMode", "refinementEnabled", "selectedLocaleIdentifier"
+        ])
         #expect(object["cloudApiKey"] == nil)
     }
 
@@ -142,6 +268,7 @@ struct VoiceSettingsStoreTests {
     @Test
     func testSettingsPersistCanonicalLocaleAndVoiceFields() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("voice-settings.json")
         let store = VoiceSettingsStore(fileURL: url)
         let settings = VoiceSettings(selectedLocaleIdentifier: "zh_cn", refinementEnabled: true)
@@ -155,7 +282,10 @@ struct VoiceSettingsStoreTests {
         #expect(loaded.overlayDismissDelaySeconds == 15)
         #expect(loaded.hotkey == .functionGlobe)
         let object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        #expect(object.keys.sorted() == ["enabled", "hotkey", "overlayDismissDelaySeconds", "overlayPlacement", "refinementEnabled", "selectedLocaleIdentifier"])
+        #expect(object.keys.sorted() == [
+            "enabled", "hotkey", "localModelRefinementEnabled", "overlayDismissDelaySeconds",
+            "overlayPlacement", "recognitionMode", "refinementEnabled", "selectedLocaleIdentifier"
+        ])
         #expect(object["cloudApiKey"] == nil)
     }
 

@@ -6,6 +6,12 @@ public enum VoiceOverlayPlacement: String, Codable, Equatable, Sendable {
     case bottomCenter
 }
 
+public enum VoiceRecognitionMode: String, Codable, Sendable {
+    case system
+    case localModel
+    case cloud
+}
+
 public struct VoiceSettings: Equatable, Sendable {
     public static let supportedOverlayDismissDelaySeconds = [10, 15, 20, 30]
     public static let defaultOverlayDismissDelaySeconds = 15
@@ -23,6 +29,9 @@ public struct VoiceSettings: Equatable, Sendable {
     public var overlayPlacement: VoiceOverlayPlacement
     public var hotkey: VoiceHotkey
     public var overlayDismissDelaySeconds: Int
+    public var recognitionMode: VoiceRecognitionMode
+    public var localModelRefinementEnabled: Bool
+    public var localModelDirectory: URL?
 
     public init(
         enabled: Bool,
@@ -30,7 +39,10 @@ public struct VoiceSettings: Equatable, Sendable {
         refinementEnabled: Bool,
         overlayPlacement: VoiceOverlayPlacement,
         hotkey: VoiceHotkey,
-        overlayDismissDelaySeconds: Int = VoiceSettings.defaultOverlayDismissDelaySeconds
+        overlayDismissDelaySeconds: Int = VoiceSettings.defaultOverlayDismissDelaySeconds,
+        recognitionMode: VoiceRecognitionMode = .system,
+        localModelRefinementEnabled: Bool = false,
+        localModelDirectory: URL? = nil
     ) {
         self.enabled = enabled
         self.selectedLocaleIdentifier = selectedLocaleIdentifier
@@ -38,6 +50,9 @@ public struct VoiceSettings: Equatable, Sendable {
         self.overlayPlacement = overlayPlacement
         self.hotkey = hotkey
         self.overlayDismissDelaySeconds = overlayDismissDelaySeconds
+        self.recognitionMode = recognitionMode
+        self.localModelRefinementEnabled = localModelRefinementEnabled
+        self.localModelDirectory = localModelDirectory
     }
 
     public init(
@@ -46,7 +61,10 @@ public struct VoiceSettings: Equatable, Sendable {
         enabled: Bool = true,
         overlayPlacement: VoiceOverlayPlacement = .cursorPreferred,
         hotkey: VoiceHotkey = .functionGlobe,
-        overlayDismissDelaySeconds: Int = VoiceSettings.defaultOverlayDismissDelaySeconds
+        overlayDismissDelaySeconds: Int = VoiceSettings.defaultOverlayDismissDelaySeconds,
+        recognitionMode: VoiceRecognitionMode = .system,
+        localModelRefinementEnabled: Bool = false,
+        localModelDirectory: URL? = nil
     ) {
         self.init(
             enabled: enabled,
@@ -54,7 +72,10 @@ public struct VoiceSettings: Equatable, Sendable {
             refinementEnabled: refinementEnabled,
             overlayPlacement: overlayPlacement,
             hotkey: hotkey,
-            overlayDismissDelaySeconds: overlayDismissDelaySeconds
+            overlayDismissDelaySeconds: overlayDismissDelaySeconds,
+            recognitionMode: recognitionMode,
+            localModelRefinementEnabled: localModelRefinementEnabled,
+            localModelDirectory: localModelDirectory
         )
     }
 }

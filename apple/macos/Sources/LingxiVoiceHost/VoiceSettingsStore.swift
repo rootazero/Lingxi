@@ -17,12 +17,54 @@ public struct VoiceLanguageOption: Equatable, Sendable {
 
 public final class VoiceSettingsStore {
     private struct StoredSettings: Codable {
-        let enabled: Bool?
+        let enabled: Bool
         let selectedLocaleIdentifier: String
         let refinementEnabled: Bool
-        let overlayPlacement: VoiceOverlayPlacement?
-        let hotkey: VoiceHotkey?
-        let overlayDismissDelaySeconds: Int?
+        let overlayPlacement: VoiceOverlayPlacement
+        let hotkey: VoiceHotkey
+        let overlayDismissDelaySeconds: Int
+        let recognitionMode: VoiceRecognitionMode
+        let localModelRefinementEnabled: Bool
+        let localModelDirectory: URL?
+
+        init(_ settings: VoiceSettings) throws {
+            enabled = settings.enabled
+            selectedLocaleIdentifier = VoiceSettingsStore.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier)
+            refinementEnabled = settings.refinementEnabled
+            overlayPlacement = .bottomCenter
+            hotkey = settings.hotkey
+            overlayDismissDelaySeconds = VoiceSettings.normalizedOverlayDismissDelaySeconds(settings.overlayDismissDelaySeconds)
+            recognitionMode = settings.recognitionMode
+            localModelRefinementEnabled = settings.localModelRefinementEnabled
+            localModelDirectory = try Self.validatedDirectory(settings.localModelDirectory)
+        }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            // Only absent keys qualify for migration. An explicit null is invalid.
+            func optional<T: Decodable>(_ key: CodingKeys) throws -> T? {
+                try fields.contains(key) ? fields.decode(T.self, forKey: key) : nil
+            }
+            enabled = try optional(.enabled) ?? true
+            selectedLocaleIdentifier = try fields.decode(String.self, forKey: .selectedLocaleIdentifier)
+            refinementEnabled = try fields.decode(Bool.self, forKey: .refinementEnabled)
+            overlayPlacement = try optional(.overlayPlacement) ?? .bottomCenter
+            hotkey = try optional(.hotkey) ?? .functionGlobe
+            overlayDismissDelaySeconds = VoiceSettings.normalizedOverlayDismissDelaySeconds(try optional(.overlayDismissDelaySeconds))
+            recognitionMode = try optional(.recognitionMode) ?? .system
+            localModelRefinementEnabled = try optional(.localModelRefinementEnabled) ?? false
+            localModelDirectory = try Self.validatedDirectory(optional(.localModelDirectory))
+        }
+
+        private static func validatedDirectory(_ url: URL?) throws -> URL? {
+            guard let url else { return nil }
+            let host = url.host?.lowercased() ?? ""
+            guard url.isFileURL, url.path.hasPrefix("/"),
+                  host.isEmpty || host == "localhost",
+                  url.user == nil, url.password == nil, url.port == nil,
+                  url.query == nil, url.fragment == nil else { throw URLError(.badURL) }
+            return url
+        }
     }
 
     public let fileURL: URL
@@ -41,27 +83,22 @@ public final class VoiceSettingsStore {
         }
         let stored = try JSONDecoder().decode(StoredSettings.self, from: Data(contentsOf: fileURL))
         return VoiceSettings(
-            enabled: stored.enabled ?? true,
+            enabled: stored.enabled,
             selectedLocaleIdentifier: Self.canonicalLocaleIdentifier(stored.selectedLocaleIdentifier),
             refinementEnabled: stored.refinementEnabled,
             overlayPlacement: .bottomCenter,
-            hotkey: stored.hotkey ?? .functionGlobe,
-            overlayDismissDelaySeconds: VoiceSettings.normalizedOverlayDismissDelaySeconds(stored.overlayDismissDelaySeconds)
+            hotkey: stored.hotkey,
+            overlayDismissDelaySeconds: stored.overlayDismissDelaySeconds,
+            recognitionMode: stored.recognitionMode,
+            localModelRefinementEnabled: stored.localModelRefinementEnabled,
+            localModelDirectory: stored.localModelDirectory
         )
     }
 
     public func save(_ settings: VoiceSettings) throws {
         let directory = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stored = StoredSettings(
-            enabled: settings.enabled,
-            selectedLocaleIdentifier: Self.canonicalLocaleIdentifier(settings.selectedLocaleIdentifier),
-            refinementEnabled: settings.refinementEnabled,
-            overlayPlacement: .bottomCenter,
-            hotkey: settings.hotkey,
-            overlayDismissDelaySeconds: VoiceSettings.normalizedOverlayDismissDelaySeconds(settings.overlayDismissDelaySeconds)
-        )
-        let data = try JSONEncoder().encode(stored)
+        let data = try JSONEncoder().encode(StoredSettings(settings))
         try data.write(to: fileURL, options: .atomic)
     }
 

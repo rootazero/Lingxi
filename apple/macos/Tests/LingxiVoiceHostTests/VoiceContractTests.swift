@@ -27,11 +27,14 @@ struct VoiceContractTests {
         #expect(associatedValues.isEmpty)
     }
 
-    @Test func testVoiceSettingsExposeApprovedSixFieldContract() {
+    @Test func testVoiceSettingsExposeApprovedNineFieldContract() {
         let settings = VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false)
         let labels = Set(Mirror(reflecting: settings).children.compactMap(\.label))
 
-        #expect(labels == ["enabled", "selectedLocaleIdentifier", "refinementEnabled", "overlayPlacement", "hotkey", "overlayDismissDelaySeconds"])
+        #expect(labels == [
+            "enabled", "selectedLocaleIdentifier", "refinementEnabled", "overlayPlacement", "hotkey",
+            "overlayDismissDelaySeconds", "recognitionMode", "localModelRefinementEnabled", "localModelDirectory"
+        ])
     }
 
     @Test func testDismissalDelayOptionsAndNormalization() {

@@ -1,6 +1,6 @@
 # Windows 输入预览的前台按键与写入验证
 
-2027-01-02 修订。以 `9a1ee76e` 为基线。状态为待确认。沿用[键盘规范](../plans/2026-10-20-keyboard-input-v2-spec.md)、[排序与学习](2027-01-01-candidate-ranking-design.md)、[桌面候选](2027-01-01-nsh-desktop-candidate-parity-design.md)和[导航契约](../../architecture/desktop-candidate-navigation.md)。
+2027-01-02 修订。以 `9a1ee76e` 为基线。独立测试进程方案已确认，[执行记录](../../eval/2027-01-02-windows-foreground.md)单列验证缺口。沿用[键盘规范](../plans/2026-10-20-keyboard-input-v2-spec.md)、[排序与学习](2027-01-01-candidate-ranking-design.md)、[桌面候选](2027-01-01-nsh-desktop-candidate-parity-design.md)和[导航契约](../../architecture/desktop-candidate-navigation.md)。
 
 ## 要回答的问题
 

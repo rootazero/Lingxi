@@ -244,6 +244,58 @@ try {
 }
 ```
 
+### Independent delivery and readback on Windows-test
+
+2027-01-02 revision. See the [results and limits](../../docs/eval/2027-01-02-windows-foreground.md).
+From the development worktree run `bash nsh/desktop/scripts/tests/foreground-pack.sh /path/to/main`.
+The printed private directory contains the committed sources and five test resources
+in `src.tar`, a per-file manifest, a two-line run ID and commit marker, and SHA-256 checksums.
+Transfer only these four files to a fresh directory with the same random name on
+the verified Windows-test VM. Compare the checksum file with the original, verify
+the three hashes before extraction, and run `tar.exe -xf src.tar` there. Keep the
+archive private and delete it after use. Never stage it in Git or package it with the app.
+
+Use ordinary PowerShell 7 in that directory. Pre-stage the pinned Windows x64 NSH
+0.12.0 executable at `tools\nsh\bin\nsh.exe` and an offline Cargo cache at `cargo`,
+including the generated workspace's target dependencies. Keep the installed
+Rust toolchain available via PATH and RUSTUP_HOME. Set the temporary directory
+before running the script self-tests. Each phase runs in a fresh process.
+
+```powershell
+$root = $PWD.Path
+$id = (Get-Content .\origin.txt)[0]
+$scripts = "$root\nsh\desktop\scripts\tests"
+$env:TEMP = $env:TMP = [IO.Directory]::CreateDirectory("$root\tmp").FullName
+function Invoke-PreviewTest([string]$script, [string[]]$options) {
+    & pwsh.exe -NoProfile -NonInteractive -File "$scripts\$script.ps1" @options
+    if ($LASTEXITCODE -ne 0) { throw "$script failed, inspect the phase log" }
+}
+Invoke-PreviewTest foreground.tests @()
+$run = @('-Root',$root,'-RunId',$id)
+Invoke-PreviewTest foreground ($run + @('-Phase','Default'))
+Invoke-PreviewTest foreground ($run + @('-Phase','Headless'))
+Invoke-PreviewTest foreground-observe ($run + @('-Mode','Background'))
+```
+
+The next commands require a dedicated, active, unlocked desktop with the US
+keyboard layout, Caps Lock off and no held keys. Keep other applications closed.
+Record window size, zoom, DPI and the pre-test state. The child driver never
+activates a window. A focus change invalidates the run. A foreground suite failure
+must remain in its log even when diagnosing the independent path separately.
+
+```powershell
+Invoke-PreviewTest foreground ($run + @('-Phase','Foreground'))
+1..3 | ForEach-Object {
+    Invoke-PreviewTest foreground-observe ($run + @('-Mode','Independent'))
+}
+```
+
+Run serially. The observer instruments only the checked disposable copy, records
+the fixed sample in per-run logs and traces, then restores the sources. Discard
+an interrupted copy. After three successful independent runs repeat Default,
+Headless and Foreground. Retain sanitized evidence before removing the marked
+test directory and its temporary processes and tasks.
+
 ## Explorer acceptance on Windows
 
 Daily NSH tests use the settings fixture to record the requested target. The Rust test

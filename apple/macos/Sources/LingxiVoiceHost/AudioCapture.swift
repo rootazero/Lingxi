@@ -331,8 +331,9 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, AudioReadi
         stateLock.lock()
         defer { stateLock.unlock() }
         guard activeTake === take, let task = worker else { return nil }
-        take.requestStop()
         stopGraphLocked(for: take)
+        // Only a sealed producer makes an empty ring proof that the drain is complete.
+        take.requestStop()
         return task
     }
 
@@ -353,6 +354,7 @@ public final class AudioCapture: AudioCapturing, AudioLevelReporting, AudioReadi
         guard take.markGraphStoppedIfNeeded() else { return }
         routeMonitor.stop()
         source.removeTap()
+        take.ring.closeForWriting()
         source.stop()
     }
 
@@ -513,11 +515,17 @@ private final class AudioRingBuffer: @unchecked Sendable {
     private var queued = 0
     private var nextSequence: UInt64 = 0
     private var overflowed = false
+    private var closedForWriting = false
 
     init(format: AVAudioFormat, capacity: Int, frameCapacity: AVAudioFrameCount) {
         slots = (0..<capacity).map { _ in
             Slot(buffer: AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCapacity)!)
         }
+    }
+
+    /// Serialize with the existing write critical section so in-flight copies finish before draining.
+    func closeForWriting() {
+        lock.withLock { closedForWriting = true }
     }
 
     /// macOS input taps ignore the requested buffer size (commonly ~100 ms per callback), so a
@@ -527,6 +535,7 @@ private final class AudioRingBuffer: @unchecked Sendable {
     func write(buffer: AVAudioPCMBuffer, hostTime: UInt64) -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        guard !closedForWriting else { return false }
         let frames = Int(buffer.frameLength)
         let slotFrames = Int(slots[0].buffer.frameCapacity)
         guard frames > 0, slotFrames > 0 else { return false }

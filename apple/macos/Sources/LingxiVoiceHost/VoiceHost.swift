@@ -556,7 +556,11 @@ public final class VoiceHost {
             consume(frame, take: take)
         } catch {
             guard isCurrent(take) else { return }
-            fail(reason: "bridge_failed")
+            if case .refine = payload, session?.phase == .refining, let raw = session?.rawFinal {
+                publishFallback(for: take, text: raw, terminalState: .failed(reason: "bridge_failed", text: raw))
+            } else {
+                fail(reason: "bridge_failed")
+            }
         }
     }
 

@@ -180,6 +180,38 @@ struct AudioCaptureTests {
         #expect(capture.backpressure(for: take) == nil)
     }
 
+    @Test func testStopAcceptsTailWhileRemovingTapBeforeDeclaringDrainComplete() async throws {
+        let source = FakeCaptureSource()
+        let removing = TestFlag()
+        let allowRemoval = DispatchSemaphore(value: 0)
+        source.beforeRemoveTap = {
+            removing.set()
+            allowRemoval.wait()
+        }
+        defer { allowRemoval.signal() }
+        // A retained callback invoked after removal must no longer be able to append.
+        source.beforeStop = { [weak source] in source?.emitLate(handlerIndex: 0, marker: 3) }
+        let converter = GatedMarkerConverter()
+        converter.releaseFirstConversion()
+        let capture = AudioCapture(source: source, converter: converter, routeMonitor: FakeRouteMonitor())
+        let take = makeVoiceTake()
+        let stream = try capture.start(take: take)
+        let stopping = Task { await capture.stop(take: take) }
+        try #require(await eventually { removing.isSet })
+
+        // Keep the tap installed across separate worker passes with an empty queue in between.
+        source.emit(marker: 1)
+        await waitUntil { converter.observedFirstSamples == [1] }
+        source.emit(marker: 2)
+        await waitUntil { converter.observedFirstSamples == [1, 2] }
+        allowRemoval.signal()
+        await stopping.value
+
+        #expect(await collectFirstSamples(from: stream) == [1, 2])
+        #expect(capture.failure(for: take) == nil)
+        #expect(source.removeTapCount == 1)
+    }
+
     @Test func testCancelDiscardsOldTakeAndReleasesGraph() async throws {
         let source = FakeCaptureSource()
         let converter = DelayedConverter()
@@ -407,6 +439,8 @@ private final class FakeCaptureSource: AudioCaptureSource, @unchecked Sendable {
     private(set) var startCount = 0
     private(set) var stopCount = 0
     private(set) var removeTapCount = 0
+    var beforeRemoveTap: (@Sendable () -> Void)?
+    var beforeStop: (@Sendable () -> Void)?
 
     init(probe: CallbackProbe? = nil) {
         self.probe = probe
@@ -418,6 +452,7 @@ private final class FakeCaptureSource: AudioCaptureSource, @unchecked Sendable {
     }
 
     func removeTap() {
+        beforeRemoveTap?()
         removeTapCount += 1
         handler = nil
     }
@@ -427,6 +462,7 @@ private final class FakeCaptureSource: AudioCaptureSource, @unchecked Sendable {
     }
 
     func stop() {
+        beforeStop?()
         stopCount += 1
     }
 

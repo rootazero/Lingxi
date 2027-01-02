@@ -10,6 +10,7 @@ final class VoiceHostTestBridge: VoiceHostBridge {
     var refinementText: String?
     var finalizationMode = false
     var onCancel: (() -> Void)?
+    var beforeRefine: (() throws -> Void)?
 
     func process(_ input: VoiceInput) throws -> VoiceFrame {
         inputs.append(input)
@@ -36,6 +37,7 @@ final class VoiceHostTestBridge: VoiceHostBridge {
                 failure: nil, providerErrorCode: nil, effects: []
             )
         case .refine(let text, let locale):
+            try beforeRefine?()
             refinementText = text
             return VoiceFrame(
                 take: input.take, status: .ok, state: .completed, terminal: false,
@@ -718,9 +720,9 @@ struct VoiceHostTests {
         #expect(capture.starts == 1)
         releaseGate.open()
 
-        #expect(await eventually { capture.starts == 2 })
+        try #require(await eventually { await MainActor.run { host.state == .capturing(preview: "") } })
+        #expect(capture.starts == 2)
         #expect(capture.startedTakes.last == newestTake)
-        #expect(host.state == .capturing(preview: ""))
     }
 
     @Test
@@ -917,6 +919,45 @@ struct VoiceHostTests {
         try #require(await eventually { await MainActor.run { output.texts == ["raw"] } })
         #expect(bridge.refinementText == "raw")
         #expect(bridge.delivered.count == 1)
+    }
+
+    enum RefinementSubmission: CaseIterable { case valid, changedTarget, secureInput, cancelled }
+
+    @Test(arguments: RefinementSubmission.allCases)
+    func localModelRefineSubmissionErrorOnlyPublishesRawToValidTarget(_ scenario: RefinementSubmission) async throws {
+        let provider = VoiceHostTestProvider()
+        let output = VoiceHostTestOutput()
+        let environment = VoiceHostTestEnvironment()
+        let bridge = VoiceHostTestBridge()
+        let host = VoiceHost(
+            bridge: bridge, capture: VoiceHostTestCapture(), providerFactory: { _ in provider },
+            environment: environment, output: output, clock: ManualVoiceClock(), refiner: VoiceHostTestRefiner(value: "unused"),
+            settings: VoiceSettings(selectedLocaleIdentifier: "en-US", refinementEnabled: false, recognitionMode: .localModel,
+                                    localModelRefinementEnabled: true)
+        )
+        bridge.beforeRefine = { [weak host] in
+            switch scenario {
+            case .valid: break
+            case .changedTarget: environment.target = VoiceTargetToken()
+            case .secureInput: environment.secure = true
+            case .cancelled: host?.cancel()
+            }
+            throw SpeechFailure.internalError(reason: "refine_submission")
+        }
+        host.start()
+        try #require(await eventually { await MainActor.run { host.state == .capturing(preview: "") } })
+        let take = try #require(host.currentTake)
+        host.stop()
+        try #require(await eventually { await provider.stopCount == 1 })
+        await provider.emit(.final(take, "complete raw"))
+        try #require(await eventually { await MainActor.run { host.currentTake == nil } })
+        #expect(bridge.inputs.filter { if case .refine = $0.payload { return true }; return false }.count == 1)
+        #expect(output.texts == (scenario == .valid ? ["complete raw"] : []))
+        switch scenario {
+        case .valid: #expect(host.state == .failed(reason: "bridge_failed", text: "complete raw"))
+        case .secureInput: #expect(host.state == .failed(reason: "secure_input", text: nil))
+        case .changedTarget, .cancelled: #expect(host.state == .cancelled)
+        }
     }
 
     @Test(arguments: [VoiceRecognitionMode.localModel, .cloud])

@@ -25,7 +25,7 @@ function Assert-RunRoot($Directory, $Id) {
     if ($marker.Count -ne 2 -or $marker[0] -cne $Id -or $marker[1] -cnotmatch '^[0-9a-f]{40}$') { throw 'wrong marker' }
 }
 
-function Assert-TestReport([string[]]$Lines, [int]$Code, [string[]]$Required) {
+function Assert-TestReport([string[]]$Lines, [int]$Code, [string[]]$Required, [switch]$RequireBridge) {
     if ($Code -ne 0) { throw "NSH exit $Code" }
     if ($Lines -match '(^\s*[○↓]|\b[1-9]\d* skipped\b|^\s*skipped\b)') { throw 'skipped test' }
     $summary = @($Lines -match '^✓ [1-9]\d* tests?: ')
@@ -33,6 +33,7 @@ function Assert-TestReport([string[]]$Lines, [int]$Code, [string[]]$Required) {
     $total = [int]$Matches[1]
     $passed = @($Lines -match '^✓ .+ › ')
     if ($passed.Count -ne $total) { throw 'wrong count' }
+    if ($RequireBridge -and @($passed -match '^✓ src[\\/]lib\.rs › ').Count -lt 38) { throw 'missing Rust bridge tests' }
     foreach ($name in $Required) {
         if (@($passed -match ('^✓ (NativeUi|Foreground-[\da-f-]+)\.test\.tsx › ' + [regex]::Escape($name) + ' \(')).Count -ne 1) { throw "missing or repeated $name" }
     }
@@ -68,6 +69,14 @@ function Initialize-TestCopy($Directory, $Id) {
     foreach ($item in '.nsh','Keyboard.acceptance.tsx','NativeUi.test.tsx') { Assert-RunPath $Directory "$desktop\$item" }
     Assert-RunPath $Directory "$Directory\manifest.txt"
     $manifest = Get-Content -LiteralPath "$Directory\manifest.txt"
+    foreach ($entry in $manifest) {
+        if ($entry -cnotmatch '^([0-9a-fA-F]{64})  \./(.+)$') { throw 'malformed manifest' }
+        $digest, $relative = $Matches[1], $Matches[2]
+        $file = Join-Path $Directory $relative
+        Assert-RunPath $Directory $file
+        if ((Get-FileHash -LiteralPath $file).Hash -ne $digest) { throw "file mismatch $relative" }
+    }
+    Write-Host "Verified $($manifest.Count) files for $((Get-Content "$Directory\origin.txt")[1])"
     foreach ($resource in 'base.lx','domain.lx','aux-strokes.tsv','english-words.tsv','emoji-annotations.tsv') {
         $file = "$Directory\core\data\out\$resource"
         Assert-RunPath $Directory $file
@@ -105,7 +114,7 @@ Write-Host $log
 try {
     if ($Phase -eq 'Headless') { $arguments += '--target','windows','--headless','NativeUi.test.tsx' }
     if ($Phase -eq 'Foreground') {
-        . "$PSScriptRoot/foreground-input.ps1"
+        . "$PSScriptRoot/foreground-input.ps1" -Root $Root -RunId $RunId
         Assert-InteractiveDesktop
         $copy = "Foreground-$([guid]::NewGuid()).test.tsx"
         Copy-Item -LiteralPath Keyboard.acceptance.tsx -Destination $copy
@@ -115,7 +124,7 @@ try {
     & "$env:NSH_HOME\bin\nsh.exe" @arguments *> $log
     $code = $LASTEXITCODE
     $code | Set-Content "$log.exit"
-    Assert-TestReport (Get-Content $log) $code $required
+    Assert-TestReport (Get-Content $log) $code $required -RequireBridge:($Phase -eq 'Default')
     Get-Content $log -Tail 1
 } finally {
     if ($copy -and (Test-Path -LiteralPath $copy)) { Remove-Item -LiteralPath $copy }

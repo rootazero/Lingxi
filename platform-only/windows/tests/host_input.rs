@@ -317,6 +317,69 @@ fn decoded_text_paging_and_chinese_space_use_existing_host_commands_once() {
     assert!(host.consume_commit().is_empty());
 }
 
+// This starts after the HWND boundary. It must not be counted as Win32 delivery.
+#[test]
+fn preview_space_records_only_a_fully_verified_composition_once_across_reopen() {
+    let _guard = REAL_ENGINE_TEST.lock().unwrap();
+    for unverified in [None, Some(0), Some(3), Some(5)] {
+        let dir = TestDir::new("preview-receipt");
+        let open = || {
+            let mut config = DesktopConfig::default();
+            config.workbench_history.enabled = true;
+            host(&dir, config)
+        };
+        let mut preview = open();
+        for (index, key) in ["n", "i", "h", "a", "o", " "].into_iter().enumerate() {
+            let event = text(key, key);
+            let frame = if unverified == Some(index) {
+                preview.process_input(event)
+            } else {
+                preview.process_verified_workbench_input(event)
+            };
+            if index < 5 {
+                assert_eq!(frame.raw_input, &"nihao"[..=index]);
+                assert!(frame.commit.is_empty());
+                if index == 4 {
+                    assert_eq!(frame.candidates[0].text, "你好");
+                }
+            } else {
+                assert_eq!(frame.commit, "你好");
+            }
+        }
+        assert_eq!(preview.consume_commit(), "你好");
+        assert!(preview.consume_commit().is_empty());
+        assert_eq!(preview.output_snapshot().text, "你好");
+        preview.persist().unwrap();
+        let expected = u32::from(unverified.is_none());
+        let check = |preview: &mut WindowsHost| {
+            let history = preview.workbench_history_status().unwrap();
+            assert_eq!(history.record_count, expected);
+            assert_eq!(history.byte_count > 0, expected == 1);
+            // The non-Windows adapter deliberately supplies no local calendar day.
+            #[cfg(not(windows))]
+            assert!(preview.detailed_statistics().is_none());
+            #[cfg(windows)]
+            {
+                let usage = preview.detailed_statistics().unwrap().usage;
+                assert_eq!(usage.active_days, u64::from(expected));
+                assert_eq!(usage.total.commits, u64::from(expected));
+            }
+        };
+        check(&mut preview);
+        drop(preview);
+        let mut reopened = open();
+        check(&mut reopened);
+        let path = dir.0.join("workbench-history-v1.jsonl");
+        if expected == 1 {
+            let row: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(row["text"], "你好");
+        }
+        reopened.clear_workbench_history().unwrap();
+        assert!(!path.exists());
+        assert_eq!(reopened.workbench_history_status().unwrap().record_count, 0);
+    }
+}
+
 #[test]
 fn repeated_candidate_digit_and_space_do_not_emit_extra_text_after_selection() {
     let _guard = REAL_ENGINE_TEST.lock().unwrap();

@@ -1,0 +1,116 @@
+// Compiled only in the disposable Windows test copy.
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::windows::process::CommandExt,
+    process::{Child, Command, Stdio},
+    sync::{Mutex, atomic::{AtomicBool, AtomicU64, Ordering::SeqCst}},
+};
+
+static FOCUS: AtomicBool = AtomicBool::new(false);
+static EPOCH: AtomicU64 = AtomicU64::new(0);
+static SEQ: AtomicU64 = AtomicU64::new(0);
+static TRACE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+type Target = (usize, u64, u64);
+static DRIVER: Mutex<Option<(Child, Target)>> = Mutex::new(None);
+
+pub fn note(stage: &str) {
+    let mut trace = TRACE.lock().unwrap();
+    if trace.len() < 4096 {
+        trace.push(format!("{} {} {}", EPOCH.load(SeqCst), SEQ.load(SeqCst), stage));
+    }
+}
+
+pub fn blur() {
+    FOCUS.store(false, SeqCst);
+    EPOCH.fetch_add(1, SeqCst);
+}
+
+fn target() -> Option<Target> {
+    let epoch = EPOCH.load(SeqCst);
+    let (window,session) = crate::window_input::probe_hwnd()?;
+    (FOCUS.load(SeqCst) && epoch == EPOCH.load(SeqCst)).then_some((window, epoch, session))
+}
+
+fn read(child: &mut Child, expected: &str) -> bool {
+    let mut line = String::new();
+    BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).is_ok() && line.trim() == expected
+}
+
+fn act(action: &str) -> Option<String> {
+    match action {
+        "focus" => {
+            EPOCH.fetch_add(1, SeqCst);
+            FOCUS.store(true, SeqCst);
+            return Some("focus".into());
+        }
+        "blur" => { blur(); return Some("blur".into()); }
+        "ready" => return target().map(|_| "ready".into()),
+        "trace" => return Some(TRACE.lock().unwrap().join("\n")),
+        "save" => {
+            let path = std::env::var("LX_PREVIEW_TRACE").ok()?;
+            let trace = std::mem::take(&mut *TRACE.lock().unwrap());
+            let mut file = std::fs::OpenOptions::new().create(true).append(true)
+                .open(path).ok()?;
+            writeln!(file, "pid={}\n{}", std::process::id(), trace.join("\n")).ok()?;
+            return Some("saved".into());
+        }
+        "first" | "reopened" | "complete" | "prior" => {
+            let root = std::path::PathBuf::from(std::env::var("LX_PREVIEW_ROOT").ok()?);
+            let id = std::env::var("LX_PREVIEW_TOKEN").ok()?;
+            if id.len() != 32 || !id.chars().all(|c| c.is_ascii_hexdigit()) { return None; }
+            let marker = root.join(format!("{id}.complete"));
+            if action == "complete" {
+                std::fs::File::create_new(marker).ok()?;
+                return Some("recorded".into());
+            }
+            if action == "prior" { return marker.is_file().then(|| "recorded".into()); }
+            let history = root.join(format!("nsh/desktop/.nsh/test-data/preview-{id}/workbench-history-v1.jsonl"));
+            let file = history.canonicalize().ok()?;
+            if file != root.canonicalize().ok()?.join(history.strip_prefix(&root).ok()?) { return None; }
+            std::fs::copy(file, root.join(format!("{id}-{action}.jsonl"))).ok()?;
+            return Some("read".into());
+        }
+        "stop" => {
+            if let Some((mut child, _)) = DRIVER.lock().unwrap().take() {
+                drop(child.stdin.take());
+                child.wait().ok()?;
+            }
+            SEQ.store(0, SeqCst);
+            return Some("stopped".into());
+        }
+        _ if action.starts_with("ui ") => { note(action); return Some(SEQ.load(SeqCst).to_string()); }
+        _ => {}
+    }
+    let mut driver = DRIVER.lock().unwrap();
+    let current @ (hwnd, _, session) = target()?;
+    if action == "arm" {
+        if driver.is_some() { return None; }
+        let root = std::env::var("LX_PREVIEW_ROOT").ok()?;
+        let run = std::env::var("LX_PREVIEW_RUN").ok()?;
+        let mut child = Command::new(std::env::var("LX_PREVIEW_PWSH").ok()?)
+            .args(["-NoLogo","-NonInteractive","-NoProfile","-File"])
+            .arg(std::env::var("LX_PREVIEW_DRIVER").ok()?)
+            .args(["-Root",&root,"-RunId",&run,"-Owner",&std::process::id().to_string()])
+            .creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().ok()?;
+        if !read(&mut child,"ready") || target() != Some(current) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        *driver = Some((child, current));
+        note(&format!("armed hwnd={hwnd} capture={session}"));
+        return Some("armed".into());
+    }
+    let (child, original) = driver.as_mut()?;
+    if *original != current || !action.chars().all(|c| c.is_ascii_alphanumeric()) { return None; }
+    let seq = SEQ.fetch_add(1, SeqCst) + 1;
+    note(&format!("request {action} capture={session}"));
+    writeln!(child.stdin.as_mut()?, "{seq} {hwnd} {session} {action}").ok()?;
+    if !read(child, &format!("sent {seq}")) { return None; }
+    note("sent");
+    Some(seq.to_string())
+}
+
+pub fn step(action: String) -> String {
+    act(&action).unwrap_or_else(|| "blocked".into())
+}

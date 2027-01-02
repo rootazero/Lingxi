@@ -41,6 +41,29 @@ struct VoiceSettingsStoreTests {
         #expect(try Data(contentsOf: url) == data)
     }
 
+    @Test(arguments: [
+        (#""recognitionMode":"cloud""#, VoiceRecognitionMode.system),
+        (#""recognitionMode":"localModel""#, .system),
+        (#""localModelRefinementEnabled":true"#, .system),
+        (#""recognitionMode":"cloud","localModelRefinementEnabled":false"#, .cloud)
+    ])
+    func modeRequiresBothNewNonOptionalFields(fields: String, expectedMode: VoiceRecognitionMode) throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("voice-settings.json")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data = Data(#"{"selectedLocaleIdentifier":"en-US","refinementEnabled":true,\#(fields)}"#.utf8)
+        try data.write(to: url)
+
+        let loaded = try VoiceSettingsStore(fileURL: url).load()
+        let plan = VoiceRecognitionPlan(settings: loaded, revision: 8)
+        #expect(loaded.recognitionMode == expectedMode)
+        #expect(plan.mode == expectedMode)
+        #expect(plan.refinementEnabled == (expectedMode == .system))
+        #expect(loaded.localModelDirectory == nil)
+        #expect(try Data(contentsOf: url) == data)
+    }
+
     @Test(arguments: [true, false])
     func modeRoundTrip(systemRefinement: Bool) throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

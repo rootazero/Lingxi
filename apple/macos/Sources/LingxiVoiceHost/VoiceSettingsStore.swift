@@ -51,9 +51,11 @@ public final class VoiceSettingsStore {
             overlayPlacement = try optional(.overlayPlacement) ?? .bottomCenter
             hotkey = try optional(.hotkey) ?? .functionGlobe
             overlayDismissDelaySeconds = VoiceSettings.normalizedOverlayDismissDelaySeconds(try optional(.overlayDismissDelaySeconds))
-            recognitionMode = try optional(.recognitionMode) ?? .system
-            localModelRefinementEnabled = try optional(.localModelRefinementEnabled) ?? false
+            let mode: VoiceRecognitionMode? = try optional(.recognitionMode)
+            let localRefinement: Bool? = try optional(.localModelRefinementEnabled)
             localModelDirectory = try Self.validatedDirectory(optional(.localModelDirectory))
+            recognitionMode = localRefinement == nil ? .system : (mode ?? .system)
+            localModelRefinementEnabled = localRefinement ?? false
         }
 
         private static func validatedDirectory(_ url: URL?) throws -> URL? {
